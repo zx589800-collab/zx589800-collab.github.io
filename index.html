@@ -8,7 +8,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
        crossorigin="anonymous"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=8.6.2" />
+  <link rel="stylesheet" href="style.css?v=8.6.3" />
   <!--
     未來通過 Google AdSense H5 Games Ads 審核後，解除下方註解並將 ads.js 的 USE_GOOGLE_H5_ADS 改為 true 即可啟用真實獎勵廣告：
     <script>window.adsbygoogle = window.adsbygoogle || []; window.adBreak = window.adConfig = function(o){ adsbygoogle.push(o); };</script>
@@ -126,6 +126,19 @@
 
     <div id="shield-banner" class="shield-banner hidden">🛡️ 保護裝置啟動中 · 已鎖定開火 / 煙霧 / 閃光 / 火箭</div>
     <div id="ac-banner" class="ac-banner hidden"></div>
+
+    <!-- 新手互動教學浮動引導框 -->
+    <aside id="tut-box" class="tut-box hidden" aria-live="polite">
+      <div class="tut-head">
+        <span id="tut-step-badge" class="tut-step-badge">🎓 新手訓練 1 / 5</span>
+        <button id="btn-tut-skip" type="button" class="tut-skip-btn">跳過教學</button>
+      </div>
+      <div id="tut-title" class="tut-title">🎯 轉動手機瞄準並開火</div>
+      <div id="tut-desc" class="tut-desc">已為你刷出室內測試標靶，轉動鏡頭將準心對準紅框，按下右下角 <b>FIRE</b> 射擊！</div>
+      <div class="tut-progress">
+        <div id="tut-progress-fill" class="tut-progress-fill"></div>
+      </div>
+    </aside>
 
     <!-- 副本戰鬥狀態橫幅 & Boss 大招警示 -->
     <div id="dungeon-banner" class="dungeon-banner hidden">
@@ -474,6 +487,8 @@
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="modal-body">
+        <button id="btn-tut-replay" type="button" class="btn-gold small-btn">🎓 重播互動新手教學</button>
+
         <label class="toggle-row">
           <span>🎯 單人測試標靶（含舉盾標靶）</span>
           <input id="chk-targets" type="checkbox" />
@@ -553,6 +568,6 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script type="module" src="game.js?v=8.6.1"></script>
+  <script type="module" src="game.js?v=8.6.3"></script>
 </body>
 </html>
