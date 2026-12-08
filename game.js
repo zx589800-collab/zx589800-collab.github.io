@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.6.1 3D
+// GLOBAL AR HUNT v8.6.2 3D
 // 組隊共鬥副本 (dungeon.js) + 像素敵人 (sprites.js) + 組隊名冊與交接 (party.js)
 // + 防作弊 (anticheat.js) + 雙幣商店 (shop.js) + 戰術地圖 (map.js) + 獎勵廣告 (ads.js)
-// + 5 步分步驟互動新手教學
+// + 5 步分步驟互動新手教學 + 像素武器與拋殼特效 (weapons_fx.js)
 // ==========================================================
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, updateTacMap, showMapAlert, setDungeonMarkers,
@@ -42,6 +42,7 @@ import {
 
 import { drawPixelMob } from "./sprites.js?v=8.5";
 import { showRewardedReviveAd, cancelActiveAd, isAdPlaying } from "./ads.js?v=8.5.6";
+import { triggerWeaponFireFx, stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.6.2";
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyC1QRkAQxLVimw_xJfeUcgqZRzXiN45xIg",
@@ -2249,6 +2250,7 @@ function launchEquippedRocket() {
   const dest = offsetLatLng(state.lat, state.lng, dist, state.heading);
   const detonateAt = now + (dist <= 2 ? 120 : clamp(Math.round((dist / 180) * 1000), 180, 950));
   playGunSound("rocket_launch");
+  triggerWeaponFireFx("rocket", state.soundStyle);
   state.flyingRockets.push({ from: state.uid, fromName: state.codename, partyKey: state.partyKey || "", fromLat: state.lat, fromLng: state.lng, lat: dest.lat, lng: dest.lng, startMs: now, detonateAt, mine: true, fromAlly: false });
   showToast(dist <= ROCKET_BLAST_M ? `⚠️ 火箭近距發射 (${dist}m)！` : `🚀 火箭發射！目標 ${dist}m`, 1100);
   broadcastEvent({ type: "rocket", lat: dest.lat, lng: dest.lng, fromLat: state.lat, fromLng: state.lng, detonateAt });
@@ -2387,6 +2389,7 @@ function tryFireShot() {
   state.lastFireMs = now;
   state.ammo[state.weaponIdx] -= 1;
   playGunSound(w.id);
+  triggerWeaponFireFx(w.id, state.soundStyle);
 
   const canvas = $("ar-canvas");
   const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
@@ -2954,6 +2957,16 @@ function mainLoop(ts) {
     ctx.beginPath(); ctx.moveTo(tr.x1, tr.y1); ctx.lineTo(tr.x2, tr.y2); ctx.stroke();
     ctx.fillStyle = tr.color; ctx.beginPath(); ctx.arc(tr.x2, tr.y2, 3.5, 0, Math.PI * 2); ctx.fill();
     ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center"; ctx.fillText(tr.label, tr.x2, tr.y2 - 8); ctx.restore();
+  });
+
+  stepAndDrawWeaponFx({
+    ctx, cw, ch, dt, now,
+    weaponId: state.rocketEquipped ? "rocket" : w.id,
+    zoom,
+    reloadingUntil: state.reloadingUntil,
+    reloadMs: w.reloadMs,
+    riotActive: state.riotActive,
+    hidden: now < state.deadUntil || isDungeonSpectating(),
   });
 
   if (state.rocketEquipped) {
