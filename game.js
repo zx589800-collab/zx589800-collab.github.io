@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.6.2 3D
+// GLOBAL AR HUNT v8.6.4 3D
 // 組隊共鬥副本 (dungeon.js) + 像素敵人 (sprites.js) + 組隊名冊與交接 (party.js)
 // + 防作弊 (anticheat.js) + 雙幣商店 (shop.js) + 戰術地圖 (map.js) + 獎勵廣告 (ads.js)
-// + 5 步分步驟互動新手教學 + 像素武器與拋殼特效 (weapons_fx.js)
+// + 5 步分步驟互動新手教學 + 第一人稱直線透視像素武器與槍口彈道 (weapons_fx.js)
 // ==========================================================
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, updateTacMap, showMapAlert, setDungeonMarkers,
@@ -42,7 +42,7 @@ import {
 
 import { drawPixelMob } from "./sprites.js?v=8.5";
 import { showRewardedReviveAd, cancelActiveAd, isAdPlaying } from "./ads.js?v=8.5.6";
-import { triggerWeaponFireFx, stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.6.2";
+import { triggerWeaponFireFx, stepAndDrawWeaponFx, getWeaponMuzzlePos } from "./weapons_fx.js?v=8.6.4";
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyC1QRkAQxLVimw_xJfeUcgqZRzXiN45xIg",
@@ -53,7 +53,7 @@ const FIREBASE_CONFIG = {
   appId: "1:706225586807:web:af7f6e44acd6e60a8afc72",
 };
 
-const VERSION = "v8.6.1 3D";
+const VERSION = "v8.6.4 3D";
 const RADAR_RANGE_M = 300;
 const RESPAWN_MS = 5 * 60 * 1000;
 const REVIVE_SHIELD_MS = 3000;           // 復活後強制無敵／被動保護 3 秒
@@ -2442,7 +2442,8 @@ function tryFireShot() {
       playTone("hit"); break;
     }
   }
-  state.tracers.push({ x1: cw / 2, y1: ch * 0.82, x2: impactX, y2: impactY, color: hitColor, label: hitLabel, endMs: now + 220 });
+  const muzzle = getWeaponMuzzlePos(cw, ch, w.id, zoom, state.riotActive);
+  state.tracers.push({ x1: muzzle.x, y1: muzzle.y, x2: impactX, y2: impactY, color: hitColor, label: hitLabel, endMs: now + 220 });
   if (state.tutorial.active && state.tutorial.step === 0) advanceTutorialIf(0);
   if (state.ammo[state.weaponIdx] === 0) startReload();
   updateHudDom();
