@@ -1,15 +1,15 @@
 // ==========================================================
-// renderer.js v8.7.5
+// renderer.js v8.7.6
 // AR 投影、1000m 作戰框過濾、300m 圈型雷達與畫面渲染模組
-// 直接接收 game.js 傳入的 dungeonSites，徹底避免快取不同步
+// 支援 8 兵種戰術狀態標籤（🎯瞄準／💣擲彈／⛑️治療／💨突進／🔥狂暴）
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=8.7.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=8.6.1";
 import {
   SITE_TRIGGER_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M, SITE_COLORS,
   getAllDungeonSites, getSiteVariant, getSiteStatus, canJoinActiveSlot,
-} from "./dungeon.js?v=8.7.4";
-import { drawPixelMob } from "./sprites.js?v=8.7.3";
+} from "./dungeon.js?v=8.7.6";
+import { drawPixelMob } from "./sprites.js?v=8.7.6";
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=8.7.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.7.1";
 
@@ -375,6 +375,11 @@ export function renderArFrame({
       const isCharging = Boolean(mob.chargeEndAt && now < mob.chargeEndAt);
       const isDashing = now < (mob.dashUntil || 0);
       const isEnraged = Boolean(mob.enraged || (mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35));
+      const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
+      const isAiming = !isStunned && ((mob.kind === "sniper" && timeToAtk < 1200) || (mob.kind === "shooter" && timeToAtk < 850));
+      const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
+      const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
+
       ctx.save();
       drawPixelMob(ctx, mob, x, y, t.w, t.h, now);
 
@@ -393,10 +398,20 @@ export function renderArFrame({
       ctx.textAlign = "center";
       ctx.shadowColor = "rgba(0,0,0,0.92)";
       ctx.shadowBlur = 3;
-      ctx.fillStyle = isCharging ? "#fde047" : (isStunned ? "#93c5fd" : (isEnraged ? "#fca5a5" : "#ffffff"));
+      ctx.fillStyle = isCharging ? "#fde047"
+        : (isStunned ? "#93c5fd"
+          : (isEnraged ? "#fca5a5"
+            : (isThrowing ? "#fb923c"
+              : (isAiming ? "#fde047"
+                : (isHealing ? "#4ade80" : "#ffffff")))));
       const stateTag = isCharging
         ? " ⚡蓄力中!"
-        : (isStunned ? " 💫暈眩" : (isEnraged ? " 🔥狂暴" : (isDashing ? " 💨突進" : "")));
+        : (isStunned ? " 💫暈眩"
+          : (isEnraged ? " 🔥狂暴"
+            : (isThrowing ? " 💣擲彈!"
+              : (isAiming ? " 🎯瞄準"
+                : (isHealing ? " ⛑️治療"
+                  : (isDashing ? " 💨突進" : ""))))));
       ctx.fillText(`⬛ ${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4));
       ctx.fillStyle = "#e2e8f0";
       ctx.fillText(`${Math.round(t.dist)}m · HP ${mob.hp}`, t.sx, y + t.h + 12);
