@@ -1,6 +1,6 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.7.6 3D
-// 模組化主控 + 8 兵種戰術敵軍 AI（醫護補血／擲彈範圍爆破／蹲下瞄準）
+// GLOBAL AR HUNT v8.7.8 3D
+// 模組化主控 + 8 兵種戰術敵軍 AI + 四方向動態朝向同步
 // 全程搭便車走既有同步封包，Firebase Spark 讀寫零增加
 // ==========================================================
 import {
@@ -18,7 +18,7 @@ import {
 
 import {
   FOV_H_DEG, getProjectedTargets, drawRadar, renderArFrame,
-} from "./renderer.js?v=8.7.6";
+} from "./renderer.js?v=8.7.8";
 
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, updateTacMap, showMapAlert, setDungeonMarkers,
@@ -54,7 +54,7 @@ import {
   buildDungeonMapMarkers, buildWaveMobs, buildBossSummonMobs,
   rescaleMobsForTeamCount, recordMobAggro, selectMobTarget, stepMedicHeal, stepMobMovement,
   serializeMobs, deserializeMobs, rollRandomDropItems, getModeReward,
-} from "./dungeon.js?v=8.7.6";
+} from "./dungeon.js?v=8.7.8";
 
 import { showRewardedReviveAd, cancelActiveAd, isAdPlaying } from "./ads.js?v=8.5.6";
 import { triggerWeaponFireFx, getWeaponMuzzlePos } from "./weapons_fx.js?v=8.7.1";
@@ -68,7 +68,7 @@ const FIREBASE_CONFIG = {
   appId: "1:706225586807:web:af7f6e44acd6e60a8afc72",
 };
 
-const VERSION = "v8.7.6 3D";
+const VERSION = "v8.7.8 3D";
 const RESPAWN_MS = 5 * 60 * 1000;
 const REVIVE_SHIELD_MS = 3000;
 const LEAVE_PARTY_SHIELD_MS = 30 * 1000;
