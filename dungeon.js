@@ -224,16 +224,20 @@ export function initDungeon(options) {
   const btnNpcClose = document.getElementById("btn-npc-close");
   if (btnNpcClose) btnNpcClose.addEventListener("click", closeNPCDialog);
 }
+
 export function getDungeonStats() {
   return { osmCount: osmSites.length, osmStatus, hasAirdrop: Boolean(activeAirdrop), testEnabled: Boolean(testSite), testVariantId, nextRotationMs: getNextRotationMs(ctx.now()) };
 }
+
 export function getTestSiteVariant() { return testVariantId; }
+
 export function setTestSiteVariant(variantId) {
   if (!DUNGEON_VARIANTS.some((v) => v.id === variantId)) return;
   testVariantId = variantId;
   try { localStorage.setItem(TEST_VARIANT_KEY, variantId); } catch (_) {}
   if (testSite) testSite.forcedVariantId = variantId;
 }
+
 export function setTestSiteEnabled(enabled, lat, lng, heading = 0) {
   if (enabled) {
     const pos = offsetLatLng(lat, lng, 15, heading);
@@ -246,6 +250,7 @@ export function setTestSiteEnabled(enabled, lat, lng, heading = 0) {
     }
   }
 }
+
 export function clearTestSiteCooldown() { try { localStorage.removeItem(TEST_COOLDOWN_KEY); } catch (_) {} }
 function readTestCooldown() { try { return Number(localStorage.getItem(TEST_COOLDOWN_KEY) || 0); } catch (_) { return 0; } }
 function writeTestCooldown(ts) { try { localStorage.setItem(TEST_COOLDOWN_KEY, String(ts)); } catch (_) {} }
@@ -259,9 +264,11 @@ function loadOsmCache() {
     osmStatus = `已快取 ${osmSites.length} 處公園/園區`;
   } catch (_) {}
 }
+
 function saveOsmCache(lat, lng, sites) {
   try { localStorage.setItem(OSM_CACHE_KEY, JSON.stringify({ ts: Date.now(), lat, lng, sites })); } catch (_) {}
 }
+
 export async function refreshNearbyParkSites(lat, lng, force = false) {
   if (typeof lat !== "number" || typeof lng !== "number") return osmSites;
   const now = Date.now();
@@ -300,6 +307,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
   if (osmSites.length === 0) { osmSites = FALLBACK_PARKS.slice(); osmStatus = `使用預設公園據點 (${osmSites.length} 處)`; }
   osmFetching = false; return osmSites;
 }
+
 export function spawnAirdropNow(lat, lng) {
   const now = ctx.now(), pos = offsetLatLng(lat, lng, 22 + Math.random() * 18, Math.random() * 360);
   const isHard = Math.random() < 0.45;
@@ -307,26 +315,32 @@ export function spawnAirdropNow(lat, lng) {
   lastAirdropSpawnMs = now; ctx.onSitesUpdated?.();
   ctx.showToast(isHard ? "🟥 緊急空投！高價值紅箱守衛已降落" : "📦 戰術空投已降落！前往爭奪物資", 2600);
 }
+
 export function removeActiveAirdrop() { activeAirdrop = null; ctx.onSitesUpdated?.(); }
+
 export function stepAirdropSpawner(lat, lng, inDungeon, now = ctx.now()) {
   if (activeAirdrop && now >= activeAirdrop.expiresAt) { activeAirdrop = null; ctx.onSitesUpdated?.(); }
   if (inDungeon || activeAirdrop) return;
   if (!lastAirdropSpawnMs) { lastAirdropSpawnMs = now; return; }
   if (now - lastAirdropSpawnMs >= AIRDROP_INTERVAL_MS) spawnAirdropNow(lat, lng);
 }
+
 export function getAllDungeonSites() {
   const list = osmSites.length > 0 ? osmSites.slice() : FALLBACK_PARKS.slice();
   if (activeAirdrop) list.push(activeAirdrop);
   if (testSite) list.push(testSite);
   return list;
 }
+
 export function getSiteById(id) { return getAllDungeonSites().find((s) => s.id === id) || null; }
 export function getNextRotationMs(now = ctx.now()) { return ROTATION_MS - (now % ROTATION_MS); }
+
 function hashSiteSeed(siteId, slotIdx) {
   const str = `${siteId}_${slotIdx}`; let h = 2166136261;
   for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
   return h >>> 0;
 }
+
 export function getSiteVariant(site, now = ctx.now()) {
   if (site?.isAirdrop) {
     const diff = site.difficulty === "hard" ? "hard" : "normal";
@@ -340,13 +354,16 @@ export function getSiteVariant(site, now = ctx.now()) {
   const pool = site?.isTest ? DUNGEON_VARIANTS.filter((v) => v.difficulty !== "hell") : DUNGEON_VARIANTS;
   return pool[hashSiteSeed(site?.id || "site", slotIdx) % pool.length];
 }
+
 export function getRequiredKeyMeta(difficulty) {
   if (difficulty === "hell") return { keyId: "key_hell", name: "地獄鑰匙", icon: "🗝️", price: 140, cdHours: 4, failMin: 20 };
   return { keyId: "key_std", name: "副本鑰匙", icon: "🔑", price: 65, cdHours: 2, failMin: 10 };
 }
+
 export function getCooldownMs(difficulty) { return difficulty === "hell" ? HELL_COOLDOWN_MS : SLOT_COOLDOWN_MS; }
 export function getFailCooldownMs(difficulty) { return difficulty === "hell" ? HELL_FAIL_COOLDOWN_MS : FAIL_COOLDOWN_MS; }
 function makeSafeDocId(siteId) { return String(siteId || "site").replace(/[^a-zA-Z0-9_-]/g, "_"); }
+
 export function attachDungeonSlotListener(db, fb) {
   detachDungeonSlotListener();
   if (!db || !fb?.collection || !fb?.onSnapshot) return;
@@ -365,11 +382,13 @@ export function attachDungeonSlotListener(db, fb) {
     }, () => {});
   } catch (_) {}
 }
+
 export function detachDungeonSlotListener() {
   if (slotUnsub) { try { slotUnsub(); } catch (_) {} slotUnsub = null; }
   if (slotSyncTimer) { clearTimeout(slotSyncTimer); slotSyncTimer = null; }
   slotDocsMap.clear();
 }
+
 function getRawSlot(site, now = ctx.now()) {
   if (!site) return null;
   if (site.isTest) {
@@ -382,6 +401,7 @@ function getRawSlot(site, now = ctx.now()) {
   if (slot.status === "cooldown" && slot.cooldownUntil && now >= slot.cooldownUntil) return null;
   return slot;
 }
+
 export function getSiteStatus(site, playerState, now = ctx.now()) {
   const slot = getRawSlot(site, now);
   if (!slot) return { status: "idle", isMine: false, ownerLabel: "", expiresLeftMs: 0, cooldownLeftMs: 0, slot: null };
@@ -395,6 +415,7 @@ export function getSiteStatus(site, playerState, now = ctx.now()) {
   }
   return { status: "idle", isMine: false, ownerLabel: "", expiresLeftMs: 0, cooldownLeftMs: 0, slot };
 }
+
 export function canJoinActiveSlot(site, playerState, now = ctx.now()) {
   if (!site || site.isTest || site.isAirdrop) return { ok: false, hasTeamSlot: false };
   const slot = getRawSlot(site, now);
@@ -404,7 +425,6 @@ export function canJoinActiveSlot(site, playerState, now = ctx.now()) {
   if (dist > SITE_TRIGGER_M) return { ok: true, hasTeamSlot: true, slot, error: `需走近至 ${SITE_TRIGGER_M}m 內才可加入共鬥（目前 ${Math.round(dist)}m）` };
   return { ok: true, hasTeamSlot: true, slot };
 }
-// ================= dungeon.js PART 2 START =================
 
 export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey, playerState) {
   const now = ctx.now();
@@ -741,7 +761,6 @@ export function stepMedicHeal(mob, allMobs, now = ctx.now()) {
 export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   if (!mob || !tgt) return;
   const bearToTgt = bearingDeg(mob.lat, mob.lng, tgt.lat, tgt.lng);
-  // 重裝盾兵轉身較慢，保留繞側破防操作空間
   const turnRate = mob.riot ? 36 : 95;
   const curFacing = typeof mob.heading === "number" ? mob.heading : bearToTgt;
   const nextFacing = normDeg(curFacing + clamp(diffDeg(bearToTgt, curFacing), -turnRate * dt, turnRate * dt));
