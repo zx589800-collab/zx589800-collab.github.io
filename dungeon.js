@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.6 3D - 獨立地區副本與組隊共鬥模組 (dungeon.js)
-// 5 色固定公園副本 + 每 6 小時全服輪替 + 地獄 Boss (4h 冷卻 / 地獄鑰匙)
-// + 失敗短冷卻 (普困 15m / 地獄 30m) + 隊長主控共鬥同步 + 35m 拴繩緩速 AI
+// GLOBAL AR HUNT v8.7.4 3D - 獨立地區副本與組隊共鬥模組 (dungeon.js)
+// 5 色固定公園副本 + 6h 輪替 + 進階戰術 AI（突進／拉打／仇恨／狂暴）
+// 全程搭便車走既有同步封包，Firebase Spark 讀寫零增加
 // ==========================================================
 
 export const DUNGEON_COOLDOWN_MS = 2 * 60 * 60 * 1000;      // 普/困通關冷卻 2 小時
@@ -41,7 +41,7 @@ export const PARK_VARIANTS = [
     shortTag: "防衛·普",
     diffName: "普通",
     icon: "📡",
-    color: "#818cf8",       // 靛藍紫
+    color: "#818cf8",
     strokeColor: "#ffffff",
     weight: 30,
     cooldownMs: DUNGEON_COOLDOWN_MS,
@@ -55,7 +55,7 @@ export const PARK_VARIANTS = [
     shortTag: "防衛·困",
     diffName: "困難 ×1.5",
     icon: "📡",
-    color: "#a855f7",       // 亮紫色
+    color: "#a855f7",
     strokeColor: "#ffffff",
     weight: 20,
     cooldownMs: DUNGEON_COOLDOWN_MS,
@@ -69,7 +69,7 @@ export const PARK_VARIANTS = [
     shortTag: "攻堅·普",
     diffName: "普通",
     icon: "💀",
-    color: "#ec4899",       // 桃紅色
+    color: "#ec4899",
     strokeColor: "#ffffff",
     weight: 25,
     cooldownMs: DUNGEON_COOLDOWN_MS,
@@ -83,7 +83,7 @@ export const PARK_VARIANTS = [
     shortTag: "攻堅·困",
     diffName: "困難 ×1.5",
     icon: "💀",
-    color: "#f97316",       // 深橘色
+    color: "#f97316",
     strokeColor: "#ffffff",
     weight: 15,
     cooldownMs: DUNGEON_COOLDOWN_MS,
@@ -97,8 +97,8 @@ export const PARK_VARIANTS = [
     shortTag: "攻堅·地獄",
     diffName: "地獄 ×2",
     icon: "🔥",
-    color: "#9f1239",       // 暗血紅
-    strokeColor: "#fbbf24", // 金框
+    color: "#9f1239",
+    strokeColor: "#fbbf24",
     weight: 10,
     cooldownMs: DUNGEON_HELL_COOLDOWN_MS,
     keyId: "hellKey",
@@ -107,7 +107,6 @@ export const PARK_VARIANTS = [
 
 const VARIANT_BY_ID = Object.fromEntries(PARK_VARIANTS.map((v) => [v.id, v]));
 
-// 隨機掉落道具池（對應 shop.js 的 state.inv 欄位）
 export const DROP_ITEM_POOL = [
   { id: "plate", name: "抗彈板", icon: "🛡️", weight: 28 },
   { id: "med", name: "恢復針劑", icon: "💉", weight: 28 },
@@ -116,7 +115,6 @@ export const DROP_ITEM_POOL = [
   { id: "adrC", name: "腎上腺素 C 型", icon: "🔵", weight: 14 },
 ];
 
-// 三大副本模式與獎勵（困難 = 普通 ×1.5 四捨五入；地獄 = 普通 ×2）
 export const DUNGEON_MODES = {
   tower: {
     id: "tower",
@@ -126,7 +124,7 @@ export const DUNGEON_MODES = {
     waves: 3,
     fixedSite: true,
     usesCooldown: true,
-    desc: "原地守住 3 波黑色敵軍突襲，清怪機率掉落補給道具。",
+    desc: "原地守住 3 波敵軍戰術突襲，清怪機率掉落補給道具。",
     rewards: {
       normal: { coins: 300, leaderPts: 0, memberPts: 0, dropMin: 1, dropMax: 2 },
       hard:   { coins: 450, leaderPts: 0, memberPts: 0, dropMin: 2, dropMax: 3 },
@@ -140,7 +138,7 @@ export const DUNGEON_MODES = {
     waves: 1,
     fixedSite: true,
     usesCooldown: true,
-    desc: "討伐高血量據點 Boss！舉防爆盾減傷 80%，閃光彈可斷大招並暈眩 4 秒。",
+    desc: "討伐高血量據點首領！舉防爆盾減傷 80%，閃光彈可斷大招並暈眩 4 秒。",
     rewards: {
       normal: { coins: 400, leaderPts: 10, memberPts: 5, dropMin: 0, dropMax: 0 },
       hard:   { coins: 600, leaderPts: 15, memberPts: 8, dropMin: 0, dropMax: 0 },
@@ -179,13 +177,13 @@ export const SITE_COLORS = {
 };
 
 let deps = null;
-let parkSites = [];             // 從 OSM 抓取的固定據點
-let testSite = null;            // 室內測試據點
+let parkSites = [];
+let testSite = null;
 let testVariantId = "tower_normal";
-let activeAirdrop = null;       // 當前隨機空投事件
+let activeAirdrop = null;
 let nextAirdropAt = 0;
-let slotMap = new Map();        // siteId -> Firestore dungeon_slots 文件
-let localTestSlots = new Map(); // 測試據點進行中狀態（不寫冷卻）
+let slotMap = new Map();
+let localTestSlots = new Map();
 let slotUnsub = null;
 let lastFetchLat = null;
 let lastFetchLng = null;
@@ -195,6 +193,15 @@ let lastRotationKey = "";
 
 const nowMs = () => (typeof deps?.now === "function" ? deps.now() : Date.now());
 const roundCoord = (v) => Math.round(Number(v || 0) * 1e6) / 1e6;
+
+function calcBearing(lat1, lng1, lat2, lng2) {
+  const r = Math.PI / 180;
+  const y = Math.sin((lng2 - lng1) * r) * Math.cos(lat2 * r);
+  const x =
+    Math.cos(lat1 * r) * Math.sin(lat2 * r) -
+    Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lng2 - lng1) * r);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
 
 function hashString(str) {
   let h = 2166136261;
@@ -210,7 +217,7 @@ export function getRotationKey(ts = nowMs()) {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
-  const block = Math.floor(d.getHours() / DUNGEON_ROTATION_HOURS); // 0, 1, 2, 3
+  const block = Math.floor(d.getHours() / DUNGEON_ROTATION_HOURS);
   return `${y}-${m}-${day}_b${block}`;
 }
 
@@ -628,7 +635,6 @@ export function getSiteStatus(site, state, now = nowMs()) {
       isMine: false,
     };
   }
-  // 測試據點永不進入冷卻
   if (site.isTest) {
     const tSlot = localTestSlots.get(site.id);
     if (tSlot && tSlot.status === "active" && (tSlot.expiresAt || 0) > now) {
@@ -676,7 +682,6 @@ export function getSiteStatus(site, state, now = nowMs()) {
   return { status: "idle", cooldownLeftMs: 0, expiresLeftMs: 0, slot, isMine: false };
 }
 
-// 檢查隊員是否可加入同小隊進行中的共鬥場地
 export function canJoinActiveSlot(site, state, now = nowMs()) {
   if (!site || site.isTest || site.isAirdrop) {
     return { hasTeamSlot: false, ok: false, error: "" };
@@ -706,7 +711,6 @@ export function canJoinActiveSlot(site, state, now = nowMs()) {
   return { hasTeamSlot: true, ok: true, slot, error: "" };
 }
 
-// 嘗試佔用場地（固定採用據點所屬副本類型；依難度檢查普通鑰匙或地獄鑰匙）
 export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey, state) {
   const now = nowMs();
   if (!site) return { ok: false, error: "找不到該副本據點。" };
@@ -718,16 +722,12 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
   const ownedKeyCount = Number(state.inv?.[keyMeta.keyId] || 0);
   const runId = `run_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
-  if (now < (state.deadUntil || 0)) {
-    return { ok: false, error: "陣亡期間無法開啟副本。" };
-  }
+  if (now < (state.deadUntil || 0)) return { ok: false, error: "陣亡期間無法開啟副本。" };
   if (now < (state.shieldLockUntil || 0)) {
     const left = deps?.fmtMMSS ? deps.fmtMMSS(state.shieldLockUntil - now) : "";
     return { ok: false, error: `PvP 交戰鎖定中，無法進入副本（剩 ${left}）。` };
   }
-  if (state.shieldOn) {
-    return { ok: false, error: "請先關閉保護裝置再進入副本。" };
-  }
+  if (state.shieldOn) return { ok: false, error: "請先關閉保護裝置再進入副本。" };
 
   const dist = deps?.distMeters ? deps.distMeters(state.lat, state.lng, site.lat, site.lng) : 0;
   const maxDist = site.isAirdrop ? AIRDROP_TRIGGER_M : SITE_TRIGGER_M;
@@ -735,7 +735,6 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
     return { ok: false, error: `距離太遠（${Math.round(dist)}m），請走近至 ${maxDist}m 內再開啟。` };
   }
 
-  // 空投事件：免場地鎖、免鑰匙
   if (site.isAirdrop) {
     if (now >= (site.expiresAt || 0)) {
       removeActiveAirdrop();
@@ -771,21 +770,12 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
     updatedAt: now,
   };
 
-  // 本機測試據點：不寫入 Firestore、無冷卻、不消耗鑰匙
   if (site.isTest) {
     localTestSlots.set(site.id, newSlotPayload);
     deps?.onSitesUpdated?.();
-    return {
-      ok: true,
-      runId,
-      consumedKey: false,
-      consumedKeyId: "",
-      prevCooldownUntil: 0,
-      variant,
-    };
+    return { ok: true, runId, consumedKey: false, consumedKeyId: "", prevCooldownUntil: 0, variant };
   }
 
-  // 真實公園據點：寫入 Firestore dungeon_slots/{siteId}
   if (!db || !fb) return { ok: false, error: "尚未連線至伺服器。" };
   const ref = fb.doc(db, "dungeon_slots", site.id);
 
@@ -850,7 +840,6 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
   }
 }
 
-// 隊長專用：每 1.2 秒或關鍵事件時同步共鬥場地狀態至 Firestore
 export async function syncHostSlotState(db, fb, site, patch) {
   if (!site || site.isTest || site.isAirdrop || !db || !fb) return;
   const now = nowMs();
@@ -866,7 +855,6 @@ export async function syncHostSlotState(db, fb, site, patch) {
   } catch (_) {}
 }
 
-// 結束副本時釋放場地（通關 -> 普/困 2h、地獄 4h；方案 A 失敗懲罰 -> 普/困 15m、地獄 30m）
 export async function releaseSiteSlot(db, fb, site, state, cleared, prevCooldownUntil = 0, difficulty = null, extra = null) {
   if (!site || site.isAirdrop) return;
   if (site.isTest) {
@@ -924,7 +912,7 @@ export async function releaseSiteSlot(db, fb, site, state, cleared, prevCooldown
   } catch (_) {}
 }
 
-// ── 4. 戰術地圖圖釘轉換（直接餵給 map.js 的 setDungeonMarkers） ──
+// ── 4. 戰術地圖圖釘轉換 ──
 
 function fmtCooldownShort(ms) {
   const totalMin = Math.max(1, Math.ceil(ms / 60000));
@@ -990,14 +978,13 @@ export function buildDungeonMapMarkers(state, onSelectSite, now = nowMs()) {
   return items;
 }
 
-// ── 5. 怪物難度縮放、共鬥同步序列化與波次生成 ──
+// ── 5. 怪物難度縮放、進階戰術 AI、共鬥同步序列化與波次生成 ──
 
 export function scaleMobHp(baseHp, teamCount = 1) {
   const n = Math.max(1, Number(teamCount || 1));
   return Math.round(baseHp * (1 + 0.6 * (n - 1)));
 }
 
-// 隊友中途加入時動態按比例補齊存活怪物血量與護甲上限（只升不降）
 export function rescaleMobsForTeamCount(mobs, oldCount, newCount) {
   const oldN = Math.max(1, Number(oldCount || 1));
   const newN = Math.max(1, Number(newCount || 1));
@@ -1019,7 +1006,113 @@ export function rescaleMobsForTeamCount(mobs, oldCount, newCount) {
   return true;
 }
 
-// 精簡序列化怪物陣列供 Firestore 同步
+// 記錄最近攻擊者仇恨（純隊長本機運算，零流量）
+export function recordMobAggro(mob, attackerUid, now = nowMs()) {
+  if (!mob || !attackerUid) return;
+  mob.aggroUid = attackerUid;
+  mob.aggroUntil = now + 5500;
+}
+
+// 多人共鬥目標選擇：優先鎖定 5.5 秒內仇恨對象（距離不超過最近目標 +22m），否則選最近玩家
+export function selectMobTarget(mob, aliveTargets, now = nowMs()) {
+  if (!Array.isArray(aliveTargets) || aliveTargets.length === 0) return null;
+  let nearest = aliveTargets[0];
+  let nearestDist = deps.distMeters(mob.lat, mob.lng, nearest.lat, nearest.lng);
+  let aggroTgt = null;
+  let aggroDist = Infinity;
+
+  for (let i = 0; i < aliveTargets.length; i++) {
+    const t = aliveTargets[i];
+    const d = deps.distMeters(mob.lat, mob.lng, t.lat, t.lng);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearest = t;
+    }
+    if (mob.aggroUid && t.uid === mob.aggroUid && now < (mob.aggroUntil || 0)) {
+      aggroTgt = t;
+      aggroDist = d;
+    }
+  }
+
+  if (aggroTgt && aggroDist <= nearestDist + 22) {
+    return { target: aggroTgt, dist: aggroDist };
+  }
+  return { target: nearest, dist: nearestDist };
+}
+
+// 兵種差異化走位（突擊兵衝刺／步槍兵拉打側移／盾兵破甲加速／首領狂暴加速）
+export function stepMobMovement(mob, tgt, dist, site, now, dt) {
+  if (!mob || !tgt || !site || !deps?.offsetLatLng || !deps?.distMeters) return;
+
+  const br = calcBearing(mob.lat, mob.lng, tgt.lat, tgt.lng);
+  const enraged = Boolean(mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35);
+
+  if (!mob.nextStrafeFlipAt || now >= mob.nextStrafeFlipAt) {
+    mob.strafeDir = (mob.strafeDir || 1) * -1;
+    mob.nextStrafeFlipAt = now + 3000 + Math.random() * 1800;
+  }
+
+  let moveSpeed = mob.speed || 0;
+  let moveBearing = br;
+  let stepDist = 0;
+
+  if (mob.kind === "rusher") {
+    // 突擊兵：11～26m 觸發 1.8 秒戰術衝刺（冷卻 6 秒）
+    if (dist > 11 && dist <= 26 && now >= (mob.nextDashAt || 0)) {
+      mob.dashUntil = now + 1800;
+      mob.nextDashAt = now + 6200;
+    }
+    const dashing = now < (mob.dashUntil || 0);
+    if (dist > mob.stopDist) {
+      moveSpeed = mob.speed * (dashing ? 1.9 : 1);
+      moveBearing = (br + (dashing ? (mob.strafeDir || 1) * 16 : 0) + 360) % 360;
+      stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
+    }
+  } else if (mob.kind === "shooter") {
+    // 步槍兵：被貼臉 (<18m) 後撤拉打；在射程內側移；太遠 (>36m) 推進
+    const retreatDist = mob.retreatDist || 18;
+    if (dist < retreatDist) {
+      moveBearing = (br + 180 + (mob.strafeDir || 1) * 20 + 360) % 360;
+      stepDist = moveSpeed * 0.9 * dt;
+    } else if (dist > mob.stopDist) {
+      moveBearing = br;
+      stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
+    } else {
+      moveBearing = (br + (mob.strafeDir || 1) * 90 + 360) % 360;
+      stepDist = moveSpeed * 0.45 * dt;
+    }
+  } else if (mob.kind === "shield") {
+    // 鎮暴盾兵：破甲後移速提升 25% 積極壓迫
+    if (dist > mob.stopDist) {
+      moveSpeed = mob.speed * ((mob.armor || 0) <= 0 ? 1.25 : 1);
+      stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
+    }
+  } else if (mob.isBoss) {
+    // 重裝首領：狂暴時移速 ×1.35，進射程後緩慢側移壓制
+    const spd = mob.speed * (enraged ? 1.35 : 1);
+    if (dist > mob.stopDist) {
+      stepDist = Math.min(dist - mob.stopDist, spd * dt);
+    } else {
+      moveBearing = (br + (mob.strafeDir || 1) * 85 + 360) % 360;
+      stepDist = spd * 0.38 * dt;
+    }
+  } else if (moveSpeed > 0 && dist > mob.stopDist) {
+    stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
+  }
+
+  if (stepDist <= 0) return;
+  const nextPos = deps.offsetLatLng(mob.lat, mob.lng, stepDist, moveBearing);
+  const curSiteDist = deps.distMeters(site.lat, site.lng, mob.lat, mob.lng);
+  const nextSiteDist = deps.distMeters(site.lat, site.lng, nextPos.lat, nextPos.lng);
+  if (nextSiteDist <= MOB_LEASH_M || nextSiteDist < curSiteDist) {
+    mob.lat = nextPos.lat;
+    mob.lng = nextPos.lng;
+    mob.dispLat = mob.lat;
+    mob.dispLng = mob.lng;
+  }
+}
+
+// 精簡序列化怪物陣列（搭便車同步瞄準預警 na、衝刺 du、狂暴 eg 與預留殭屍 z）
 export function serializeMobs(mobs = []) {
   return mobs
     .filter((m) => m && m.hp > 0)
@@ -1028,6 +1121,7 @@ export function serializeMobs(mobs = []) {
       k: m.kind,
       n: m.name,
       b: m.isBoss ? 1 : 0,
+      z: m.isZombie ? 1 : 0,
       hp: Math.round(m.hp),
       mhp: Math.round(m.maxHp),
       ar: Math.round(m.armor || 0),
@@ -1037,10 +1131,12 @@ export function serializeMobs(mobs = []) {
       f: m.floor || 1,
       ce: m.chargeEndAt || 0,
       su: m.stunUntil || 0,
+      na: m.nextAttackAt || 0,
+      du: m.dashUntil || 0,
+      eg: m.enraged ? 1 : 0,
     }));
 }
 
-// 隊員端反序列化並保留上一次的顯示座標做平滑插值
 export function deserializeMobs(rawList = [], prevMobs = []) {
   const prevById = new Map();
   (prevMobs || []).forEach((m) => { if (m?.id) prevById.set(m.id, m); });
@@ -1051,6 +1147,7 @@ export function deserializeMobs(rawList = [], prevMobs = []) {
       kind: r.k || "rusher",
       name: r.n || "敵兵",
       isBoss: Boolean(r.b),
+      isZombie: Boolean(r.z),
       hp: Number(r.hp || 0),
       maxHp: Math.max(1, Number(r.mhp || r.hp || 1)),
       armor: Number(r.ar || 0),
@@ -1062,6 +1159,9 @@ export function deserializeMobs(rawList = [], prevMobs = []) {
       floor: Number(r.f || 1),
       chargeEndAt: Number(r.ce || 0),
       stunUntil: Number(r.su || 0),
+      nextAttackAt: Number(r.na || 0),
+      dashUntil: Number(r.du || 0),
+      enraged: Boolean(r.eg),
     };
   });
 }
@@ -1081,6 +1181,7 @@ function makeMob(spec, idx, centerLat, centerLng, teamCount, difficulty, floor, 
     kind: spec.kind,
     name: spec.name,
     isBoss: Boolean(spec.isBoss),
+    isZombie: Boolean(spec.isZombie),
     hp,
     maxHp: hp,
     armor,
@@ -1089,9 +1190,17 @@ function makeMob(spec, idx, centerLat, centerLng, teamCount, difficulty, floor, 
     ultDmg: spec.ultDmg ? Math.round(spec.ultDmg) : 0,
     range: spec.range,
     stopDist: spec.stopDist,
-    speed: spec.speed, // 公尺/秒（0 = 定點架槍）
+    retreatDist: spec.retreatDist || 0,
+    speed: spec.speed,
     attackMs: spec.attackMs,
     nextAttackAt: now + 1800 + Math.random() * 1400,
+    dashUntil: 0,
+    nextDashAt: now + 2600 + Math.random() * 2200,
+    strafeDir: Math.random() > 0.5 ? 1 : -1,
+    nextStrafeFlipAt: now + 2500 + Math.random() * 2000,
+    aggroUid: "",
+    aggroUntil: 0,
+    enraged: false,
     warnAt: 0,
     chargeEndAt: 0,
     nextUltAt: spec.isBoss ? now + 14000 : 0,
@@ -1114,11 +1223,11 @@ export function buildWaveMobs(modeId, difficulty, waveNum, centerLat, centerLng,
   const rusher = (hp, name = "突擊兵") => ({
     kind: "rusher", name, hp, armor: 0, dmg: 8, range: 16, stopDist: 9, speed: rusherSpeed, attackMs: 1200, dist: 18 + Math.random() * 14,
   });
-  const shooter = (hp, name = "射手") => ({
-    kind: "shooter", name, hp, armor: 0, dmg: 12, range: 95, stopDist: 42, speed: 0, attackMs: 2600, dist: 26 + Math.random() * 9,
+  const shooter = (hp, name = "步槍兵") => ({
+    kind: "shooter", name, hp, armor: 0, dmg: 12, range: 95, stopDist: 36, retreatDist: 18, speed: 0.75, attackMs: 2600, dist: 24 + Math.random() * 10,
   });
   const shield = (hp, armor, name = "重裝盾兵") => ({
-    kind: "shield", name, hp, armor, dmg: 11, range: 24, stopDist: 14, speed: 0.6, attackMs: 1800, dist: 18 + Math.random() * 12,
+    kind: "shield", name, hp, armor, dmg: 11, range: 24, stopDist: 12, speed: 0.65, attackMs: 1800, dist: 18 + Math.random() * 12,
   });
 
   if (modeId === "airdrop") {
@@ -1141,15 +1250,15 @@ export function buildWaveMobs(modeId, difficulty, waveNum, centerLat, centerLng,
     if (isHell) {
       specs.push({
         kind: "boss",
-        name: "據點首領 (地獄)",
+        name: "重裝指揮官 (地獄)",
         isBoss: true,
         hp: 3000,
         armor: 1000,
         dmg: 14,
         ultDmg: 95,
         range: 90,
-        stopDist: 28,
-        speed: 0.55,
+        stopDist: 26,
+        speed: 0.6,
         attackMs: 2100,
         dist: 26,
         summonMarks: [0.75, 0.5, 0.25],
@@ -1157,15 +1266,15 @@ export function buildWaveMobs(modeId, difficulty, waveNum, centerLat, centerLng,
     } else {
       specs.push({
         kind: "boss",
-        name: isHard ? "據點首領 (困難)" : "據點首領",
+        name: isHard ? "重裝指揮官 (困難)" : "重裝指揮官",
         isBoss: true,
         hp: isHard ? 2000 : 1200,
         armor: isHard ? 700 : 400,
         dmg: 14,
         ultDmg: isHard ? 70 : 45,
         range: 85,
-        stopDist: 28,
-        speed: 0.5,
+        stopDist: 26,
+        speed: 0.55,
         attackMs: 2300,
         dist: 26,
         summonMarks: isHard ? [0.65, 0.3] : [0.5],
@@ -1184,14 +1293,14 @@ export function buildBossSummonMobs(difficulty, centerLat, centerLng, teamCount 
   let specs;
   if (difficulty === "hell") {
     specs = [
-      { kind: "shield", name: "地獄護衛盾", hp: 280, armor: 200, dmg: 11, range: 24, stopDist: 14, speed: 0.6, attackMs: 1700, dist: 16 },
+      { kind: "shield", name: "地獄護衛盾", hp: 280, armor: 200, dmg: 11, range: 24, stopDist: 12, speed: 0.65, attackMs: 1700, dist: 16 },
       { kind: "rusher", name: "地獄突擊兵", hp: 260, armor: 0, dmg: 9, range: 16, stopDist: 9, speed: 1.1, attackMs: 1150, dist: 14 },
       { kind: "rusher", name: "地獄突擊兵", hp: 260, armor: 0, dmg: 9, range: 16, stopDist: 9, speed: 1.1, attackMs: 1150, dist: 18 },
-      { kind: "shooter", name: "地獄狙擊手", hp: 240, armor: 0, dmg: 12, range: 95, stopDist: 42, speed: 0, attackMs: 2400, dist: 24 },
+      { kind: "shooter", name: "地獄狙擊手", hp: 240, armor: 0, dmg: 12, range: 95, stopDist: 36, retreatDist: 18, speed: 0.75, attackMs: 2400, dist: 24 },
     ];
   } else if (difficulty === "hard") {
     specs = [
-      { kind: "shield", name: "首領護衛盾", hp: 220, armor: 150, dmg: 10, range: 24, stopDist: 14, speed: 0.6, attackMs: 1800, dist: 16 },
+      { kind: "shield", name: "首領護衛盾", hp: 220, armor: 150, dmg: 10, range: 24, stopDist: 12, speed: 0.65, attackMs: 1800, dist: 16 },
       { kind: "rusher", name: "首領突擊兵", hp: 220, armor: 0, dmg: 8, range: 16, stopDist: 9, speed: 1.0, attackMs: 1200, dist: 14 },
       { kind: "rusher", name: "首領突擊兵", hp: 220, armor: 0, dmg: 8, range: 16, stopDist: 9, speed: 1.0, attackMs: 1200, dist: 18 },
     ];
@@ -1199,7 +1308,7 @@ export function buildBossSummonMobs(difficulty, centerLat, centerLng, teamCount 
     specs = [
       { kind: "rusher", name: "首領突擊兵", hp: 150, armor: 0, dmg: 7, range: 16, stopDist: 9, speed: 0.9, attackMs: 1300, dist: 14 },
       { kind: "rusher", name: "首領突擊兵", hp: 150, armor: 0, dmg: 7, range: 16, stopDist: 9, speed: 0.9, attackMs: 1300, dist: 18 },
-      { kind: "shooter", name: "首領射手", hp: 140, armor: 0, dmg: 11, range: 90, stopDist: 40, speed: 0, attackMs: 2600, dist: 24 },
+      { kind: "shooter", name: "首領步槍兵", hp: 140, armor: 0, dmg: 11, range: 90, stopDist: 36, retreatDist: 18, speed: 0.75, attackMs: 2600, dist: 24 },
     ];
   }
   const baseAngle = Math.random() * 360;
