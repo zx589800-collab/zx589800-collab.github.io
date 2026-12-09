@@ -1,15 +1,15 @@
 // ==========================================================
-// renderer.js v8.7.6
+// renderer.js v8.7.8
 // AR 投影、1000m 作戰框過濾、300m 圈型雷達與畫面渲染模組
-// 支援 8 兵種戰術狀態標籤（🎯瞄準／💣擲彈／⛑️治療／💨突進／🔥狂暴）
+// 支援 8 兵種戰術狀態標籤 + 多人共鬥四方向動態朝向 (front/right/left/back)
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=8.7.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=8.6.1";
 import {
   SITE_TRIGGER_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M, SITE_COLORS,
   getAllDungeonSites, getSiteVariant, getSiteStatus, canJoinActiveSlot,
-} from "./dungeon.js?v=8.7.6";
-import { drawPixelMob } from "./sprites.js?v=8.7.7";
+} from "./dungeon.js?v=8.7.8";
+import { drawPixelMob } from "./sprites.js?v=8.7.8";
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=8.7.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.7.1";
 
@@ -17,6 +17,17 @@ export const RADAR_RANGE_M = 300;
 export const AR_MAX_RANGE_M = 1000;
 export const FOV_H_DEG = 58;
 export const FOV_V_DEG = 46;
+
+function getMobViewDir(state, mob) {
+  if (typeof mob.facing !== "number" || Number.isNaN(mob.facing)) return "front";
+  const mLat = mob.dispLat ?? mob.lat;
+  const mLng = mob.dispLng ?? mob.lng;
+  const mobToPlayer = bearingDeg(mLat, mLng, state.lat, state.lng);
+  const rel = diffDeg(mob.facing, mobToPlayer);
+  if (Math.abs(rel) <= 45) return "front";
+  if (Math.abs(rel) >= 135) return "back";
+  return rel < 0 ? "right" : "left";
+}
 
 export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom) {
   const dist = distMeters(state.lat, state.lng, lat, lng);
@@ -379,9 +390,10 @@ export function renderArFrame({
       const isAiming = !isStunned && ((mob.kind === "sniper" && timeToAtk < 1200) || (mob.kind === "shooter" && timeToAtk < 850));
       const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
       const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
+      const viewDir = getMobViewDir(state, mob);
 
       ctx.save();
-      drawPixelMob(ctx, mob, x, y, t.w, t.h, now);
+      drawPixelMob(ctx, mob, x, y, t.w, t.h, now, viewDir);
 
       const bw = Math.max(34, t.w);
       const barY = isStunned ? y - 16 : y - 9;
