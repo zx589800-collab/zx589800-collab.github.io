@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.7.4 3D - 獨立地區副本與組隊共鬥模組 (dungeon.js)
-// 5 色固定公園副本 + 6h 輪替 + 進階戰術 AI（突進／拉打／仇恨／狂暴）
-// 全程搭便車走既有同步封包，Firebase Spark 讀寫零增加
+// GLOBAL AR HUNT v8.7.6 3D - 獨立地區副本與組隊共鬥模組 (dungeon.js)
+// 8 種人類戰術敵軍（突擊/步槍/盾兵/狙擊/醫護/霰彈/擲彈/無人機）+ 首領
+// 蹲下瞄準停步 / 擲彈投擲前搖 / 醫護戰地補血 / 全程搭便車同步零額外流量
 // ==========================================================
 
 export const DUNGEON_COOLDOWN_MS = 2 * 60 * 60 * 1000;      // 普/困通關冷卻 2 小時
@@ -978,7 +978,7 @@ export function buildDungeonMapMarkers(state, onSelectSite, now = nowMs()) {
   return items;
 }
 
-// ── 5. 怪物難度縮放、進階戰術 AI、共鬥同步序列化與波次生成 ──
+// ── 5. 怪物難度縮放、8 兵種戰術 AI、醫護補血、共鬥同步與波次生成 ──
 
 export function scaleMobHp(baseHp, teamCount = 1) {
   const n = Math.max(1, Number(teamCount || 1));
@@ -1006,14 +1006,12 @@ export function rescaleMobsForTeamCount(mobs, oldCount, newCount) {
   return true;
 }
 
-// 記錄最近攻擊者仇恨（純隊長本機運算，零流量）
 export function recordMobAggro(mob, attackerUid, now = nowMs()) {
   if (!mob || !attackerUid) return;
   mob.aggroUid = attackerUid;
   mob.aggroUntil = now + 5500;
 }
 
-// 多人共鬥目標選擇：優先鎖定 5.5 秒內仇恨對象（距離不超過最近目標 +22m），否則選最近玩家
 export function selectMobTarget(mob, aliveTargets, now = nowMs()) {
   if (!Array.isArray(aliveTargets) || aliveTargets.length === 0) return null;
   let nearest = aliveTargets[0];
@@ -1040,16 +1038,54 @@ export function selectMobTarget(mob, aliveTargets, now = nowMs()) {
   return { target: nearest, dist: nearestDist };
 }
 
-// 兵種差異化走位（突擊兵衝刺／步槍兵拉打側移／盾兵破甲加速／首領狂暴加速）
+// 戰地醫護兵補血邏輯（隊長端每幀檢查，每 5.2 秒替 28m 內最殘血友軍回血）
+export function stepMedicHeal(mob, allMobs, now = nowMs()) {
+  if (!mob || mob.kind !== "medic" || mob.hp <= 0) return null;
+  if (now < (mob.stunUntil || 0) || now < (mob.nextHealAt || 0)) return null;
+  if (!Array.isArray(allMobs) || !deps?.distMeters) return null;
+
+  let best = null;
+  let bestRatio = 0.96;
+  for (let i = 0; i < allMobs.length; i++) {
+    const ally = allMobs[i];
+    if (!ally || ally.hp <= 0 || ally.hp >= ally.maxHp) continue;
+    const d = deps.distMeters(mob.lat, mob.lng, ally.lat, ally.lng);
+    if (d > 28) continue;
+    const ratio = ally.hp / Math.max(1, ally.maxHp);
+    if (ratio < bestRatio) {
+      bestRatio = ratio;
+      best = ally;
+    }
+  }
+
+  mob.nextHealAt = now + 5200;
+  if (!best) return null;
+
+  const healAmt = Math.min(180, Math.max(35, Math.round(best.maxHp * 0.16)));
+  const before = best.hp;
+  best.hp = Math.min(best.maxHp, best.hp + healAmt);
+  mob.healFxUntil = now + 950;
+  return { healed: true, targetName: best.name, amount: best.hp - before };
+}
+
+// 8 兵種差異化戰術走位（射手蹲下瞄準停步／擲彈兵蓄力停步／霰彈蛇行／無人機繞飛）
 export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   if (!mob || !tgt || !site || !deps?.offsetLatLng || !deps?.distMeters) return;
+
+  const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
+
+  // 步槍兵、狙擊手蹲下瞄準期間停步穩槍；擲彈兵舉手蓄力投擲期間定點站穩
+  if (mob.kind === "shooter" && dist <= mob.range && timeToAtk < 850) return;
+  if (mob.kind === "sniper" && dist <= mob.range && timeToAtk < 1200) return;
+  if (mob.kind === "grenadier" && dist <= mob.range && timeToAtk < 950) return;
 
   const br = calcBearing(mob.lat, mob.lng, tgt.lat, tgt.lng);
   const enraged = Boolean(mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35);
 
+  const flipInterval = mob.kind === "shotgun" ? 1400 : (mob.kind === "drone" ? 2100 : 3200);
   if (!mob.nextStrafeFlipAt || now >= mob.nextStrafeFlipAt) {
     mob.strafeDir = (mob.strafeDir || 1) * -1;
-    mob.nextStrafeFlipAt = now + 3000 + Math.random() * 1800;
+    mob.nextStrafeFlipAt = now + flipInterval + Math.random() * 1200;
   }
 
   let moveSpeed = mob.speed || 0;
@@ -1057,7 +1093,6 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   let stepDist = 0;
 
   if (mob.kind === "rusher") {
-    // 突擊兵：11～26m 觸發 1.8 秒戰術衝刺（冷卻 6 秒）
     if (dist > 11 && dist <= 26 && now >= (mob.nextDashAt || 0)) {
       mob.dashUntil = now + 1800;
       mob.nextDashAt = now + 6200;
@@ -1068,12 +1103,32 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
       moveBearing = (br + (dashing ? (mob.strafeDir || 1) * 16 : 0) + 360) % 360;
       stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
     }
-  } else if (mob.kind === "shooter") {
-    // 步槍兵：被貼臉 (<18m) 後撤拉打；在射程內側移；太遠 (>36m) 推進
+  } else if (mob.kind === "shotgun") {
+    // 霰彈破門手：大幅蛇行包抄進 10m 內
+    if (dist > mob.stopDist) {
+      moveBearing = (br + (mob.strafeDir || 1) * 34 + 360) % 360;
+      stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
+    } else {
+      moveBearing = (br + (mob.strafeDir || 1) * 85 + 360) % 360;
+      stepDist = moveSpeed * 0.55 * dt;
+    }
+  } else if (mob.kind === "drone") {
+    // 攻擊無人機：全程高速空中側飛繞圈
+    if (dist < 14) {
+      moveBearing = (br + 150 * (mob.strafeDir || 1) + 360) % 360;
+      stepDist = moveSpeed * dt;
+    } else if (dist > 26) {
+      moveBearing = (br + (mob.strafeDir || 1) * 28 + 360) % 360;
+      stepDist = moveSpeed * dt;
+    } else {
+      moveBearing = (br + (mob.strafeDir || 1) * 88 + 360) % 360;
+      stepDist = moveSpeed * 0.92 * dt;
+    }
+  } else if (mob.kind === "shooter" || mob.kind === "sniper" || mob.kind === "medic" || mob.kind === "grenadier") {
     const retreatDist = mob.retreatDist || 18;
     if (dist < retreatDist) {
       moveBearing = (br + 180 + (mob.strafeDir || 1) * 20 + 360) % 360;
-      stepDist = moveSpeed * 0.9 * dt;
+      stepDist = moveSpeed * 0.92 * dt;
     } else if (dist > mob.stopDist) {
       moveBearing = br;
       stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
@@ -1082,13 +1137,11 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
       stepDist = moveSpeed * 0.45 * dt;
     }
   } else if (mob.kind === "shield") {
-    // 鎮暴盾兵：破甲後移速提升 25% 積極壓迫
     if (dist > mob.stopDist) {
       moveSpeed = mob.speed * ((mob.armor || 0) <= 0 ? 1.25 : 1);
       stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
     }
   } else if (mob.isBoss) {
-    // 重裝首領：狂暴時移速 ×1.35，進射程後緩慢側移壓制
     const spd = mob.speed * (enraged ? 1.35 : 1);
     if (dist > mob.stopDist) {
       stepDist = Math.min(dist - mob.stopDist, spd * dt);
@@ -1112,7 +1165,7 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   }
 }
 
-// 精簡序列化怪物陣列（搭便車同步瞄準預警 na、衝刺 du、狂暴 eg 與預留殭屍 z）
+// 精簡序列化怪物陣列（搭便車同步 na/du/eg/hf/z，零額外 Firestore 寫入）
 export function serializeMobs(mobs = []) {
   return mobs
     .filter((m) => m && m.hp > 0)
@@ -1133,6 +1186,7 @@ export function serializeMobs(mobs = []) {
       su: m.stunUntil || 0,
       na: m.nextAttackAt || 0,
       du: m.dashUntil || 0,
+      hf: m.healFxUntil || 0,
       eg: m.enraged ? 1 : 0,
     }));
 }
@@ -1161,6 +1215,7 @@ export function deserializeMobs(rawList = [], prevMobs = []) {
       stunUntil: Number(r.su || 0),
       nextAttackAt: Number(r.na || 0),
       dashUntil: Number(r.du || 0),
+      healFxUntil: Number(r.hf || 0),
       enraged: Boolean(r.eg),
     };
   });
@@ -1188,16 +1243,19 @@ function makeMob(spec, idx, centerLat, centerLng, teamCount, difficulty, floor, 
     maxArmor: armor,
     dmg: Math.round(spec.dmg * dmgMult),
     ultDmg: spec.ultDmg ? Math.round(spec.ultDmg) : 0,
+    splashM: spec.splashM || 0,
     range: spec.range,
     stopDist: spec.stopDist,
     retreatDist: spec.retreatDist || 0,
     speed: spec.speed,
     attackMs: spec.attackMs,
     nextAttackAt: now + 1800 + Math.random() * 1400,
+    nextHealAt: spec.kind === "medic" ? now + 3800 + Math.random() * 1200 : 0,
+    healFxUntil: 0,
     dashUntil: 0,
     nextDashAt: now + 2600 + Math.random() * 2200,
     strafeDir: Math.random() > 0.5 ? 1 : -1,
-    nextStrafeFlipAt: now + 2500 + Math.random() * 2000,
+    nextStrafeFlipAt: now + 2000 + Math.random() * 1800,
     aggroUid: "",
     aggroUntil: 0,
     enraged: false,
@@ -1221,30 +1279,45 @@ export function buildWaveMobs(modeId, difficulty, waveNum, centerLat, centerLng,
   const specs = [];
 
   const rusher = (hp, name = "突擊兵") => ({
-    kind: "rusher", name, hp, armor: 0, dmg: 8, range: 16, stopDist: 9, speed: rusherSpeed, attackMs: 1200, dist: 18 + Math.random() * 14,
+    kind: "rusher", name, hp, armor: 0, dmg: 8, range: 16, stopDist: 9, speed: rusherSpeed, attackMs: 1200, dist: 18 + Math.random() * 12,
   });
   const shooter = (hp, name = "步槍兵") => ({
-    kind: "shooter", name, hp, armor: 0, dmg: 12, range: 95, stopDist: 36, retreatDist: 18, speed: 0.75, attackMs: 2600, dist: 24 + Math.random() * 10,
+    kind: "shooter", name, hp, armor: 0, dmg: 12, range: 95, stopDist: 34, retreatDist: 18, speed: 0.75, attackMs: 2600, dist: 24 + Math.random() * 10,
   });
   const shield = (hp, armor, name = "重裝盾兵") => ({
-    kind: "shield", name, hp, armor, dmg: 11, range: 24, stopDist: 12, speed: 0.65, attackMs: 1800, dist: 18 + Math.random() * 12,
+    kind: "shield", name, hp, armor, dmg: 11, range: 24, stopDist: 12, speed: 0.65, attackMs: 1800, dist: 18 + Math.random() * 10,
+  });
+  const sniper = (hp, name = "遠程狙擊手") => ({
+    kind: "sniper", name, hp, armor: 0, dmg: 24, range: 135, stopDist: 44, retreatDist: 26, speed: 0.7, attackMs: 3900, dist: 29 + Math.random() * 6,
+  });
+  const medic = (hp, name = "戰地醫護兵") => ({
+    kind: "medic", name, hp, armor: 0, dmg: 7, range: 60, stopDist: 30, retreatDist: 20, speed: 0.85, attackMs: 2500, dist: 24 + Math.random() * 8,
+  });
+  const shotgun = (hp, name = "霰彈破門手") => ({
+    kind: "shotgun", name, hp, armor: 0, dmg: 18, range: 15, stopDist: 10, speed: rusherSpeed * 1.12, attackMs: 1650, dist: 17 + Math.random() * 10,
+  });
+  const grenadier = (hp, name = "擲彈兵") => ({
+    kind: "grenadier", name, hp, armor: 0, dmg: 17, splashM: 9, range: 44, stopDist: 28, retreatDist: 16, speed: 0.72, attackMs: 3500, dist: 23 + Math.random() * 8,
+  });
+  const drone = (hp, name = "攻擊無人機") => ({
+    kind: "drone", name, hp, armor: 0, dmg: 6, range: 48, stopDist: 20, speed: 2.1, attackMs: 1150, dist: 18 + Math.random() * 10,
   });
 
   if (modeId === "airdrop") {
     if (!isHard) {
-      specs.push(rusher(160), rusher(160), shooter(140));
+      specs.push(rusher(150), shotgun(170), shooter(140), drone(95));
     } else {
-      specs.push(rusher(260), rusher(260), shooter(220), shooter(220), shield(220, 150));
+      specs.push(shotgun(250), shooter(210), sniper(190), grenadier(220), medic(200), shield(220, 150));
     }
   } else if (modeId === "tower") {
     if (!isHard) {
-      if (waveNum === 1) specs.push(rusher(180), rusher(180), rusher(180));
-      else if (waveNum === 2) specs.push(rusher(180), rusher(180), shooter(160), shooter(160));
-      else specs.push(shield(240, 160), rusher(190), rusher(190), rusher(190));
+      if (waveNum === 1) specs.push(rusher(170), shotgun(185), shooter(160), grenadier(175));
+      else if (waveNum === 2) specs.push(drone(100), shooter(160), sniper(150), medic(170), rusher(170));
+      else specs.push(shield(240, 160), shotgun(195), grenadier(185), medic(180), drone(110));
     } else {
-      if (waveNum === 1) specs.push(rusher(240), rusher(240), rusher(240), rusher(240), shooter(210));
-      else if (waveNum === 2) specs.push(rusher(250), rusher(250), rusher(250), shooter(220), shooter(220), shield(260, 180));
-      else specs.push(shield(280, 200), shield(280, 200), shooter(230), shooter(230), rusher(320, "菁英突擊"), rusher(320, "菁英突擊"));
+      if (waveNum === 1) specs.push(rusher(230), shotgun(250), shooter(210), grenadier(230), drone(135));
+      else if (waveNum === 2) specs.push(shield(260, 180), sniper(210), shooter(210), medic(220), drone(140), shotgun(260));
+      else specs.push(shield(280, 200), sniper(230), grenadier(250), medic(240), drone(150), shotgun(300, "菁英破門手"));
     }
   } else if (modeId === "boss") {
     if (isHell) {
@@ -1294,21 +1367,23 @@ export function buildBossSummonMobs(difficulty, centerLat, centerLng, teamCount 
   if (difficulty === "hell") {
     specs = [
       { kind: "shield", name: "地獄護衛盾", hp: 280, armor: 200, dmg: 11, range: 24, stopDist: 12, speed: 0.65, attackMs: 1700, dist: 16 },
-      { kind: "rusher", name: "地獄突擊兵", hp: 260, armor: 0, dmg: 9, range: 16, stopDist: 9, speed: 1.1, attackMs: 1150, dist: 14 },
-      { kind: "rusher", name: "地獄突擊兵", hp: 260, armor: 0, dmg: 9, range: 16, stopDist: 9, speed: 1.1, attackMs: 1150, dist: 18 },
-      { kind: "shooter", name: "地獄狙擊手", hp: 240, armor: 0, dmg: 12, range: 95, stopDist: 36, retreatDist: 18, speed: 0.75, attackMs: 2400, dist: 24 },
+      { kind: "shotgun", name: "地獄破門手", hp: 270, armor: 0, dmg: 18, range: 15, stopDist: 10, speed: 1.2, attackMs: 1550, dist: 14 },
+      { kind: "grenadier", name: "地獄擲彈兵", hp: 250, armor: 0, dmg: 18, splashM: 9, range: 44, stopDist: 28, retreatDist: 16, speed: 0.75, attackMs: 3200, dist: 22 },
+      { kind: "medic", name: "地獄醫護兵", hp: 240, armor: 0, dmg: 8, range: 60, stopDist: 30, retreatDist: 20, speed: 0.85, attackMs: 2400, dist: 24 },
+      { kind: "drone", name: "地獄無人機", hp: 145, armor: 0, dmg: 7, range: 48, stopDist: 20, speed: 2.2, attackMs: 1100, dist: 18 },
     ];
   } else if (difficulty === "hard") {
     specs = [
       { kind: "shield", name: "首領護衛盾", hp: 220, armor: 150, dmg: 10, range: 24, stopDist: 12, speed: 0.65, attackMs: 1800, dist: 16 },
-      { kind: "rusher", name: "首領突擊兵", hp: 220, armor: 0, dmg: 8, range: 16, stopDist: 9, speed: 1.0, attackMs: 1200, dist: 14 },
-      { kind: "rusher", name: "首領突擊兵", hp: 220, armor: 0, dmg: 8, range: 16, stopDist: 9, speed: 1.0, attackMs: 1200, dist: 18 },
+      { kind: "grenadier", name: "首領擲彈兵", hp: 210, armor: 0, dmg: 16, splashM: 9, range: 44, stopDist: 28, retreatDist: 16, speed: 0.72, attackMs: 3400, dist: 22 },
+      { kind: "medic", name: "首領醫護兵", hp: 200, armor: 0, dmg: 7, range: 60, stopDist: 30, retreatDist: 20, speed: 0.85, attackMs: 2500, dist: 24 },
+      { kind: "drone", name: "護衛無人機", hp: 125, armor: 0, dmg: 6, range: 48, stopDist: 20, speed: 2.1, attackMs: 1150, dist: 18 },
     ];
   } else {
     specs = [
-      { kind: "rusher", name: "首領突擊兵", hp: 150, armor: 0, dmg: 7, range: 16, stopDist: 9, speed: 0.9, attackMs: 1300, dist: 14 },
-      { kind: "rusher", name: "首領突擊兵", hp: 150, armor: 0, dmg: 7, range: 16, stopDist: 9, speed: 0.9, attackMs: 1300, dist: 18 },
-      { kind: "shooter", name: "首領步槍兵", hp: 140, armor: 0, dmg: 11, range: 90, stopDist: 36, retreatDist: 18, speed: 0.75, attackMs: 2600, dist: 24 },
+      { kind: "shotgun", name: "首領破門手", hp: 160, armor: 0, dmg: 15, range: 15, stopDist: 10, speed: 1.0, attackMs: 1700, dist: 15 },
+      { kind: "grenadier", name: "首領擲彈兵", hp: 150, armor: 0, dmg: 14, splashM: 9, range: 42, stopDist: 26, retreatDist: 16, speed: 0.72, attackMs: 3600, dist: 22 },
+      { kind: "sniper", name: "首領狙擊手", hp: 140, armor: 0, dmg: 20, range: 120, stopDist: 42, retreatDist: 24, speed: 0.7, attackMs: 4000, dist: 28 },
     ];
   }
   const baseAngle = Math.random() * 360;
