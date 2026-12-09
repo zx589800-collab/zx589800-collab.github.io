@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.5 3D - 遊戲幣經濟、商店與戰術補給模組 (shop.js)
+// GLOBAL AR HUNT v8.7.0 3D - 遊戲幣經濟、商店與戰術補給模組 (shop.js)
 // ==========================================================
 
 export const STARTER_COINS = 500;
@@ -100,13 +100,6 @@ export function claimStarterCoins(state, isGoogle, cloudClaimed) {
   return true;
 }
 
-export function addCoins(state, amount, reason = "") {
-  const n = Math.round(Number(amount || 0));
-  if (n <= 0) return;
-  state.coins = (state.coins || 0) + n;
-  if (reason && deps?.showToast) deps.showToast(`🪙 +${n} 遊戲幣（${reason}）`, 1800);
-}
-
 export function initShopUi(options) {
   deps = options;
   $("tab-shop-pts")?.addEventListener("click", () => switchShopTab("pts"));
@@ -124,7 +117,9 @@ export function initShopUi(options) {
     deps.syncSelf?.(true);
   });
 
-  $("btn-toggle-supply")?.addEventListener("click", () => {
+  // 使用 pointerdown 讓左手長壓舉盾時，右手也能即時開關補給列
+  $("btn-toggle-supply")?.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
     const st = deps.getState();
     st.supplyOpen = !st.supplyOpen;
     updateSupplyDockVisibility(st);
@@ -137,7 +132,7 @@ function updateSupplyDockVisibility(st) {
   if (strip) strip.classList.toggle("hidden", !st.supplyOpen);
   if (btn) {
     btn.classList.toggle("open", st.supplyOpen);
-    btn.textContent = st.supplyOpen ? "🎒 補給 ▾" : "🎒 補給 ▸";
+    btn.textContent = st.supplyOpen ? "🎒 補給 ▾" : "🎒 補給 ▴";
   }
 }
 
@@ -238,7 +233,7 @@ function buyCoinItem(item) {
 export function useSupplyItem(itemId) {
   const st = deps.getState();
   const now = nowMs();
-  if (!st.inGame || now < st.deadUntil) return;
+  if (!st.inGame || now < st.deadUntil || (st.inDungeon && st.dungeon?.spectating)) return;
 
   const item = SHOP_ITEMS.find((it) => it.id === itemId);
   if (!item || !item.inQuickBar) return;
@@ -315,10 +310,13 @@ export function renderSupplyStrip() {
     btn.className = `sp-slot dot-${item.dot}` + (count <= 0 ? " empty" : "");
     btn.dataset.itemId = item.id;
     btn.innerHTML = `
-      <i class="sp-dot ${item.dot}"></i>
-      <span class="sp-name">${item.shortName}</span>
+      <span class="sp-head"><i class="sp-dot ${item.dot}"></i><span class="sp-name">${item.shortName}</span></span>
       <span class="sp-sub">${item.sub} · x${count}</span>`;
-    btn.addEventListener("click", () => useSupplyItem(item.id));
+    // pointerdown 支援左手長壓舉盾＋右手同時點擊補血／抗彈板
+    btn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      useSupplyItem(item.id);
+    });
     wrap.appendChild(btn);
   });
 }
