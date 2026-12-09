@@ -10,7 +10,7 @@ import {
 } from "./dungeon.js?v=8.6";
 import { drawPixelMob } from "./sprites.js?v=8.5";
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=8.7.0";
-import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.6.4";
+import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.7.1";
 
 export const RADAR_RANGE_M = 300;
 export const AR_MAX_RANGE_M = 1000;
