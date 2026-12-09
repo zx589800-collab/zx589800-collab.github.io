@@ -1,516 +1,468 @@
-// ==========================================================
-// GLOBAL AR HUNT v8.4 3D - 獨立戰術地圖模組 (map.js)
-// 使用 Leaflet + CARTO 暗黑底圖（可切換 OSM 街道底圖）
-// 配色：隊友藍 / 敵人紅 / 護盾綠 / 副本敵人黑 / 閃光統一黃
-// ==========================================================
+/**
+ * GLOBAL AR HUNT V9.0 - Map Scanner, Large Park Detector & Military Geofence
+ * 軍事區 50~80m 局部裁切 | 面積 >= 8公頃大型平地公園判定 | PARK_WHITELIST | 本機快取零額度消耗
+ */
+(function (global) {
+  "use strict";
 
-const TILE_URLS = {
-  dark: {
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attr: "&copy; OpenStreetMap &copy; CARTO",
-    label: "🌙 暗黑",
-  },
-  street: {
-    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-    attr: "&copy; OpenStreetMap",
-    label: "☀️ 街道",
-  },
-};
+  const CACHE_KEY = "gah_v9_osm_cache";
+  const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 本機快取 24 小時
 
-const COLORS = {
-  self: "#2ef2b8",
-  ally: "#38bdf8",
-  enemy: "#ff4d5e",
-  shield: "#22c55e",
-  dungeonEnemy: "#0a0a0a",
-  medkit: "#10b981",
-  target: "#f59e0b",
-  flash: "#fde047",
-  smoke: "#cbd5e1",
-  rocket: "#fb923c",
-};
+  // 核心地理門檻設定
+  const MILITARY_BUFFER_M = 65;             // 軍事圍牆外擴安全緩衝帶（50m ~ 80m 區間）
+  const LARGE_PARK_MIN_AREA_M2 = 80000;     // 大型平地公園門檻：8 公頃 (80,000 m²)
+  const LARGE_PARK_MIN_SIDE_M = 300;        // 或長邊 >= 300 公尺
+  const SCAN_RADIUS_M = 1200;               // 單次掃描半徑 1.2 km
+  const RESCAN_MOVE_DIST_M = 280;           // 移動超過 280m 才重新掃描
 
-const RADAR_RANGE_M = 300;
-const ROCKET_BLAST_M = 15;
-const SMOKE_RADIUS_M = 12;
-const FOV_H_DEG = 58;
-const UPDATE_INTERVAL_MS = 240;
+  // OpenStreetMap Overpass 備援節點
+  const OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter"
+  ];
 
-let mapInst = null;
-let tileLayer = null;
-let tileMode = localStorage.getItem("ar_map_style") === "street" ? "street" : "dark";
-let isOpen = false;
-let autoFollow = true;
-let lastUpdateMs = 0;
-let alertTimer = null;
+  // =========================================================================
+  // 1. 軍事禁區中英雙語關鍵字黑名單 ＋ 山地陡坡公園排除詞
+  // =========================================================================
+  const MILITARY_KEYWORDS = [
+    "營區", "基地", "軍營", "軍團", "憲兵", "海巡", "雷達", "要塞", "靶場",
+    "彈藥庫", "空軍", "海軍", "陸軍", "後勤指揮部", "國防", "聯勤", "兵工廠",
+    "military", "barracks", "air base", "naval base", "army", "fortress", "radar station"
+  ];
 
-// 圖層群組
-let selfMarker = null;
-let selfAccCircle = null;
-let radarCircle = null;
-let fovCone = null;
-let entityGroup = null;
-let fxGroup = null;
-let rocketGroup = null;
-let dungeonGroup = null;
-let customTapMarker = null;
-let pendingDungeonItems = [];
+  const STEEP_TERRAIN_KEYWORDS = [
+    "登山步道", "山岳", "主峰", "峽谷", "陡坡", "懸崖", "peak", "mountain trail"
+  ];
 
-// 由 game.js 注入的輔助函式與回呼
-let deps = null;
+  // =========================================================================
+  // 2. 大型平地公園手動白名單（日後可自行擴充在地公園，離線也能精準判定）
+  // =========================================================================
+  const PARK_WHITELIST = [
+    {
+      id: "wl_zhikaxuan",
+      name: "知卡宣綠森林親水公園",
+      lat: 23.9522,
+      lng: 121.5841,
+      radiusM: 240,
+      areaHa: 18.0,
+      isLargeFlatPark: true
+    },
+    {
+      id: "wl_nanbin",
+      name: "太平洋公園（南濱／北濱段）",
+      lat: 23.9688,
+      lng: 121.6115,
+      radiusM: 280,
+      areaHa: 20.0,
+      isLargeFlatPark: true
+    }
+  ];
 
-const $ = (id) => document.getElementById(id);
+  // 離線保底已知營區中心（僅在 OSM 無圖資或離線時提供額外保護，有網時會與 OSM 多邊形合併）
+  const MILITARY_FALLBACK_ZONES = [
+    {
+      id: "mil_nanpu_fallback",
+      name: "南埔營區（緩衝保護）",
+      lat: 23.9554,
+      lng: 121.5868,
+      radiusM: 120
+    }
+  ];
 
-function clamp(v, a, b) {
-  return Math.max(a, Math.min(b, v));
-}
+  // 執行期狀態
+  let lastScanPos = null;
+  let isScanning = false;
+  let militaryZones = []; // { id, name, polygon: [{lat,lng}], center, radiusM }
+  let parkZones = [];     // { id, name, polygon, center, areaHa, maxSpanM, isLargeFlatPark }
+  let activePark = null;
+  let inMilitaryBuffer = false;
 
-function nowMs() {
-  return typeof deps?.now === "function" ? deps.now() : Date.now();
-}
+  // =========================================================================
+  // 3. 幾何運算工具（多邊形面積、長邊跨距、點在多邊形內、點到邊界距離）
+  // =========================================================================
+  const DEG2RAD = Math.PI / 180;
+  const METERS_PER_LAT = 111320;
 
-function checkIsAlly(player, state) {
-  if (typeof deps?.isAlly === "function") return Boolean(deps.isAlly(player));
-  return Boolean(state?.partyKey && player?.partyKey && player.partyKey === state.partyKey);
-}
-
-function buildConeLatLngs(lat, lng, headingDeg, rangeM, fovDeg) {
-  const pts = [[lat, lng]];
-  const steps = 10;
-  const start = headingDeg - fovDeg / 2;
-  for (let i = 0; i <= steps; i++) {
-    const br = start + (fovDeg * i) / steps;
-    const p = deps.offsetLatLng(lat, lng, rangeM, br);
-    pts.push([p.lat, p.lng]);
+  function toLocalXY(lat, lng, refLat, refLng) {
+    const x = (lng - refLng) * METERS_PER_LAT * Math.cos(refLat * DEG2RAD);
+    const y = (lat - refLat) * METERS_PER_LAT;
+    return { x, y };
   }
-  pts.push([lat, lng]);
-  return pts;
-}
 
-function applyTileLayer() {
-  if (!mapInst || !window.L) return;
-  if (tileLayer) {
-    mapInst.removeLayer(tileLayer);
-    tileLayer = null;
+  function calcPolygonMetrics(poly) {
+    if (!poly || poly.length < 3) {
+      return { areaM2: 0, maxSpanM: 0, center: poly && poly[0] ? poly[0] : { lat: 0, lng: 0 } };
+    }
+
+    let sumLat = 0;
+    let sumLng = 0;
+    poly.forEach((p) => { sumLat += p.lat; sumLng += p.lng; });
+    const refLat = sumLat / poly.length;
+    const refLng = sumLng / poly.length;
+
+    const pts = poly.map((p) => toLocalXY(p.lat, p.lng, refLat, refLng));
+
+    // Shoelace 公式計算實際面積 (m²)
+    let area2 = 0;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      area2 += a.x * b.y - b.x * a.y;
+      if (a.x < minX) minX = a.x;
+      if (a.x > maxX) maxX = a.x;
+      if (a.y < minY) minY = a.y;
+      if (a.y > maxY) maxY = a.y;
+    }
+
+    const areaM2 = Math.abs(area2) * 0.5;
+    const maxSpanM = Math.max(maxX - minX, maxY - minY);
+    return {
+      areaM2,
+      maxSpanM,
+      center: { lat: refLat, lng: refLng }
+    };
   }
-  const cfg = TILE_URLS[tileMode] || TILE_URLS.dark;
-  tileLayer = window.L.tileLayer(cfg.url, {
-    maxZoom: 19,
-    attribution: cfg.attr,
-    subdomains: "abcd",
-  }).addTo(mapInst);
-  const btn = $("btn-map-style");
-  if (btn) btn.textContent = tileMode === "dark" ? "☀️ 街道" : "🌙 暗黑";
-}
 
-function ensureMapInstance(state) {
-  if (mapInst) return true;
-  if (!window.L) {
-    deps?.showToast?.("⚠️ 地圖套件載入失敗，請確認網路連線");
+  function pointInPolygon(lat, lng, poly) {
+    if (!poly || poly.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].lng, yi = poly[i].lat;
+      const xj = poly[j].lng, yj = poly[j].lat;
+      const intersect = ((yi > lat) !== (yj > lat)) &&
+        (lng < ((xj - xi) * (lat - yi)) / ((yj - yi) || 1e-12) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function distPointToSegmentM(px, py, ax, ay, bx, by) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let t = 0;
+    if (lenSq > 0) {
+      t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    }
+    const projX = ax + t * dx;
+    const projY = ay + t * dy;
+    return Math.hypot(px - projX, py - projY);
+  }
+
+  function distToPolygonEdgeM(lat, lng, poly) {
+    if (!poly || poly.length < 2) return Infinity;
+    let minD = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const pa = toLocalXY(a.lat, a.lng, lat, lng);
+      const pb = toLocalXY(b.lat, b.lng, lat, lng);
+      const d = distPointToSegmentM(0, 0, pa.x, pa.y, pb.x, pb.y);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  }
+
+  // =========================================================================
+  // 4. 軍事禁區判定（100% 封鎖本體 ＋ 65m 局部裁切緩衝帶）
+  // =========================================================================
+  function isMilitaryName(name) {
+    if (!name) return false;
+    const lower = String(name).toLowerCase();
+    return MILITARY_KEYWORDS.some((kw) => lower.includes(kw.toLowerCase()));
+  }
+
+  function isSteepParkName(name) {
+    if (!name) return false;
+    const lower = String(name).toLowerCase();
+    return STEEP_TERRAIN_KEYWORDS.some((kw) => lower.includes(kw.toLowerCase()));
+  }
+
+  /**
+   * 檢查座標是否落入軍事本體或 50~80m 安全緩衝帶
+   */
+  function isMilitaryRestricted(lat, lng, bufferM = MILITARY_BUFFER_M) {
+    const Utils = global.Utils;
+    if (!Utils) return false;
+
+    // 1. 檢查 OSM 掃描到的軍事區多邊形／點位
+    for (let i = 0; i < militaryZones.length; i++) {
+      const z = militaryZones[i];
+      if (z.polygon && z.polygon.length >= 3) {
+        if (pointInPolygon(lat, lng, z.polygon)) return true;
+        if (distToPolygonEdgeM(lat, lng, z.polygon) <= bufferM) return true;
+      } else if (z.center) {
+        const d = Utils.haversineDist(lat, lng, z.center.lat, z.center.lng);
+        if (d <= (z.radiusM || 60) + bufferM) return true;
+      }
+    }
+
+    // 2. 檢查離線保底營區
+    for (let i = 0; i < MILITARY_FALLBACK_ZONES.length; i++) {
+      const fz = MILITARY_FALLBACK_ZONES[i];
+      const d = Utils.haversineDist(lat, lng, fz.lat, fz.lng);
+      if (d <= (fz.radiusM || 80) + bufferM) return true;
+    }
+
     return false;
   }
-  const container = $("tac-map");
-  if (!container) return false;
 
-  const L = window.L;
-  mapInst = L.map(container, {
-    center: [state.lat, state.lng],
-    zoom: 17,
-    zoomControl: false,
-    attributionControl: true,
-    preferCanvas: true,
-  });
-
-  applyTileLayer();
-
-  // 玩家拖曳地圖時自動暫停跟隨，方便查看遠處巷弄
-  mapInst.on("dragstart", () => {
-    autoFollow = false;
-    updateFollowBtn();
-  });
-
-  // 點擊地圖：量測距離；若正裝備火箭則直接設定射距（0~300m）
-  mapInst.on("click", (e) => {
-    const st = deps.getState();
-    const clickLat = e.latlng.lat;
-    const clickLng = e.latlng.lng;
-    const d = deps.distMeters(st.lat, st.lng, clickLat, clickLng);
-    const br = Math.round(deps.bearingDeg(st.lat, st.lng, clickLat, clickLng));
-    const rounded = Math.round(d);
-
-    const info = $("map-dist-info");
-    if (info) {
-      info.textContent = `標記：${rounded}m · ${String(br).padStart(3, "0")}°`;
-    }
-
-    if (customTapMarker) mapInst.removeLayer(customTapMarker);
-    customTapMarker = L.circleMarker([clickLat, clickLng], {
-      radius: 5,
-      color: st.rocketEquipped ? COLORS.rocket : COLORS.self,
-      weight: 2,
-      fillOpacity: 0.4,
-    }).addTo(mapInst);
-
-    if (st.rocketEquipped) {
-      const clampedDist = clamp(rounded, 0, RADAR_RANGE_M);
-      deps.onSetRocketDist?.(clampedDist);
-      deps.showToast?.(`🚀 已依地圖點選設定射距 ${clampedDist}m（方位 ${br}°）`, 1800);
-      updateTacMap(st, true);
-    }
-  });
-
-  // 建立常駐圖層
-  radarCircle = L.circle([state.lat, state.lng], {
-    radius: RADAR_RANGE_M,
-    color: COLORS.self,
-    weight: 1,
-    opacity: 0.45,
-    dashArray: "5 5",
-    fillColor: COLORS.self,
-    fillOpacity: 0.03,
-    interactive: false,
-  }).addTo(mapInst);
-
-  selfAccCircle = L.circle([state.lat, state.lng], {
-    radius: Math.min(state.accuracy || 15, 120),
-    color: COLORS.self,
-    weight: 1,
-    opacity: 0.3,
-    fillColor: COLORS.self,
-    fillOpacity: 0.08,
-    interactive: false,
-  }).addTo(mapInst);
-
-  fovCone = L.polygon(buildConeLatLngs(state.lat, state.lng, state.heading, 90, FOV_H_DEG), {
-    color: COLORS.self,
-    weight: 0,
-    fillColor: COLORS.self,
-    fillOpacity: 0.18,
-    interactive: false,
-  }).addTo(mapInst);
-
-  fxGroup = L.layerGroup().addTo(mapInst);
-  dungeonGroup = L.layerGroup().addTo(mapInst);
-  rocketGroup = L.layerGroup().addTo(mapInst);
-  entityGroup = L.layerGroup().addTo(mapInst);
-
-  selfMarker = L.circleMarker([state.lat, state.lng], {
-    radius: 7,
-    color: "#ffffff",
-    weight: 2.5,
-    fillColor: COLORS.self,
-    fillOpacity: 1,
-  }).addTo(mapInst);
-
-  renderDungeonMarkers();
-  return true;
-}
-
-function updateFollowBtn() {
-  const btn = $("btn-map-follow");
-  if (!btn) return;
-  btn.classList.toggle("active", autoFollow);
-  btn.textContent = autoFollow ? "🔒 跟隨：開" : "🔓 跟隨：關";
-}
-
-function renderDungeonMarkers() {
-  if (!dungeonGroup || !window.L) return;
-  const L = window.L;
-  dungeonGroup.clearLayers();
-  pendingDungeonItems.forEach((item) => {
-    const isEnemy = Boolean(item.isEnemy || item.type === "enemy");
-    const col = item.color || (isEnemy ? COLORS.dungeonEnemy : "#a855f7");
-    if (item.radiusM) {
-      L.circle([item.lat, item.lng], {
-        radius: item.radiusM,
-        color: isEnemy ? "#e2e8f0" : col,
-        weight: 1.5,
-        dashArray: "4 4",
-        fillColor: col,
-        fillOpacity: isEnemy ? 0.28 : 0.12,
-      }).addTo(dungeonGroup);
-    }
-    const m = L.circleMarker([item.lat, item.lng], {
-      radius: isEnemy ? 7 : 8,
-      color: "#ffffff",
-      weight: isEnemy ? 2.2 : 2,
-      fillColor: col,
-      fillOpacity: 0.95,
-    }).addTo(dungeonGroup);
-    if (item.label) {
-      m.bindTooltip(item.label, { direction: "top", offset: [0, -6] });
-    }
-    if (typeof item.onClick === "function") {
-      m.on("click", (ev) => {
-        L.DomEvent.stopPropagation(ev);
-        item.onClick(item);
-      });
-    }
-  });
-}
-
-// ── 對外公開 API ──
-
-export function initTacMap(options) {
-  deps = options;
-
-  $("btn-map-close")?.addEventListener("click", () => closeTacMap());
-  $("map-alert-banner")?.addEventListener("click", () => closeTacMap());
-
-  $("btn-map-center")?.addEventListener("click", () => {
-    const st = deps.getState();
-    autoFollow = true;
-    updateFollowBtn();
-    if (mapInst) mapInst.setView([st.lat, st.lng], Math.max(mapInst.getZoom(), 17), { animate: true });
-  });
-
-  $("btn-map-follow")?.addEventListener("click", () => {
-    autoFollow = !autoFollow;
-    updateFollowBtn();
-    if (autoFollow && mapInst) {
-      const st = deps.getState();
-      mapInst.panTo([st.lat, st.lng], { animate: true });
-    }
-  });
-
-  $("btn-map-style")?.addEventListener("click", () => {
-    tileMode = tileMode === "dark" ? "street" : "dark";
-    localStorage.setItem("ar_map_style", tileMode);
-    applyTileLayer();
-  });
-
-  updateFollowBtn();
-}
-
-export function openTacMap() {
-  if (!deps) return;
-  const st = deps.getState();
-  const overlay = $("map-overlay");
-  if (!overlay) return;
-
-  overlay.classList.remove("hidden");
-  isOpen = true;
-  autoFollow = true;
-  updateFollowBtn();
-
-  const ok = ensureMapInstance(st);
-  if (!ok) return;
-
-  mapInst.setView([st.lat, st.lng], 17, { animate: false });
-  requestAnimationFrame(() => mapInst?.invalidateSize());
-  setTimeout(() => mapInst?.invalidateSize(), 100);
-  updateTacMap(st, true);
-}
-
-export function closeTacMap() {
-  isOpen = false;
-  $("map-overlay")?.classList.add("hidden");
-  $("map-alert-banner")?.classList.add("hidden");
-}
-
-export function isTacMapOpen() {
-  return isOpen;
-}
-
-export function showMapAlert(text) {
-  if (!isOpen) return;
-  const banner = $("map-alert-banner");
-  if (!banner) return;
-  banner.textContent = text || "⚠️ 遭受攻擊！點此立即返回戰場";
-  banner.classList.remove("hidden");
-  if (alertTimer) clearTimeout(alertTimer);
-  alertTimer = setTimeout(() => banner.classList.add("hidden"), 4500);
-}
-
-// 預留給未來 dungeon.js 呼叫的副本圖釘掛勾（副本敵人設 isEnemy: true 會顯示黑底白框）
-export function setDungeonMarkers(items = []) {
-  pendingDungeonItems = items;
-  renderDungeonMarkers();
-}
-
-export function updateTacMap(state, force = false) {
-  if (!isOpen || !mapInst || !window.L) return;
-  const now = nowMs();
-  if (!force && now - lastUpdateMs < UPDATE_INTERVAL_MS) return;
-  lastUpdateMs = now;
-
-  const L = window.L;
-  const pos = [state.lat, state.lng];
-
-  selfMarker.setLatLng(pos);
-  radarCircle.setLatLng(pos);
-  selfAccCircle.setLatLng(pos);
-  selfAccCircle.setRadius(clamp(state.accuracy || 15, 4, 120));
-  fovCone.setLatLngs(buildConeLatLngs(state.lat, state.lng, state.heading, 85, FOV_H_DEG));
-
-  if (autoFollow) {
-    mapInst.panTo(pos, { animate: false });
+  /**
+   * 統一生成安全閘道：所有副本、撤離點、NPC、物資箱、裝甲車生成前必過此關
+   */
+  function isSafeSpawnZone(lat, lng) {
+    return !isMilitaryRestricted(lat, lng, MILITARY_BUFFER_M);
   }
 
-  // 更新實體（醫療包、隊友、敵人、預留副本敵人、測試標靶）
-  entityGroup.clearLayers();
+  /**
+   * 局部裁切安全生成點挑選器（自動剔除靠近營區那一側的緩衝重疊區）
+   */
+  function findSafeSpawnPoint(centerLat, centerLng, minR = 12, maxR = 65, maxAttempts = 18) {
+    const Utils = global.Utils;
+    if (!Utils) return null;
 
-  state.medkits.forEach((m) => {
-    const d = Math.round(deps.distMeters(state.lat, state.lng, m.lat, m.lng));
-    L.circleMarker([m.lat, m.lng], {
-      radius: 5,
-      color: "#ecfdf5",
-      weight: 1.5,
-      fillColor: COLORS.medkit,
-      fillOpacity: 0.95,
-    })
-      .bindTooltip(`MED ${d}m`, { direction: "top", offset: [0, -4] })
-      .addTo(entityGroup);
-  });
+    for (let i = 0; i < maxAttempts; i++) {
+      const dist = minR + Math.random() * Math.max(1, maxR - minR);
+      const bearing = Math.random() * 360;
+      const candidate = Utils.offsetLatLng(centerLat, centerLng, dist, bearing);
 
-  let allyCount = 0;
-  state.enemies.forEach((e) => {
-    const isAlly = checkIsAlly(e, state);
-    if (isAlly) allyCount += 1;
-    if ((e.deadUntil || 0) > now) return;
+      if (!isSafeSpawnZone(candidate.lat, candidate.lng)) continue;
 
-    const lat = e.dispLat ?? e.lat;
-    const lng = e.dispLng ?? e.lng;
-    const d = Math.round(deps.distMeters(state.lat, state.lng, lat, lng));
-    const shielded = Boolean(e.shieldOn || (e.riotActive && (e.riotHp || 0) > 0));
-    const shieldTag = shielded ? " 🛡️" : "";
-
-    if (isAlly) {
-      // 隊友：藍色填滿（開盾時亮綠色外框）
-      L.circleMarker([lat, lng], {
-        radius: 7.5,
-        color: shielded ? COLORS.shield : "#ffffff",
-        weight: shielded ? 2.6 : 1.8,
-        fillColor: COLORS.ally,
-        fillOpacity: 0.98,
-      })
-        .bindTooltip(`[隊] ${e.codename || "隊友"} [${e.floor || 1}F]${shieldTag} · ${d}m`, {
-          permanent: true,
-          direction: "top",
-          offset: [0, -6],
-          className: "map-ally-tip",
-        })
-        .addTo(entityGroup);
-    } else {
-      // 敵人：紅色填滿（開盾時改綠色填滿＋紅色外框）
-      L.circleMarker([lat, lng], {
-        radius: 7,
-        color: shielded ? COLORS.enemy : "#ffffff",
-        weight: shielded ? 2.4 : 1.8,
-        fillColor: shielded ? COLORS.shield : COLORS.enemy,
-        fillOpacity: 0.95,
-      })
-        .bindTooltip(`${e.codename || "敵人"} [${e.floor || 1}F]${shieldTag} · ${d}m`, {
-          permanent: d <= 120,
-          direction: "top",
-          offset: [0, -6],
-          className: "map-enemy-tip",
-        })
-        .addTo(entityGroup);
+      // 若目前位於有邊界多邊形的公園內，盡量保持生成點留在公園內部
+      if (activePark && activePark.polygon && activePark.polygon.length >= 3) {
+        if (!pointInPolygon(candidate.lat, candidate.lng, activePark.polygon) && i < maxAttempts - 4) {
+          continue;
+        }
+      }
+      return candidate;
     }
-  });
-
-  // 頂部狀態列
-  const gpsEl = $("map-gps-info");
-  if (gpsEl) {
-    const accStr = state.hasGps ? `±${Math.round(state.accuracy)}m` : "--";
-    const allyStr = allyCount > 0 ? ` · 隊友 ${allyCount}` : "";
-    gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · 在線 ${state.enemies.size + 1}${allyStr}`;
+    return null;
   }
 
-  // 預留給未來 dungeon.js 的副本敵人（黑色填滿＋白框，暗黑底圖也看得到）
-  if (state.dungeonEnemies && typeof state.dungeonEnemies.forEach === "function") {
-    state.dungeonEnemies.forEach((mob) => {
-      if ((mob.hp ?? 1) <= 0) return;
-      const d = Math.round(deps.distMeters(state.lat, state.lng, mob.lat, mob.lng));
-      L.circleMarker([mob.lat, mob.lng], {
-        radius: mob.isBoss ? 9 : 6.5,
-        color: "#ffffff",
-        weight: mob.isBoss ? 2.5 : 1.8,
-        fillColor: COLORS.dungeonEnemy,
-        fillOpacity: 0.96,
-      })
-        .bindTooltip(`${mob.name || "副本敵人"} · ${d}m`, {
-          permanent: Boolean(mob.isBoss),
-          direction: "top",
-          offset: [0, -6],
-        })
-        .addTo(entityGroup);
+  // =========================================================================
+  // 5. OpenStreetMap 周邊掃描與本機快取（零 Firebase 讀寫）
+  // =========================================================================
+  function loadLocalCache(lat, lng) {
+    try {
+      const raw = localStorage.getItem(CACHE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (!parsed || Date.now() - parsed.ts > CACHE_TTL_MS) return false;
+      if (!global.Utils) return false;
+
+      const d = global.Utils.haversineDist(lat, lng, parsed.lat, parsed.lng);
+      if (d > RESCAN_MOVE_DIST_M * 1.5) return false;
+
+      militaryZones = parsed.militaryZones || [];
+      parkZones = parsed.parkZones || [];
+      lastScanPos = { lat: parsed.lat, lng: parsed.lng };
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function saveLocalCache(lat, lng) {
+    try {
+      const payload = {
+        ts: Date.now(),
+        lat,
+        lng,
+        militaryZones,
+        parkZones
+      };
+      localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+    } catch (_) {
+      // 忽略瀏覽器無痕模式配額錯誤
+    }
+  }
+
+  function parseOverpassElements(elements) {
+    const newMilitary = [];
+    const newParks = [];
+
+    (elements || []).forEach((el) => {
+      const tags = el.tags || {};
+      const name = tags.name || tags["name:zh"] || tags["name:en"] || "";
+      const poly = Array.isArray(el.geometry)
+        ? el.geometry.map((pt) => ({ lat: pt.lat, lng: pt.lon }))
+        : null;
+      const center = el.center
+        ? { lat: el.center.lat, lng: el.center.lon }
+        : (typeof el.lat === "number" ? { lat: el.lat, lng: el.lon } : null);
+
+      const isMilTag =
+        tags.landuse === "military" ||
+        Boolean(tags.military) ||
+        tags["aeroway"] === "aerodrome" && isMilitaryName(name);
+
+      if (isMilTag || isMilitaryName(name)) {
+        const metrics = poly ? calcPolygonMetrics(poly) : null;
+        newMilitary.push({
+          id: `osm_mil_${el.id}`,
+          name: name || "軍事管制區",
+          polygon: poly,
+          center: center || (metrics ? metrics.center : null),
+          radiusM: poly ? 0 : 75
+        });
+        return;
+      }
+
+      if (tags.leisure === "park" || tags.leisure === "recreation_ground" || tags.landuse === "recreation_ground") {
+        if (isSteepParkName(name)) return;
+        const metrics = poly ? calcPolygonMetrics(poly) : { areaM2: 15000, maxSpanM: 120, center: center || { lat: 0, lng: 0 } };
+        const isLargeFlatPark =
+          metrics.areaM2 >= LARGE_PARK_MIN_AREA_M2 ||
+          metrics.maxSpanM >= LARGE_PARK_MIN_SIDE_M;
+
+        newParks.push({
+          id: `osm_park_${el.id}`,
+          name: name || "開放公園區域",
+          polygon: poly,
+          center: center || metrics.center,
+          areaHa: Number((metrics.areaM2 / 10000).toFixed(1)),
+          maxSpanM: Math.round(metrics.maxSpanM),
+          isLargeFlatPark
+        });
+      }
     });
+
+    militaryZones = newMilitary;
+    parkZones = newParks;
   }
 
-  if (state.targetsEnabled) {
-    state.targets.forEach((t) => {
-      const d = Math.round(deps.distMeters(state.lat, state.lng, t.lat, t.lng));
-      const shielded = Boolean(t.riotActive && (t.riotHp || 0) > 0);
-      L.circleMarker([t.lat, t.lng], {
-        radius: 6,
-        color: shielded ? COLORS.shield : "#fffbeb",
-        weight: shielded ? 2.2 : 1.5,
-        fillColor: shielded ? COLORS.shield : COLORS.target,
-        fillOpacity: 0.9,
-      })
-        .bindTooltip(`${t.codename}${shielded ? " 🛡️" : ""} · ${d}m`, { direction: "top", offset: [0, -5] })
-        .addTo(entityGroup);
-    });
+  async function scanArea(lat, lng, force = false) {
+    if (!global.Utils || isScanning) return getAreaStatus(lat, lng);
+
+    if (!force && lastScanPos) {
+      const moved = global.Utils.haversineDist(lat, lng, lastScanPos.lat, lastScanPos.lng);
+      if (moved < RESCAN_MOVE_DIST_M) {
+        return updatePlayerGeofence(lat, lng);
+      }
+    }
+
+    if (!force && loadLocalCache(lat, lng)) {
+      return updatePlayerGeofence(lat, lng);
+    }
+
+    isScanning = true;
+    const query = `
+      [out:json][timeout:12];
+      (
+        nwr["landuse"="military"](around:${SCAN_RADIUS_M},${lat},${lng});
+        nwr["military"](around:${SCAN_RADIUS_M},${lat},${lng});
+        way["leisure"="park"](around:${SCAN_RADIUS_M},${lat},${lng});
+        relation["leisure"="park"](around:${SCAN_RADIUS_M},${lat},${lng});
+        way["leisure"="recreation_ground"](around:${SCAN_RADIUS_M},${lat},${lng});
+      );
+      out center geom;
+    `.trim();
+
+    for (let i = 0; i < OVERPASS_ENDPOINTS.length; i++) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 9000);
+        const res = await fetch(OVERPASS_ENDPOINTS[i], {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body: "data=" + encodeURIComponent(query),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+
+        if (res.ok) {
+          const json = await res.json();
+          parseOverpassElements(json.elements);
+          lastScanPos = { lat, lng };
+          saveLocalCache(lat, lng);
+          break;
+        }
+      } catch (_) {
+        // 自動換下一個 Overpass 節點或沿用白名單／保底保護
+      }
+    }
+
+    isScanning = false;
+    return updatePlayerGeofence(lat, lng);
   }
 
-  // 更新戰術特效（煙霧、飛行中手榴彈與火箭；閃光彈統一黃色不區分敵我）
-  fxGroup.clearLayers();
-  state.smokes.forEach((s) => {
-    L.circle([s.lat, s.lng], {
-      radius: SMOKE_RADIUS_M,
-      color: COLORS.smoke,
-      weight: 1,
-      fillColor: "#94a3b8",
-      fillOpacity: 0.5,
-      interactive: false,
-    }).addTo(fxGroup);
-  });
+  // =========================================================================
+  // 6. 即時位置判定：大型平地公園識別 ＋ 軍事緩衝區 HUD 警示更新
+  // =========================================================================
+  function detectCurrentPark(lat, lng) {
+    const Utils = global.Utils;
+    if (!Utils) return null;
 
-  state.flyingGrenades.forEach((g) => {
-    L.circleMarker([g.lat, g.lng], {
-      radius: 5,
-      color: g.type === "flash" ? COLORS.flash : "#e2e8f0",
-      weight: 2,
-      fillColor: g.type === "flash" ? COLORS.flash : "#e2e8f0",
-      fillOpacity: 0.75,
-      interactive: false,
-    }).addTo(fxGroup);
-  });
+    // 1. 優先比對手動白名單 (PARK_WHITELIST)
+    for (let i = 0; i < PARK_WHITELIST.length; i++) {
+      const wp = PARK_WHITELIST[i];
+      if (Utils.haversineDist(lat, lng, wp.lat, wp.lng) <= wp.radiusM) {
+        return {
+          id: wp.id,
+          name: wp.name,
+          center: { lat: wp.lat, lng: wp.lng },
+          areaHa: wp.areaHa,
+          isLargeFlatPark: Boolean(wp.isLargeFlatPark),
+          polygon: null,
+          fromWhitelist: true
+        };
+      }
+    }
 
-  state.flyingRockets.forEach((rk) => {
-    L.circle([rk.lat, rk.lng], {
-      radius: ROCKET_BLAST_M,
-      color: COLORS.rocket,
-      weight: 1.5,
-      dashArray: "3 3",
-      fillColor: COLORS.rocket,
-      fillOpacity: 0.25,
-      interactive: false,
-    }).addTo(fxGroup);
-  });
+    // 2. 比對 OSM 掃描到的公園多邊形
+    for (let i = 0; i < parkZones.length; i++) {
+      const pk = parkZones[i];
+      if (pk.polygon && pointInPolygon(lat, lng, pk.polygon)) {
+        return pk;
+      }
+      if (pk.center && Utils.haversineDist(lat, lng, pk.center.lat, pk.center.lng) <= Math.max(80, (pk.maxSpanM || 100) * 0.5)) {
+        return pk;
+      }
+    }
 
-  // 裝備火箭時：畫出預覽射線與 15m 爆傷圈
-  rocketGroup.clearLayers();
-  if (state.rocketEquipped) {
-    const dest = deps.offsetLatLng(state.lat, state.lng, state.rocketDist, state.heading);
-    const danger = state.rocketDist <= ROCKET_BLAST_M;
-    const col = danger ? COLORS.enemy : COLORS.rocket;
-    L.polyline([pos, [dest.lat, dest.lng]], {
-      color: col,
-      weight: 2,
-      dashArray: "6 4",
-      interactive: false,
-    }).addTo(rocketGroup);
-    L.circle([dest.lat, dest.lng], {
-      radius: ROCKET_BLAST_M,
-      color: col,
-      weight: 2,
-      dashArray: "4 3",
-      fillColor: col,
-      fillOpacity: danger ? 0.32 : 0.22,
-      interactive: false,
-    }).addTo(rocketGroup);
+    return null;
   }
-}
+
+  function updatePlayerGeofence(lat, lng) {
+    inMilitaryBuffer = isMilitaryRestricted(lat, lng, MILITARY_BUFFER_M);
+    activePark = detectCurrentPark(lat, lng);
+
+    const banner = document.getElementById("geofence-banner");
+    if (banner) {
+      banner.classList.toggle("hidden", !inMilitaryBuffer);
+    }
+
+    return getAreaStatus(lat, lng);
+  }
+
+  function getAreaStatus(lat, lng) {
+    return {
+      lat,
+      lng,
+      inMilitaryBuffer,
+      safeToSpawn: !inMilitaryBuffer,
+      activePark,
+      isLargeExtractionPark: Boolean(activePark && activePark.isLargeFlatPark && !inMilitaryBuffer),
+      militaryCount: militaryZones.length,
+      parkCount: parkZones.length
+    };
+  }
+
+  // 掛載至全域 window.MapSystem（並提供 GameMap 別名）
+  const api = {
+    MILITARY_BUFFER_M,
+    LARGE_PARK_MIN_AREA_M2,
+    PARK_WHITELIST,
+    scanArea,
+    updatePlayerGeofence,
+    isMilitaryRestricted,
+    isSafeSpawnZone,
+    findSafeSpawnPoint,
+    detectCurrentPark,
+    getAreaStatus
+  };
+
+  global.MapSystem = api;
+  global.GameMap = api;
+})(window);
