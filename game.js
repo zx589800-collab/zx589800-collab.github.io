@@ -1,6 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.7.5 3D
-// 模組化主控 + 測試副本死亡直接退出還原 + 據點清單直傳防模組不同步
+// GLOBAL AR HUNT v8.7.6 3D
+// 模組化主控 + 8 兵種戰術敵軍 AI（醫護補血／擲彈範圍爆破／蹲下瞄準）
+// 全程搭便車走既有同步封包，Firebase Spark 讀寫零增加
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, toRad, toDeg, normDeg, diffDeg,
@@ -17,7 +18,7 @@ import {
 
 import {
   FOV_H_DEG, getProjectedTargets, drawRadar, renderArFrame,
-} from "./renderer.js?v=8.7.5";
+} from "./renderer.js?v=8.7.6";
 
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, updateTacMap, showMapAlert, setDungeonMarkers,
@@ -51,9 +52,9 @@ import {
   getFailCooldownMs, attachDungeonSlotListener, detachDungeonSlotListener,
   getSiteStatus, canJoinActiveSlot, tryClaimSiteSlot, syncHostSlotState, releaseSiteSlot,
   buildDungeonMapMarkers, buildWaveMobs, buildBossSummonMobs,
-  rescaleMobsForTeamCount, recordMobAggro, selectMobTarget, stepMobMovement,
+  rescaleMobsForTeamCount, recordMobAggro, selectMobTarget, stepMedicHeal, stepMobMovement,
   serializeMobs, deserializeMobs, rollRandomDropItems, getModeReward,
-} from "./dungeon.js?v=8.7.4";
+} from "./dungeon.js?v=8.7.6";
 
 import { showRewardedReviveAd, cancelActiveAd, isAdPlaying } from "./ads.js?v=8.5.6";
 import { triggerWeaponFireFx, getWeaponMuzzlePos } from "./weapons_fx.js?v=8.7.1";
@@ -67,7 +68,7 @@ const FIREBASE_CONFIG = {
   appId: "1:706225586807:web:af7f6e44acd6e60a8afc72",
 };
 
-const VERSION = "v8.7.5 3D";
+const VERSION = "v8.7.6 3D";
 const RESPAWN_MS = 5 * 60 * 1000;
 const REVIVE_SHIELD_MS = 3000;
 const LEAVE_PARTY_SHIELD_MS = 30 * 1000;
@@ -820,11 +821,21 @@ function handleCoopInboxEvent(hit) {
 
   if (hit.weaponName === "__MOB_ATK__") {
     if (dg.isHost || hit.from !== dg.hostUid || dg.spectating) return;
+    if (hit.isSplash) {
+      state.explosions.push({ lat: Number(hit.lat || state.lat), lng: Number(hit.lng || state.lng), startMs: now, endMs: now + 460 });
+      playTone("boom");
+    }
     let finalDmg = Number(hit.dmg || 0);
     if (hit.isUlt && state.riotActive && state.riotHp > 0 && now >= state.riotBrokenUntil) {
       finalDmg = Math.max(1, Math.round(finalDmg * 0.2));
     }
-    applyIncomingHit({ from: hit.from, fromName: hit.mobName || "副本敵軍", dmg: finalDmg, weaponName: hit.isUlt ? "首領重擊" : "副本武器", isMob: true });
+    applyIncomingHit({
+      from: hit.from,
+      fromName: hit.mobName || "副本敵軍",
+      dmg: finalDmg,
+      weaponName: hit.isUlt ? "首領重擊" : (hit.isSplash ? "敵軍手榴彈" : "副本武器"),
+      isMob: true,
+    });
     return;
   }
   if (!dg.isHost) return;
@@ -932,7 +943,6 @@ function applyIncomingHit(hit) {
     if (hit.isSelf && state.hp > 0) showToast(`💥 火箭過近誤傷自己 -${dmg} HP！`, 1800);
     if (state.hp <= 0) {
       if (state.inDungeon && state.dungeon) {
-        // 測試副本死亡：直接結束並還原進場前狀態，不詢問復活
         if (state.dungeon.isTest) {
           failDungeonRun("💀 測試副本陣亡！已退出並還原進場前血量、護盾與道具", false);
           return;
@@ -1334,6 +1344,15 @@ function stepDungeonAi(now, dt) {
     }
     if (now < (mob.stunUntil || 0) || aliveTargets.length === 0) continue;
 
+    // 戰地醫護兵定時替殘血友軍回血（零額外 Firebase 寫入）
+    if (mob.kind === "medic") {
+      const healRes = stepMedicHeal(mob, state.dungeonEnemies, now);
+      if (healRes?.healed) {
+        dg.forceSync = true;
+        showToast(`⛑️ ${mob.name} 替 ${healRes.targetName} 回復 +${healRes.amount} HP！`, 1500);
+      }
+    }
+
     const picked = selectMobTarget(mob, aliveTargets, now);
     if (!picked) continue;
     const tgt = picked.target;
@@ -1367,7 +1386,24 @@ function stepDungeonAi(now, dt) {
     if (d <= mob.range && now >= (mob.nextAttackAt || 0)) {
       const atkCd = mob.isBoss && mob.enraged ? Math.round(mob.attackMs * 0.72) : mob.attackMs;
       mob.nextAttackAt = now + atkCd;
-      if (tgt.isSelf) {
+
+      if (mob.kind === "grenadier") {
+        // 擲彈兵：9m 範圍手榴彈爆破傷害＋本機爆炸特效與音效
+        const blastLat = tgt.lat, blastLng = tgt.lng, splashR = mob.splashM || 9;
+        state.explosions.push({ lat: blastLat, lng: blastLng, startMs: now, endMs: now + 460 });
+        playTone("boom");
+        aliveTargets.forEach((pt) => {
+          if (distMeters(blastLat, blastLng, pt.lat, pt.lng) > splashR) return;
+          if (pt.isSelf) {
+            applyIncomingHit({ from: mob.id, fromName: mob.name, dmg: mob.dmg, weaponName: "敵軍手榴彈", isMob: true });
+          } else {
+            sendHitDoc(pt.uid, mob.dmg, "__MOB_ATK__", {
+              runId: dg.runId, mobName: mob.name, isUlt: false, isSplash: true, lat: blastLat, lng: blastLng,
+            });
+          }
+        });
+        if (!state.inDungeon || !state.dungeon) return;
+      } else if (tgt.isSelf) {
         applyIncomingHit({ from: mob.id, fromName: mob.name, dmg: mob.dmg, weaponName: "副本武器", isMob: true });
         if (!state.inDungeon || !state.dungeon) return;
       } else {
