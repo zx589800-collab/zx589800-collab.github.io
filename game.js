@@ -56,7 +56,7 @@ import {
 } from "./dungeon.js?v=8.6";
 
 import { showRewardedReviveAd, cancelActiveAd, isAdPlaying } from "./ads.js?v=8.5.6";
-import { triggerWeaponFireFx, getWeaponMuzzlePos } from "./weapons_fx.js?v=8.6.4";
+import { triggerWeaponFireFx, getWeaponMuzzlePos } from "./weapons_fx.js?v=8.7.1";
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyC1QRkAQxLVimw_xJfeUcgqZRzXiN45xIg",
