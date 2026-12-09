@@ -1,7 +1,6 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.7.4 3D
-// 模組化主控 + 人類戰術敵軍進階 AI（突進／拉打／共鬥仇恨／Boss 狂暴）
-// 全程搭便車走既有同步封包，Firebase Spark 讀寫零增加
+// GLOBAL AR HUNT v8.7.5 3D
+// 模組化主控 + 測試副本死亡直接退出還原 + 據點清單直傳防模組不同步
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, toRad, toDeg, normDeg, diffDeg,
@@ -18,7 +17,7 @@ import {
 
 import {
   FOV_H_DEG, getProjectedTargets, drawRadar, renderArFrame,
-} from "./renderer.js?v=8.7.4";
+} from "./renderer.js?v=8.7.5";
 
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, updateTacMap, showMapAlert, setDungeonMarkers,
@@ -48,7 +47,7 @@ import {
   DUNGEON_MODES, initDungeon, getDungeonStats, refreshNearbyParkSites,
   setTestSiteEnabled, setTestSiteVariant, getTestSiteVariant, clearTestSiteCooldown,
   spawnAirdropNow, removeActiveAirdrop, stepAirdropSpawner,
-  getSiteById, getSiteVariant, getNextRotationMs, getRequiredKeyMeta,
+  getAllDungeonSites, getSiteById, getSiteVariant, getNextRotationMs, getRequiredKeyMeta,
   getFailCooldownMs, attachDungeonSlotListener, detachDungeonSlotListener,
   getSiteStatus, canJoinActiveSlot, tryClaimSiteSlot, syncHostSlotState, releaseSiteSlot,
   buildDungeonMapMarkers, buildWaveMobs, buildBossSummonMobs,
@@ -68,7 +67,7 @@ const FIREBASE_CONFIG = {
   appId: "1:706225586807:web:af7f6e44acd6e60a8afc72",
 };
 
-const VERSION = "v8.7.4 3D";
+const VERSION = "v8.7.5 3D";
 const RESPAWN_MS = 5 * 60 * 1000;
 const REVIVE_SHIELD_MS = 3000;
 const LEAVE_PARTY_SHIELD_MS = 30 * 1000;
@@ -932,7 +931,15 @@ function applyIncomingHit(hit) {
     if (!hit.isMob && isTacMapOpen() && state.hp > 0) showMapAlert(`⚠️ 遭 ${hit.fromName || "敵人"} 攻擊 (-${dmg} HP)！點此立即返回戰場`);
     if (hit.isSelf && state.hp > 0) showToast(`💥 火箭過近誤傷自己 -${dmg} HP！`, 1800);
     if (state.hp <= 0) {
-      if (state.inDungeon && state.dungeon) { enterDungeonSpectate(now); return; }
+      if (state.inDungeon && state.dungeon) {
+        // 測試副本死亡：直接結束並還原進場前狀態，不詢問復活
+        if (state.dungeon.isTest) {
+          failDungeonRun("💀 測試副本陣亡！已退出並還原進場前血量、護盾與道具", false);
+          return;
+        }
+        enterDungeonSpectate(now);
+        return;
+      }
       state.deaths += 1; state.deadUntil = now + RESPAWN_MS;
       state.shieldOn = false; state.reviveShieldUntil = 0; state.leaveShieldUntil = 0; state.rocketEquipped = false;
       if (state.activeBuff) { state.itemCdUntil[state.activeBuff.id] = now + ADRENALINE_COOLDOWN_MS; state.activeBuff = null; }
@@ -1327,7 +1334,6 @@ function stepDungeonAi(now, dt) {
     }
     if (now < (mob.stunUntil || 0) || aliveTargets.length === 0) continue;
 
-    // 依仇恨與距離選擇目標
     const picked = selectMobTarget(mob, aliveTargets, now);
     if (!picked) continue;
     const tgt = picked.target;
@@ -1356,7 +1362,6 @@ function stepDungeonAi(now, dt) {
       }
     }
 
-    // 兵種差異化戰術走位（突擊衝刺／步槍拉打／盾兵壓迫／首領側移）
     stepMobMovement(mob, tgt, d, dg.site, now, dt);
 
     if (d <= mob.range && now >= (mob.nextAttackAt || 0)) {
@@ -1800,12 +1805,14 @@ function mainLoop(ts) {
   if ($("smoke-fog-overlay")) $("smoke-fog-overlay").style.opacity = state.smokeFogAlpha.toFixed(2);
   if ($("riot-overlay")) $("riot-overlay").style.opacity = state.riotActive ? "1" : "0";
 
+  const dungeonSites = getAllDungeonSites();
   renderArFrame({
     state, now, dt, weapon: w, zoom: currentZoom(), acLock, isSpectating: spec,
     medkitPickupM: MEDKIT_PICKUP_M, medkitHeal: MEDKIT_HEAL,
     riotMaxHp: RIOT_MAX_HP, rocketBlastM: ROCKET_BLAST_M, calcRocketDamage,
+    dungeonSites,
   });
-  drawRadar(state, now, ROCKET_BLAST_M);
+  drawRadar(state, now, ROCKET_BLAST_M, dungeonSites);
   updateLiveTimers(now);
   stepAiDetect(now);
   syncSelf(false);
