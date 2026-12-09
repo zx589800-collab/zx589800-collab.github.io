@@ -8,7 +8,7 @@ import {
   SITE_TRIGGER_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M, SITE_COLORS,
   getAllDungeonSites, getSiteVariant, getSiteStatus, canJoinActiveSlot,
 } from "./dungeon.js?v=8.6";
-import { drawPixelMob } from "./sprites.js?v=8.7.2";
+import { drawPixelMob } from "./sprites.js?v=8.7.3";
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=8.7.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.7.1";
 
