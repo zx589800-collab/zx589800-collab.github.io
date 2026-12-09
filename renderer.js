@@ -1,13 +1,14 @@
 // ==========================================================
-// renderer.js v8.7.0
+// renderer.js v8.7.5
 // AR 投影、1000m 作戰框過濾、300m 圈型雷達與畫面渲染模組
+// 直接接收 game.js 傳入的 dungeonSites，徹底避免快取不同步
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=8.7.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=8.6.1";
 import {
   SITE_TRIGGER_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M, SITE_COLORS,
   getAllDungeonSites, getSiteVariant, getSiteStatus, canJoinActiveSlot,
-} from "./dungeon.js?v=8.6";
+} from "./dungeon.js?v=8.7.4";
 import { drawPixelMob } from "./sprites.js?v=8.7.3";
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=8.7.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.7.1";
@@ -54,7 +55,6 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     const lat = isTest ? raw.lat : (raw.dispLat ?? raw.lat);
     const lng = isTest ? raw.lng : (raw.dispLng ?? raw.lng);
     const p = projectGeo(state, lat, lng, (raw.floor || 1) - state.floor, cw, ch, zoom);
-    // AR 作戰框僅顯示 1000m 以內敵人（戰術地圖不受此限）
     if (!p.visible || p.dist > AR_MAX_RANGE_M) return;
 
     const scale = clamp(14 / Math.max(p.dist, 2), 0.14, 1) * Math.min(zoom, 2.2);
@@ -106,7 +106,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   return list;
 }
 
-export function drawRadar(state, now, rocketBlastM) {
+export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
   const rc = $("radar-canvas");
   if (!rc) return;
   const ctx = rc.getContext("2d");
@@ -204,7 +204,8 @@ export function drawRadar(state, now, rocketBlastM) {
     }
   };
 
-  getAllDungeonSites().forEach((s) => {
+  const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
+  sites.forEach((s) => {
     if (s.isAirdrop) {
       plot(s.lat, s.lng, s.difficulty === "hard" ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal, 3.2, "#ffffff");
       return;
@@ -257,6 +258,7 @@ export function drawRadar(state, now, rocketBlastM) {
 export function renderArFrame({
   state, now, dt, weapon, zoom, acLock, isSpectating,
   medkitPickupM, medkitHeal, riotMaxHp, rocketBlastM, calcRocketDamage,
+  dungeonSites = null,
 }) {
   const canvas = $("ar-canvas");
   if (!canvas) return;
@@ -296,8 +298,9 @@ export function renderArFrame({
 
   if (nearBtn) {
     if (!state.inDungeon && now >= state.deadUntil) {
+      const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
       let nearest = null;
-      for (const s of getAllDungeonSites()) {
+      for (const s of sites) {
         const d = distMeters(state.lat, state.lng, s.lat, s.lng);
         const maxD = s.isAirdrop ? AIRDROP_TRIGGER_M : SITE_TRIGGER_M;
         if ((s.isTest || d <= maxD) && (!nearest || d < nearest.dist)) nearest = { site: s, dist: d };
@@ -370,6 +373,8 @@ export function renderArFrame({
       const mob = t.raw;
       const isStunned = now < (mob.stunUntil || 0);
       const isCharging = Boolean(mob.chargeEndAt && now < mob.chargeEndAt);
+      const isDashing = now < (mob.dashUntil || 0);
+      const isEnraged = Boolean(mob.enraged || (mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35));
       ctx.save();
       drawPixelMob(ctx, mob, x, y, t.w, t.h, now);
 
@@ -377,7 +382,7 @@ export function renderArFrame({
       const barY = isStunned ? y - 16 : y - 9;
       ctx.fillStyle = "rgba(0,0,0,0.75)";
       ctx.fillRect(t.sx - bw / 2, barY, bw, 5);
-      ctx.fillStyle = mob.isBoss ? "#f59e0b" : "#e2e8f0";
+      ctx.fillStyle = isEnraged ? "#ef4444" : (mob.isBoss ? "#f59e0b" : "#e2e8f0");
       ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(mob.hp / Math.max(1, mob.maxHp), 0, 1), 5);
       if (mob.maxArmor > 0) {
         ctx.fillStyle = PARTY_COLORS.shield;
@@ -388,8 +393,10 @@ export function renderArFrame({
       ctx.textAlign = "center";
       ctx.shadowColor = "rgba(0,0,0,0.92)";
       ctx.shadowBlur = 3;
-      ctx.fillStyle = isCharging ? "#fde047" : (isStunned ? "#93c5fd" : "#ffffff");
-      const stateTag = isCharging ? " ⚡蓄力中!" : (isStunned ? " 💫暈眩" : "");
+      ctx.fillStyle = isCharging ? "#fde047" : (isStunned ? "#93c5fd" : (isEnraged ? "#fca5a5" : "#ffffff"));
+      const stateTag = isCharging
+        ? " ⚡蓄力中!"
+        : (isStunned ? " 💫暈眩" : (isEnraged ? " 🔥狂暴" : (isDashing ? " 💨突進" : "")));
       ctx.fillText(`⬛ ${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4));
       ctx.fillStyle = "#e2e8f0";
       ctx.fillText(`${Math.round(t.dist)}m · HP ${mob.hp}`, t.sx, y + t.h + 12);
