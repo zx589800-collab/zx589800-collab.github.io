@@ -1,6 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.7.0 3D
-// 模組化主控：utils / audio / tutorial / renderer / shop / party / dungeon / anticheat / map / ads / weapons_fx
+// GLOBAL AR HUNT v8.7.4 3D
+// 模組化主控 + 人類戰術敵軍進階 AI（突進／拉打／共鬥仇恨／Boss 狂暴）
+// 全程搭便車走既有同步封包，Firebase Spark 讀寫零增加
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, toRad, toDeg, normDeg, diffDeg,
@@ -17,7 +18,7 @@ import {
 
 import {
   FOV_H_DEG, getProjectedTargets, drawRadar, renderArFrame,
-} from "./renderer.js?v=8.7.0";
+} from "./renderer.js?v=8.7.4";
 
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, updateTacMap, showMapAlert, setDungeonMarkers,
@@ -43,7 +44,7 @@ import {
 } from "./party.js?v=8.6.1";
 
 import {
-  SITE_TRIGGER_M, MOB_LEASH_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M,
+  SITE_TRIGGER_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M,
   DUNGEON_MODES, initDungeon, getDungeonStats, refreshNearbyParkSites,
   setTestSiteEnabled, setTestSiteVariant, getTestSiteVariant, clearTestSiteCooldown,
   spawnAirdropNow, removeActiveAirdrop, stepAirdropSpawner,
@@ -51,9 +52,9 @@ import {
   getFailCooldownMs, attachDungeonSlotListener, detachDungeonSlotListener,
   getSiteStatus, canJoinActiveSlot, tryClaimSiteSlot, syncHostSlotState, releaseSiteSlot,
   buildDungeonMapMarkers, buildWaveMobs, buildBossSummonMobs,
-  rescaleMobsForTeamCount, serializeMobs, deserializeMobs,
-  rollRandomDropItems, getModeReward,
-} from "./dungeon.js?v=8.6";
+  rescaleMobsForTeamCount, recordMobAggro, selectMobTarget, stepMobMovement,
+  serializeMobs, deserializeMobs, rollRandomDropItems, getModeReward,
+} from "./dungeon.js?v=8.7.4";
 
 import { showRewardedReviveAd, cancelActiveAd, isAdPlaying } from "./ads.js?v=8.5.6";
 import { triggerWeaponFireFx, getWeaponMuzzlePos } from "./weapons_fx.js?v=8.7.1";
@@ -67,7 +68,7 @@ const FIREBASE_CONFIG = {
   appId: "1:706225586807:web:af7f6e44acd6e60a8afc72",
 };
 
-const VERSION = "v8.7.0 3D";
+const VERSION = "v8.7.4 3D";
 const RESPAWN_MS = 5 * 60 * 1000;
 const REVIVE_SHIELD_MS = 3000;
 const LEAVE_PARTY_SHIELD_MS = 30 * 1000;
@@ -860,7 +861,7 @@ function handleCoopInboxEvent(hit) {
   if (hit.weaponName === "__MOB_HIT__") {
     const mob = state.dungeonEnemies.find((x) => x.id === hit.mobId);
     if (!mob || mob.hp <= 0) return;
-    if (damageDungeonMob(mob, Number(hit.dmg || 0)).killed) dg.forceSync = true;
+    if (damageDungeonMob(mob, Number(hit.dmg || 0), hit.from).killed) dg.forceSync = true;
     return;
   }
   if (hit.weaponName === "__MOB_STUN__") {
@@ -869,7 +870,7 @@ function handleCoopInboxEvent(hit) {
     let stunnedAny = false;
     state.dungeonEnemies.forEach((mob) => {
       if (mob.hp > 0 && distMeters(slat, slng, mob.lat, mob.lng) <= GRENADE_RANGE_M && now >= (mob.stunUntil || 0)) {
-        mob.stunUntil = now + 4000; mob.chargeEndAt = 0; stunnedAny = true;
+        mob.stunUntil = now + 4000; mob.chargeEndAt = 0; mob.dashUntil = 0; stunnedAny = true;
       }
     });
     if (stunnedAny) { showToast(`⚡ 隊友 ${hit.fromName || "隊員"} 閃光彈暈眩敵軍 4 秒！`, 1800); dg.forceSync = true; }
@@ -1129,7 +1130,7 @@ function renderDungeonRewardPreview(variant, isTest = false) {
   const box = $("dg-reward-box");
   if (!box || !variant) return;
   const mode = DUNGEON_MODES[variant.modeId];
-  const bossTip = variant.difficulty === "hell" ? `<div class="muted">⚠️ 地獄 Boss：3,000 HP + 1,000 甲｜大招 95 傷（必舉盾或閃光斷招）</div>` : "";
+  const bossTip = variant.difficulty === "hell" ? `<div class="muted">⚠️ 地獄首領：3,000 HP + 1,000 甲｜大招 95 傷（必舉盾或閃光斷招）</div>` : "";
   if (isTest) {
     box.innerHTML = `<div><b>🧪 測試模式（無獎勵／免懲罰）</b>：通關與清怪<b>不會獲得</b>任何遊戲幣、積分或補給物資。</div><div class="muted">無論通關、死亡或撤退，結束後自動還原進場前的<b>血量、防爆盾與所有消耗道具</b>。</div>${bossTip}`;
     return;
@@ -1321,21 +1322,22 @@ function stepDungeonAi(now, dt) {
     const mob = state.dungeonEnemies[i];
     if (!mob || mob.hp <= 0) { if (mob) { state.dungeonEnemies.splice(i, 1); dg.forceSync = true; } continue; }
     if (state.flashAlpha > 0.65 && distMeters(state.lat, state.lng, mob.lat, mob.lng) <= GRENADE_RANGE_M && now >= (mob.stunUntil || 0)) {
-      mob.stunUntil = now + 4000; mob.chargeEndAt = 0; dg.forceSync = true;
-      if (mob.isBoss) showToast("⚡ 閃光彈命中 Boss！大招中斷並暈眩 4 秒！", 2000);
+      mob.stunUntil = now + 4000; mob.chargeEndAt = 0; mob.dashUntil = 0; dg.forceSync = true;
+      if (mob.isBoss) showToast("⚡ 閃光彈命中首領！大招中斷並暈眩 4 秒！", 2000);
     }
     if (now < (mob.stunUntil || 0) || aliveTargets.length === 0) continue;
 
-    let tgt = aliveTargets[0], d = distMeters(mob.lat, mob.lng, tgt.lat, tgt.lng);
-    for (let k = 1; k < aliveTargets.length; k++) {
-      const td = distMeters(mob.lat, mob.lng, aliveTargets[k].lat, aliveTargets[k].lng);
-      if (td < d) { d = td; tgt = aliveTargets[k]; }
-    }
-    const br = bearingDeg(mob.lat, mob.lng, tgt.lat, tgt.lng);
+    // 依仇恨與距離選擇目標
+    const picked = selectMobTarget(mob, aliveTargets, now);
+    if (!picked) continue;
+    const tgt = picked.target;
+    const d = picked.dist;
 
     if (mob.isBoss) {
       if (mob.chargeEndAt && now >= mob.chargeEndAt) {
-        mob.chargeEndAt = 0; mob.nextUltAt = now + 15000; dg.forceSync = true;
+        mob.chargeEndAt = 0;
+        mob.nextUltAt = now + (mob.enraged ? 11000 : 15000);
+        dg.forceSync = true;
         const rawUlt = mob.ultDmg || 45;
         aliveTargets.forEach((pt) => {
           if (distMeters(mob.lat, mob.lng, pt.lat, pt.lng) > mob.range + 15) return;
@@ -1347,23 +1349,19 @@ function stepDungeonAi(now, dt) {
           }
         });
         if (!state.inDungeon || !state.dungeon) return;
-      } else if (mob.chargeEndAt && now < mob.chargeEndAt) { anyUltCharging = true; continue; }
-      else if (d <= mob.range + 10 && now >= (mob.nextUltAt || 0)) { mob.chargeEndAt = now + 2200; anyUltCharging = true; dg.forceSync = true; continue; }
-    }
-
-    if (mob.speed > 0 && d > mob.stopDist) {
-      const step = Math.min(d - mob.stopDist, mob.speed * dt);
-      if (step > 0) {
-        const nextPos = offsetLatLng(mob.lat, mob.lng, step, br);
-        const curSiteDist = distMeters(dg.site.lat, dg.site.lng, mob.lat, mob.lng);
-        const nextSiteDist = distMeters(dg.site.lat, dg.site.lng, nextPos.lat, nextPos.lng);
-        if (nextSiteDist <= MOB_LEASH_M || nextSiteDist < curSiteDist) {
-          mob.lat = nextPos.lat; mob.lng = nextPos.lng; mob.dispLat = mob.lat; mob.dispLng = mob.lng;
-        }
+      } else if (mob.chargeEndAt && now < mob.chargeEndAt) {
+        anyUltCharging = true; continue;
+      } else if (d <= mob.range + 10 && now >= (mob.nextUltAt || 0)) {
+        mob.chargeEndAt = now + 2200; anyUltCharging = true; dg.forceSync = true; continue;
       }
     }
+
+    // 兵種差異化戰術走位（突擊衝刺／步槍拉打／盾兵壓迫／首領側移）
+    stepMobMovement(mob, tgt, d, dg.site, now, dt);
+
     if (d <= mob.range && now >= (mob.nextAttackAt || 0)) {
-      mob.nextAttackAt = now + mob.attackMs;
+      const atkCd = mob.isBoss && mob.enraged ? Math.round(mob.attackMs * 0.72) : mob.attackMs;
+      mob.nextAttackAt = now + atkCd;
       if (tgt.isSelf) {
         applyIncomingHit({ from: mob.id, fromName: mob.name, dmg: mob.dmg, weaponName: "副本武器", isMob: true });
         if (!state.inDungeon || !state.dungeon) return;
@@ -1389,8 +1387,11 @@ function stepDungeonAi(now, dt) {
   if (!dg.isTest && !dg.site?.isAirdrop && (dg.forceSync || now - (dg.lastSyncMs || 0) >= HOST_SYNC_MS)) pushHostSlotSync(now);
 }
 
-function damageDungeonMob(mob, dmg) {
+function damageDungeonMob(mob, dmg, attackerUid = state.uid) {
   if (!mob || mob.hp <= 0) return { shielded: false, killed: false };
+  const now = serverNow();
+  recordMobAggro(mob, attackerUid, now);
+
   let shielded = false, rem = dmg;
   if (mob.armor > 0) {
     const ab = Math.min(mob.armor, rem); mob.armor -= ab; rem -= ab; shielded = true;
@@ -1414,12 +1415,19 @@ function damageDungeonMob(mob, dmg) {
           }
         }
       }
-    } else if (mob.isBoss && dg && Array.isArray(mob.summonMarks)) {
+    } else if (mob.isBoss && dg) {
       const ratio = mob.hp / Math.max(1, mob.maxHp);
-      while (mob.summonMarks.length > 0 && ratio <= mob.summonMarks[0]) {
-        mob.summonMarks.shift();
-        state.dungeonEnemies.push(...buildBossSummonMobs(dg.difficulty, mob.lat, mob.lng, dg.teamCount, state.floor, serverNow()));
-        dg.forceSync = true; showToast("⚠️ 首領召喚了增援部隊！", 1800);
+      if (!mob.enraged && ratio <= 0.35) {
+        mob.enraged = true;
+        dg.forceSync = true;
+        showToast(`🔥 ${mob.name} 進入狂暴階段！移速與火力全面提升！`, 2400);
+      }
+      if (Array.isArray(mob.summonMarks)) {
+        while (mob.summonMarks.length > 0 && ratio <= mob.summonMarks[0]) {
+          mob.summonMarks.shift();
+          state.dungeonEnemies.push(...buildBossSummonMobs(dg.difficulty, mob.lat, mob.lng, dg.teamCount, state.floor, now));
+          dg.forceSync = true; showToast("⚠️ 首領召喚了增援部隊！", 1800);
+        }
       }
     }
   }
@@ -1479,7 +1487,7 @@ function detonateRocket(rk) {
       const md = distMeters(rk.lat, rk.lng, mob.dispLat ?? mob.lat, mob.dispLng ?? mob.lng);
       if (md <= ROCKET_BLAST_M) {
         const rd = calcRocketDamage(md);
-        if (state.dungeon?.isHost) damageDungeonMob(mob, rd); else queueMobHitToHost(mob.id, rd, true);
+        if (state.dungeon?.isHost) damageDungeonMob(mob, rd, state.uid); else queueMobHitToHost(mob.id, rd, true);
       }
     });
   }
@@ -1591,7 +1599,7 @@ function tryFireShot() {
       const dmg = Math.round(w.minDmg + (w.maxDmg - w.minDmg) * (1 - clamp(t.dist / w.range, 0, 1)));
       if (t.isMob) {
         if (state.dungeon?.isHost) {
-          const res = damageDungeonMob(t.raw, dmg);
+          const res = damageDungeonMob(t.raw, dmg, state.uid);
           hitColor = res.shielded ? PARTY_COLORS.shield : "#e2e8f0";
           hitLabel = res.killed ? "💀 擊殺" : (res.shielded ? `🛡️ -${dmg}` : `-${dmg}`);
         } else {
@@ -1803,7 +1811,7 @@ function mainLoop(ts) {
   syncSelf(false);
 }
 
-// ── 11. HUD 更新與彈窗（已合併重複判斷） ──
+// ── 11. HUD 更新與彈窗 ──
 function updateWeaponStrip() {
   const wrap = $("weapon-strip"); if (!wrap) return;
   wrap.innerHTML = "";
@@ -1891,7 +1899,7 @@ function updateLiveTimers(now) {
         if ($("dg-banner-text")) $("dg-banner-text").textContent = `⚠️ 超出副本範圍 (${curD}m)！請於 ${remSec}s 內返回 ${maxR}m 內`;
         dgBar.style.background = "rgba(185, 28, 28, 0.95)"; dgBar.style.borderColor = "#fde047"; dgBar.style.color = "#ffffff";
       } else {
-        const remTxt = dg.lootReady ? "靠近 5m 開箱" : `剩 ${state.dungeonEnemies.length} 怪`;
+        const remTxt = dg.lootReady ? "靠近 5m 開箱" : `剩 ${state.dungeonEnemies.length} 敵`;
         const teamTxt = dg.teamCount > 1 ? ` · 👥${dg.teamCount}人` : "";
         if ($("dg-banner-text")) $("dg-banner-text").textContent = `${dg.isTest ? "🧪 測試·" : `${v.icon} `}${dg.site.name} [${v.shortTag}] · ${dg.wave}/${dg.maxWaves} 波 · ${remTxt}${teamTxt}${dg.isTest ? "（免懲罰·全還原）" : ""}`;
         dgBar.style.background = ""; dgBar.style.borderColor = ""; dgBar.style.color = "";
@@ -1928,7 +1936,7 @@ function updateLiveTimers(now) {
     const showSpec = Boolean(spec && !isTeamWiped && !isAdPlaying());
     specBar.classList.toggle("hidden", !showSpec);
     if (showSpec) {
-      if ($("dg-spec-text")) $("dg-spec-text").textContent = dg.isHost ? "👁️ 隊長觀戰中（怪物同步維持運作）· 可隨時復活" : "👁️ 倒地觀戰中 · 隊友持續作戰（可隨時復活）";
+      if ($("dg-spec-text")) $("dg-spec-text").textContent = dg.isHost ? "👁️ 隊長觀戰中（敵軍同步維持運作）· 可隨時復活" : "👁️ 倒地觀戰中 · 隊友持續作戰（可隨時復活）";
       updateReviveButtonsUi();
     }
   }
