@@ -1,1430 +1,801 @@
-// ==========================================================
-// GLOBAL AR HUNT v8.7.8 3D - 獨立地區副本與組隊共鬥模組 (dungeon.js)
-// 8 種人類戰術敵軍 + 首領 + 四方向動態朝向 (facing / fa) 搭便車同步
-// Firebase Spark 讀寫零增加
-// ==========================================================
+/**
+ * GLOBAL AR HUNT V9.0 - Extraction Dungeon, Armored Vehicles, NPCs & Event Scheduler
+ * 大型公園搜打撤 | 30秒出生保護 | 雙層8方向裝甲車/戰車 | 4種NPC通訊對話框 | EVENT_SCHEDULES 排程
+ */
+(function (global) {
+  "use strict";
 
-export const DUNGEON_COOLDOWN_MS = 2 * 60 * 60 * 1000;      // 普/困通關冷卻 2 小時
-export const DUNGEON_HELL_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 地獄通關冷卻 4 小時
-export const DUNGEON_FAIL_COOLDOWN_MS = 15 * 60 * 1000;     // 普/困失敗懲罰冷卻 15 分鐘
-export const DUNGEON_HELL_FAIL_COOLDOWN_MS = 30 * 60 * 1000;// 地獄失敗懲罰冷卻 30 分鐘
-export const DUNGEON_ROTATION_HOURS = 6;                    // 每 6 小時全服輪替 (00/06/12/18)
-export const SLOT_EXPIRE_MS = 12 * 60 * 1000;               // 斷線超時自動釋放 (12 分鐘)
-export const SITE_TRIGGER_M = 80;                           // 公園據點可開啟與作戰半徑
-export const MOB_LEASH_M = 35;                              // 怪物離開據點中心的最大活動半徑
-export const AIRDROP_TRIGGER_M = 110;                       // 空投可開戰與作戰半徑
-export const AIRDROP_LOOT_M = 5;                            // 空投清完後開箱距離
-export const AIRDROP_LIFESPAN_MS = 15 * 60 * 1000;          // 空投存在 15 分鐘
-export const AIRDROP_MIN_INTERVAL_MS = 8 * 60 * 1000;       // 空投最短間隔 8 分鐘
-export const AIRDROP_MAX_INTERVAL_MS = 12 * 60 * 1000;      // 空投最長間隔 12 分鐘
-export const AIRDROP_HARD_CHANCE = 0.3;                     // 30% 機率刷出困難紅箱
+  const DEFAULT_RAID_DURATION_SEC = 300; // 預設單場搜打撤 5 分鐘 (300秒)
+  const SPAWN_PROTECTION_MS = 30000;     // 30 秒出生保護
+  const INTERACT_RANGE_NPC_M = 8;        // NPC 對話觸發距離 8m
+  const INTERACT_RANGE_CRATE_M = 10;     // 戰利品箱搜索距離 10m
+  const INTERACT_RANGE_EXTRACT_M = 12;   // 撤離點觸發距離 12m
 
-const OSM_SEARCH_RADIUS_M = 1500;
-const OSM_CACHE_KEY = "ar_osm_dungeon_sites_v1";
-const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const OSM_REFETCH_DIST_M = 600;
-const OSM_DEDUP_DIST_M = 60;
-const OSM_MAX_SITES = 24;
-
-const OVERPASS_ENDPOINTS = [
-  "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
-];
-
-// 5 種固定公園副本配置（總權重 100）
-export const PARK_VARIANTS = [
-  {
-    id: "tower_normal",
-    modeId: "tower",
-    difficulty: "normal",
-    label: "訊號塔防衛 · 普通",
-    shortTag: "防衛·普",
-    diffName: "普通",
-    icon: "📡",
-    color: "#818cf8",
-    strokeColor: "#ffffff",
-    weight: 30,
-    cooldownMs: DUNGEON_COOLDOWN_MS,
-    keyId: "dungeonKey",
-  },
-  {
-    id: "tower_hard",
-    modeId: "tower",
-    difficulty: "hard",
-    label: "訊號塔防衛 · 困難",
-    shortTag: "防衛·困",
-    diffName: "困難 ×1.5",
-    icon: "📡",
-    color: "#a855f7",
-    strokeColor: "#ffffff",
-    weight: 20,
-    cooldownMs: DUNGEON_COOLDOWN_MS,
-    keyId: "dungeonKey",
-  },
-  {
-    id: "boss_normal",
-    modeId: "boss",
-    difficulty: "normal",
-    label: "據點攻堅 · 普通",
-    shortTag: "攻堅·普",
-    diffName: "普通",
-    icon: "💀",
-    color: "#ec4899",
-    strokeColor: "#ffffff",
-    weight: 25,
-    cooldownMs: DUNGEON_COOLDOWN_MS,
-    keyId: "dungeonKey",
-  },
-  {
-    id: "boss_hard",
-    modeId: "boss",
-    difficulty: "hard",
-    label: "據點攻堅 · 困難",
-    shortTag: "攻堅·困",
-    diffName: "困難 ×1.5",
-    icon: "💀",
-    color: "#f97316",
-    strokeColor: "#ffffff",
-    weight: 15,
-    cooldownMs: DUNGEON_COOLDOWN_MS,
-    keyId: "dungeonKey",
-  },
-  {
-    id: "boss_hell",
-    modeId: "boss",
-    difficulty: "hell",
-    label: "據點攻堅 · 地獄",
-    shortTag: "攻堅·地獄",
-    diffName: "地獄 ×2",
-    icon: "🔥",
-    color: "#9f1239",
-    strokeColor: "#fbbf24",
-    weight: 10,
-    cooldownMs: DUNGEON_HELL_COOLDOWN_MS,
-    keyId: "hellKey",
-  },
-];
-
-const VARIANT_BY_ID = Object.fromEntries(PARK_VARIANTS.map((v) => [v.id, v]));
-
-export const DROP_ITEM_POOL = [
-  { id: "plate", name: "抗彈板", icon: "🛡️", weight: 28 },
-  { id: "med", name: "恢復針劑", icon: "💉", weight: 28 },
-  { id: "adrA", name: "腎上腺素 A 型", icon: "🔴", weight: 15 },
-  { id: "adrB", name: "腎上腺素 B 型", icon: "🟡", weight: 15 },
-  { id: "adrC", name: "腎上腺素 C 型", icon: "🔵", weight: 14 },
-];
-
-export const DUNGEON_MODES = {
-  tower: {
-    id: "tower",
-    name: "訊號塔防衛",
-    shortName: "訊號防衛",
-    icon: "📡",
-    waves: 3,
-    fixedSite: true,
-    usesCooldown: true,
-    desc: "原地守住 3 波敵軍戰術突襲，清怪機率掉落補給道具。",
-    rewards: {
-      normal: { coins: 300, leaderPts: 0, memberPts: 0, dropMin: 1, dropMax: 2 },
-      hard:   { coins: 450, leaderPts: 0, memberPts: 0, dropMin: 2, dropMax: 3 },
+  // =========================================================================
+  // 1. 模組化突發事件排程表（日後新增週末/夜間/節日活動，只需在此複製貼上物件）
+  //    daysOfWeek: 0=日, 1=一 ... 6=六（空陣列代表每日）
+  //    hours: [開始小時, 結束小時]（支援跨夜如 [18, 2]，null 代表全天）
+  //    dateRange: { start: "YYYY-MM-DD", end: "YYYY-MM-DD" }（null 代表不限日期）
+  // =========================================================================
+  const EVENT_SCHEDULES = [
+    {
+      id: "evt_black_market",
+      role: "merchant",
+      name: "暗影走私商",
+      roleTag: "黑市走私商",
+      zone: "any", // "large_park" | "any"
+      daysOfWeek: [],
+      hours: null,
+      dateRange: null,
+      chance: 0.55,
+      greeting: "特勤，這批軍規物資只在這裡停留幾分鐘。要趁現在把戰利品變現，還是補點高級補給？",
+      options: [
+        { label: "💰 高價出售背包戰利品 (+15% CR)", action: "sell_all_loot", bonusMult: 1.15 },
+        { label: "⚡ 購買戰鬥腎上腺素 x1 (750 CR)", action: "buy_supply", itemId: "adrenaline", costCR: 750 },
+        { label: "🧪 購買神經鎮靜劑 x1 (550 CR)", action: "buy_supply", itemId: "sedative", costCR: 550 },
+        { label: "✖ 結束通訊", action: "close" }
+      ]
     },
-  },
-  boss: {
-    id: "boss",
-    name: "據點攻堅",
-    shortName: "Boss 討伐",
-    icon: "💀",
-    waves: 1,
-    fixedSite: true,
-    usesCooldown: true,
-    desc: "討伐高血量據點首領！舉防爆盾減傷 80%，閃光彈可斷大招並暈眩 4 秒。",
-    rewards: {
-      normal: { coins: 400, leaderPts: 10, memberPts: 5, dropMin: 0, dropMax: 0 },
-      hard:   { coins: 600, leaderPts: 15, memberPts: 8, dropMin: 0, dropMax: 0 },
-      hell:   { coins: 800, leaderPts: 20, memberPts: 10, dropMin: 0, dropMax: 0 },
+    {
+      id: "evt_wounded_rescue",
+      role: "wounded_pmc",
+      name: "負傷特勤「灰狼」",
+      roleTag: "負傷特勤",
+      zone: "any",
+      daysOfWeek: [],
+      hours: null,
+      dateRange: null,
+      chance: 0.50,
+      greeting: "咳……我的小隊被巡邏裝甲車伏擊了。如果你有急救針，救我一把，我把藏好的機密座標和技術祕石交給你！",
+      options: [
+        { label: "💉 交出急救針 x1（換取技術祕石＋隱藏紫金箱）", action: "heal_wounded", costItem: "med_stim" },
+        { label: "✖ 暫時離開", action: "close" }
+      ]
     },
-  },
-  airdrop: {
-    id: "airdrop",
-    name: "高價值空投",
-    shortName: "空投開箱",
-    icon: "📦",
-    waves: 1,
-    fixedSite: false,
-    usesCooldown: false,
-    desc: "清除空投周圍守衛後，走近 5m 內開啟寶箱領取獎勵。",
-    rewards: {
-      normal: { coins: 200, leaderPts: 0, memberPts: 0, dropMin: 1, dropMax: 2 },
-      hard:   { coins: 300, leaderPts: 0, memberPts: 0, dropMin: 2, dropMax: 3 },
+    {
+      id: "evt_bounty_armor",
+      role: "intel_officer",
+      name: "前線情報官「夜鷹」",
+      roleTag: "戰場情報官",
+      zone: "large_park",
+      daysOfWeek: [],
+      hours: null,
+      dateRange: null,
+      chance: 0.45,
+      greeting: "雷達截獲敵方裝甲巡邏隊正進入公園。接下這份 180 秒緊急懸賞，擊毀裝甲載具立刻撥發功勳！",
+      options: [
+        { label: "🎯 接取懸賞：180秒內擊毀裝甲車 (+2500 CR / +25 MP)", action: "start_armor_bounty", durationSec: 180, rewardCR: 2500, rewardMP: 25 },
+        { label: "✖ 拒絕任務", action: "close" }
+      ]
     },
-  },
-};
+    {
+      id: "evt_field_engineer",
+      role: "engineer",
+      name: "戰地工程師「扳手」",
+      roleTag: "戰地工程師",
+      zone: "any",
+      daysOfWeek: [],
+      hours: null,
+      dateRange: null,
+      chance: 0.45,
+      greeting: "看你的抗彈板和盾牌磨損不少啊。給我一點工本費，我三秒內幫你現場焊補到滿耐久。",
+      options: [
+        { label: "🔧 緊急修復抗彈板與防爆盾 (600 CR)", action: "repair_gear", costCR: 600 },
+        { label: "✖ 不用，謝謝", action: "close" }
+      ]
+    },
+    {
+      id: "evt_weekend_night_raid",
+      role: "merchant",
+      name: "週末夜行軍火商",
+      roleTag: "限時黑市商",
+      zone: "large_park",
+      daysOfWeek: [0, 6], // 僅限週末六、日
+      hours: [18, 2],     // 18:00 ~ 隔日 02:00
+      dateRange: null,
+      chance: 0.85,
+      greeting: "週末夜戰特供！我手邊有剛解密的武器設計圖與技術祕石，手快有手慢無。",
+      options: [
+        { label: "💎 購買技術祕石 x1 (2800 CR)", action: "buy_supply", itemId: "tech_stone", costCR: 2800 },
+        { label: "💰 週末高價收購戰利品 (+25% CR)", action: "sell_all_loot", bonusMult: 1.25 },
+        { label: "✖ 結束通訊", action: "close" }
+      ]
+    }
+  ];
 
-export const SITE_COLORS = {
-  towerNormal: "#818cf8",
-  towerHard: "#a855f7",
-  bossNormal: "#ec4899",
-  bossHard: "#f97316",
-  bossHell: "#9f1239",
-  bossHellStroke: "#fbbf24",
-  idle: "#818cf8",
-  active: "#ef4444",
-  activeSelf: "#38bdf8",
-  cooldown: "#64748b",
-  airdropNormal: "#f59e0b",
-  airdropHard: "#dc2626",
-};
+  // =========================================================================
+  // 2. 副本執行期狀態
+  // =========================================================================
+  const state = {
+    active: false,
+    mode: "free",              // "free" | "extraction"
+    zoneName: "自由巡邏",
+    timeLeftSec: 0,
+    spawnProtectionUntil: 0,
+    playerCount: 1,            // 同場公園玩家數（越多物資越豐富）
+    lastCombatEndAt: 0,        // 用於雲端倉庫 60 秒鎖定判定
+    bounty: null,              // { active, targetType, expiresAt, rewardCR, rewardMP }
+    activeNpcDialog: null,
+    activeContext: null,       // 目前螢幕中央情境鈕目標
+    enemies: [],
+    vehicles: [],
+    crates: [],
+    npcs: [],
+    extractions: []
+  };
 
-let deps = null;
-let parkSites = [];
-let testSite = null;
-let testVariantId = "tower_normal";
-let activeAirdrop = null;
-let nextAirdropAt = 0;
-let slotMap = new Map();
-let localTestSlots = new Map();
-let slotUnsub = null;
-let lastFetchLat = null;
-let lastFetchLng = null;
-let isFetchingOsm = false;
-let lastOsmStatus = "尚未掃描";
-let lastRotationKey = "";
+  let callbacks = {
+    onPlayerHit: null,
+    onLootPickup: null,
+    onExtractSuccess: null,
+    onConsumeItem: null,
+    onSpendCR: null,
+    onGrantReward: null,
+    onSellAllLoot: null,
+    onRepairGear: null
+  };
 
-const nowMs = () => (typeof deps?.now === "function" ? deps.now() : Date.now());
-const roundCoord = (v) => Math.round(Number(v || 0) * 1e6) / 1e6;
-
-function calcBearing(lat1, lng1, lat2, lng2) {
-  const r = Math.PI / 180;
-  const y = Math.sin((lng2 - lng1) * r) * Math.cos(lat2 * r);
-  const x =
-    Math.cos(lat1 * r) * Math.sin(lat2 * r) -
-    Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lng2 - lng1) * r);
-  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
-}
-
-function hashString(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
+  let idSeq = 1;
+  function nextId(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${idSeq++}`;
   }
-  return h >>> 0;
-}
 
-export function getRotationKey(ts = nowMs()) {
-  const d = new Date(ts);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const block = Math.floor(d.getHours() / DUNGEON_ROTATION_HOURS);
-  return `${y}-${m}-${day}_b${block}`;
-}
+  // =========================================================================
+  // 3. 初始化與排程條件檢查
+  // =========================================================================
+  function init(cbMap = {}) {
+    callbacks = Object.assign(callbacks, cbMap);
 
-export function getNextRotationMs(ts = nowMs()) {
-  const d = new Date(ts);
-  const nextBlockHour = (Math.floor(d.getHours() / DUNGEON_ROTATION_HOURS) + 1) * DUNGEON_ROTATION_HOURS;
-  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate(), nextBlockHour, 0, 0, 0);
-  return Math.max(0, next.getTime() - ts);
-}
+    const btnCtx = document.getElementById("btn-context-action");
+    if (btnCtx) {
+      btnCtx.addEventListener("click", triggerContextAction);
+    }
+    const btnNpcClose = document.getElementById("btn-npc-close");
+    if (btnNpcClose) {
+      btnNpcClose.addEventListener("click", closeNPCDialog);
+    }
+  }
 
-export function checkDungeonRotation(ts = nowMs()) {
-  const key = getRotationKey(ts);
-  if (lastRotationKey && key !== lastRotationKey) {
-    lastRotationKey = key;
-    deps?.showToast?.("🔄 地區副本已完成 6 小時輪替！", 2400);
-    deps?.onSitesUpdated?.();
+  function isScheduleActive(evt, isLargePark) {
+    if (evt.zone === "large_park" && !isLargePark) return false;
+
+    const now = new Date();
+    // 檢查星期
+    if (Array.isArray(evt.daysOfWeek) && evt.daysOfWeek.length > 0) {
+      if (!evt.daysOfWeek.includes(now.getDay())) return false;
+    }
+    // 檢查時段（支援跨夜）
+    if (Array.isArray(evt.hours) && evt.hours.length === 2) {
+      const h = now.getHours();
+      const [startH, endH] = evt.hours;
+      const inRange = startH <= endH ? (h >= startH && h < endH) : (h >= startH || h < endH);
+      if (!inRange) return false;
+    }
+    // 檢查指定日期區間
+    if (evt.dateRange && evt.dateRange.start && evt.dateRange.end) {
+      const iso = now.toISOString().slice(0, 10);
+      if (iso < evt.dateRange.start || iso > evt.dateRange.end) return false;
+    }
     return true;
   }
-  lastRotationKey = key;
-  return false;
-}
 
-export function getParkVariantForSite(siteId, ts = nowMs()) {
-  if (!siteId) return PARK_VARIANTS[0];
-  if (siteId === "test_site_local") {
-    return VARIANT_BY_ID[testVariantId] || PARK_VARIANTS[0];
-  }
-  const key = `${siteId}::${getRotationKey(ts)}`;
-  const totalW = PARK_VARIANTS.reduce((s, v) => s + v.weight, 0);
-  const roll = (hashString(key) % (totalW * 10)) / 10;
-  let acc = 0;
-  for (const v of PARK_VARIANTS) {
-    acc += v.weight;
-    if (roll < acc) return v;
-  }
-  return PARK_VARIANTS[0];
-}
+  // =========================================================================
+  // 4. 啟動大型公園搜打撤副本（嚴格遵守軍事區 50~80m 局部裁切）
+  // =========================================================================
+  function startExtractionRaid(playerLat, playerLng, playerCount = 1) {
+    const MapSys = global.MapSystem;
+    const Utils = global.Utils;
+    if (!Utils) return false;
 
-export function getSiteVariant(site, ts = nowMs()) {
-  if (!site) return PARK_VARIANTS[0];
-  if (site.isAirdrop) {
-    const isHard = site.difficulty === "hard";
-    return {
-      id: isHard ? "airdrop_hard" : "airdrop_normal",
-      modeId: "airdrop",
-      difficulty: isHard ? "hard" : "normal",
-      label: isHard ? "高價值空投 · 困難紅箱" : "高價值空投 · 普通",
-      shortTag: isHard ? "紅箱空投" : "普通空投",
-      diffName: isHard ? "困難 ×1.5" : "普通",
-      icon: isHard ? "🟥" : "📦",
-      color: isHard ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal,
-      strokeColor: "#ffffff",
-      cooldownMs: 0,
-      keyId: "",
-    };
-  }
-  return getParkVariantForSite(site.id, ts);
-}
-
-export function getSiteCooldownMs(difficulty) {
-  return difficulty === "hell" ? DUNGEON_HELL_COOLDOWN_MS : DUNGEON_COOLDOWN_MS;
-}
-
-export function getFailCooldownMs(difficulty) {
-  return difficulty === "hell" ? DUNGEON_HELL_FAIL_COOLDOWN_MS : DUNGEON_FAIL_COOLDOWN_MS;
-}
-
-export function getRequiredKeyMeta(difficulty) {
-  if (difficulty === "hell") {
-    return { keyId: "hellKey", name: "地獄副本鑰匙", icon: "🗝️", price: 400, cdHours: 4, failMin: 30 };
-  }
-  return { keyId: "dungeonKey", name: "副本鑰匙", icon: "🔑", price: 150, cdHours: 2, failMin: 15 };
-}
-
-export function initDungeon(options) {
-  deps = options;
-  const now = nowMs();
-  lastRotationKey = getRotationKey(now);
-  nextAirdropAt = now + (2 + Math.random() * 2) * 60 * 1000;
-  loadCachedParkSites();
-}
-
-export function getDungeonStats() {
-  return {
-    parkCount: parkSites.length,
-    hasTestSite: Boolean(testSite),
-    testVariantId,
-    hasAirdrop: Boolean(activeAirdrop),
-    osmStatus: lastOsmStatus,
-    isFetchingOsm,
-    nextRotationMs: getNextRotationMs(),
-  };
-}
-
-// ── 1. OpenStreetMap 自動抓取公園／園區／聚會所 ──
-
-function loadCachedParkSites() {
-  try {
-    const raw = localStorage.getItem(OSM_CACHE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.sites)) return;
-    if (Date.now() - (parsed.savedAt || 0) > OSM_CACHE_TTL_MS) return;
-    parkSites = parsed.sites;
-    lastFetchLat = parsed.lat ?? null;
-    lastFetchLng = parsed.lng ?? null;
-    lastOsmStatus = `已載入快取 (${parkSites.length} 處)`;
-  } catch (_) {}
-}
-
-function saveCachedParkSites(lat, lng, sites) {
-  try {
-    localStorage.setItem(OSM_CACHE_KEY, JSON.stringify({
-      savedAt: Date.now(),
-      lat,
-      lng,
-      sites,
-    }));
-  } catch (_) {}
-}
-
-function classifyOsmSite(tags = {}) {
-  const name = (tags["name:zh-Hant"] || tags["name:zh"] || tags.name || "").trim();
-  if (tags.amenity === "community_centre") {
-    return { category: "聚會所", icon: "🏛️", name: name || "社區聚會所" };
-  }
-  if (tags.tourism === "theme_park" || tags.tourism === "zoo" || (name && name.includes("園區"))) {
-    return { category: "園區", icon: "🏟️", name: name || "休閒園區" };
-  }
-  if (tags.landuse === "recreation_ground") {
-    return { category: "休憩區", icon: "🌳", name: name || "休憩廣場" };
-  }
-  if (tags.leisure === "garden") {
-    return { category: "花園", icon: "🌿", name: name || "社區花園" };
-  }
-  return { category: "公園", icon: "🌲", name: name || "地區公園" };
-}
-
-function parseOverpassElements(elements, originLat, originLng) {
-  const rawList = [];
-  for (const el of elements || []) {
-    const lat = el.lat ?? el.center?.lat;
-    const lng = el.lon ?? el.center?.lon;
-    if (typeof lat !== "number" || typeof lng !== "number") continue;
-    const tags = el.tags || {};
-    const hasName = Boolean(tags["name:zh-Hant"] || tags["name:zh"] || tags.name);
-    const meta = classifyOsmSite(tags);
-    const dist = deps?.distMeters ? deps.distMeters(originLat, originLng, lat, lng) : 0;
-    rawList.push({
-      id: `osm_${el.type}_${el.id}`,
-      name: meta.name,
-      category: meta.category,
-      icon: meta.icon,
-      hasName,
-      lat,
-      lng,
-      dist,
-      isTest: false,
-      isAirdrop: false,
-    });
-  }
-
-  rawList.sort((a, b) => {
-    if (a.hasName !== b.hasName) return a.hasName ? -1 : 1;
-    return a.dist - b.dist;
-  });
-
-  const deduped = [];
-  for (const item of rawList) {
-    const tooClose = deduped.some(
-      (x) => deps.distMeters(x.lat, x.lng, item.lat, item.lng) < OSM_DEDUP_DIST_M
-    );
-    if (tooClose) continue;
-    deduped.push({
-      id: item.id,
-      name: item.name,
-      category: item.category,
-      icon: item.icon,
-      lat: item.lat,
-      lng: item.lng,
-      isTest: false,
-      isAirdrop: false,
-    });
-    if (deduped.length >= OSM_MAX_SITES) break;
-  }
-  return deduped;
-}
-
-async function queryOverpass(queryStr) {
-  let lastErr = null;
-  for (const url of OVERPASS_ENDPOINTS) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body: `data=${encodeURIComponent(queryStr)}`,
-        signal: ctrl.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
-    } catch (err) {
-      clearTimeout(timer);
-      lastErr = err;
+    if (MapSys && !MapSys.isSafeSpawnZone(playerLat, playerLng)) {
+      Utils.showTacticalAlert("🚫 軍事管制緩衝區內禁止開啟副本與生成事件", "", 2800);
+      return false;
     }
-  }
-  throw lastErr || new Error("Overpass 連線失敗");
-}
 
-export async function refreshNearbyParkSites(lat, lng, force = false) {
-  if (!deps || typeof lat !== "number" || typeof lng !== "number") return parkSites;
-  if (isFetchingOsm) return parkSites;
+    const areaStatus = MapSys ? MapSys.getAreaStatus(playerLat, playerLng) : { isLargeExtractionPark: true, activePark: null };
+    const isLargePark = Boolean(areaStatus.isLargeExtractionPark);
 
-  if (!force && lastFetchLat != null && lastFetchLng != null && parkSites.length > 0) {
-    const moved = deps.distMeters(lastFetchLat, lastFetchLng, lat, lng);
-    if (moved < OSM_REFETCH_DIST_M) return parkSites;
-  }
+    clearEntities();
+    state.active = true;
+    state.mode = "extraction";
+    state.playerCount = Math.max(1, playerCount);
+    state.zoneName = (areaStatus.activePark && areaStatus.activePark.name) || "大型公園 · 搜打撤";
+    state.timeLeftSec = DEFAULT_RAID_DURATION_SEC;
+    state.spawnProtectionUntil = Date.now() + SPAWN_PROTECTION_MS;
+    state.bounty = null;
 
-  isFetchingOsm = true;
-  lastOsmStatus = "掃描周圍公園中…";
-
-  const q = `[out:json][timeout:10];(
-    node["leisure"~"^(park|garden)$"](around:${OSM_SEARCH_RADIUS_M},${lat},${lng});
-    way["leisure"~"^(park|garden)$"](around:${OSM_SEARCH_RADIUS_M},${lat},${lng});
-    relation["leisure"~"^(park|garden)$"](around:${OSM_SEARCH_RADIUS_M},${lat},${lng});
-    way["landuse"="recreation_ground"](around:${OSM_SEARCH_RADIUS_M},${lat},${lng});
-    node["amenity"="community_centre"](around:${OSM_SEARCH_RADIUS_M},${lat},${lng});
-    way["amenity"="community_centre"](around:${OSM_SEARCH_RADIUS_M},${lat},${lng});
-    way["tourism"~"^(theme_park|zoo)$"](around:${OSM_SEARCH_RADIUS_M},${lat},${lng});
-  );out center tags 80;`;
-
-  try {
-    const data = await queryOverpass(q);
-    const parsed = parseOverpassElements(data.elements, lat, lng);
-    parkSites = parsed;
-    lastFetchLat = lat;
-    lastFetchLng = lng;
-    saveCachedParkSites(lat, lng, parsed);
-    lastOsmStatus = parsed.length > 0
-      ? `已找到 ${parsed.length} 處據點（1.5km 內）`
-      : "1.5km 內無標示公園（可開測試據點）";
-    deps.onSitesUpdated?.();
-    return parkSites;
-  } catch (_) {
-    lastOsmStatus = parkSites.length > 0
-      ? `沿用快取 (${parkSites.length} 處)`
-      : "地圖據點掃描逾時（可開測試據點）";
-    return parkSites;
-  } finally {
-    isFetchingOsm = false;
-  }
-}
-
-// ── 2. 室內測試據點與隨機空投事件 ──
-
-export function setTestSiteVariant(variantId) {
-  if (!VARIANT_BY_ID[variantId]) return testVariantId;
-  testVariantId = variantId;
-  deps?.onSitesUpdated?.();
-  return testVariantId;
-}
-
-export function getTestSiteVariant() {
-  return testVariantId;
-}
-
-export function setTestSiteEnabled(enabled, lat, lng, heading = 0) {
-  if (!enabled) {
-    testSite = null;
-    localTestSlots.delete("test_site_local");
-    deps?.onSitesUpdated?.();
-    return null;
-  }
-  const pos = deps?.offsetLatLng
-    ? deps.offsetLatLng(lat, lng, 15, heading)
-    : { lat, lng };
-  testSite = {
-    id: "test_site_local",
-    name: "測試公園據點",
-    category: "測試",
-    icon: "🧪",
-    lat: pos.lat,
-    lng: pos.lng,
-    isTest: true,
-    isAirdrop: false,
-  };
-  deps?.onSitesUpdated?.();
-  return testSite;
-}
-
-export function clearTestSiteCooldown() {
-  localTestSlots.delete("test_site_local");
-  deps?.onSitesUpdated?.();
-}
-
-export function spawnAirdropNow(lat, lng, forceHard = null) {
-  const now = nowMs();
-  const dist = 45 + Math.random() * 75;
-  const bear = Math.random() * 360;
-  const pos = deps?.offsetLatLng ? deps.offsetLatLng(lat, lng, dist, bear) : { lat, lng };
-  const isHard = forceHard === null ? (Math.random() < AIRDROP_HARD_CHANCE) : Boolean(forceHard);
-  activeAirdrop = {
-    id: `airdrop_${now.toString(36)}`,
-    name: isHard ? "高價值紅箱空投" : "高價值空投",
-    category: isHard ? "困難空投" : "普通空投",
-    icon: isHard ? "🟥" : "📦",
-    difficulty: isHard ? "hard" : "normal",
-    lat: pos.lat,
-    lng: pos.lng,
-    spawnedAt: now,
-    expiresAt: now + AIRDROP_LIFESPAN_MS,
-    isTest: false,
-    isAirdrop: true,
-  };
-  scheduleNextAirdrop(now);
-  deps?.showToast?.(
-    `${activeAirdrop.icon} 附近 ${Math.round(dist)}m 出現${activeAirdrop.name}！（限時 15 分鐘）`,
-    3000
-  );
-  deps?.onSitesUpdated?.();
-  return activeAirdrop;
-}
-
-function scheduleNextAirdrop(now) {
-  const span = AIRDROP_MAX_INTERVAL_MS - AIRDROP_MIN_INTERVAL_MS;
-  nextAirdropAt = now + AIRDROP_MIN_INTERVAL_MS + Math.random() * span;
-}
-
-export function removeActiveAirdrop() {
-  if (!activeAirdrop) return;
-  activeAirdrop = null;
-  deps?.onSitesUpdated?.();
-}
-
-export function stepAirdropSpawner(lat, lng, inDungeon = false, now = nowMs()) {
-  if (!inDungeon) checkDungeonRotation(now);
-  if (activeAirdrop && !inDungeon && now >= activeAirdrop.expiresAt) {
-    activeAirdrop = null;
-    deps?.showToast?.("📦 附近的空投補給已逾時消失", 2000);
-    deps?.onSitesUpdated?.();
-  }
-  if (!activeAirdrop && !inDungeon && nextAirdropAt > 0 && now >= nextAirdropAt) {
-    spawnAirdropNow(lat, lng);
-  }
-}
-
-export function getAllDungeonSites() {
-  const list = [...parkSites];
-  if (testSite) list.unshift(testSite);
-  if (activeAirdrop) list.unshift(activeAirdrop);
-  return list;
-}
-
-export function getSiteById(siteId) {
-  if (!siteId) return null;
-  if (testSite && testSite.id === siteId) return testSite;
-  if (activeAirdrop && activeAirdrop.id === siteId) return activeAirdrop;
-  return parkSites.find((s) => s.id === siteId) || null;
-}
-
-export function getActiveAirdrop() {
-  return activeAirdrop;
-}
-
-export function getSlotData(siteId) {
-  if (!siteId) return null;
-  if (siteId === "test_site_local") return localTestSlots.get(siteId) || null;
-  return slotMap.get(siteId) || null;
-}
-
-// ── 3. Firestore 場地獨佔鎖、共鬥狀態監聽與同步 ──
-
-export function attachDungeonSlotListener(db, fb) {
-  detachDungeonSlotListener();
-  if (!db || !fb) return;
-  try {
-    const { collection, query, where, onSnapshot } = fb;
-    const cutoff = nowMs() - DUNGEON_HELL_COOLDOWN_MS - 60000;
-    const q = query(collection(db, "dungeon_slots"), where("updatedAt", ">=", cutoff));
-    slotUnsub = onSnapshot(q, (snap) => {
-      snap.docChanges().forEach((chg) => {
-        const sid = chg.doc.id;
-        if (chg.type === "removed") {
-          slotMap.delete(sid);
-          deps?.onSlotUpdated?.(sid, null);
-        } else {
-          const data = chg.doc.data();
-          slotMap.set(sid, data);
-          deps?.onSlotUpdated?.(sid, data);
-        }
+    // 1. 生成撤離點（60m ~ 115m 遠的安全公開區域）
+    const extractPos = safePoint(playerLat, playerLng, 55, 110);
+    if (extractPos) {
+      state.extractions.push({
+        id: nextId("ext"),
+        name: "直升機撤離點 Alpha",
+        lat: extractPos.lat,
+        lng: extractPos.lng
       });
-      deps?.onSitesUpdated?.();
-    }, () => {});
-  } catch (_) {}
-}
-
-export function detachDungeonSlotListener() {
-  if (slotUnsub) {
-    try { slotUnsub(); } catch (_) {}
-    slotUnsub = null;
-  }
-  slotMap.clear();
-}
-
-export function getSiteStatus(site, state, now = nowMs()) {
-  if (!site) return { status: "idle", cooldownLeftMs: 0, expiresLeftMs: 0, slot: null, isMine: false };
-  if (site.isAirdrop) {
-    return {
-      status: "idle",
-      cooldownLeftMs: 0,
-      expiresLeftMs: Math.max(0, (site.expiresAt || 0) - now),
-      slot: null,
-      isMine: false,
-    };
-  }
-  if (site.isTest) {
-    const tSlot = localTestSlots.get(site.id);
-    if (tSlot && tSlot.status === "active" && (tSlot.expiresAt || 0) > now) {
-      return {
-        status: "active",
-        cooldownLeftMs: 0,
-        expiresLeftMs: tSlot.expiresAt - now,
-        slot: tSlot,
-        isMine: true,
-        ownerLabel: tSlot.partyCode ? `[${tSlot.partyCode}]` : (tSlot.ownerName || "測試中"),
-      };
     }
-    return { status: "idle", cooldownLeftMs: 0, expiresLeftMs: 0, slot: null, isMine: false };
-  }
 
-  const slot = slotMap.get(site.id);
-  if (!slot) {
-    return { status: "idle", cooldownLeftMs: 0, expiresLeftMs: 0, slot: null, isMine: false };
-  }
-  const isMine = Boolean(
-    state?.uid && (
-      slot.ownerUid === state.uid ||
-      (state.partyKey && slot.partyKey && slot.partyKey === state.partyKey)
-    )
-  );
-  if (slot.status === "active" && (slot.expiresAt || 0) > now) {
-    return {
-      status: "active",
-      cooldownLeftMs: 0,
-      expiresLeftMs: slot.expiresAt - now,
-      slot,
-      isMine,
-      ownerLabel: slot.partyCode ? `[${slot.partyCode}]` : (slot.ownerName || "其他玩家"),
-    };
-  }
-  if ((slot.cooldownUntil || 0) > now) {
-    return {
-      status: "cooldown",
-      cooldownLeftMs: slot.cooldownUntil - now,
-      expiresLeftMs: 0,
-      slot,
-      isMine,
-    };
-  }
-  return { status: "idle", cooldownLeftMs: 0, expiresLeftMs: 0, slot, isMine: false };
-}
-
-export function canJoinActiveSlot(site, state, now = nowMs()) {
-  if (!site || site.isTest || site.isAirdrop) {
-    return { hasTeamSlot: false, ok: false, error: "" };
-  }
-  const slot = slotMap.get(site.id);
-  if (!slot || slot.status !== "active" || (slot.expiresAt || 0) <= now) {
-    return { hasTeamSlot: false, ok: false, error: "" };
-  }
-  const sameParty = Boolean(state?.partyKey && slot.partyKey && slot.partyKey === state.partyKey);
-  if (!sameParty || slot.ownerUid === state?.uid) {
-    return { hasTeamSlot: false, ok: false, error: "" };
-  }
-  if (now < (state.deadUntil || 0)) {
-    return { hasTeamSlot: true, ok: false, slot, error: "陣亡期間無法加入共鬥。" };
-  }
-  if (now < (state.shieldLockUntil || 0)) {
-    const left = deps?.fmtMMSS ? deps.fmtMMSS(state.shieldLockUntil - now) : "";
-    return { hasTeamSlot: true, ok: false, slot, error: `PvP 交戰鎖定中，無法加入共鬥（剩 ${left}）。` };
-  }
-  if (state.shieldOn) {
-    return { hasTeamSlot: true, ok: false, slot, error: "請先關閉保護裝置再加入共鬥。" };
-  }
-  const dist = deps?.distMeters ? deps.distMeters(state.lat, state.lng, site.lat, site.lng) : 0;
-  if (dist > SITE_TRIGGER_M) {
-    return { hasTeamSlot: true, ok: false, slot, error: `距離太遠（${Math.round(dist)}m），請走近至 ${SITE_TRIGGER_M}m 內加入。` };
-  }
-  return { hasTeamSlot: true, ok: true, slot, error: "" };
-}
-
-export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey, state) {
-  const now = nowMs();
-  if (!site) return { ok: false, error: "找不到該副本據點。" };
-
-  const variant = getSiteVariant(site, now);
-  const finalMode = variant.modeId || modeId;
-  const finalDiff = variant.difficulty || difficulty;
-  const keyMeta = getRequiredKeyMeta(finalDiff);
-  const ownedKeyCount = Number(state.inv?.[keyMeta.keyId] || 0);
-  const runId = `run_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-
-  if (now < (state.deadUntil || 0)) return { ok: false, error: "陣亡期間無法開啟副本。" };
-  if (now < (state.shieldLockUntil || 0)) {
-    const left = deps?.fmtMMSS ? deps.fmtMMSS(state.shieldLockUntil - now) : "";
-    return { ok: false, error: `PvP 交戰鎖定中，無法進入副本（剩 ${left}）。` };
-  }
-  if (state.shieldOn) return { ok: false, error: "請先關閉保護裝置再進入副本。" };
-
-  const dist = deps?.distMeters ? deps.distMeters(state.lat, state.lng, site.lat, site.lng) : 0;
-  const maxDist = site.isAirdrop ? AIRDROP_TRIGGER_M : SITE_TRIGGER_M;
-  if (!site.isTest && dist > maxDist) {
-    return { ok: false, error: `距離太遠（${Math.round(dist)}m），請走近至 ${maxDist}m 內再開啟。` };
-  }
-
-  if (site.isAirdrop) {
-    if (now >= (site.expiresAt || 0)) {
-      removeActiveAirdrop();
-      return { ok: false, error: "此空投已逾時消失。" };
+    // 2. 依同場人數動態決定戰利品箱數量（人越多箱子越多、紫金機率越高）
+    const crateCount = Math.min(14, 6 + state.playerCount * 2);
+    for (let i = 0; i < crateCount; i++) {
+      spawnLootCrateNear(playerLat, playerLng, 15, 85);
     }
-    return { ok: true, runId, consumedKey: false, consumedKeyId: "", prevCooldownUntil: 0, variant };
-  }
 
-  const newSlotPayload = {
-    siteId: site.id,
-    siteName: site.name,
-    runId,
-    ownerUid: state.uid,
-    ownerName: state.codename,
-    partyKey: state.partyKey || "",
-    partyCode: state.partyCode || "",
-    mode: finalMode,
-    difficulty: finalDiff,
-    variantId: variant.id,
-    status: "active",
-    wave: 1,
-    maxWaves: DUNGEON_MODES[finalMode]?.waves || 1,
-    teamCount: 1,
-    participants: [state.uid],
-    mobs: [],
-    wipeDeadline: 0,
-    wipePausedBy: "",
-    clearedRunId: "",
-    failedRunId: "",
-    startedAt: now,
-    expiresAt: now + SLOT_EXPIRE_MS,
-    cooldownUntil: 0,
-    updatedAt: now,
-  };
+    // 3. 生成 8 方向副本敵兵（一般突擊兵 + 重裝舉盾兵）
+    const enemyCount = Math.min(10, 4 + state.playerCount);
+    for (let i = 0; i < enemyCount; i++) {
+      const isHeavyShield = i % 3 === 2;
+      spawnEnemyNear(playerLat, playerLng, 20, 75, isHeavyShield);
+    }
 
-  if (site.isTest) {
-    localTestSlots.set(site.id, newSlotPayload);
-    deps?.onSitesUpdated?.();
-    return { ok: true, runId, consumedKey: false, consumedKeyId: "", prevCooldownUntil: 0, variant };
-  }
+    // 4. 大型公園必刷一台雙層 8 方向巡邏裝甲車（人多時有機率升級為主戰戰車）
+    const vehicleType = state.playerCount >= 3 && Math.random() < 0.45 ? "tank" : "apc";
+    spawnVehicleNear(playerLat, playerLng, 35, 85, vehicleType);
 
-  if (!db || !fb) return { ok: false, error: "尚未連線至伺服器。" };
-  const ref = fb.doc(db, "dungeon_slots", site.id);
-
-  try {
-    let consumedKey = false;
-    let prevCooldownUntil = 0;
-
-    if (typeof fb.runTransaction === "function") {
-      await fb.runTransaction(db, async (tx) => {
-        const snap = await tx.get(ref);
-        if (snap.exists()) {
-          const d = snap.data();
-          const isActive = d.status === "active" && (d.expiresAt || 0) > now;
-          if (isActive && d.ownerUid !== state.uid) {
-            const who = d.partyCode ? `小隊 [${d.partyCode}]` : (d.ownerName || "其他玩家");
-            throw new Error(`此場地目前由 ${who} 挑戰中，同一場地限 1 隊遊玩。`);
-          }
-          const inCd = (d.cooldownUntil || 0) > now;
-          if (inCd) {
-            if (!useKey) {
-              const left = deps?.fmtMMSS ? deps.fmtMMSS(d.cooldownUntil - now) : `${keyMeta.cdHours} 小時內`;
-              throw new Error(`此場地冷卻中（剩 ${left}），可使用 ${keyMeta.icon} ${keyMeta.name}立即跳過。`);
-            }
-            if (ownedKeyCount <= 0) {
-              throw new Error(`沒有${keyMeta.name}（請至遊戲幣商店以 ${keyMeta.price} 幣購買）。`);
-            }
-            consumedKey = true;
-            prevCooldownUntil = d.cooldownUntil;
-          }
-        }
-        tx.set(ref, newSlotPayload);
-      });
-    } else {
-      const snap = await fb.getDoc(ref);
-      if (snap.exists()) {
-        const d = snap.data();
-        if (d.status === "active" && (d.expiresAt || 0) > now && d.ownerUid !== state.uid) {
-          return { ok: false, error: "此場地已有其他隊伍挑戰中。" };
-        }
-        if ((d.cooldownUntil || 0) > now) {
-          if (!useKey) return { ok: false, error: `此場地冷卻中，請使用 ${keyMeta.icon} ${keyMeta.name}跳過。` };
-          if (ownedKeyCount <= 0) return { ok: false, error: `沒有${keyMeta.name}。` };
-          consumedKey = true;
-          prevCooldownUntil = d.cooldownUntil;
+    // 5. 依排程表生成突發事件 NPC（最多 2 位）
+    let spawnedNpcCount = 0;
+    EVENT_SCHEDULES.forEach((evt) => {
+      if (spawnedNpcCount >= 2) return;
+      if (isScheduleActive(evt, isLargePark) && Math.random() <= evt.chance) {
+        if (spawnScheduledNPC(evt, playerLat, playerLng, 18, 65)) {
+          spawnedNpcCount++;
         }
       }
-      await fb.setDoc(ref, newSlotPayload);
-    }
+    });
 
-    slotMap.set(site.id, newSlotPayload);
-    deps?.onSitesUpdated?.();
-    return {
-      ok: true,
-      runId,
-      consumedKey,
-      consumedKeyId: consumedKey ? keyMeta.keyId : "",
-      prevCooldownUntil,
-      variant,
+    updateDungeonHud();
+    Utils.showTacticalAlert(`🛡️ 進入搜打撤：30 秒出生保護啟動（同場 ${state.playerCount} 人物資加碼）`, "flank-bonus", 3200);
+    return true;
+  }
+
+  function endRaid(reason = "ended") {
+    state.active = false;
+    state.mode = "free";
+    state.bounty = null;
+    state.lastCombatEndAt = Date.now();
+    closeNPCDialog();
+    clearEntities();
+    updateDungeonHud();
+    return reason;
+  }
+
+  function clearEntities() {
+    state.enemies = [];
+    state.vehicles = [];
+    state.crates = [];
+    state.npcs = [];
+    state.extractions = [];
+    state.activeContext = null;
+    updateContextButton();
+  }
+
+  function safePoint(lat, lng, minR, maxR) {
+    if (global.MapSystem) {
+      return global.MapSystem.findSafeSpawnPoint(lat, lng, minR, maxR);
+    }
+    return global.Utils ? global.Utils.offsetLatLng(lat, lng, minR + Math.random() * (maxR - minR), Math.random() * 360) : null;
+  }
+
+  // =========================================================================
+  // 5. 各類實體生成器（嚴格通過軍事區檢查）
+  // =========================================================================
+  function spawnLootCrateNear(lat, lng, minR = 15, maxR = 80, forcedRarity = null) {
+    const pos = safePoint(lat, lng, minR, maxR);
+    if (!pos) return null;
+
+    const rolled = global.ItemDB ? global.ItemDB.rollRandomLoot(state.playerCount) : { id: "L01", tier: 1 };
+    const rarity = forcedRarity || rolled.tier || 1;
+    const crate = {
+      id: nextId("crate"),
+      lat: pos.lat,
+      lng: pos.lng,
+      rarity,
+      itemId: rolled.id,
+      opened: false
     };
-  } catch (err) {
-    return { ok: false, error: err?.message || "場地佔用失敗，請稍後再試。" };
-  }
-}
-
-export async function syncHostSlotState(db, fb, site, patch) {
-  if (!site || site.isTest || site.isAirdrop || !db || !fb) return;
-  const now = nowMs();
-  const payload = {
-    ...patch,
-    updatedAt: now,
-    expiresAt: now + SLOT_EXPIRE_MS,
-  };
-  try {
-    await fb.setDoc(fb.doc(db, "dungeon_slots", site.id), payload, { merge: true });
-    const prev = slotMap.get(site.id) || {};
-    slotMap.set(site.id, { ...prev, ...payload });
-  } catch (_) {}
-}
-
-export async function releaseSiteSlot(db, fb, site, state, cleared, prevCooldownUntil = 0, difficulty = null, extra = null) {
-  if (!site || site.isAirdrop) return;
-  if (site.isTest) {
-    localTestSlots.delete(site.id);
-    deps?.onSitesUpdated?.();
-    return;
+    state.crates.push(crate);
+    return crate;
   }
 
-  const now = nowMs();
-  const resolvedDiff = difficulty || getSiteVariant(site, now).difficulty;
-  let nextCooldown = 0;
-  if (cleared) {
-    nextCooldown = now + getSiteCooldownMs(resolvedDiff);
-  } else if (extra?.failedPenalty) {
-    nextCooldown = Math.max(prevCooldownUntil || 0, now + getFailCooldownMs(resolvedDiff));
-  } else if (prevCooldownUntil > now) {
-    nextCooldown = prevCooldownUntil;
+  function spawnEnemyNear(lat, lng, minR = 20, maxR = 75, isHeavyShield = false) {
+    const pos = safePoint(lat, lng, minR, maxR);
+    if (!pos) return null;
+
+    const enemy = {
+      id: nextId("en"),
+      name: isHeavyShield ? "重裝盾衛" : "特勤突擊兵",
+      faction: isHeavyShield ? "heavy" : "enemy",
+      lat: pos.lat,
+      lng: pos.lng,
+      facing: Math.random() * 360,
+      hp: isHeavyShield ? 130 : 100,
+      maxHp: isHeavyShield ? 130 : 100,
+      armor: isHeavyShield ? 200 : 100,
+      maxArmor: isHeavyShield ? 200 : 100,
+      helmetArmor: isHeavyShield ? 80 : 40,
+      vestTag: isHeavyShield ? "vest_lv2" : "vest_lv1",
+      helmetTag: isHeavyShield ? "helm_lv2" : "helm_lv1",
+      backpackTag: isHeavyShield ? "bp_medium" : "bp_small",
+      weaponCat: isHeavyShield ? "pistol" : (Math.random() < 0.35 ? "smg" : "ar"),
+      shieldRaised: isHeavyShield,
+      shieldHp: isHeavyShield ? 300 : 0,
+      fireCooldown: 1.8 + Math.random() * 1.5,
+      patrolAngle: Math.random() * 360,
+      rewardCR: isHeavyShield ? 680 : 420,
+      rewardMP: isHeavyShield ? 8 : 4
+    };
+    state.enemies.push(enemy);
+    return enemy;
   }
 
-  const payload = {
-    siteId: site.id,
-    siteName: site.name,
-    ownerUid: state.uid,
-    ownerName: state.codename,
-    partyKey: state.partyKey || "",
-    partyCode: state.partyCode || "",
-    difficulty: resolvedDiff,
-    status: nextCooldown > now ? "cooldown" : "idle",
-    mobs: [],
-    wipeDeadline: 0,
-    wipePausedBy: "",
-    expiresAt: 0,
-    cooldownUntil: nextCooldown,
-    updatedAt: now,
-  };
+  function spawnVehicleNear(lat, lng, minR = 35, maxR = 85, type = "apc") {
+    const pos = safePoint(lat, lng, minR, maxR);
+    if (!pos) return null;
 
-  if (cleared && extra?.runId) {
-    payload.clearedRunId = extra.runId;
-    payload.clearedAt = now;
-    payload.failedRunId = "";
-    payload.participants = Array.isArray(extra.participants) ? extra.participants : [state.uid];
-    payload.leaderUid = extra.leaderUid || state.uid;
-  } else if (!cleared && extra?.runId) {
-    payload.failedRunId = extra.runId;
-    payload.failedAt = now;
-    payload.failReason = extra.failReason || "";
+    const isTank = type === "tank";
+    const veh = {
+      id: nextId("veh"),
+      type,
+      name: isTank ? "主戰戰車 MBT" : "輪式裝甲車 APC",
+      lat: pos.lat,
+      lng: pos.lng,
+      originLat: lat,
+      originLng: lng,
+      orbitAngle: Math.random() * Math.PI * 2,
+      orbitRadiusM: Math.max(32, minR + 12),
+      hullFacing: 0,
+      turretFacing: 0,
+      hp: isTank ? 1800 : 1100,
+      maxHp: isTank ? 1800 : 1100,
+      fireCooldown: 3.5,
+      rewardCR: isTank ? 3200 : 2000,
+      rewardMP: isTank ? 30 : 18
+    };
+    state.vehicles.push(veh);
+    return veh;
   }
 
-  if (!db || !fb) return;
-  try {
-    await fb.setDoc(fb.doc(db, "dungeon_slots", site.id), payload, { merge: true });
-    const prev = slotMap.get(site.id) || {};
-    slotMap.set(site.id, { ...prev, ...payload });
-    deps?.onSitesUpdated?.();
-  } catch (_) {}
-}
+  function spawnScheduledNPC(evt, lat, lng, minR = 16, maxR = 60) {
+    const pos = safePoint(lat, lng, minR, maxR);
+    if (!pos) return null;
 
-// ── 4. 戰術地圖圖釘轉換 ──
+    const npc = {
+      id: nextId("npc"),
+      eventId: evt.id,
+      role: evt.role,
+      name: evt.name,
+      roleTag: evt.roleTag,
+      greeting: evt.greeting,
+      options: evt.options,
+      lat: pos.lat,
+      lng: pos.lng,
+      facing: Math.random() * 360,
+      completed: false
+    };
+    state.npcs.push(npc);
+    return npc;
+  }
 
-function fmtCooldownShort(ms) {
-  const totalMin = Math.max(1, Math.ceil(ms / 60000));
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  return h > 0 ? `${h}h${String(m).padStart(2, "0")}m` : `${m}m`;
-}
+  /**
+   * 供 Chen 開發者測試面板一鍵召喚指定 NPC 到面前 6m 實測對話
+   */
+  function spawnNPCByRole(role, playerLat, playerLng, playerHeading) {
+    const Utils = global.Utils;
+    if (!Utils) return null;
 
-export function buildDungeonMapMarkers(state, onSelectSite, now = nowMs()) {
-  const items = [];
-  for (const site of getAllDungeonSites()) {
-    const dist = deps?.distMeters ? Math.round(deps.distMeters(state.lat, state.lng, site.lat, site.lng)) : 0;
+    const evt = EVENT_SCHEDULES.find((e) => e.role === role) || EVENT_SCHEDULES[0];
+    const pos = Utils.offsetLatLng(playerLat, playerLng, 6, playerHeading || 0);
+    const npc = {
+      id: nextId("dev_npc"),
+      eventId: evt.id,
+      role: evt.role,
+      name: evt.name,
+      roleTag: evt.roleTag,
+      greeting: evt.greeting,
+      options: evt.options,
+      lat: pos.lat,
+      lng: pos.lng,
+      facing: Utils.normalizeAngle((playerHeading || 0) + 180),
+      completed: false
+    };
+    state.npcs.push(npc);
+    Utils.showTacticalAlert(`💬 已召喚測試 NPC：${npc.name}`, "flank-bonus", 1800);
+    return npc;
+  }
 
-    if (site.isAirdrop) {
-      const remMin = Math.max(1, Math.ceil(((site.expiresAt || 0) - now) / 60000));
-      const isHard = site.difficulty === "hard";
-      items.push({
-        id: site.id,
-        lat: site.lat,
-        lng: site.lng,
-        radiusM: 22,
-        color: isHard ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal,
-        label: `${site.icon} ${site.name} (${remMin}m) · ${dist}m`,
-        onClick: () => onSelectSite?.(site),
-      });
-      continue;
+  // =========================================================================
+  // 6. 每幀更新：倒數計時、敵兵 8 方向 AI、裝甲車雙層轉向、近距互動偵測
+  // =========================================================================
+  function update(dt, playerPos, playerHeading) {
+    const Utils = global.Utils;
+    if (!Utils || !playerPos) return;
+
+    const now = Date.now();
+    const safeDt = Math.min(0.1, Math.max(0.001, dt || 0.016));
+    const inProtection = now < state.spawnProtectionUntil;
+
+    // 1. 副本倒數計時
+    if (state.active) {
+      state.timeLeftSec = Math.max(0, state.timeLeftSec - safeDt);
+      updateDungeonHud();
+      if (state.timeLeftSec <= 0) {
+        Utils.showTacticalAlert("⏱️ 撤離時間耗盡，未能及時撤離！", "", 3000);
+        endRaid("timeout");
+        if (typeof callbacks.onExtractSuccess === "function") {
+          callbacks.onExtractSuccess({ success: false, reason: "timeout" });
+        }
+        return;
+      }
     }
 
-    const v = getSiteVariant(site, now);
-    const st = getSiteStatus(site, state, now);
-    let color = v.color;
-    let strokeColor = v.strokeColor || "#ffffff";
-    let tag = site.isTest ? "免冷卻·測試" : "可挑戰";
+    // 2. 限時懸賞倒數檢查
+    if (state.bounty && state.bounty.active && now > state.bounty.expiresAt) {
+      state.bounty.active = false;
+      Utils.showTacticalAlert("⏱️ 裝甲車限時懸賞已逾時失效", "", 2200);
+    }
 
-    if (st.status === "active") {
-      strokeColor = st.isMine ? SITE_COLORS.activeSelf : SITE_COLORS.active;
-      if (st.isMine) {
-        tag = st.slot?.ownerUid && st.slot.ownerUid !== state?.uid
-          ? "👥 隊友挑戰中（可加入）"
-          : "我方進行中";
+    // 3. 更新副本敵兵（緩慢巡邏＋轉向玩家＋射擊）
+    state.enemies.forEach((en) => {
+      if (en.hp <= 0) return;
+      const dist = Utils.haversineDist(playerPos.lat, playerPos.lng, en.lat, en.lng);
+      const bearingToPlayer = Utils.calcBearing(en.lat, en.lng, playerPos.lat, playerPos.lng);
+
+      // 重裝盾兵轉身較慢，保留讓玩家繞側破盾的操作空間
+      const turnRate = en.shieldRaised ? 28 : 75;
+      const diff = Utils.angleDiff(bearingToPlayer, en.facing);
+      en.facing = Utils.normalizeAngle(en.facing + Utils.clamp(diff, -turnRate * safeDt, turnRate * safeDt));
+
+      if (!inProtection && dist <= 55) {
+        en.fireCooldown -= safeDt;
+        if (en.fireCooldown <= 0) {
+          en.fireCooldown = en.shieldRaised ? 2.4 : 1.7 + Math.random() * 0.9;
+          if (typeof callbacks.onPlayerHit === "function") {
+            const rawDmg = en.shieldRaised ? 9 : 13;
+            callbacks.onPlayerHit({
+              damage: rawDmg,
+              fromBearing: Utils.calcBearing(playerPos.lat, playerPos.lng, en.lat, en.lng),
+              sourceName: en.name,
+              canCripple: Math.random() < 0.22
+            });
+          }
+        }
+      }
+    });
+
+    // 4. 更新雙層 8 方向裝甲車／戰車（車身沿安全圓周巡邏、砲塔獨立慢速追蹤玩家）
+    state.vehicles.forEach((veh) => {
+      if (veh.hp <= 0) return;
+      const angularSpeed = veh.type === "tank" ? 0.08 : 0.14;
+      const nextAngle = veh.orbitAngle + angularSpeed * safeDt;
+      const nextPos = Utils.offsetLatLng(veh.originLat, veh.originLng, veh.orbitRadiusM, (nextAngle * 180) / Math.PI);
+
+      // 若下一點逼近軍事緩衝帶，則反向巡邏
+      if (!global.MapSystem || global.MapSystem.isSafeSpawnZone(nextPos.lat, nextPos.lng)) {
+        veh.hullFacing = Utils.calcBearing(veh.lat, veh.lng, nextPos.lat, nextPos.lng);
+        veh.lat = nextPos.lat;
+        veh.lng = nextPos.lng;
+        veh.orbitAngle = nextAngle;
       } else {
-        tag = `🔒 ${st.ownerLabel} 挑戰中`;
+        veh.orbitAngle -= angularSpeed * safeDt * 2;
       }
-    } else if (st.status === "cooldown") {
-      color = SITE_COLORS.cooldown;
-      strokeColor = "#cbd5e1";
-      tag = `⏳ 冷卻 ${fmtCooldownShort(st.cooldownLeftMs)}`;
-    }
 
-    const prefix = site.isTest ? "🧪 " : `${v.icon} `;
-    items.push({
-      id: site.id,
-      lat: site.lat,
-      lng: site.lng,
-      radiusM: site.isTest ? 20 : SITE_TRIGGER_M,
-      color,
-      strokeColor,
-      isHell: v.difficulty === "hell",
-      label: `${prefix}${site.name} [${v.shortTag}] · ${tag} · ${dist}m`,
-      onClick: () => onSelectSite?.(site),
+      // 砲塔獨立轉向瞄準玩家
+      const bearingToPlayer = Utils.calcBearing(veh.lat, veh.lng, playerPos.lat, playerPos.lng);
+      const tDiff = Utils.angleDiff(bearingToPlayer, veh.turretFacing);
+      const turretSpeed = veh.type === "tank" ? 22 : 34;
+      veh.turretFacing = Utils.normalizeAngle(veh.turretFacing + Utils.clamp(tDiff, -turretSpeed * safeDt, turretSpeed * safeDt));
+
+      const dist = Utils.haversineDist(playerPos.lat, playerPos.lng, veh.lat, veh.lng);
+      if (!inProtection && dist <= 75 && Math.abs(tDiff) < 18) {
+        veh.fireCooldown -= safeDt;
+        if (veh.fireCooldown <= 0) {
+          veh.fireCooldown = veh.type === "tank" ? 4.8 : 3.2;
+          if (typeof callbacks.onPlayerHit === "function") {
+            callbacks.onPlayerHit({
+              damage: veh.type === "tank" ? 32 : 20,
+              fromBearing: Utils.calcBearing(playerPos.lat, playerPos.lng, veh.lat, veh.lng),
+              sourceName: veh.name,
+              canCripple: true
+            });
+          }
+        }
+      }
     });
-  }
-  return items;
-}
 
-// ── 5. 怪物難度縮放、8 兵種戰術 AI、醫護補血、四方向同步與波次生成 ──
+    // 5. NPC 面向靠近的玩家
+    state.npcs.forEach((npc) => {
+      const dist = Utils.haversineDist(playerPos.lat, playerPos.lng, npc.lat, npc.lng);
+      if (dist <= 18) {
+        npc.facing = Utils.calcBearing(npc.lat, npc.lng, playerPos.lat, playerPos.lng);
+      }
+    });
 
-export function scaleMobHp(baseHp, teamCount = 1) {
-  const n = Math.max(1, Number(teamCount || 1));
-  return Math.round(baseHp * (1 + 0.6 * (n - 1)));
-}
-
-export function rescaleMobsForTeamCount(mobs, oldCount, newCount) {
-  const oldN = Math.max(1, Number(oldCount || 1));
-  const newN = Math.max(1, Number(newCount || 1));
-  if (newN <= oldN || !Array.isArray(mobs)) return false;
-  const mult = (1 + 0.6 * (newN - 1)) / (1 + 0.6 * (oldN - 1));
-  mobs.forEach((m) => {
-    if (!m || m.hp <= 0) return;
-    const nextMaxHp = Math.round(m.maxHp * mult);
-    const addHp = Math.max(0, nextMaxHp - m.maxHp);
-    m.maxHp = nextMaxHp;
-    m.hp = Math.min(nextMaxHp, m.hp + addHp);
-    if (m.maxArmor > 0) {
-      const nextMaxAr = Math.round(m.maxArmor * mult);
-      const addAr = Math.max(0, nextMaxAr - m.maxArmor);
-      m.maxArmor = nextMaxAr;
-      if (m.armor > 0) m.armor = Math.min(nextMaxAr, m.armor + addAr);
-    }
-  });
-  return true;
-}
-
-export function recordMobAggro(mob, attackerUid, now = nowMs()) {
-  if (!mob || !attackerUid) return;
-  mob.aggroUid = attackerUid;
-  mob.aggroUntil = now + 5500;
-}
-
-export function selectMobTarget(mob, aliveTargets, now = nowMs()) {
-  if (!Array.isArray(aliveTargets) || aliveTargets.length === 0) return null;
-  let nearest = aliveTargets[0];
-  let nearestDist = deps.distMeters(mob.lat, mob.lng, nearest.lat, nearest.lng);
-  let aggroTgt = null;
-  let aggroDist = Infinity;
-
-  for (let i = 0; i < aliveTargets.length; i++) {
-    const t = aliveTargets[i];
-    const d = deps.distMeters(mob.lat, mob.lng, t.lat, t.lng);
-    if (d < nearestDist) {
-      nearestDist = d;
-      nearest = t;
-    }
-    if (mob.aggroUid && t.uid === mob.aggroUid && now < (mob.aggroUntil || 0)) {
-      aggroTgt = t;
-      aggroDist = d;
-    }
+    // 6. 偵測最近可互動目標（撤離點 > NPC > 戰利品箱）
+    detectNearestInteractable(playerPos);
   }
 
-  const chosen = (aggroTgt && aggroDist <= nearestDist + 22)
-    ? { target: aggroTgt, dist: aggroDist }
-    : { target: nearest, dist: nearestDist };
+  function detectNearestInteractable(playerPos) {
+    const Utils = global.Utils;
+    let found = null;
 
-  // 鎖定目標時同步更新怪物羅盤朝向（包含 Boss 蓄力與射手蹲下瞄準）
-  mob.facing = Math.round(calcBearing(mob.lat, mob.lng, chosen.target.lat, chosen.target.lng));
-  return chosen;
-}
-
-// 戰地醫護兵補血邏輯（隊長端每幀檢查，每 5.2 秒替 28m 內最殘血友軍回血）
-export function stepMedicHeal(mob, allMobs, now = nowMs()) {
-  if (!mob || mob.kind !== "medic" || mob.hp <= 0) return null;
-  if (now < (mob.stunUntil || 0) || now < (mob.nextHealAt || 0)) return null;
-  if (!Array.isArray(allMobs) || !deps?.distMeters) return null;
-
-  let best = null;
-  let bestRatio = 0.96;
-  for (let i = 0; i < allMobs.length; i++) {
-    const ally = allMobs[i];
-    if (!ally || ally.hp <= 0 || ally.hp >= ally.maxHp) continue;
-    const d = deps.distMeters(mob.lat, mob.lng, ally.lat, ally.lng);
-    if (d > 28) continue;
-    const ratio = ally.hp / Math.max(1, ally.maxHp);
-    if (ratio < bestRatio) {
-      bestRatio = ratio;
-      best = ally;
-    }
-  }
-
-  mob.nextHealAt = now + 5200;
-  if (!best) return null;
-
-  const healAmt = Math.min(180, Math.max(35, Math.round(best.maxHp * 0.16)));
-  const before = best.hp;
-  best.hp = Math.min(best.maxHp, best.hp + healAmt);
-  mob.healFxUntil = now + 950;
-  return { healed: true, targetName: best.name, amount: best.hp - before };
-}
-
-// 8 兵種差異化戰術走位（射手蹲下瞄準停步／擲彈兵蓄力停步／霰彈蛇行／無人機繞飛）
-export function stepMobMovement(mob, tgt, dist, site, now, dt) {
-  if (!mob || !tgt || !site || !deps?.offsetLatLng || !deps?.distMeters) return;
-
-  const br = calcBearing(mob.lat, mob.lng, tgt.lat, tgt.lng);
-  mob.facing = Math.round(br);
-
-  const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
-
-  // 步槍兵、狙擊手蹲下瞄準期間停步穩槍；擲彈兵舉手蓄力投擲期間定點站穩
-  if (mob.kind === "shooter" && dist <= mob.range && timeToAtk < 850) return;
-  if (mob.kind === "sniper" && dist <= mob.range && timeToAtk < 1200) return;
-  if (mob.kind === "grenadier" && dist <= mob.range && timeToAtk < 950) return;
-
-  const enraged = Boolean(mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35);
-
-  const flipInterval = mob.kind === "shotgun" ? 1400 : (mob.kind === "drone" ? 2100 : 3200);
-  if (!mob.nextStrafeFlipAt || now >= mob.nextStrafeFlipAt) {
-    mob.strafeDir = (mob.strafeDir || 1) * -1;
-    mob.nextStrafeFlipAt = now + flipInterval + Math.random() * 1200;
-  }
-
-  let moveSpeed = mob.speed || 0;
-  let moveBearing = br;
-  let stepDist = 0;
-
-  if (mob.kind === "rusher") {
-    if (dist > 11 && dist <= 26 && now >= (mob.nextDashAt || 0)) {
-      mob.dashUntil = now + 1800;
-      mob.nextDashAt = now + 6200;
-    }
-    const dashing = now < (mob.dashUntil || 0);
-    if (dist > mob.stopDist) {
-      moveSpeed = mob.speed * (dashing ? 1.9 : 1);
-      moveBearing = (br + (dashing ? (mob.strafeDir || 1) * 16 : 0) + 360) % 360;
-      stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
-    }
-  } else if (mob.kind === "shotgun") {
-    if (dist > mob.stopDist) {
-      moveBearing = (br + (mob.strafeDir || 1) * 34 + 360) % 360;
-      stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
-    } else {
-      moveBearing = (br + (mob.strafeDir || 1) * 85 + 360) % 360;
-      stepDist = moveSpeed * 0.55 * dt;
-    }
-  } else if (mob.kind === "drone") {
-    if (dist < 14) {
-      moveBearing = (br + 150 * (mob.strafeDir || 1) + 360) % 360;
-      stepDist = moveSpeed * dt;
-    } else if (dist > 26) {
-      moveBearing = (br + (mob.strafeDir || 1) * 28 + 360) % 360;
-      stepDist = moveSpeed * dt;
-    } else {
-      moveBearing = (br + (mob.strafeDir || 1) * 88 + 360) % 360;
-      stepDist = moveSpeed * 0.92 * dt;
-    }
-  } else if (mob.kind === "shooter" || mob.kind === "sniper" || mob.kind === "medic" || mob.kind === "grenadier") {
-    const retreatDist = mob.retreatDist || 18;
-    if (dist < retreatDist) {
-      moveBearing = (br + 180 + (mob.strafeDir || 1) * 20 + 360) % 360;
-      stepDist = moveSpeed * 0.92 * dt;
-    } else if (dist > mob.stopDist) {
-      moveBearing = br;
-      stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
-    } else {
-      moveBearing = (br + (mob.strafeDir || 1) * 90 + 360) % 360;
-      stepDist = moveSpeed * 0.45 * dt;
-    }
-  } else if (mob.kind === "shield") {
-    if (dist > mob.stopDist) {
-      moveSpeed = mob.speed * ((mob.armor || 0) <= 0 ? 1.25 : 1);
-      stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
-    }
-  } else if (mob.isBoss) {
-    const spd = mob.speed * (enraged ? 1.35 : 1);
-    if (dist > mob.stopDist) {
-      stepDist = Math.min(dist - mob.stopDist, spd * dt);
-    } else {
-      moveBearing = (br + (mob.strafeDir || 1) * 85 + 360) % 360;
-      stepDist = spd * 0.38 * dt;
-    }
-  } else if (moveSpeed > 0 && dist > mob.stopDist) {
-    stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
-  }
-
-  if (stepDist <= 0) return;
-  const nextPos = deps.offsetLatLng(mob.lat, mob.lng, stepDist, moveBearing);
-  const curSiteDist = deps.distMeters(site.lat, site.lng, mob.lat, mob.lng);
-  const nextSiteDist = deps.distMeters(site.lat, site.lng, nextPos.lat, nextPos.lng);
-  if (nextSiteDist <= MOB_LEASH_M || nextSiteDist < curSiteDist) {
-    mob.lat = nextPos.lat;
-    mob.lng = nextPos.lng;
-    mob.dispLat = mob.lat;
-    mob.dispLng = mob.lng;
-  }
-}
-
-// 精簡序列化怪物陣列（搭便車同步朝向 fa 與各狀態，零額外 Firestore 寫入）
-export function serializeMobs(mobs = []) {
-  return mobs
-    .filter((m) => m && m.hp > 0)
-    .map((m) => ({
-      id: m.id,
-      k: m.kind,
-      n: m.name,
-      b: m.isBoss ? 1 : 0,
-      z: m.isZombie ? 1 : 0,
-      hp: Math.round(m.hp),
-      mhp: Math.round(m.maxHp),
-      ar: Math.round(m.armor || 0),
-      mar: Math.round(m.maxArmor || 0),
-      lat: roundCoord(m.lat),
-      lng: roundCoord(m.lng),
-      f: m.floor || 1,
-      fa: Math.round(m.facing || 0),
-      ce: m.chargeEndAt || 0,
-      su: m.stunUntil || 0,
-      na: m.nextAttackAt || 0,
-      du: m.dashUntil || 0,
-      hf: m.healFxUntil || 0,
-      eg: m.enraged ? 1 : 0,
-    }));
-}
-
-export function deserializeMobs(rawList = [], prevMobs = []) {
-  const prevById = new Map();
-  (prevMobs || []).forEach((m) => { if (m?.id) prevById.set(m.id, m); });
-  return (rawList || []).map((r) => {
-    const prev = prevById.get(r.id);
-    return {
-      id: r.id,
-      kind: r.k || "rusher",
-      name: r.n || "敵兵",
-      isBoss: Boolean(r.b),
-      isZombie: Boolean(r.z),
-      hp: Number(r.hp || 0),
-      maxHp: Math.max(1, Number(r.mhp || r.hp || 1)),
-      armor: Number(r.ar || 0),
-      maxArmor: Number(r.mar || 0),
-      lat: Number(r.lat || 0),
-      lng: Number(r.lng || 0),
-      dispLat: prev ? (prev.dispLat ?? prev.lat) : Number(r.lat || 0),
-      dispLng: prev ? (prev.dispLng ?? prev.lng) : Number(r.lng || 0),
-      floor: Number(r.f || 1),
-      facing: typeof r.fa === "number" ? r.fa : (prev?.facing ?? null),
-      chargeEndAt: Number(r.ce || 0),
-      stunUntil: Number(r.su || 0),
-      nextAttackAt: Number(r.na || 0),
-      dashUntil: Number(r.du || 0),
-      healFxUntil: Number(r.hf || 0),
-      enraged: Boolean(r.eg),
-    };
-  });
-}
-
-function makeMob(spec, idx, centerLat, centerLng, teamCount, difficulty, floor, now) {
-  const bear = spec.bear ?? Math.random() * 360;
-  const dist = spec.dist ?? (18 + Math.random() * 14);
-  const pos = deps?.offsetLatLng
-    ? deps.offsetLatLng(centerLat, centerLng, dist, bear)
-    : { lat: centerLat, lng: centerLng };
-  const dmgMult = difficulty === "hell" ? 1.8 : (difficulty === "hard" ? 1.4 : 1);
-  const hp = scaleMobHp(spec.hp, teamCount);
-  const armor = spec.armor ? scaleMobHp(spec.armor, teamCount) : 0;
-
-  return {
-    id: `mob_${now.toString(36)}_${idx}_${Math.floor(Math.random() * 999)}`,
-    kind: spec.kind,
-    name: spec.name,
-    isBoss: Boolean(spec.isBoss),
-    isZombie: Boolean(spec.isZombie),
-    hp,
-    maxHp: hp,
-    armor,
-    maxArmor: armor,
-    dmg: Math.round(spec.dmg * dmgMult),
-    ultDmg: spec.ultDmg ? Math.round(spec.ultDmg) : 0,
-    splashM: spec.splashM || 0,
-    range: spec.range,
-    stopDist: spec.stopDist,
-    retreatDist: spec.retreatDist || 0,
-    speed: spec.speed,
-    attackMs: spec.attackMs,
-    nextAttackAt: now + 1800 + Math.random() * 1400,
-    nextHealAt: spec.kind === "medic" ? now + 3800 + Math.random() * 1200 : 0,
-    healFxUntil: 0,
-    dashUntil: 0,
-    nextDashAt: now + 2600 + Math.random() * 2200,
-    strafeDir: Math.random() > 0.5 ? 1 : -1,
-    nextStrafeFlipAt: now + 2000 + Math.random() * 1800,
-    aggroUid: "",
-    aggroUntil: 0,
-    facing: Math.round((bear + 180) % 360),
-    enraged: false,
-    warnAt: 0,
-    chargeEndAt: 0,
-    nextUltAt: spec.isBoss ? now + 14000 : 0,
-    stunUntil: 0,
-    summonMarks: spec.summonMarks ? [...spec.summonMarks] : [],
-    lat: pos.lat,
-    lng: pos.lng,
-    dispLat: pos.lat,
-    dispLng: pos.lng,
-    floor: floor || 1,
-  };
-}
-
-export function buildWaveMobs(modeId, difficulty, waveNum, centerLat, centerLng, teamCount = 1, floor = 1, now = nowMs()) {
-  const isHard = difficulty === "hard";
-  const isHell = difficulty === "hell";
-  const rusherSpeed = isHell ? 1.1 : (isHard ? 1.0 : 0.9);
-  const specs = [];
-
-  const rusher = (hp, name = "突擊兵") => ({
-    kind: "rusher", name, hp, armor: 0, dmg: 8, range: 16, stopDist: 9, speed: rusherSpeed, attackMs: 1200, dist: 18 + Math.random() * 12,
-  });
-  const shooter = (hp, name = "步槍兵") => ({
-    kind: "shooter", name, hp, armor: 0, dmg: 12, range: 95, stopDist: 34, retreatDist: 18, speed: 0.75, attackMs: 2600, dist: 24 + Math.random() * 10,
-  });
-  const shield = (hp, armor, name = "重裝盾兵") => ({
-    kind: "shield", name, hp, armor, dmg: 11, range: 24, stopDist: 12, speed: 0.65, attackMs: 1800, dist: 18 + Math.random() * 10,
-  });
-  const sniper = (hp, name = "遠程狙擊手") => ({
-    kind: "sniper", name, hp, armor: 0, dmg: 24, range: 135, stopDist: 44, retreatDist: 26, speed: 0.7, attackMs: 3900, dist: 29 + Math.random() * 6,
-  });
-  const medic = (hp, name = "戰地醫護兵") => ({
-    kind: "medic", name, hp, armor: 0, dmg: 7, range: 60, stopDist: 30, retreatDist: 20, speed: 0.85, attackMs: 2500, dist: 24 + Math.random() * 8,
-  });
-  const shotgun = (hp, name = "霰彈破門手") => ({
-    kind: "shotgun", name, hp, armor: 0, dmg: 18, range: 15, stopDist: 10, speed: rusherSpeed * 1.12, attackMs: 1650, dist: 17 + Math.random() * 10,
-  });
-  const grenadier = (hp, name = "擲彈兵") => ({
-    kind: "grenadier", name, hp, armor: 0, dmg: 17, splashM: 9, range: 44, stopDist: 28, retreatDist: 16, speed: 0.72, attackMs: 3500, dist: 23 + Math.random() * 8,
-  });
-  const drone = (hp, name = "攻擊無人機") => ({
-    kind: "drone", name, hp, armor: 0, dmg: 6, range: 48, stopDist: 20, speed: 2.1, attackMs: 1150, dist: 18 + Math.random() * 10,
-  });
-
-  if (modeId === "airdrop") {
-    if (!isHard) {
-      specs.push(rusher(150), shotgun(170), shooter(140), drone(95));
-    } else {
-      specs.push(shotgun(250), shooter(210), sniper(190), grenadier(220), medic(200), shield(220, 150));
-    }
-  } else if (modeId === "tower") {
-    if (!isHard) {
-      if (waveNum === 1) specs.push(rusher(170), shotgun(185), shooter(160), grenadier(175));
-      else if (waveNum === 2) specs.push(drone(100), shooter(160), sniper(150), medic(170), rusher(170));
-      else specs.push(shield(240, 160), shotgun(195), grenadier(185), medic(180), drone(110));
-    } else {
-      if (waveNum === 1) specs.push(rusher(230), shotgun(250), shooter(210), grenadier(230), drone(135));
-      else if (waveNum === 2) specs.push(shield(260, 180), sniper(210), shooter(210), medic(220), drone(140), shotgun(260));
-      else specs.push(shield(280, 200), sniper(230), grenadier(250), medic(240), drone(150), shotgun(300, "菁英破門手"));
-    }
-  } else if (modeId === "boss") {
-    if (isHell) {
-      specs.push({
-        kind: "boss",
-        name: "重裝指揮官 (地獄)",
-        isBoss: true,
-        hp: 3000,
-        armor: 1000,
-        dmg: 14,
-        ultDmg: 95,
-        range: 90,
-        stopDist: 26,
-        speed: 0.6,
-        attackMs: 2100,
-        dist: 26,
-        summonMarks: [0.75, 0.5, 0.25],
-      });
-    } else {
-      specs.push({
-        kind: "boss",
-        name: isHard ? "重裝指揮官 (困難)" : "重裝指揮官",
-        isBoss: true,
-        hp: isHard ? 2000 : 1200,
-        armor: isHard ? 700 : 400,
-        dmg: 14,
-        ultDmg: isHard ? 70 : 45,
-        range: 85,
-        stopDist: 26,
-        speed: 0.55,
-        attackMs: 2300,
-        dist: 26,
-        summonMarks: isHard ? [0.65, 0.3] : [0.5],
-      });
-    }
-  }
-
-  const baseAngle = Math.random() * 360;
-  return specs.map((sp, i) => {
-    sp.bear = (baseAngle + (360 / Math.max(1, specs.length)) * i + (Math.random() * 24 - 12) + 360) % 360;
-    return makeMob(sp, i, centerLat, centerLng, teamCount, difficulty, floor, now);
-  });
-}
-
-export function buildBossSummonMobs(difficulty, centerLat, centerLng, teamCount = 1, floor = 1, now = nowMs()) {
-  let specs;
-  if (difficulty === "hell") {
-    specs = [
-      { kind: "shield", name: "地獄護衛盾", hp: 280, armor: 200, dmg: 11, range: 24, stopDist: 12, speed: 0.65, attackMs: 1700, dist: 16 },
-      { kind: "shotgun", name: "地獄破門手", hp: 270, armor: 0, dmg: 18, range: 15, stopDist: 10, speed: 1.2, attackMs: 1550, dist: 14 },
-      { kind: "grenadier", name: "地獄擲彈兵", hp: 250, armor: 0, dmg: 18, splashM: 9, range: 44, stopDist: 28, retreatDist: 16, speed: 0.75, attackMs: 3200, dist: 22 },
-      { kind: "medic", name: "地獄醫護兵", hp: 240, armor: 0, dmg: 8, range: 60, stopDist: 30, retreatDist: 20, speed: 0.85, attackMs: 2400, dist: 24 },
-      { kind: "drone", name: "地獄無人機", hp: 145, armor: 0, dmg: 7, range: 48, stopDist: 20, speed: 2.2, attackMs: 1100, dist: 18 },
-    ];
-  } else if (difficulty === "hard") {
-    specs = [
-      { kind: "shield", name: "首領護衛盾", hp: 220, armor: 150, dmg: 10, range: 24, stopDist: 12, speed: 0.65, attackMs: 1800, dist: 16 },
-      { kind: "grenadier", name: "首領擲彈兵", hp: 210, armor: 0, dmg: 16, splashM: 9, range: 44, stopDist: 28, retreatDist: 16, speed: 0.72, attackMs: 3400, dist: 22 },
-      { kind: "medic", name: "首領醫護兵", hp: 200, armor: 0, dmg: 7, range: 60, stopDist: 30, retreatDist: 20, speed: 0.85, attackMs: 2500, dist: 24 },
-      { kind: "drone", name: "護衛無人機", hp: 125, armor: 0, dmg: 6, range: 48, stopDist: 20, speed: 2.1, attackMs: 1150, dist: 18 },
-    ];
-  } else {
-    specs = [
-      { kind: "shotgun", name: "首領破門手", hp: 160, armor: 0, dmg: 15, range: 15, stopDist: 10, speed: 1.0, attackMs: 1700, dist: 15 },
-      { kind: "grenadier", name: "首領擲彈兵", hp: 150, armor: 0, dmg: 14, splashM: 9, range: 42, stopDist: 26, retreatDist: 16, speed: 0.72, attackMs: 3600, dist: 22 },
-      { kind: "sniper", name: "首領狙擊手", hp: 140, armor: 0, dmg: 20, range: 120, stopDist: 42, retreatDist: 24, speed: 0.7, attackMs: 4000, dist: 28 },
-    ];
-  }
-  const baseAngle = Math.random() * 360;
-  return specs.map((sp, i) => {
-    sp.bear = (baseAngle + (360 / specs.length) * i) % 360;
-    return makeMob(sp, i, centerLat, centerLng, teamCount, difficulty, floor, now);
-  });
-}
-
-export function rollRandomDropItems(minCount, maxCount) {
-  if (maxCount <= 0) return [];
-  const count = minCount + Math.floor(Math.random() * (maxCount - minCount + 1));
-  const totalW = DROP_ITEM_POOL.reduce((s, it) => s + it.weight, 0);
-  const picked = [];
-  for (let i = 0; i < count; i++) {
-    let r = Math.random() * totalW;
-    for (const it of DROP_ITEM_POOL) {
-      r -= it.weight;
-      if (r <= 0) {
-        picked.push(it);
+    for (let i = 0; i < state.extractions.length; i++) {
+      const ex = state.extractions[i];
+      if (Utils.haversineDist(playerPos.lat, playerPos.lng, ex.lat, ex.lng) <= INTERACT_RANGE_EXTRACT_M) {
+        found = { type: "extraction", target: ex, label: "🚁 立即撤離（帶出全部戰利品）" };
         break;
       }
     }
-  }
-  return picked;
-}
 
-export function getModeReward(modeId, difficulty, isLeader = true) {
-  const mode = DUNGEON_MODES[modeId];
-  if (!mode) return { coins: 0, pts: 0, dropMin: 0, dropMax: 0 };
-  const r = mode.rewards[difficulty] || mode.rewards.normal;
-  return {
-    coins: r.coins,
-    pts: isLeader ? r.leaderPts : r.memberPts,
-    dropMin: r.dropMin,
-    dropMax: r.dropMax,
+    if (!found) {
+      for (let i = 0; i < state.npcs.length; i++) {
+        const npc = state.npcs[i];
+        if (Utils.haversineDist(playerPos.lat, playerPos.lng, npc.lat, npc.lng) <= INTERACT_RANGE_NPC_M) {
+          found = { type: "npc", target: npc, label: `💬 與 ${npc.name} 對話` };
+          break;
+        }
+      }
+    }
+
+    if (!found) {
+      for (let i = 0; i < state.crates.length; i++) {
+        const cr = state.crates[i];
+        if (!cr.opened && Utils.haversineDist(playerPos.lat, playerPos.lng, cr.lat, cr.lng) <= INTERACT_RANGE_CRATE_M) {
+          found = { type: "crate", target: cr, label: "📦 搜索戰利品箱" };
+          break;
+        }
+      }
+    }
+
+    state.activeContext = found;
+    updateContextButton();
+  }
+
+  function updateContextButton() {
+    const wrap = document.getElementById("context-action-wrap");
+    const btn = document.getElementById("btn-context-action");
+    if (!wrap || !btn) return;
+
+    if (!state.activeContext || state.activeNpcDialog) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    btn.textContent = state.activeContext.label;
+    wrap.classList.remove("hidden");
+  }
+
+  function triggerContextAction() {
+    if (!state.activeContext) return;
+    const { type, target } = state.activeContext;
+
+    if (type === "extraction") {
+      endRaid("extracted");
+      if (typeof callbacks.onExtractSuccess === "function") {
+        callbacks.onExtractSuccess({ success: true, reason: "extracted" });
+      }
+      return;
+    }
+
+    if (type === "crate" && !target.opened) {
+      target.opened = true;
+      if (typeof callbacks.onLootPickup === "function") {
+        callbacks.onLootPickup(target.itemId, target.rarity);
+      }
+      state.activeContext = null;
+      updateContextButton();
+      return;
+    }
+
+    if (type === "npc") {
+      openNPCDialog(target);
+    }
+  }
+
+  // =========================================================================
+  // 7. 戰術通訊 NPC 對話框與事件腳本執行器
+  // =========================================================================
+  function openNPCDialog(npc) {
+    const box = document.getElementById("npc-dialog-box");
+    const portrait = document.getElementById("npc-portrait-canvas");
+    const roleTag = document.getElementById("npc-role-tag");
+    const nameEl = document.getElementById("npc-name");
+    const textEl = document.getElementById("npc-text");
+    const optsEl = document.getElementById("npc-options");
+    if (!box || !optsEl) return;
+
+    state.activeNpcDialog = npc;
+    box.classList.remove("hidden", "under-attack");
+
+    if (global.Sprites && portrait) {
+      global.Sprites.renderNPCPortrait(npc.role, portrait);
+    }
+    if (roleTag) roleTag.textContent = npc.roleTag || "特勤 NPC";
+    if (nameEl) nameEl.textContent = npc.name;
+    if (textEl) textEl.textContent = npc.completed ? "交易與協助已完成，祝你順利撤離！" : npc.greeting;
+
+    optsEl.innerHTML = "";
+    (npc.options || []).forEach((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "npc-opt-btn";
+      btn.textContent = opt.label;
+      btn.addEventListener("click", () => executeNPCAction(npc, opt));
+      optsEl.appendChild(btn);
+    });
+
+    updateContextButton();
+  }
+
+  function closeNPCDialog() {
+    const box = document.getElementById("npc-dialog-box");
+    if (box) box.classList.add("hidden");
+    state.activeNpcDialog = null;
+    updateContextButton();
+  }
+
+  function markDialogUnderAttack() {
+    if (!state.activeNpcDialog) return;
+    const box = document.getElementById("npc-dialog-box");
+    if (box) box.classList.add("under-attack");
+    if (global.Utils) {
+      global.Utils.showTacticalAlert("⚠️ 警告：對話中遭到攻擊，點擊 ✖ 立即反擊！", "", 1800);
+    }
+  }
+
+  function executeNPCAction(npc, opt) {
+    const Utils = global.Utils;
+    if (!opt || opt.action === "close") {
+      closeNPCDialog();
+      return;
+    }
+
+    if (opt.action === "sell_all_loot" && typeof callbacks.onSellAllLoot === "function") {
+      const gained = callbacks.onSellAllLoot(opt.bonusMult || 1.15);
+      Utils.showTacticalAlert(gained > 0 ? `💰 黑市售出獲得 +${gained} CR` : "背包內沒有可出售的戰利品", "flank-bonus", 2000);
+      closeNPCDialog();
+      return;
+    }
+
+    if (opt.action === "buy_supply" && typeof callbacks.onSpendCR === "function") {
+      if (callbacks.onSpendCR(opt.costCR)) {
+        if (typeof callbacks.onLootPickup === "function") {
+          callbacks.onLootPickup(opt.itemId, 3);
+        }
+        Utils.showTacticalAlert("🛒 黑市交易完成，物資已放入隨身背包", "flank-bonus", 2000);
+      } else {
+        Utils.showTacticalAlert("CR 戰術信用點不足", "", 1800);
+      }
+      return;
+    }
+
+    if (opt.action === "heal_wounded") {
+      if (npc.completed) {
+        Utils.showTacticalAlert("這名特勤已經接受過救治了", "", 1500);
+        return;
+      }
+      if (typeof callbacks.onConsumeItem === "function" && callbacks.onConsumeItem(opt.costItem || "med_stim", 1)) {
+        npc.completed = true;
+        if (typeof callbacks.onLootPickup === "function") {
+          callbacks.onLootPickup("tech_stone", 4);
+        }
+        spawnLootCrateNear(npc.lat, npc.lng, 12, 26, 5); // 標記附近隱藏金色珍品箱
+        Utils.showTacticalAlert("💉 救援成功！獲得技術祕石 x1，雷達已標記隱藏金箱", "flank-bonus", 2800);
+        closeNPCDialog();
+      } else {
+        Utils.showTacticalAlert("背包內沒有戰術急救針", "", 1800);
+      }
+      return;
+    }
+
+    if (opt.action === "start_armor_bounty") {
+      state.bounty = {
+        active: true,
+        targetType: "vehicle",
+        expiresAt: Date.now() + (opt.durationSec || 180) * 1000,
+        rewardCR: opt.rewardCR || 2500,
+        rewardMP: opt.rewardMP || 25
+      };
+      // 若場上尚無裝甲車，立即安全生成一台
+      if (state.vehicles.filter((v) => v.hp > 0).length === 0) {
+        spawnVehicleNear(npc.lat, npc.lng, 30, 65, "apc");
+      }
+      Utils.showTacticalAlert("🎯 懸賞接取成功：180 秒內擊毀巡邏裝甲車！", "flank-bonus", 2600);
+      closeNPCDialog();
+      return;
+    }
+
+    if (opt.action === "repair_gear" && typeof callbacks.onSpendCR === "function" && typeof callbacks.onRepairGear === "function") {
+      if (callbacks.onSpendCR(opt.costCR || 600)) {
+        callbacks.onRepairGear();
+        Utils.showTacticalAlert("🔧 抗彈板與防爆盾已修復至 100% 耐久", "flank-bonus", 2000);
+        closeNPCDialog();
+      } else {
+        Utils.showTacticalAlert("CR 戰術信用點不足", "", 1800);
+      }
+    }
+  }
+
+  // =========================================================================
+  // 8. 目標擊殺結算（敵兵／裝甲車擊毀與懸賞結算）
+  // =========================================================================
+  function handleEntityKilled(kind, entity) {
+    const Utils = global.Utils;
+    let totalCR = entity.rewardCR || 0;
+    let totalMP = entity.rewardMP || 0;
+
+    if (kind === "vehicle" && state.bounty && state.bounty.active && Date.now() <= state.bounty.expiresAt) {
+      state.bounty.active = false;
+      totalCR += state.bounty.rewardCR;
+      totalMP += state.bounty.rewardMP;
+      if (Utils) {
+        Utils.showTacticalAlert(`🏆 裝甲懸賞達成！+${totalCR} CR / +${totalMP} MP`, "flank-bonus", 3000);
+      }
+    }
+
+    if (typeof callbacks.onGrantReward === "function" && (totalCR > 0 || totalMP > 0)) {
+      callbacks.onGrantReward({ cr: totalCR, mp: totalMP, source: entity.name });
+    }
+
+    // 擊毀敵兵或裝甲車原地掉落一個戰利品箱
+    if (entity.lat && entity.lng) {
+      spawnLootCrateNear(entity.lat, entity.lng, 2, 5, kind === "vehicle" ? 4 : null);
+    }
+  }
+
+  function updateDungeonHud() {
+    const box = document.getElementById("dungeon-timer-box");
+    const nameEl = document.getElementById("dungeon-zone-name");
+    const cdEl = document.getElementById("dungeon-countdown");
+    if (!box) return;
+
+    box.classList.toggle("hidden", !state.active);
+    if (nameEl) nameEl.textContent = state.zoneName;
+    if (cdEl && global.Utils) {
+      cdEl.textContent = global.Utils.formatTimeMMSS(state.timeLeftSec);
+    }
+  }
+
+  function isStashLocked() {
+    if (state.active) return true;
+    const cooldownMs = ((global.STASH_CONFIG && global.STASH_CONFIG.combatLockCooldownSec) || 60) * 1000;
+    return Date.now() - state.lastCombatEndAt < cooldownMs;
+  }
+
+  function getStashLockRemainingSec() {
+    if (state.active) return Math.ceil(state.timeLeftSec);
+    const cooldownMs = ((global.STASH_CONFIG && global.STASH_CONFIG.combatLockCooldownSec) || 60) * 1000;
+    return Math.max(0, Math.ceil((cooldownMs - (Date.now() - state.lastCombatEndAt)) / 1000));
+  }
+
+  function getSceneEntities() {
+    return {
+      enemies: state.enemies,
+      vehicles: state.vehicles,
+      crates: state.crates,
+      npcs: state.npcs,
+      extractions: state.extractions
+    };
+  }
+
+  // 掛載至全域 window.DungeonSystem 與 window.Dungeon
+  const api = {
+    EVENT_SCHEDULES,
+    state,
+    init,
+    startExtractionRaid,
+    endRaid,
+    update,
+    spawnNPCByRole,
+    spawnEnemyNear,
+    spawnVehicleNear,
+    openNPCDialog,
+    closeNPCDialog,
+    markDialogUnderAttack,
+    handleEntityKilled,
+    isStashLocked,
+    getStashLockRemainingSec,
+    getSceneEntities
   };
-}
+
+  global.DungeonSystem = api;
+  global.Dungeon = api;
+})(window);
