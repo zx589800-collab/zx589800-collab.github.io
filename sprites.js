@@ -1,6 +1,6 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.7.7 3D - Unturned 純無框方塊敵軍模組 (sprites.js)
-// 8 種人類戰術敵軍 + 首領 + 保留殭屍模型｜蹲下／開火前槍口轉正面朝前
+// GLOBAL AR HUNT v8.7.8 3D - Unturned 純無框四方向方塊敵軍模組 (sprites.js)
+// 8 種人類戰術敵軍 + 首領 + 保留殭屍模型｜支援 front / right / left / back 四方向
 // 0 圖片檔 / 0 Firebase 額外流量 / 本機受擊閃白、破甲與回血粒子
 // ==========================================================
 
@@ -109,11 +109,11 @@ function drawBlock(ctx, x, y, w, h, cFront, cTop, cSide, depth = 5) {
 }
 
 // ==========================================================
-// 一、人類戰術敵軍模型（預設副本使用）
+// 一、人類戰術敵軍四方向模型（front / right / back；left 由鏡像翻轉）
 // ==========================================================
 
 // 1. 人類近戰突擊兵 (rusher)
-function drawHumanRusher(ctx, t, hit, isStunned) {
+function drawHumanRusher(ctx, t, hit, isStunned, dir) {
   const swing = isStunned ? 0 : Math.sin(t * 11) * 7;
   const bob = isStunned ? 3 : Math.abs(Math.cos(t * 11)) * 3.5;
 
@@ -130,11 +130,42 @@ function drawHumanRusher(ctx, t, hit, isStunned) {
   const pantT = hit ? "#ffffff" : "#334155";
   const pantS = hit ? "#e2e8f0" : "#0f172a";
 
+  if (dir === "right") {
+    // 側身衝刺朝右
+    drawBlock(ctx, 41 - swing * 0.9, 76, 11, 28, pantS, pantT, pantF, 4);
+    drawBlock(ctx, 45 + swing * 0.9, 76, 11, 28, pantF, pantT, pantS, 4);
+    drawBlock(ctx, 37, 42 + bob, 22, 35, shirtF, shirtT, shirtS, 5.5);
+    drawBlock(ctx, 38, 44 + bob, 20, 24, vestF, vestT, vestS, 6);
+    // 頭（側面鴨舌帽帽簷朝右＋護目鏡在右緣）
+    const headY = 17 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 38, headY, 22, 23, skinF, skinT, skinS, 5.5);
+    drawBlock(ctx, 37, headY - 1, 24, 8, vestF, vestT, vestS, 5.5);
+    drawBlock(ctx, 56, headY + 4, 11, 3.5, "#0f172a", "#1e293b", "#090d16", 4);
+    ctx.fillStyle = isStunned ? "#60a5fa" : "#f59e0b";
+    ctx.fillRect(54, headY + 9, 6, 5);
+    // 手臂與朝右刺出的戰術短刀
+    drawBlock(ctx, 45 + swing * 0.6, 46 + bob, 11, 18, shirtF, shirtT, shirtS, 4);
+    drawBlock(ctx, 54 + swing * 0.6, 54 + bob, 11, 7, skinF, skinT, skinS, 3);
+    drawBlock(ctx, 64 + swing * 0.6, 55 + bob, 17, 4.5, "#cbd5e1", "#f8fafc", "#64748b", 2.5);
+    return;
+  }
+
   drawBlock(ctx, 35, 76 + swing * 0.45, 11, 28 - swing * 0.25, pantF, pantT, pantS, 4);
   drawBlock(ctx, 51, 76 - swing * 0.45, 11, 28 + swing * 0.25, pantF, pantT, pantS, 4);
-
   drawBlock(ctx, 33, 42 + bob, 31, 35, shirtF, shirtT, shirtS, 6);
   drawBlock(ctx, 35, 44 + bob, 27, 25, vestF, vestT, vestS, 6.5);
+
+  if (dir === "back") {
+    // 背面：小型戰術背囊、無五官
+    drawBlock(ctx, 39, 47 + bob, 19, 17, "#1e293b", "#334155", "#0f172a", 4);
+    drawBlock(ctx, 21, 45 + bob - swing * 0.5, 10, 24, shirtF, shirtT, shirtS, 4);
+    drawBlock(ctx, 66, 44 + bob + swing * 0.5, 10, 24, shirtF, shirtT, shirtS, 4);
+    const headY = 17 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 36, headY, 25, 23, skinS, skinF, skinS, 6);
+    drawBlock(ctx, 35, headY - 1, 27, 13, vestF, vestT, vestS, 6);
+    return;
+  }
+
   ctx.fillStyle = hit ? "#ffffff" : "#0f172a";
   ctx.fillRect(38, 56 + bob, 6, 9);
   ctx.fillRect(46, 56 + bob, 6, 9);
@@ -160,10 +191,10 @@ function drawHumanRusher(ctx, t, hit, isStunned) {
   ctx.fillRect(47, headY + 10, 3, 3);
 }
 
-// 2. 人類遠程步槍兵 (shooter) — 射擊前單膝蹲下＋槍口正對玩家瞄準
-function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink) {
+// 2. 人類遠程步槍兵 (shooter) — 依朝向呈現「正面蹲瞄／側身蹲瞄／背對蹲瞄」
+function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir) {
   const crouch = !isStunned && aimProg > 0 ? Math.min(1, aimProg * 3.5) : 0;
-  const frontAim = crouch > 0.25;
+  const isAiming = crouch > 0.25;
   const swing = (isStunned || crouch > 0.1) ? 0 : Math.sin(t * 6.5) * 4;
   const bob = isStunned ? 2 : (crouch > 0 ? crouch * 11 : Math.abs(Math.cos(t * 6.5)) * 2);
 
@@ -177,8 +208,46 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink) {
   const gearT = hit ? "#ffffff" : "#475569";
   const gearS = hit ? "#e2e8f0" : "#1e293b";
 
-  // 雙腿：蹲下瞄準時改為單膝跪姿
-  if (frontAim) {
+  if (dir === "right") {
+    // 側身：蹲下單膝跪姿或側走，步槍朝右平舉
+    if (isAiming) {
+      drawBlock(ctx, 33, 88, 16, 15, gearS, gearT, gearF, 4);
+      drawBlock(ctx, 48, 84, 13, 20, gearF, gearT, gearS, 4);
+    } else {
+      drawBlock(ctx, 40 - swing * 0.7, 76, 11, 28, gearS, gearT, gearF, 4);
+      drawBlock(ctx, 46 + swing * 0.7, 76, 11, 28, gearF, gearT, gearS, 4);
+    }
+    // 背後小戰術包＋側身軀幹
+    drawBlock(ctx, 30, 46 + bob, 9, 20, gearS, gearT, gearF, 4);
+    drawBlock(ctx, 37, 42 + bob, 22, 35 - crouch * 3, uniF, uniT, uniS, 5.5);
+    drawBlock(ctx, 40, 46 + bob, 19, 21 - crouch * 2, gearF, gearT, gearS, 6);
+
+    const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
+    drawBlock(ctx, 38, headY, 22, 23, skinF, skinT, skinS, 5.5);
+    drawBlock(ctx, 36, headY - 2, 26, 11, uniF, uniT, uniS, 6);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(52, headY + 9, 9, 6);
+    ctx.fillStyle = isStunned ? "#60a5fa" : (isAiming ? "#fde047" : "#38bdf8");
+    ctx.fillRect(54, headY + 10.5, 6, 3);
+
+    // 側持步槍水平朝右瞄準隊友
+    const gunY = 48 + bob - crouch * 3;
+    drawBlock(ctx, 45, gunY + 2, 14, 10, uniF, uniT, uniS, 3.5);
+    drawBlock(ctx, 42, gunY, 42, 7, "#475569", "#64748b", "#1e293b", 3);
+    drawBlock(ctx, 54, gunY - 5, 14, 5, "#1e293b", "#334155", "#0f172a", 2.5);
+    drawBlock(ctx, 84, gunY + 1.5, 12, 4, "#334155", "#475569", "#0f172a", 2);
+    drawBlock(ctx, 60, gunY + 7, 6, 11, "#1e293b", "#334155", "#0f172a", 2);
+    if (isAiming && !isStunned) {
+      ctx.fillStyle = "rgba(239, 68, 68, 0.85)";
+      ctx.fillRect(93, gunY, 6, 6);
+      ctx.fillStyle = "#fef08a";
+      ctx.fillRect(94.5, gunY + 1.5, 3, 3);
+    }
+    return;
+  }
+
+  // 正面或背面雙腿
+  if (isAiming) {
     drawBlock(ctx, 32, 84, 13, 20, gearF, gearT, gearS, 4);
     drawBlock(ctx, 52, 88, 14, 16, gearF, gearT, gearS, 4);
     drawBlock(ctx, 45, 95, 12, 9, "#1e293b", "#334155", "#0f172a", 3);
@@ -187,52 +256,52 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink) {
     drawBlock(ctx, 51, 76 - swing * 0.35, 11, 28, gearF, gearT, gearS, 4);
   }
 
-  // 軀幹與戰術胸掛
   drawBlock(ctx, 34, 42 + bob, 30, 35 - crouch * 3, uniF, uniT, uniS, 6);
   drawBlock(ctx, 36, 46 + bob, 26, 22 - crouch * 2, gearF, gearT, gearS, 6.5);
+
+  const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
+  if (dir === "back") {
+    // 背對自己：看得到背囊、鋼盔背面，完全無正面紅點
+    drawBlock(ctx, 38, 47 + bob, 22, 19 - crouch * 2, "#1e293b", "#334155", "#0f172a", 4.5);
+    drawBlock(ctx, 24, 46 + bob - crouch * 2, 10, 20, uniF, uniT, uniS, 4);
+    drawBlock(ctx, 64, 46 + bob - crouch * 2, 10, 20, uniF, uniT, uniS, 4);
+    drawBlock(ctx, 37, headY, 24, 24, skinS, skinF, skinS, 6);
+    drawBlock(ctx, 35, headY - 2, 28, 16, uniF, uniT, uniS, 6.5);
+    return;
+  }
+
   drawBlock(ctx, 38, 56 + bob, 7, 9, "#1e293b", "#334155", "#0f172a", 2);
   drawBlock(ctx, 47, 56 + bob, 7, 9, "#1e293b", "#334155", "#0f172a", 2);
-
-  // 鋼盔與護目鏡（蹲下時頭微降貼腮瞄準）
-  const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
   drawBlock(ctx, 37, headY, 24, 24, skinF, skinT, skinS, 6);
   drawBlock(ctx, 35, headY - 2, 28, 10, uniF, uniT, uniS, 6.5);
   ctx.fillStyle = "#0f172a";
   ctx.fillRect(39, headY + 9, 20, 6);
-  ctx.fillStyle = isStunned ? "#60a5fa" : (frontAim ? "#fde047" : "#38bdf8");
+  ctx.fillStyle = isStunned ? "#60a5fa" : (isAiming ? "#fde047" : "#38bdf8");
   ctx.fillRect(41, headY + 10.5, 7, 3);
   ctx.fillRect(50, headY + 10.5, 7, 3);
 
-  if (frontAim) {
-    // 蹲下正面架槍：雙臂收攏至胸前，槍口直指玩家
+  if (isAiming) {
     const gunY = 46 + bob;
     drawBlock(ctx, 26, 46 + bob, 11, 18, uniF, uniT, uniS, 4);
     drawBlock(ctx, 61, 46 + bob, 11, 18, uniF, uniT, uniS, 4);
-    // 雙手戰術手套托住護木
     drawBlock(ctx, 35, gunY + 4, 9, 8, gearF, gearT, gearS, 3);
     drawBlock(ctx, 54, gunY + 4, 9, 8, gearF, gearT, gearS, 3);
-    // 下掛彈匣
     drawBlock(ctx, 47, gunY + 11, 6, 11, "#1e293b", "#334155", "#0f172a", 2.5);
-    // 正面護木與機匣
     drawBlock(ctx, 43, gunY, 14, 11, "#334155", "#64748b", "#1e293b", 4);
-    // 頂部紅點瞄具正對玩家
     drawBlock(ctx, 45, gunY - 6.5, 10, 6.5, "#1e293b", "#475569", "#0f172a", 3);
     ctx.fillStyle = "#09090b";
     ctx.fillRect(47, gunY - 5, 6, 4);
     ctx.fillStyle = "#fde047";
     ctx.fillRect(49, gunY - 4, 2, 2);
-    // 正對鏡頭的槍管與黑洞槍口
     drawBlock(ctx, 46.5, gunY + 2.5, 7, 7, "#475569", "#94a3b8", "#1e293b", 3.5);
     ctx.fillStyle = "#09090b";
     ctx.fillRect(48, gunY + 4, 4, 4);
-    // 正面槍口瞄準紅光警示
     const glow = blink ? 5.5 : 4;
     ctx.fillStyle = "rgba(239, 68, 68, 0.85)";
     ctx.fillRect(50 - glow, gunY + 6 - glow, glow * 2, glow * 2);
     ctx.fillStyle = "#fef08a";
     ctx.fillRect(48.5, gunY + 4.5, 3, 3);
   } else {
-    // 移動中：原本的側持步槍姿態
     drawBlock(ctx, 24, 46 + bob, 10, 22, uniF, uniT, uniS, 4);
     drawBlock(ctx, 64, 46 + bob, 10, 22, uniF, uniT, uniS, 4);
     const gunY = 51 + bob;
@@ -244,7 +313,7 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink) {
 }
 
 // 3. 人類鎮暴重裝盾兵 (shield)
-function drawHumanShield(ctx, t, hit, isStunned, hasArmor) {
+function drawHumanShield(ctx, t, hit, isStunned, hasArmor, dir) {
   const swing = isStunned ? 0 : Math.sin(t * 5.2) * 3.5;
   const bob = isStunned ? 2 : Math.abs(Math.cos(t * 5.2)) * 2;
 
@@ -257,13 +326,46 @@ function drawHumanShield(ctx, t, hit, isStunned, hasArmor) {
   const armF = hit ? "#ffffff" : "#334155";
   const armT = hit ? "#ffffff" : "#475569";
   const armS = hit ? "#e2e8f0" : "#1e293b";
+  const shF = hit ? "#ffffff" : (hasArmor ? "#0284c7" : "#3f3f46");
+  const shT = hit ? "#ffffff" : (hasArmor ? "#38bdf8" : "#52525b");
+  const shS = hit ? "#e2e8f0" : (hasArmor ? "#0369a1" : "#27272a");
+
+  if (dir === "right") {
+    // 側身朝右：防爆盾立於右側前方擋傷
+    drawBlock(ctx, 39 - swing * 0.5, 76, 12, 28, "#0f172a", "#334155", "#1e293b", 4.5);
+    drawBlock(ctx, 47 + swing * 0.5, 76, 12, 28, "#1e293b", "#334155", "#0f172a", 4.5);
+    drawBlock(ctx, 36, 40 + bob, 24, 37, swatF, swatT, swatS, 6);
+    drawBlock(ctx, 38, 43 + bob, 21, 25, armF, armT, armS, 6.5);
+    const headY = 16 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 38, headY, 22, 22, skinF, skinT, skinS, 5.5);
+    drawBlock(ctx, 36, headY - 3, 26, 11, swatF, swatT, swatS, 6);
+    ctx.fillStyle = isStunned ? "rgba(96, 165, 250, 0.5)" : "rgba(186, 230, 253, 0.45)";
+    ctx.fillRect(54, headY + 7, 8, 12);
+    // 手臂扶盾＋前方厚實側面防爆盾
+    drawBlock(ctx, 50, 48 + bob, 14, 10, swatF, swatT, swatS, 4);
+    drawBlock(ctx, 64, 30 + bob, 11, 54, shF, shT, shS, 5);
+    ctx.fillStyle = hasArmor ? "#e0f2fe" : "#18181b";
+    ctx.fillRect(70, 38 + bob, 5, 9);
+    return;
+  }
 
   drawBlock(ctx, 38, 76 + swing * 0.3, 12, 28, "#1e293b", "#334155", "#0f172a", 5);
   drawBlock(ctx, 54, 76 - swing * 0.3, 12, 28, "#1e293b", "#334155", "#0f172a", 5);
 
+  if (dir === "back") {
+    // 背面：盾牌在前方微露邊緣，背部完全暴露
+    drawBlock(ctx, 13, 30 + bob, 14, 54, shS, shF, shS, 4);
+    drawBlock(ctx, 36, 40 + bob, 32, 37, swatF, swatT, swatS, 7);
+    drawBlock(ctx, 39, 44 + bob, 26, 24, armF, armT, armS, 5);
+    drawBlock(ctx, 69, 44 + bob - swing * 0.3, 10, 24, swatF, swatT, swatS, 4);
+    const headY = 16 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 40, headY, 24, 22, skinS, skinF, skinS, 6);
+    drawBlock(ctx, 38, headY - 3, 28, 16, swatF, swatT, swatS, 6.5);
+    return;
+  }
+
   drawBlock(ctx, 36, 40 + bob, 32, 37, swatF, swatT, swatS, 7);
   drawBlock(ctx, 38, 43 + bob, 28, 25, armF, armT, armS, 7.5);
-
   const headY = 16 + bob + (isStunned ? 3 : 0);
   drawBlock(ctx, 40, headY, 24, 22, skinF, skinT, skinS, 6);
   drawBlock(ctx, 38, headY - 3, 28, 10, swatF, swatT, swatS, 6.5);
@@ -276,9 +378,6 @@ function drawHumanShield(ctx, t, hit, isStunned, hasArmor) {
   drawBlock(ctx, 69, 44 + bob - swing * 0.3, 10, 24, swatF, swatT, swatS, 4);
   drawBlock(ctx, 73, 62 + bob - swing * 0.3, 6, 17, "#1e293b", "#475569", "#090d16", 3);
 
-  const shF = hit ? "#ffffff" : (hasArmor ? "#0284c7" : "#3f3f46");
-  const shT = hit ? "#ffffff" : (hasArmor ? "#38bdf8" : "#52525b");
-  const shS = hit ? "#e2e8f0" : (hasArmor ? "#0369a1" : "#27272a");
   drawBlock(ctx, 13, 30 + bob, 26, 54, shF, shT, shS, 6);
   ctx.fillStyle = hasArmor ? "#e0f2fe" : "#18181b";
   ctx.fillRect(17, 38 + bob, 18, 9);
@@ -286,10 +385,10 @@ function drawHumanShield(ctx, t, hit, isStunned, hasArmor) {
   ctx.fillRect(23, 51 + bob, 6, 25);
 }
 
-// 4. 人類遠程狙擊手 (sniper) — 射擊前深蹲架槍＋兩腳架＋高倍鏡與槍口正對玩家
-function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink) {
+// 4. 人類遠程狙擊手 (sniper) — 只有朝向自己時才有正面強反光，朝左右則側身深蹲狙擊
+function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir) {
   const crouch = !isStunned && aimProg > 0 ? Math.min(1, aimProg * 3.8) : 0;
-  const frontAim = crouch > 0.25;
+  const isAiming = crouch > 0.25;
   const swing = (isStunned || crouch > 0.1) ? 0 : Math.sin(t * 5.8) * 3.5;
   const bob = isStunned ? 2 : (crouch > 0 ? crouch * 13.5 : Math.abs(Math.cos(t * 5.8)) * 2);
 
@@ -303,8 +402,38 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink) {
   const skinT = hit ? "#ffffff" : "#f5c6a5";
   const skinS = hit ? "#e2e8f0" : "#c68b63";
 
-  // 雙腿（深蹲架槍）
-  if (frontAim) {
+  if (dir === "right") {
+    if (isAiming) {
+      drawBlock(ctx, 31, 89, 17, 14, cloakS, cloakT, cloakF, 4);
+      drawBlock(ctx, 48, 86, 14, 18, cloakF, cloakT, cloakS, 4);
+    } else {
+      drawBlock(ctx, 40 - swing * 0.6, 76, 11, 28, cloakS, cloakT, cloakF, 4);
+      drawBlock(ctx, 46 + swing * 0.6, 76, 11, 28, cloakF, cloakT, cloakS, 4);
+    }
+    drawBlock(ctx, 35, 42 + bob, 24, 35 - crouch * 4, tanF, tanT, tanS, 5.5);
+    drawBlock(ctx, 32, 41 + bob, 28, 16, cloakF, cloakT, cloakS, 6);
+
+    const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
+    drawBlock(ctx, 37, headY, 24, 23, cloakF, cloakT, cloakS, 6);
+    ctx.fillStyle = isStunned ? "#60a5fa" : (isAiming ? "#ef4444" : "#38bdf8");
+    ctx.fillRect(54, headY + 8, 6, 4);
+
+    // 長狙擊槍水平朝右架槍＋兩腳架
+    const gunY = 47 + bob - crouch * 4;
+    drawBlock(ctx, 38, gunY, 44, 6.5, "#78350f", "#b45309", "#451a03", 3);
+    drawBlock(ctx, 82, gunY + 1, 18, 3.8, "#334155", "#64748b", "#0f172a", 2);
+    drawBlock(ctx, 48, gunY - 6.5, 24, 6, "#1e293b", "#475569", "#0f172a", 3);
+    if (isAiming) {
+      drawBlock(ctx, 76, gunY + 6, 3.5, 14, "#1e293b", "#334155", "#0f172a", 2);
+      if (!isStunned) {
+        ctx.fillStyle = blink ? "rgba(239, 68, 68, 0.9)" : "rgba(250, 204, 21, 0.8)";
+        ctx.fillRect(72, gunY - 6, 5, 5);
+      }
+    }
+    return;
+  }
+
+  if (isAiming) {
     drawBlock(ctx, 30, 86, 14, 18, cloakF, cloakT, cloakS, 4);
     drawBlock(ctx, 51, 90, 16, 14, cloakF, cloakT, cloakS, 4);
   } else {
@@ -312,40 +441,39 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink) {
     drawBlock(ctx, 51, 76 - swing * 0.3, 11, 28, cloakF, cloakT, cloakS, 4);
   }
 
-  // 沙漠迷彩披肩與軀幹
   drawBlock(ctx, 33, 42 + bob, 32, 35 - crouch * 4, tanF, tanT, tanS, 6);
   drawBlock(ctx, 31, 41 + bob, 36, 14, cloakF, cloakT, cloakS, 6.5);
-
-  // 迷彩兜帽＋面罩
   const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
+
+  if (dir === "back") {
+    // 背對自己：整片沙漠迷彩斗篷與兜帽背面，不閃反光
+    drawBlock(ctx, 31, 41 + bob, 36, 28 - crouch * 3, cloakF, cloakT, cloakS, 6.5);
+    drawBlock(ctx, 36, headY, 26, 23, cloakF, cloakT, cloakS, 6.5);
+    return;
+  }
+
   drawBlock(ctx, 36, headY, 26, 23, cloakF, cloakT, cloakS, 6.5);
   drawBlock(ctx, 39, headY + 6, 20, 14, skinF, skinT, skinS, 2);
   ctx.fillStyle = "#44403c";
   ctx.fillRect(39, headY + 13, 20, 7);
-  ctx.fillStyle = isStunned ? "#60a5fa" : (frontAim ? "#ef4444" : "#38bdf8");
+  ctx.fillStyle = isStunned ? "#60a5fa" : (isAiming ? "#ef4444" : "#38bdf8");
   ctx.fillRect(42, headY + 8, 6, 4);
   ctx.fillRect(51, headY + 8, 6, 4);
 
-  if (frontAim) {
-    // 蹲下正面架槍：展開兩腳架，重型狙擊槍管與高倍鏡正對鏡頭
+  if (isAiming) {
     const gunY = 45 + bob;
     drawBlock(ctx, 25, 45 + bob, 11, 17, tanF, tanT, tanS, 4);
     drawBlock(ctx, 62, 45 + bob, 11, 17, tanF, tanT, tanS, 4);
-    // 展開兩腳架
     drawBlock(ctx, 37, gunY + 10, 4, 15, "#1e293b", "#334155", "#0f172a", 2);
     drawBlock(ctx, 59, gunY + 10, 4, 15, "#1e293b", "#334155", "#0f172a", 2);
-    // 沙漠棕重型護木正面
     drawBlock(ctx, 42, gunY, 16, 11, "#b45309", "#d97706", "#78350f", 4.5);
-    // 正對鏡頭的重型制退器與黑洞槍口
     drawBlock(ctx, 45, gunY + 2, 10, 8, "#334155", "#64748b", "#0f172a", 4);
     ctx.fillStyle = "#09090b";
     ctx.fillRect(47.5, gunY + 4, 5, 4.5);
-    // 頂部巨型高倍狙擊鏡正對玩家
     drawBlock(ctx, 43.5, gunY - 10, 13, 10, "#1e293b", "#475569", "#0f172a", 4);
     ctx.fillStyle = "#38bdf8";
     ctx.fillRect(45.5, gunY - 8, 9, 6);
 
-    // 高倍鏡正面強烈紅白十字反光
     const gx = 50;
     const gy = gunY - 5;
     const rad = 8 + aimProg * 8 + (blink ? 2.5 : 0);
@@ -355,7 +483,6 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink) {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(gx - 3.5, gy - 3.5, 7, 7);
   } else {
-    // 移動中：原本的側持長狙擊槍
     drawBlock(ctx, 23, 47 + bob, 10, 18, tanF, tanT, tanS, 4);
     drawBlock(ctx, 64, 46 + bob, 10, 18, tanF, tanT, tanS, 4);
     const gunY = 50 + bob;
@@ -365,8 +492,8 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink) {
   }
 }
 
-// 5. 人類戰地醫護兵 (medic) — 紅十字白鋼盔＋醫療大背包
-function drawHumanMedic(ctx, t, hit, isStunned, isHealing) {
+// 5. 人類戰地醫護兵 (medic) — 紅十字白鋼盔＋大型白色醫療背包
+function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir) {
   const swing = isStunned ? 0 : Math.sin(t * 7.2) * 4.5;
   const bob = isStunned ? 2 : Math.abs(Math.cos(t * 7.2)) * 2.5;
 
@@ -380,10 +507,67 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing) {
   const whiteT = hit ? "#ffffff" : "#f8fafc";
   const whiteS = hit ? "#cbd5e1" : "#94a3b8";
 
-  drawBlock(ctx, 27, 41 + bob, 44, 30, whiteF, whiteT, whiteS, 8);
+  if (dir === "right") {
+    // 側身：大型白醫療包背在左側
+    drawBlock(ctx, 24, 42 + bob, 16, 28, whiteF, whiteT, whiteS, 5);
+    ctx.fillStyle = "#ef4444";
+    ctx.fillRect(28, 50 + bob, 3.5, 10);
+    ctx.fillRect(25, 53 + bob, 9.5, 3.5);
+
+    drawBlock(ctx, 40 - swing * 0.6, 76, 11, 28, "#1e293b", "#475569", "#334155", 4);
+    drawBlock(ctx, 46 + swing * 0.6, 76, 11, 28, "#334155", "#475569", "#1e293b", 4);
+    drawBlock(ctx, 38, 42 + bob, 21, 35, suitF, suitT, suitS, 5.5);
+
+    const headY = 16 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 38, headY, 22, 24, skinF, skinT, skinS, 5.5);
+    drawBlock(ctx, 36, headY - 3, 26, 11, whiteF, whiteT, whiteS, 6);
+    ctx.fillStyle = "#ef4444";
+    ctx.fillRect(54, headY - 1, 3.5, 6);
+
+    if (isHealing) {
+      drawBlock(ctx, 48, 32 + bob, 10, 18, suitF, suitT, suitS, 4);
+      drawBlock(ctx, 48, 22 + bob, 16, 12, whiteF, whiteT, whiteS, 4);
+      ctx.fillStyle = "#22c55e";
+      ctx.fillRect(54, 24 + bob, 4, 8);
+      ctx.fillRect(52, 26 + bob, 8, 4);
+    } else {
+      drawBlock(ctx, 46, 48 + bob, 12, 16, suitF, suitT, suitS, 4);
+      drawBlock(ctx, 54, 54 + bob, 22, 6, "#475569", "#64748b", "#1e293b", 3);
+    }
+    if (isHealing && !isStunned) {
+      ctx.fillStyle = "rgba(34, 197, 94, 0.2)";
+      ctx.beginPath();
+      ctx.arc(50, 56, 40, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return;
+  }
+
   drawBlock(ctx, 36, 76 + swing * 0.35, 11, 28, "#334155", "#475569", "#1e293b", 4);
   drawBlock(ctx, 51, 76 - swing * 0.35, 11, 28, "#334155", "#475569", "#1e293b", 4);
 
+  if (dir === "back") {
+    // 背對自己：超大白色紅十字醫療背包醒目置中
+    drawBlock(ctx, 34, 42 + bob, 30, 35, suitF, suitT, suitS, 6);
+    drawBlock(ctx, 22, 46 + bob - swing * 0.35, 10, 22, suitF, suitT, suitS, 4);
+    drawBlock(ctx, 65, 46 + bob + swing * 0.35, 10, 22, suitF, suitT, suitS, 4);
+    drawBlock(ctx, 31, 42 + bob, 36, 30, whiteF, whiteT, whiteS, 6);
+    ctx.fillStyle = "#ef4444";
+    ctx.fillRect(46, 49 + bob, 6, 16);
+    ctx.fillRect(41, 54 + bob, 16, 6);
+    const headY = 16 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 37, headY, 24, 24, skinS, skinF, skinS, 6);
+    drawBlock(ctx, 35, headY - 3, 28, 16, whiteF, whiteT, whiteS, 6.5);
+    if (isHealing && !isStunned) {
+      ctx.fillStyle = "rgba(34, 197, 94, 0.2)";
+      ctx.beginPath();
+      ctx.arc(50, 56, 40, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return;
+  }
+
+  drawBlock(ctx, 27, 41 + bob, 44, 30, whiteF, whiteT, whiteS, 8);
   drawBlock(ctx, 34, 42 + bob, 30, 35, suitF, suitT, suitS, 6);
   ctx.fillStyle = "#f8fafc";
   ctx.fillRect(42, 48 + bob, 14, 14);
@@ -421,10 +605,10 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing) {
   }
 }
 
-// 6. 人類霰彈破門手 (shotgun) — 開轟前粗管霰彈槍正對玩家
-function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink) {
-  const frontAim = !isStunned && aimProg > 0.15;
-  const swing = isStunned ? 0 : Math.sin(t * 9.5) * (frontAim ? 3 : 6);
+// 6. 人類霰彈破門手 (shotgun)
+function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, dir) {
+  const isAiming = !isStunned && aimProg > 0.15;
+  const swing = isStunned ? 0 : Math.sin(t * 9.5) * (isAiming ? 3 : 6);
   const bob = isStunned ? 3 : Math.abs(Math.cos(t * 9.5)) * 3;
 
   const armF = hit ? "#ffffff" : "#27272a";
@@ -434,22 +618,47 @@ function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink) {
   const redT = hit ? "#ffffff" : "#dc2626";
   const redS = hit ? "#e2e8f0" : "#7f1d1d";
 
+  if (dir === "right") {
+    drawBlock(ctx, 39 - swing * 0.7, 76, 12, 28, armS, armT, armF, 4);
+    drawBlock(ctx, 47 + swing * 0.7, 76, 12, 28, armF, armT, armS, 4);
+    drawBlock(ctx, 36, 41 + bob, 24, 36, armF, armT, armS, 6);
+    drawBlock(ctx, 41, 41 + bob, 14, 13, redF, redT, redS, 5);
+    const headY = 16 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 37, headY, 24, 23, armF, armT, armS, 6);
+    drawBlock(ctx, 56, headY + 12, 8, 8, "#475569", "#64748b", "#1e293b", 3);
+    ctx.fillStyle = isStunned ? "#60a5fa" : "#ef4444";
+    ctx.fillRect(54, headY + 8, 6, 5);
+    // 粗管霰彈槍朝右瞄準
+    drawBlock(ctx, 44, 52 + bob, 40, 8, "#475569", "#94a3b8", "#1e293b", 3.5);
+    drawBlock(ctx, 64, 57 + bob, 12, 5, redF, redT, redS, 3);
+    if (isAiming) {
+      ctx.fillStyle = blink ? "#fb923c" : "#fef08a";
+      ctx.fillRect(83, 52 + bob, 7, 8);
+    }
+    return;
+  }
+
   drawBlock(ctx, 35, 76 + swing * 0.4, 12, 28, armF, armT, armS, 4.5);
   drawBlock(ctx, 51, 76 - swing * 0.4, 12, 28, armF, armT, armS, 4.5);
-
   drawBlock(ctx, 32, 41 + bob, 34, 36, armF, armT, armS, 7);
+  drawBlock(ctx, 21, 41 + bob, 12, 13, redF, redT, redS, 5);
+  drawBlock(ctx, 65, 41 + bob, 12, 13, redF, redT, redS, 5);
+  drawBlock(ctx, 22, 54 + bob, 10, 14, armF, armT, armS, 4);
+  drawBlock(ctx, 66, 54 + bob, 10, 14, armF, armT, armS, 4);
+  const headY = 16 + bob + (isStunned ? 3 : 0);
+
+  if (dir === "back") {
+    drawBlock(ctx, 38, 46 + bob, 22, 22, "#18181b", "#3f3f46", "#09090b", 4);
+    drawBlock(ctx, 36, headY, 26, 23, armF, armT, armS, 6);
+    return;
+  }
+
   for (let i = 0; i < 4; i++) {
     ctx.fillStyle = "#ef4444";
     ctx.fillRect(36 + i * 6.5, 51 + bob, 4.5, 8);
     ctx.fillStyle = "#facc15";
     ctx.fillRect(36 + i * 6.5, 59 + bob, 4.5, 2.5);
   }
-  drawBlock(ctx, 21, 41 + bob, 12, 13, redF, redT, redS, 5);
-  drawBlock(ctx, 65, 41 + bob, 12, 13, redF, redT, redS, 5);
-  drawBlock(ctx, 22, 54 + bob, 10, 14, armF, armT, armS, 4);
-  drawBlock(ctx, 66, 54 + bob, 10, 14, armF, armT, armS, 4);
-
-  const headY = 16 + bob + (isStunned ? 3 : 0);
   drawBlock(ctx, 36, headY, 26, 23, armF, armT, armS, 6);
   drawBlock(ctx, 31, headY + 12, 6, 8, "#475569", "#64748b", "#1e293b", 3);
   drawBlock(ctx, 61, headY + 12, 6, 8, "#475569", "#64748b", "#1e293b", 3);
@@ -457,8 +666,7 @@ function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink) {
   ctx.fillRect(40, headY + 8, 7, 5);
   ctx.fillRect(51, headY + 8, 7, 5);
 
-  if (frontAim) {
-    // 霰彈槍舉正朝前：紅色泵動護木＋上下雙粗管正對鏡頭
+  if (isAiming) {
     const gunY = 50 + bob;
     drawBlock(ctx, 41, gunY + 4, 18, 9, redF, redT, redS, 4);
     drawBlock(ctx, 46.5, gunY + 6, 7, 6, "#334155", "#64748b", "#0f172a", 3);
@@ -472,12 +680,12 @@ function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink) {
     ctx.fillRect(48, gunY + 0.5, 4, 4);
   } else {
     drawBlock(ctx, 44, 52 + bob, 40, 8, "#475569", "#94a3b8", "#1e293b", 3.5);
-    drawBlock(ctx, 64, 57 + bob, 12, 5, "#991b1b", "#dc2626", "#7f1d1d", 3);
+    drawBlock(ctx, 64, 57 + bob, 12, 5, redF, redT, redS, 3);
   }
 }
 
-// 7. 人類擲彈兵 (grenadier) — 胸掛榴彈＋舉手後仰蓄力＆前揮投擲動作
-function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink) {
+// 7. 人類擲彈兵 (grenadier) — 支援側向拉臂後仰＋朝目標前揮擲彈
+function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, dir) {
   const throwing = !isStunned && throwProg > 0;
   const swing = (isStunned || throwing) ? 0 : Math.sin(t * 6.2) * 4;
   const bob = isStunned ? 2 : (throwing ? 2 : Math.abs(Math.cos(t * 6.2)) * 2);
@@ -492,26 +700,61 @@ function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink) {
   const vestT = hit ? "#ffffff" : "#f59e0b";
   const vestS = hit ? "#e2e8f0" : "#78350f";
 
+  if (dir === "right") {
+    const stance = throwing ? 5 : 0;
+    drawBlock(ctx, 38 - stance - swing * 0.5, 76, 11, 28, "#0f172a", "#334155", "#1e293b", 4);
+    drawBlock(ctx, 48 + stance + swing * 0.5, 76, 11, 28, "#1e293b", "#334155", "#0f172a", 4);
+    drawBlock(ctx, 36, 42 + bob, 24, 35, suitF, suitT, suitS, 5.5);
+    drawBlock(ctx, 38, 45 + bob, 22, 24, vestF, vestT, vestS, 6);
+
+    const headY = 16 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 38, headY, 22, 23, skinF, skinT, skinS, 5.5);
+    drawBlock(ctx, 35, headY - 3, 27, 11, vestF, vestT, vestS, 6);
+    ctx.fillStyle = isStunned ? "#60a5fa" : (throwing ? "#fde047" : "#fb923c");
+    ctx.fillRect(54, headY + 9, 6, 4);
+
+    if (throwing) {
+      if (throwProg < 0.68) {
+        const pull = Math.min(1, throwProg / 0.35);
+        const ax = 36 - pull * 16;
+        const ay = 36 - pull * 14;
+        drawBlock(ctx, ax, ay, 14, 10, suitF, suitT, suitS, 4);
+        drawBlock(ctx, ax - 6, ay - 6, 10, 10, blink ? "#ef4444" : "#facc15", "#fef08a", "#b45309", 3);
+      } else {
+        const whip = (throwProg - 0.68) / 0.32;
+        drawBlock(ctx, 52 + whip * 12, 42 + whip * 6, 18, 10, suitF, suitT, suitS, 4);
+        drawBlock(ctx, 72 + whip * 18, 34 - whip * 16, 8, 8, "#facc15", "#fef08a", "#b45309", 3);
+      }
+    } else {
+      drawBlock(ctx, 45, 46 + bob + swing * 0.4, 11, 22, suitF, suitT, suitS, 4);
+    }
+    return;
+  }
+
   const stance = throwing ? 3 : 0;
   drawBlock(ctx, 35 - stance, 76 + swing * 0.3, 11, 28, "#1e293b", "#334155", "#0f172a", 4);
   drawBlock(ctx, 51 + stance, 76 - swing * 0.3, 11, 28, "#1e293b", "#334155", "#0f172a", 4);
-
   drawBlock(ctx, 33, 42 + bob, 32, 35, suitF, suitT, suitS, 6);
   drawBlock(ctx, 35, 45 + bob, 28, 24, vestF, vestT, vestS, 6.5);
-  for (let i = 0; i < 3; i++) {
-    drawBlock(ctx, 37 + i * 8.5, 51 + bob, 6, 8, "#4d7c0f", "#84cc16", "#365314", 2);
-  }
-
   const leftArmY = throwing ? 42 + bob : 46 + bob - swing * 0.4;
   drawBlock(ctx, throwing ? 18 : 22, leftArmY, 11, throwing ? 14 : 22, suitF, suitT, suitS, 4);
 
   const headY = 16 + bob + (isStunned ? 3 : 0);
-  drawBlock(ctx, 37, headY, 24, 23, skinF, skinT, skinS, 6);
-  drawBlock(ctx, 34, headY - 3, 30, 11, vestF, vestT, vestS, 6.5);
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(39, headY + 8, 20, 6);
-  ctx.fillStyle = isStunned ? "#60a5fa" : (throwing ? "#fde047" : "#fb923c");
-  ctx.fillRect(41, headY + 9.5, 16, 3);
+  if (dir === "back") {
+    drawBlock(ctx, 39, 48 + bob, 20, 18, "#78350f", "#b45309", "#451a03", 4);
+    drawBlock(ctx, 37, headY, 24, 23, skinS, skinF, skinS, 6);
+    drawBlock(ctx, 34, headY - 3, 30, 16, vestF, vestT, vestS, 6.5);
+  } else {
+    for (let i = 0; i < 3; i++) {
+      drawBlock(ctx, 37 + i * 8.5, 51 + bob, 6, 8, "#4d7c0f", "#84cc16", "#365314", 2);
+    }
+    drawBlock(ctx, 37, headY, 24, 23, skinF, skinT, skinS, 6);
+    drawBlock(ctx, 34, headY - 3, 30, 11, vestF, vestT, vestS, 6.5);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(39, headY + 8, 20, 6);
+    ctx.fillStyle = isStunned ? "#60a5fa" : (throwing ? "#fde047" : "#fb923c");
+    ctx.fillRect(41, headY + 9.5, 16, 3);
+  }
 
   if (throwing) {
     if (throwProg < 0.68) {
@@ -535,8 +778,8 @@ function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink) {
   }
 }
 
-// 8. 攻擊無人機 (drone) — 懸浮空中＋四軸高速旋轉旋翼＋紅眼機砲
-function drawDrone(ctx, t, hit, isStunned, aimProg) {
+// 8. 攻擊無人機 (drone)
+function drawDrone(ctx, t, hit, isStunned, aimProg, dir) {
   const hoverY = isStunned ? 48 : (26 + Math.sin(t * 5.2) * 6.5);
   const tilt = isStunned ? 0.16 : Math.sin(t * 3.1) * 0.06;
 
@@ -548,12 +791,12 @@ function drawDrone(ctx, t, hit, isStunned, aimProg) {
   const bodyF = hit ? "#ffffff" : "#334155";
   const bodyT = hit ? "#ffffff" : "#64748b";
   const bodyS = hit ? "#e2e8f0" : "#0f172a";
+  const rotorW = isStunned ? 14 : (10 + Math.abs(Math.sin(t * 48)) * 18);
 
   drawBlock(ctx, 14, hoverY + 6, 72, 6, "#1e293b", "#475569", "#0f172a", 3);
   drawBlock(ctx, 12, hoverY + 2, 10, 10, bodyF, bodyT, bodyS, 3);
   drawBlock(ctx, 78, hoverY + 2, 10, 10, bodyF, bodyT, bodyS, 3);
 
-  const rotorW = isStunned ? 14 : (10 + Math.abs(Math.sin(t * 48)) * 18);
   ctx.fillStyle = isStunned ? "#64748b" : "rgba(226, 232, 240, 0.72)";
   ctx.fillRect(17 - rotorW / 2, hoverY - 2, rotorW, 3);
   ctx.fillRect(83 - rotorW / 2, hoverY - 2, rotorW, 3);
@@ -562,18 +805,33 @@ function drawDrone(ctx, t, hit, isStunned, aimProg) {
   ctx.fillStyle = "#ef4444";
   ctx.fillRect(35, hoverY + 3, 30, 3);
 
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(42, hoverY + 8, 16, 10);
-  ctx.fillStyle = isStunned ? "#60a5fa" : (aimProg > 0 ? "#fde047" : "#ef4444");
-  ctx.fillRect(46, hoverY + 10.5, 8, 5);
-
-  drawBlock(ctx, 44, hoverY + 22, 12, 8, "#1e293b", "#334155", "#090d16", 3);
+  if (dir === "back") {
+    // 背面：散熱口與尾燈
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(39, hoverY + 9, 22, 8);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(42, hoverY + 11, 5, 4);
+    ctx.fillRect(53, hoverY + 11, 5, 4);
+  } else if (dir === "right") {
+    // 側面：紅眼與機腹機砲指向右
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(58, hoverY + 8, 10, 10);
+    ctx.fillStyle = isStunned ? "#60a5fa" : (aimProg > 0 ? "#fde047" : "#ef4444");
+    ctx.fillRect(62, hoverY + 10.5, 6, 5);
+    drawBlock(ctx, 50, hoverY + 22, 24, 6, "#1e293b", "#334155", "#090d16", 3);
+  } else {
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(42, hoverY + 8, 16, 10);
+    ctx.fillStyle = isStunned ? "#60a5fa" : (aimProg > 0 ? "#fde047" : "#ef4444");
+    ctx.fillRect(46, hoverY + 10.5, 8, 5);
+    drawBlock(ctx, 44, hoverY + 22, 12, 8, "#1e293b", "#334155", "#090d16", 3);
+  }
 
   ctx.restore();
 }
 
-// 9. 人類重裝無畏指揮官 (boss - 無角純科技重裝兵)
-function drawHumanBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, blink) {
+// 9. 人類重裝無畏指揮官 (boss)
+function drawHumanBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, blink, dir) {
   const swing = isStunned ? 0 : Math.sin(t * (enraged ? 7.5 : 5.2)) * 5;
   const bob = isStunned ? 3 : Math.abs(Math.cos(t * (enraged ? 7.5 : 5.2))) * 3;
   const shakeX = isCharging ? Math.sin(t * 55) * 2.5 : 0;
@@ -587,17 +845,33 @@ function drawHumanBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, bl
   const armF = hit ? "#ffffff" : (hasArmor ? "#0284c7" : "#475569");
   const armT = hit ? "#ffffff" : (hasArmor ? "#38bdf8" : "#64748b");
   const armS = hit ? "#e2e8f0" : (hasArmor ? "#0369a1" : "#1e293b");
+  const coreCol = isCharging ? (blink ? "#ffffff" : "#fde047") : (hasArmor ? "#38bdf8" : (enraged ? "#ef4444" : "#f59e0b"));
+
+  if (dir === "right") {
+    // 側面重裝指揮官：背後動力爐＋朝右平舉重機砲
+    drawBlock(ctx, 35 - swing * 0.6, 74, 16, 32, mainS, mainT, mainF, 6);
+    drawBlock(ctx, 47 + swing * 0.6, 74, 16, 32, mainF, mainT, mainS, 6);
+    drawBlock(ctx, 19, 36 + bob, 15, 34, "#1e293b", "#334155", "#0f172a", 6);
+    ctx.fillStyle = coreCol;
+    ctx.fillRect(21, 44 + bob, 8, 16);
+    drawBlock(ctx, 31, 34 + bob, 36, 42, mainF, mainT, mainS, 8);
+    drawBlock(ctx, 40, 31 + bob, 19, 17, armF, armT, armS, 6);
+    const headY = 10 + bob + (isStunned ? 3 : 0);
+    drawBlock(ctx, 36, headY, 26, 22, mainF, mainT, mainS, 6.5);
+    drawBlock(ctx, 38, headY - 9, 3, 14, "#64748b", "#94a3b8", "#334155", 2);
+    ctx.fillStyle = isStunned ? "#60a5fa" : (isCharging ? "#fde047" : "#38bdf8");
+    ctx.fillRect(54, headY + 9, 8, 5);
+    // 重型機砲朝右伸出
+    drawBlock(ctx, 46, 50 + bob, 38, 12, "#475569", "#94a3b8", "#1e293b", 5);
+    drawBlock(ctx, 84, 52 + bob, 12, 8, "#1e293b", "#64748b", "#09090b", 3);
+    ctx.restore();
+    return;
+  }
 
   drawBlock(ctx, 29, 74 + swing * 0.4, 16, 32, mainF, mainT, mainS, 7);
   drawBlock(ctx, 53, 74 - swing * 0.4, 16, 32, mainF, mainT, mainS, 7);
   drawBlock(ctx, 25, 34 + bob, 48, 42, mainF, mainT, mainS, 9);
   drawBlock(ctx, 30, 29 + bob, 38, 8, "#1e293b", "#334155", "#0f172a", 8);
-
-  const coreCol = isCharging ? (blink ? "#ffffff" : "#fde047") : (hasArmor ? "#38bdf8" : (enraged ? "#ef4444" : "#f59e0b"));
-  ctx.fillStyle = coreCol;
-  ctx.fillRect(41, 46 + bob, 16, 16);
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(45, 50 + bob, 8, 8);
 
   drawBlock(ctx, 11, 31 + bob, 17, 17, armF, armT, armS, 7);
   drawBlock(ctx, 70, 31 + bob, 17, 17, armF, armT, armS, 7);
@@ -613,11 +887,24 @@ function drawHumanBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, bl
   const headY = 10 + bob + (isStunned ? 3 : 0);
   drawBlock(ctx, 35, headY, 28, 22, mainF, mainT, mainS, 7);
   drawBlock(ctx, 34, headY - 2, 30, 7, "#1e293b", "#334155", "#0f172a", 7);
-  drawBlock(ctx, 64, headY - 9, 3, 14, "#64748b", "#94a3b8", "#334155", 2);
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(38, headY + 8, 22, 8);
-  ctx.fillStyle = isStunned ? "#60a5fa" : (isCharging ? "#fde047" : "#38bdf8");
-  ctx.fillRect(40, headY + 10, 18, 4);
+
+  if (dir === "back") {
+    // 背對自己：重型動力反應爐核心＋左側天線
+    drawBlock(ctx, 33, 40 + bob, 32, 30, "#1e293b", "#334155", "#0f172a", 6);
+    ctx.fillStyle = coreCol;
+    ctx.fillRect(42, 47 + bob, 14, 16);
+    drawBlock(ctx, 31, headY - 9, 3, 14, "#64748b", "#94a3b8", "#334155", 2);
+  } else {
+    ctx.fillStyle = coreCol;
+    ctx.fillRect(41, 46 + bob, 16, 16);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(45, 50 + bob, 8, 8);
+    drawBlock(ctx, 64, headY - 9, 3, 14, "#64748b", "#94a3b8", "#334155", 2);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(38, headY + 8, 22, 8);
+    ctx.fillStyle = isStunned ? "#60a5fa" : (isCharging ? "#fde047" : "#38bdf8");
+    ctx.fillRect(40, headY + 10, 18, 4);
+  }
 
   ctx.restore();
 }
@@ -691,9 +978,9 @@ function drawZombieBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, b
 }
 
 // ==========================================================
-// 三、統一渲染入口（保持 drawPixelMob 名稱無縫相容 renderer.js）
+// 三、統一渲染入口（新增 viewDir: "front" | "right" | "left" | "back"）
 // ==========================================================
-export function drawPixelMob(ctx, mob, x, y, w, h, now) {
+export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
   const kind = mob.isBoss ? "boss" : (mob.kind || "rusher");
   const isZombie = Boolean(mob.isZombie || String(kind).startsWith("zombie"));
   const isStunned = now < (mob.stunUntil || 0);
@@ -721,6 +1008,9 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now) {
   const ox = x + (w - drawW) / 2 + (hit ? fx.hitDir * Math.max(1.5, scale * 3) : 0);
   const oy = y + (h - drawH) / 2;
 
+  const isMirror = viewDir === "left";
+  const renderDir = isMirror ? "right" : (viewDir === "back" || viewDir === "right" ? viewDir : "front");
+
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.translate(ox, oy);
@@ -746,7 +1036,13 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now) {
     ctx.fill();
   }
 
-  // 分流渲染
+  // 繪製本體（朝左時自動做水平鏡像翻轉）
+  ctx.save();
+  if (isMirror) {
+    ctx.translate(100, 0);
+    ctx.scale(-1, 1);
+  }
+
   if (isZombie) {
     if (mob.isBoss || kind === "zombie_boss") {
       drawZombieBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, blink);
@@ -754,24 +1050,25 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now) {
       drawZombieRusher(ctx, t, hit, isStunned);
     }
   } else if (kind === "boss") {
-    drawHumanBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, blink);
+    drawHumanBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, blink, renderDir);
   } else if (kind === "shield") {
-    drawHumanShield(ctx, t, hit, isStunned, hasArmor);
+    drawHumanShield(ctx, t, hit, isStunned, hasArmor, renderDir);
   } else if (kind === "shooter") {
-    drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink);
+    drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, renderDir);
   } else if (kind === "sniper") {
-    drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink);
+    drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, renderDir);
   } else if (kind === "medic") {
-    drawHumanMedic(ctx, t, hit, isStunned, isHealing);
+    drawHumanMedic(ctx, t, hit, isStunned, isHealing, renderDir);
   } else if (kind === "shotgun") {
-    drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink);
+    drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, renderDir);
   } else if (kind === "grenadier") {
-    drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink);
+    drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, renderDir);
   } else if (kind === "drone") {
-    drawDrone(ctx, t, hit, isStunned, aimProg);
+    drawDrone(ctx, t, hit, isStunned, aimProg, renderDir);
   } else {
-    drawHumanRusher(ctx, t, hit, isStunned);
+    drawHumanRusher(ctx, t, hit, isStunned, renderDir);
   }
+  ctx.restore();
 
   // Boss 蓄力進度條
   if (isCharging) {
