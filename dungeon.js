@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.7.6 3D - 獨立地區副本與組隊共鬥模組 (dungeon.js)
-// 8 種人類戰術敵軍（突擊/步槍/盾兵/狙擊/醫護/霰彈/擲彈/無人機）+ 首領
-// 蹲下瞄準停步 / 擲彈投擲前搖 / 醫護戰地補血 / 全程搭便車同步零額外流量
+// GLOBAL AR HUNT v8.7.8 3D - 獨立地區副本與組隊共鬥模組 (dungeon.js)
+// 8 種人類戰術敵軍 + 首領 + 四方向動態朝向 (facing / fa) 搭便車同步
+// Firebase Spark 讀寫零增加
 // ==========================================================
 
 export const DUNGEON_COOLDOWN_MS = 2 * 60 * 60 * 1000;      // 普/困通關冷卻 2 小時
@@ -978,7 +978,7 @@ export function buildDungeonMapMarkers(state, onSelectSite, now = nowMs()) {
   return items;
 }
 
-// ── 5. 怪物難度縮放、8 兵種戰術 AI、醫護補血、共鬥同步與波次生成 ──
+// ── 5. 怪物難度縮放、8 兵種戰術 AI、醫護補血、四方向同步與波次生成 ──
 
 export function scaleMobHp(baseHp, teamCount = 1) {
   const n = Math.max(1, Number(teamCount || 1));
@@ -1032,10 +1032,13 @@ export function selectMobTarget(mob, aliveTargets, now = nowMs()) {
     }
   }
 
-  if (aggroTgt && aggroDist <= nearestDist + 22) {
-    return { target: aggroTgt, dist: aggroDist };
-  }
-  return { target: nearest, dist: nearestDist };
+  const chosen = (aggroTgt && aggroDist <= nearestDist + 22)
+    ? { target: aggroTgt, dist: aggroDist }
+    : { target: nearest, dist: nearestDist };
+
+  // 鎖定目標時同步更新怪物羅盤朝向（包含 Boss 蓄力與射手蹲下瞄準）
+  mob.facing = Math.round(calcBearing(mob.lat, mob.lng, chosen.target.lat, chosen.target.lng));
+  return chosen;
 }
 
 // 戰地醫護兵補血邏輯（隊長端每幀檢查，每 5.2 秒替 28m 內最殘血友軍回血）
@@ -1072,6 +1075,9 @@ export function stepMedicHeal(mob, allMobs, now = nowMs()) {
 export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   if (!mob || !tgt || !site || !deps?.offsetLatLng || !deps?.distMeters) return;
 
+  const br = calcBearing(mob.lat, mob.lng, tgt.lat, tgt.lng);
+  mob.facing = Math.round(br);
+
   const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
 
   // 步槍兵、狙擊手蹲下瞄準期間停步穩槍；擲彈兵舉手蓄力投擲期間定點站穩
@@ -1079,7 +1085,6 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   if (mob.kind === "sniper" && dist <= mob.range && timeToAtk < 1200) return;
   if (mob.kind === "grenadier" && dist <= mob.range && timeToAtk < 950) return;
 
-  const br = calcBearing(mob.lat, mob.lng, tgt.lat, tgt.lng);
   const enraged = Boolean(mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35);
 
   const flipInterval = mob.kind === "shotgun" ? 1400 : (mob.kind === "drone" ? 2100 : 3200);
@@ -1104,7 +1109,6 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
       stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
     }
   } else if (mob.kind === "shotgun") {
-    // 霰彈破門手：大幅蛇行包抄進 10m 內
     if (dist > mob.stopDist) {
       moveBearing = (br + (mob.strafeDir || 1) * 34 + 360) % 360;
       stepDist = Math.min(dist - mob.stopDist, moveSpeed * dt);
@@ -1113,7 +1117,6 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
       stepDist = moveSpeed * 0.55 * dt;
     }
   } else if (mob.kind === "drone") {
-    // 攻擊無人機：全程高速空中側飛繞圈
     if (dist < 14) {
       moveBearing = (br + 150 * (mob.strafeDir || 1) + 360) % 360;
       stepDist = moveSpeed * dt;
@@ -1165,7 +1168,7 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   }
 }
 
-// 精簡序列化怪物陣列（搭便車同步 na/du/eg/hf/z，零額外 Firestore 寫入）
+// 精簡序列化怪物陣列（搭便車同步朝向 fa 與各狀態，零額外 Firestore 寫入）
 export function serializeMobs(mobs = []) {
   return mobs
     .filter((m) => m && m.hp > 0)
@@ -1182,6 +1185,7 @@ export function serializeMobs(mobs = []) {
       lat: roundCoord(m.lat),
       lng: roundCoord(m.lng),
       f: m.floor || 1,
+      fa: Math.round(m.facing || 0),
       ce: m.chargeEndAt || 0,
       su: m.stunUntil || 0,
       na: m.nextAttackAt || 0,
@@ -1211,6 +1215,7 @@ export function deserializeMobs(rawList = [], prevMobs = []) {
       dispLat: prev ? (prev.dispLat ?? prev.lat) : Number(r.lat || 0),
       dispLng: prev ? (prev.dispLng ?? prev.lng) : Number(r.lng || 0),
       floor: Number(r.f || 1),
+      facing: typeof r.fa === "number" ? r.fa : (prev?.facing ?? null),
       chargeEndAt: Number(r.ce || 0),
       stunUntil: Number(r.su || 0),
       nextAttackAt: Number(r.na || 0),
@@ -1258,6 +1263,7 @@ function makeMob(spec, idx, centerLat, centerLng, teamCount, difficulty, floor, 
     nextStrafeFlipAt: now + 2000 + Math.random() * 1800,
     aggroUid: "",
     aggroUntil: 0,
+    facing: Math.round((bear + 180) % 360),
     enraged: false,
     warnAt: 0,
     chargeEndAt: 0,
