@@ -1,7 +1,6 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.0 - Extraction Dungeon, Armored Vehicles, NPCs & Event Scheduler
-// 保留 v8.7.8 3D 三種副本/空投/測試據點/8兵種AI + 對齊 shop.js ID
-// V9.0 實機整合：雙層8方向裝甲車巡邏與主砲、4種NPC真實交易/救援/懸賞/維修、5階戰利品箱
+// GLOBAL AR HUNT v9.0.1 - Extraction Dungeon, Armored Vehicles, NPCs & Event Scheduler
+// 以原碼增量更新：還原「據點防衛／據點攻堅」名稱、擴大掃描並保底刷出周圍小型副本、連動合成材料掉落
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
@@ -125,8 +124,8 @@ const FALLBACK_LOOT_TABLE = [
 
 export const DUNGEON_MODES = {
   tower: {
-    id: "tower", name: "前線守衛", icon: "🏰", waves: 2,
-    desc: "守衛前線據點，清剿 2 波戰術敵軍（含盾衛／突擊／醫護）",
+    id: "tower", name: "據點防衛", icon: "🏰", waves: 2,
+    desc: "防衛前線據點，清剿 2 波戰術敵軍（含盾衛／突擊／醫護）",
     rewards: {
       normal: { coins: 45, pts: 12, dropMin: 1, dropMax: 2 },
       hard:   { coins: 85, pts: 24, dropMin: 2, dropMax: 3 },
@@ -142,8 +141,8 @@ export const DUNGEON_MODES = {
     },
   },
   boss: {
-    id: "boss", name: "首領討伐", icon: "🐉", waves: 1,
-    desc: "討伐區域重裝首領與護衛，留意大招蓄力與增援",
+    id: "boss", name: "據點攻堅", icon: "🐉", waves: 1,
+    desc: "攻堅區域重裝首領與護衛，留意大招蓄力與增援",
     rewards: {
       normal: { coins: 70, pts: 20, memberPts: 8, dropMin: 0, dropMax: 0 },
       hard:   { coins: 125, pts: 38, memberPts: 15, dropMin: 0, dropMax: 0 },
@@ -153,14 +152,14 @@ export const DUNGEON_MODES = {
 };
 
 export const DUNGEON_VARIANTS = [
-  { id: "tower_normal",  modeId: "tower",  difficulty: "normal", label: "前線守衛·普通", shortTag: "守衛·普", icon: "🏰", diffName: "普通" },
-  { id: "tower_hard",    modeId: "tower",  difficulty: "hard",   label: "前線守衛·困難", shortTag: "守衛·困", icon: "⚔️", diffName: "困難" },
-  { id: "tower_hell",    modeId: "tower",  difficulty: "hell",   label: "前線守衛·地獄", shortTag: "守衛·獄", icon: "🔥", diffName: "地獄" },
-  { id: "airdrop_normal",modeId: "airdrop",difficulty: "normal", label: "空投奪寶·普通", shortTag: "空投·普", icon: "📦", diffName: "普通" },
-  { id: "airdrop_hard",  modeId: "airdrop",difficulty: "hard",   label: "空投奪寶·困難", shortTag: "空投·困", icon: "🟥", diffName: "困難" },
-  { id: "boss_normal",   modeId: "boss",   difficulty: "normal", label: "首領討伐·普通", shortTag: "首領·普", icon: "🐉", diffName: "普通" },
-  { id: "boss_hard",     modeId: "boss",   difficulty: "hard",   label: "首領討伐·困難", shortTag: "首領·困", icon: "👹", diffName: "困難" },
-  { id: "boss_hell",     modeId: "boss",   difficulty: "hell",   label: "首領討伐·地獄", shortTag: "首領·獄", icon: "💀", diffName: "地獄" },
+  { id: "tower_normal",   modeId: "tower",   difficulty: "normal", label: "據點防衛·普通", shortTag: "防衛·普", icon: "🏰", diffName: "普通" },
+  { id: "tower_hard",     modeId: "tower",   difficulty: "hard",   label: "據點防衛·困難", shortTag: "防衛·困", icon: "⚔️", diffName: "困難" },
+  { id: "tower_hell",     modeId: "tower",   difficulty: "hell",   label: "據點防衛·地獄", shortTag: "防衛·獄", icon: "🔥", diffName: "地獄" },
+  { id: "airdrop_normal", modeId: "airdrop", difficulty: "normal", label: "空投奪寶·普通", shortTag: "空投·普", icon: "📦", diffName: "普通" },
+  { id: "airdrop_hard",   modeId: "airdrop", difficulty: "hard",   label: "空投奪寶·困難", shortTag: "空投·困", icon: "🟥", diffName: "困難" },
+  { id: "boss_normal",    modeId: "boss",    difficulty: "normal", label: "據點攻堅·普通", shortTag: "攻堅·普", icon: "🐉", diffName: "普通" },
+  { id: "boss_hard",      modeId: "boss",    difficulty: "hard",   label: "據點攻堅·困難", shortTag: "攻堅·困", icon: "👹", diffName: "困難" },
+  { id: "boss_hell",      modeId: "boss",    difficulty: "hell",   label: "據點攻堅·地獄", shortTag: "攻堅·獄", icon: "💀", diffName: "地獄" },
 ];
 
 export const DUNGEON_DROP_POOL = [
@@ -183,17 +182,19 @@ const MOB_ARCHETYPES = {
 };
 
 const FALLBACK_PARKS = [
-  { id: "fb_park_1", name: "美崙山生態公園", category: "公園", lat: 23.9985, lng: 121.6135 },
-  { id: "fb_park_2", name: "太平洋公園南濱段", category: "公園", lat: 23.9685, lng: 121.6112 },
-  { id: "fb_park_3", name: "知卡宣綠森林親水公園", category: "公園", lat: 23.9522, lng: 121.5841 },
-  { id: "fb_park_4", name: "大安森林公園", category: "公園", lat: 25.0330, lng: 121.5354 },
-  { id: "fb_park_5", name: "中央公園", category: "公園", lat: 22.6125, lng: 120.3016 },
+  { id: "fb_park_1", name: "美崙山生態公園", category: "大型公園", lat: 23.9985, lng: 121.6135 },
+  { id: "fb_park_2", name: "太平洋公園南濱段", category: "大型公園", lat: 23.9685, lng: 121.6112 },
+  { id: "fb_park_3", name: "知卡宣綠森林親水公園", category: "大型公園", lat: 23.9522, lng: 121.5841 },
+  { id: "fb_park_4", name: "大安森林公園", category: "大型公園", lat: 25.0330, lng: 121.5354 },
+  { id: "fb_park_5", name: "中央公園", category: "大型公園", lat: 22.6125, lng: 120.3016 },
 ];
+
+const SMALL_SITE_NAMES = ["小型前哨據點", "街區補給哨", "鄰里警戒點", "戰術中繼站"];
 
 const TEST_SITE_ID = "__test_site_local__";
 const TEST_COOLDOWN_KEY = "ar_test_site_cd_v1";
 const TEST_VARIANT_KEY = "ar_test_site_variant_v1";
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v1";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v2";
 
 let ctx = {
   getState: () => null, now: () => Date.now(), distMeters, offsetLatLng,
@@ -203,7 +204,8 @@ let ctx = {
   onPlayerHit: null, onLootPickup: null, onSellAllLoot: null, onRepairGear: null,
 };
 
-let osmSites = [], activeAirdrop = null, lastAirdropSpawnMs = 0;
+let osmSites = [], localSmallSites = [], lastSmallCellKey = "";
+let activeAirdrop = null, lastAirdropSpawnMs = 0;
 let lastOsmFetchMs = 0, lastOsmLat = null, lastOsmLng = null, osmFetching = false, osmStatus = "尚未掃描";
 let testSite = null, testVariantId = localStorage.getItem(TEST_VARIANT_KEY) || "tower_normal";
 let slotDocsMap = new Map(), slotUnsub = null, slotSyncTimer = null;
@@ -235,7 +237,7 @@ export function initDungeon(options) {
 
 export function getDungeonStats() {
   return {
-    osmCount: osmSites.length,
+    osmCount: osmSites.length + localSmallSites.length,
     osmStatus,
     hasAirdrop: Boolean(activeAirdrop),
     testEnabled: Boolean(testSite),
@@ -279,7 +281,7 @@ function loadOsmCache() {
     const parsed = JSON.parse(raw);
     if (!parsed || Date.now() - parsed.ts > OSM_CACHE_TTL_MS || !Array.isArray(parsed.sites)) return;
     osmSites = parsed.sites; lastOsmFetchMs = parsed.ts; lastOsmLat = parsed.lat; lastOsmLng = parsed.lng;
-    osmStatus = `已快取 ${osmSites.length} 處公園/園區`;
+    osmStatus = `已快取 ${osmSites.length} 處公園/小型據點`;
   } catch (_) {}
 }
 
@@ -287,15 +289,48 @@ function saveOsmCache(lat, lng, sites) {
   try { localStorage.setItem(OSM_CACHE_KEY, JSON.stringify({ ts: Date.now(), lat, lng, sites })); } catch (_) {}
 }
 
+// ── 依玩家所在區塊穩定生成周圍 4 處小型據點（確保住商區／非大公園也能刷出小型副本） ──
+function ensureNearbySmallSites(lat, lng) {
+  if (typeof lat !== "number" || typeof lng !== "number") return;
+  const cellLat = Math.round(lat * 250); // 約 440m 網格
+  const cellLng = Math.round(lng * 250);
+  const cellKey = `${cellLat}_${cellLng}`;
+  if (cellKey === lastSmallCellKey && localSmallSites.length > 0) return;
+
+  lastSmallCellKey = cellKey;
+  const centerLat = cellLat / 250;
+  const centerLng = cellLng / 250;
+  const generated = [];
+
+  for (let i = 0; i < 4; i++) {
+    const seed = hashSiteSeed(`small_${cellKey}`, i + 1);
+    const bearing = i * 90 + (seed % 56) + 14;
+    const dist = 115 + (seed % 245); // 115m ~ 360m
+    const pos = offsetLatLng(centerLat, centerLng, dist, bearing);
+    generated.push({
+      id: `small_${cellKey}_${i}`,
+      name: `${SMALL_SITE_NAMES[i % SMALL_SITE_NAMES.length]} #${i + 1}`,
+      category: "小型據點",
+      lat: pos.lat,
+      lng: pos.lng,
+      isSmall: true,
+    });
+  }
+  localSmallSites = generated;
+}
+
 export async function refreshNearbyParkSites(lat, lng, force = false) {
-  if (typeof lat !== "number" || typeof lng !== "number") return osmSites;
+  if (typeof lat !== "number" || typeof lng !== "number") return getAllDungeonSites();
+  ensureNearbySmallSites(lat, lng);
+  ctx.onSitesUpdated?.();
+
   const now = Date.now();
   if (!force && osmFetching) return osmSites;
   if (!force && lastOsmLat != null && lastOsmLng != null) {
     if (distMeters(lastOsmLat, lastOsmLng, lat, lng) < OSM_RESCAN_MOVE_M && now - lastOsmFetchMs < OSM_CACHE_TTL_MS) return osmSites;
   }
-  osmFetching = true; osmStatus = "掃描附近公園中…";
-  const query = `[out:json][timeout:10];(node["leisure"~"park|garden|nature_reserve"](around:2500,${lat},${lng});way["leisure"~"park|garden|nature_reserve"](around:2500,${lat},${lng});relation["leisure"~"park|garden|nature_reserve"](around:2500,${lat},${lng});node["tourism"="theme_park"](around:2500,${lat},${lng});way["tourism"="theme_park"](around:2500,${lat},${lng}););out center 30;`;
+  osmFetching = true; osmStatus = "掃描附近大小型公園中…";
+  const query = `[out:json][timeout:10];(node["leisure"~"park|garden|nature_reserve|playground|pitch|recreation_ground"](around:2500,${lat},${lng});way["leisure"~"park|garden|nature_reserve|playground|pitch|recreation_ground"](around:2500,${lat},${lng});relation["leisure"~"park|garden|nature_reserve"](around:2500,${lat},${lng});node["tourism"="theme_park"](around:2500,${lat},${lng});way["tourism"="theme_park"](around:2500,${lat},${lng});node["place"="square"](around:1500,${lat},${lng});way["place"="square"](around:1500,${lat},${lng}););out center 40;`;
   for (const url of OVERPASS_ENDPOINTS) {
     try {
       const ctrl = new AbortController(); const tid = setTimeout(() => ctrl.abort(), 7500);
@@ -305,25 +340,37 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
       const data = await resp.json();
       const seen = new Set(), parsed = [];
       for (const el of (data.elements || [])) {
-        const name = (el.tags?.name || el.tags?.["name:zh"] || "").trim();
+        const leisure = el.tags?.leisure || "";
+        const isSmallTag = ["playground", "pitch", "recreation_ground"].includes(leisure) || el.tags?.place === "square";
+        const rawName = (el.tags?.name || el.tags?.["name:zh"] || "").trim();
+        const name = rawName || (isSmallTag ? "鄰里小型公園" : "");
         const cLat = el.lat ?? el.center?.lat, cLng = el.lon ?? el.center?.lon;
         if (!name || typeof cLat !== "number" || typeof cLng !== "number") continue;
         const key = `${name}_${cLat.toFixed(3)}_${cLng.toFixed(3)}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const cat = el.tags?.tourism === "theme_park" ? "主題園區" : (el.tags?.leisure === "nature_reserve" ? "生態園區" : "公園");
-        parsed.push({ id: `osm_${el.type}_${el.id}`, name, category: cat, lat: cLat, lng: cLng });
-        if (parsed.length >= 16) break;
+        const cat = el.tags?.tourism === "theme_park"
+          ? "主題園區"
+          : (el.tags?.leisure === "nature_reserve"
+            ? "生態園區"
+            : (isSmallTag ? "小型據點" : "公園"));
+        parsed.push({ id: `osm_${el.type}_${el.id}`, name, category: cat, lat: cLat, lng: cLng, isSmall: isSmallTag });
+        if (parsed.length >= 24) break;
       }
       if (parsed.length > 0) {
         osmSites = parsed; lastOsmFetchMs = Date.now(); lastOsmLat = lat; lastOsmLng = lng;
-        osmStatus = `已載入 ${osmSites.length} 處真實公園/園區`;
+        osmStatus = `已載入 ${osmSites.length} 處公園＋${localSmallSites.length} 處小型據點`;
         saveOsmCache(lat, lng, osmSites); ctx.onSitesUpdated?.(); break;
       }
     } catch (_) {}
   }
-  if (osmSites.length === 0) { osmSites = FALLBACK_PARKS.slice(); osmStatus = `使用預設公園據點 (${osmSites.length} 處)`; }
-  osmFetching = false; return osmSites;
+  if (osmSites.length === 0) {
+    osmSites = FALLBACK_PARKS.slice();
+    osmStatus = `預設大公園 (${osmSites.length})＋鄰里小型據點 (${localSmallSites.length})`;
+  }
+  osmFetching = false;
+  ctx.onSitesUpdated?.();
+  return osmSites;
 }
 
 export function spawnAirdropNow(lat, lng) {
@@ -345,6 +392,7 @@ export function stepAirdropSpawner(lat, lng, inDungeon, now = ctx.now()) {
 
 export function getAllDungeonSites() {
   const list = osmSites.length > 0 ? osmSites.slice() : FALLBACK_PARKS.slice();
+  if (localSmallSites.length > 0) list.push(...localSmallSites);
   if (activeAirdrop) list.push(activeAirdrop);
   if (testSite) list.push(testSite);
   return list;
@@ -369,7 +417,10 @@ export function getSiteVariant(site, now = ctx.now()) {
     if (found) return found;
   }
   const slotIdx = Math.floor(now / ROTATION_MS);
-  const pool = site?.isTest ? DUNGEON_VARIANTS.filter((v) => v.difficulty !== "hell") : DUNGEON_VARIANTS;
+  const nonAirdrop = DUNGEON_VARIANTS.filter((v) => v.modeId !== "airdrop");
+  const pool = (site?.isTest || site?.isSmall)
+    ? nonAirdrop.filter((v) => v.difficulty !== "hell")
+    : nonAirdrop;
   return pool[hashSiteSeed(site?.id || "site", slotIdx) % pool.length];
 }
 
@@ -593,6 +644,7 @@ export function buildDungeonMapMarkers(playerState, onSelectSite, now = ctx.now(
       difficulty: variant.difficulty,
       isAirdrop: Boolean(site.isAirdrop),
       isTest: Boolean(site.isTest),
+      isSmall: Boolean(site.isSmall),
       site,
       onClick: () => onSelectSite?.(site),
     };
@@ -652,7 +704,7 @@ function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now) {
     id: `boss_${now}_${Math.random().toString(36).slice(2, 5)}`,
     kind: "boss",
     code: isHell ? "獄王" : "首領",
-    name: isHell ? "地獄裝甲首領" : (isHard ? "重裝突擊首領" : "前線指揮官"),
+    name: isHell ? "地獄裝甲首領" : (isHard ? "重裝突擊首領" : "據點指揮官"),
     lat: pos.lat,
     lng: pos.lng,
     dispLat: pos.lat,
@@ -948,15 +1000,22 @@ export function openLootCrate(crate) {
   if (!st) return null;
   crate.opened = true;
 
-  const loot = rollLootForCrate(crate.tier || 1);
+  const tier = clamp(Math.round(crate.tier || 1), 1, 5);
+  const loot = rollLootForCrate(tier);
   if (!Array.isArray(st.lootBag)) st.lootBag = [];
   st.lootBag.push(loot);
 
-  const bonusCoins = Math.round(15 * (crate.tier || 1));
+  const bonusCoins = Math.round(15 * tier);
+  const matGain = tier + 1;
+  const stoneGain = tier >= 4 ? (tier === 5 ? 2 : 1) : 0;
   st.coins = (st.coins || 0) + bonusCoins;
+  st.craftMats = (st.craftMats || 0) + matGain;
+  st.techStones = (st.techStones || 0) + stoneGain;
+  if (tier >= 4) st.uniBlueprints = (st.uniBlueprints || 0) + 1;
 
+  const extraTxt = `＋🔩${matGain}${stoneGain ? `＋💎${stoneGain}` : ""}${tier >= 4 ? "＋📜設計圖x1" : ""}`;
   ctx.playTone?.("loot");
-  ctx.showToast?.(`📦 獲得 T${loot.tier}【${loot.name}】（估值 ${loot.sellCoins} 幣）＋${bonusCoins} 幣！`, 2600);
+  ctx.showToast?.(`📦 獲得 T${loot.tier}【${loot.name}】＋${bonusCoins}幣 ${extraTxt}`, 2800);
   ctx.onLootPickup?.(loot, crate);
   ctx.updateHudDom?.();
   ctx.syncSelf?.(true);
@@ -995,6 +1054,8 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
     if (st) {
       st.coins = (st.coins || 0) + totalCoins;
       st.points = (st.points || 0) + totalPts;
+      st.craftMats = (st.craftMats || 0) + (vehicle.isTank ? 8 : 5);
+      st.techStones = (st.techStones || 0) + (vehicle.isTank ? 3 : 1);
     }
 
     spawnLootCrate(vehicle.lat, vehicle.lng, vehicle.isTank ? 5 : 4, `${vehicle.name}殘骸箱`);
@@ -1018,7 +1079,6 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
 export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
   if (!state || !state.inGame) return;
 
-  // 懸賞倒數逾期檢查
   if (v9Scene.bounty && now > v9Scene.bounty.expiresAt) {
     v9Scene.bounty = null;
     ctx.showToast?.("⏳ 裝甲車緊急懸賞已逾時失效", 2000);
@@ -1033,7 +1093,6 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
     const dist = distMeters(veh.lat, veh.lng, state.lat, state.lng);
     const bearToPlayer = bearingDeg(veh.lat, veh.lng, state.lat, state.lng);
 
-    // 1) 下層車身繞玩家／據點環繞巡邏
     const targetMoveBear = dist > 42
       ? bearToPlayer
       : (dist < 18 ? normDeg(bearToPlayer + 180) : normDeg(bearToPlayer + (veh.orbitDir || 1) * 85));
@@ -1044,10 +1103,8 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
     veh.dispLat = veh.lat;
     veh.dispLng = veh.lng;
 
-    // 2) 上層砲塔獨立平滑轉向鎖定玩家
     veh.turretHeading = lerpAngle(veh.turretHeading ?? veh.heading, bearToPlayer, Math.min(1, dt * 2.6));
 
-    // 3) 主砲蓄力與開火（玩家未開啟被動護盾且在射程內）
     if (playerAlive && !state.shieldOn && dist <= (veh.range || 80)) {
       if (veh.chargeEndAt && now >= veh.chargeEndAt) {
         veh.chargeEndAt = 0;
