@@ -1,6 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.0.2 - 遊戲幣經濟、商店、四階背包、彈藥與積分商店模組 (shop.js)
-// 以原碼增量更新：新增 6 大彈藥包、積分商店技術祕石(30分)與永久防彈盾牌(250分)、對齊 items_data.js
+// GLOBAL AR HUNT v9.1.1 - 遊戲幣經濟、商店、四階背包、彈藥與積分商店模組 (shop.js)
+// 基於 v9.0.2 純增量更新：
+// 1. 積分商店技術祕石對齊 v9.1.1「成功率加成 + 失敗退料保底」機制說明
+// 2. 戰術背包卡片同步顯示分級零件 (低/中/高/軍規)、T1~T5 藍圖與破碎藍圖存量
+// 3. 負重計算納入槍械／彈藥／補給，並回傳 usedSlots / maxSlots 供圖二質感 UI 連動
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -27,6 +30,26 @@ const LOOT_TIER_STYLE = {
   3: { color: "#60a5fa", label: "軍規" },
   4: { color: "#c084fc", label: "機密" },
   5: { color: "#fbbf24", label: "珍品" },
+};
+
+const AMMO_UNIT_WEIGHT = {
+  "9mm": 0.012,
+  "556": 0.018,
+  "762": 0.026,
+  "12g": 0.045,
+  "338": 0.048,
+};
+
+const SUPPLY_UNIT_WEIGHT = {
+  plate: 0.8,
+  med: 0.15,
+  sedative: 0.12,
+  apAmmo: 0.35,
+  adrA: 0.15,
+  adrB: 0.15,
+  adrC: 0.15,
+  dungeonKey: 0.05,
+  hellKey: 0.05,
 };
 
 // 對齊 items_data.js 四階負重背包規格
@@ -127,6 +150,40 @@ export function getLootBagSummary(state) {
     totalCoins += Number(it?.sellCoins || 25);
     totalWeight += Number(it?.weight || 0.25);
   });
+
+  // 納入裝備槍械、隨身補給與備彈重量（對齊實戰負重與圖二 UI 格數顯示）
+  let usedSlots = bag.length;
+  if (Array.isArray(state?.loadoutIds)) {
+    state.loadoutIds.forEach((wid) => {
+      if (!wid) return;
+      const wData = typeof window !== "undefined" ? window.WeaponDB?.getWeapon?.(wid) : null;
+      totalWeight += Number(wData?.weight || 2.2);
+    });
+  }
+  if (state?.inv && typeof state.inv === "object") {
+    Object.keys(state.inv).forEach((k) => {
+      const cnt = Math.max(0, Number(state.inv[k] || 0));
+      if (cnt > 0) {
+        usedSlots += 1;
+        totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.15);
+      }
+    });
+  }
+  if (state?.ammoReserve && typeof state.ammoReserve === "object") {
+    Object.keys(state.ammoReserve).forEach((k) => {
+      const rounds = Math.max(0, Number(state.ammoReserve[k] || 0));
+      if (rounds > 0) {
+        usedSlots += 1;
+        const unitW = (typeof window !== "undefined" && window.AMMO_DATA?.[k]?.weightPerRound) || AMMO_UNIT_WEIGHT[k] || 0.02;
+        totalWeight += rounds * unitW;
+      }
+    });
+  }
+  if ((state?.rockets || 0) > 0) {
+    usedSlots += 1;
+    totalWeight += Math.min(10, state.rockets) * 1.8;
+  }
+
   const bagMeta = getBagMeta(state?.bagTier || 1);
   const maxWeight = Math.max(bagMeta.maxWeight, Number(state?.maxBagWeight || bagMeta.maxWeight));
   const pct = Math.round((totalWeight / Math.max(1, maxWeight)) * 100);
@@ -134,6 +191,8 @@ export function getLootBagSummary(state) {
     tier: bagMeta.tier,
     bagName: bagMeta.name,
     count: bag.length,
+    usedSlots,
+    maxSlots: bagMeta.slots,
     totalCoins: Math.round(totalCoins),
     totalWeight: Number(totalWeight.toFixed(2)),
     maxWeight,
@@ -286,7 +345,7 @@ export function renderShopModal() {
     signBtn.textContent = daily.signedIn ? "✅ 今日已簽到" : `📅 每日簽到 +${DAILY_SIGNIN_COIN}`;
   }
 
-  // 同步積分商店的技術祕石持有數與永久防彈盾狀態
+  // 同步積分商店：技術祕石（機率加成 + 失敗退料保底）與永久防彈盾牌
   const ptsPanel = $("shop-panel-pts");
   if (ptsPanel && !$("pts-dynamic-extras")) {
     const extraWrap = document.createElement("div");
@@ -295,14 +354,14 @@ export function renderShopModal() {
       <div class="shop-item">
         <div class="shop-item-info">
           <b>💎 技術祕石</b>（持有：<span id="shop-tech-stones">0</span>）
-          <div class="muted">軍械工坊打造高階槍械材料（亦可於地獄副本與高級寶箱機率掉落）</div>
+          <div class="muted">合成槍械可投入 0～5 顆：每顆 +12% 成功率，失敗時提高零件退回比例（30%～95%）；地獄副本與高級寶箱亦有機率掉落</div>
         </div>
         <button id="btn-buy-tech-stone" type="button" class="btn-mini accent">${TECH_STONE_PTS_COST} 分</button>
       </div>
       <div class="shop-item">
         <div class="shop-item-info">
           <b>🛡️ 特勤防爆盾牌（永久解鎖）</b><span id="shop-shield-badge" class="muted"></span>
-          <div class="muted">永久解鎖長壓舉盾（搭配手槍）；正面格擋至破盾後須等 5 分鐘才自動回復</div>
+          <div class="muted">永久解鎖長壓舉盾（搭配副武手槍）；正面格擋至破盾後須等 5 分鐘才自動回復</div>
         </div>
         <button id="btn-buy-riot-shield" type="button" class="btn-mini gold">${RIOT_SHIELD_PTS_COST} 分</button>
       </div>`;
@@ -361,10 +420,12 @@ export function renderShopModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // 1) 常駐顯示：戰術背包狀態、防彈衣護值與戰利品變現卡
+  // 1) 常駐顯示：戰術背包狀態、零件／藍圖存量、防彈衣護值與戰利品變現卡
   const lootSum = getLootBagSummary(st);
   const bag = st.lootBag || [];
   const nextBag = BAG_TIERS.find((b) => b.tier === lootSum.tier + 1) || null;
+  const p = st.parts || { t1: 0, t2: 0, t3: 0, t4: 0 };
+  const tb = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
   const previewChips = lootSum.count > 0
     ? bag.slice(0, 6).map((it) => {
         const ts = LOOT_TIER_STYLE[it.tier] || LOOT_TIER_STYLE[1];
@@ -377,13 +438,13 @@ export function renderShopModal() {
   bagCard.style.borderColor = lootSum.overweight ? "rgba(239, 68, 68, 0.7)" : "rgba(56, 189, 248, 0.55)";
   bagCard.innerHTML = `
     <div class="shop-item-info">
-      <b>🎒 ${escHtml(lootSum.bagName)}</b>（負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · 軀幹防彈衣 <b>${Math.round(st.armorHp ?? 200)}/200</b>）
+      <b>🎒 ${escHtml(lootSum.bagName)}</b>（${lootSum.usedSlots}/${lootSum.maxSlots} 格 · <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · 衣甲 <b>${Math.round(st.armorHp ?? 200)}/200</b>）
+      <div class="muted">🔩 零件 低:${p.t1 || 0} 中:${p.t2 || 0} 高:${p.t3 || 0} 軍:${p.t4 || 0} · 📜 藍圖 T1:${tb.t1 || 0} T2:${tb.t2 || 0} T3:${tb.t3 || 0} T4:${tb.t4 || 0} T5:${tb.t5 || 0} · 🧩 破碎:${st.brokenBlueprints || 0}</div>
       <div class="muted">${previewChips}</div>
-      <div class="muted">${lootSum.count > 0 ? "提示：找戰場「黑市走私商」NPC 出售可享 +15%～+25% 溢價" : "提示：負重 ≥ 75% 會增加開火手抖，可升級背包擴充上限"}</div>
     </div>
     ${lootSum.count > 0
       ? `<button type="button" class="btn-mini gold js-sell-all-loot">💰 變現 +${lootSum.totalCoins}</button>`
-      : `<button type="button" class="btn-mini" disabled>空背包</button>`}`;
+      : `<button type="button" class="btn-mini" disabled>空戰利品</button>`}`;
   bagCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
   list.appendChild(bagCard);
 
@@ -486,6 +547,7 @@ function buyCoinItem(item) {
   deps.showToast(`✅ 已購買 ${item.name}（持有 ${st.inv[item.id]}${quotaMsg}）`, 1400);
   renderShopModal();
   renderSupplyStrip();
+  deps.updateHudDom?.();
   deps.syncSelf?.(true);
 }
 
