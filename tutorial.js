@@ -1,6 +1,9 @@
 // ==========================================================
-// tutorial.js v9.0
-// 5 步分步驟互動新手教學模組（對齊 V9.0 戰術地圖、NPC 與裝甲巡邏導引）
+// tutorial.js v9.5
+// 基於 v9.0 純增量更新：
+// 1. 修復防爆盾需 250 分解鎖導致新玩家卡在步驟 3 的問題（未解鎖盾牌時自動改為導覽右上貼邊「🎒 包包」）
+// 2. 步驟 4 對齊 V9.5 雙原點扇形輪盤（#btn-radial-gadget），修正原 #btn-flash 失效問題
+// 3. 完整保留原有 5 步索引與 game.js advanceTutorialIf(0~4) 介面相容
 // ==========================================================
 import { $, clamp } from "./utils.js?v=9.0";
 
@@ -9,38 +12,53 @@ const TUT_STORAGE_KEY = "arhunt_tut_v1";
 const TUTORIAL_STEPS = [
   {
     title: "🎯 步驟 1/5：對準測試標靶並開火",
-    desc: "已為你開啟室內測試標靶！轉動手機瞄準前方標靶，按下右下角 <b>FIRE</b> 射擊。",
+    desc: "已為你開啟室內測試標靶！轉動手機瞄準前方標靶，按下 <b>FIRE</b> 射擊。",
     targetId: "btn-fire",
   },
   {
     title: "🔄 步驟 2/5：熟悉戰術換彈",
-    desc: "很好！現在點擊右下角的 <b>🔄 換彈</b> 按鈕補充彈匣，留意換彈節奏。",
+    desc: "很好！現在點擊 <b>🔄 換彈</b> 按鈕補充彈匣，留意換彈節奏。",
     targetId: "btn-reload",
   },
   {
     title: "🛡️ 步驟 3/5：長壓舉起防爆盾",
-    desc: "長壓左下角 <b>🛡️ 長壓舉盾</b> 會自動切換手槍並展開正面防爆盾，體驗護盾防護。",
+    desc: "長壓 <b>🛡️ 長壓舉盾</b> 會自動切換副武手槍並展開正面防爆盾，體驗護盾防護。",
     targetId: "btn-riot",
+    // 未解鎖 250 分防爆盾時自動切換的替代步驟（避免卡關）
+    fallback: {
+      title: "🎒 步驟 3/5：開啟戰術背包與外觀紙娃娃",
+      desc: "點擊右上貼邊的 <b>🎒 負重包包</b> 可檢視物資、自訂角色外觀、切換槍械工坊與個人倉庫（防爆盾可於積分商店 250 分永久解鎖）。",
+      targetId: "btn-bag-dock",
+    },
   },
   {
-    title: "⚡ 步驟 4/5：投擲一枚閃光彈",
-    desc: "點擊下方中央的 <b>⚡ 閃光</b> 投出閃光彈（教學期間自動補回 1 發，不消耗原本庫存）。",
-    targetId: "btn-flash",
+    title: "⚡ 步驟 4/5：使用雙原點道具投擲閃光彈",
+    desc: "短按下方 <b>⚡ 道具</b> 原點投出閃光彈（長壓 0.3 秒可展開煙霧彈與手榴彈；教學期間不消耗庫存，記得背對閃光避免致盲）。",
+    targetId: "btn-radial-gadget",
   },
   {
     title: "🗺️ 步驟 5/5：開啟戰術地圖查看副本與事件",
-    desc: "最後點擊左上角 <b>雷達</b> 或右上角 <b>🗺️ 地圖</b> 查看公園副本、戰場 NPC 與裝甲巡邏，完訓立即領取 <b>+50 幣</b> 獎勵！",
+    desc: "最後點擊左上角 <b>雷達</b> 或右上角 <b>🗺️ 地圖</b> 查看公園副本、大型公園搜打撤與道路隨機 NPC 事件，完訓立即領取 <b>+50 幣</b> 獎勵！",
     targetId: "btn-map",
   },
 ];
 
 let deps = null;
+let fallbackCleanup = null;
 
 export function initTutorial(options) {
   deps = options;
 }
 
+function clearFallbackListener() {
+  if (typeof fallbackCleanup === "function") {
+    try { fallbackCleanup(); } catch (_) {}
+    fallbackCleanup = null;
+  }
+}
+
 export function clearTutorialHighlight() {
+  clearFallbackListener();
   const state = deps?.getState?.();
   if (state?.tutorial?.highlightedEl) {
     state.tutorial.highlightedEl.classList.remove("tut-highlight");
@@ -56,8 +74,17 @@ export function applyTutorialStepUI() {
     box?.classList.add("hidden");
     return;
   }
+
   const idx = clamp(state.tutorial.step, 0, TUTORIAL_STEPS.length - 1);
-  const stepObj = TUTORIAL_STEPS[idx];
+  let stepObj = TUTORIAL_STEPS[idx];
+  let usingFallback = false;
+
+  // 步驟 3（索引 2）：未解鎖防爆盾且非測試模式時，改為引導點擊右上貼邊包包
+  if (idx === 2 && !state.hasRiotShield && !state.devTestMode && stepObj.fallback) {
+    stepObj = stepObj.fallback;
+    usingFallback = true;
+  }
+
   box?.classList.remove("hidden");
   if ($("tut-step-badge")) $("tut-step-badge").textContent = `🎓 新手訓練 ${idx + 1} / ${TUTORIAL_STEPS.length}`;
   if ($("tut-title")) $("tut-title").textContent = stepObj.title;
@@ -68,6 +95,15 @@ export function applyTutorialStepUI() {
   if (targetEl) {
     targetEl.classList.add("tut-highlight");
     state.tutorial.highlightedEl = targetEl;
+
+    if (usingFallback) {
+      const onFallbackClick = () => {
+        clearFallbackListener();
+        advanceTutorialIf(2);
+      };
+      targetEl.addEventListener("click", onFallbackClick, { once: true });
+      fallbackCleanup = () => targetEl.removeEventListener("click", onFallbackClick);
+    }
   }
 }
 
@@ -82,7 +118,7 @@ export function startTutorial(force = false) {
     if ($("chk-targets")) $("chk-targets").checked = true;
     deps.spawnTestTargets?.();
   }
-  deps.showToast?.("🎓 V9.0 新手互動教學已啟動，完成 5 步即可領取 +50 幣！", 2600);
+  deps.showToast?.("🎓 V9.5 新手互動教學已啟動，完成 5 步即可領取 +50 幣！", 2600);
   applyTutorialStepUI();
 }
 
