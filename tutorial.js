@@ -1,8 +1,8 @@
 // ==========================================================
-// tutorial.js v8.7.0
-// 5 步分步驟互動新手教學模組
+// tutorial.js v9.0
+// 5 步分步驟互動新手教學模組（對齊 V9.0 戰術地圖、NPC 與裝甲巡邏導引）
 // ==========================================================
-import { $, clamp } from "./utils.js?v=8.7.0";
+import { $, clamp } from "./utils.js?v=9.0";
 
 const TUT_STORAGE_KEY = "arhunt_tut_v1";
 
@@ -28,8 +28,8 @@ const TUTORIAL_STEPS = [
     targetId: "btn-flash",
   },
   {
-    title: "🗺️ 步驟 5/5：開啟戰術地圖查看副本",
-    desc: "最後點擊左上角 <b>雷達</b> 或右上角 <b>🗺️ 地圖</b> 展開戰術地圖，完訓立即領取 <b>+50 幣</b> 獎勵！",
+    title: "🗺️ 步驟 5/5：開啟戰術地圖查看副本與事件",
+    desc: "最後點擊左上角 <b>雷達</b> 或右上角 <b>🗺️ 地圖</b> 查看公園副本、戰場 NPC 與裝甲巡邏，完訓立即領取 <b>+50 幣</b> 獎勵！",
     targetId: "btn-map",
   },
 ];
@@ -82,7 +82,7 @@ export function startTutorial(force = false) {
     if ($("chk-targets")) $("chk-targets").checked = true;
     deps.spawnTestTargets?.();
   }
-  deps.showToast?.("🎓 新手互動教學已啟動，完成 5 步即可領取 +50 幣！", 2600);
+  deps.showToast?.("🎓 V9.0 新手互動教學已啟動，完成 5 步即可領取 +50 幣！", 2600);
   applyTutorialStepUI();
 }
 
