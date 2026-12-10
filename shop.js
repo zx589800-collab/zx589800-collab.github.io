@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.1.1 - 遊戲幣經濟、商店、四階背包、彈藥與積分商店模組 (shop.js)
-// 基於 v9.0.2 純增量更新：
-// 1. 積分商店技術祕石對齊 v9.1.1「成功率加成 + 失敗退料保底」機制說明
-// 2. 戰術背包卡片同步顯示分級零件 (低/中/高/軍規)、T1~T5 藍圖與破碎藍圖存量
-// 3. 負重計算納入槍械／彈藥／補給，並回傳 usedSlots / maxSlots 供圖二質感 UI 連動
+// GLOBAL AR HUNT v9.6 - 遊戲幣經濟、商店、四階背包、投擲物、彈藥與積分商店模組 (shop.js)
+// 基於 v9.1.1 純增量更新：
+// 1. 新增販售手榴彈 / 閃光彈 / 煙霧彈（0 冷卻、佔背包重量、每格堆疊 10 顆、快捷欄限配 6 顆）
+// 2. 反裝甲火箭與 40mm 榴彈分開販售（7 大彈藥包）
+// 3. 負重與格數計算完整納入投擲物堆疊與快捷欄裝備重量
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -21,6 +21,7 @@ export const AP_AMMO_DURATION_MS = 30 * 1000;
 export const RIOT_SHIELD_PTS_COST = 250;
 export const TECH_STONE_PTS_COST = 30;
 export const RIOT_BROKEN_RESET_MS = 5 * 60 * 1000; // 破盾 5 分鐘才回復
+export const QUICK_THROWABLE_MAX = 6;              // 快捷欄最多配置 6 顆投擲物
 
 const GUEST_STARTER_KEY = "ar_guest_starter_claimed_v1";
 
@@ -38,6 +39,7 @@ const AMMO_UNIT_WEIGHT = {
   "762": 0.026,
   "12g": 0.045,
   "338": 0.048,
+  "40mm": 0.30,
 };
 
 const SUPPLY_UNIT_WEIGHT = {
@@ -50,6 +52,9 @@ const SUPPLY_UNIT_WEIGHT = {
   adrC: 0.15,
   dungeonKey: 0.05,
   hellKey: 0.05,
+  frag: 0.45,
+  flash: 0.35,
+  smoke: 0.40,
 };
 
 // 對齊 items_data.js 四階負重背包規格
@@ -60,21 +65,29 @@ export const BAG_TIERS = [
   { tier: 4, name: "III 級特勤重裝背囊",  maxWeight: 70, slots: 120, price: 1500, desc: "頂級 70 kg / 120 格，滿載高階戰利品" },
 ];
 
-// 6 大彈藥包（對應 weapons_data.js AMMO_DATA）
+// V9.6 戰術投擲道具（0 冷卻、佔背包重量、每格堆疊 10 顆、快捷欄限配 6 顆）
+export const THROWABLE_SHOP_ITEMS = [
+  { id: "frag",  name: "破片手榴彈", icon: "💣", weight: 0.45, stackSize: 10, price: 60, cdMs: 0, desc: "0 冷卻 · 0.45 kg/顆（10顆/格）· 可調投距 0~30m，1 秒引爆高爆傷害（過近會自傷）" },
+  { id: "flash", name: "戰術閃光彈", icon: "⚡", weight: 0.35, stackSize: 10, price: 45, cdMs: 0, desc: "0 冷卻 · 0.35 kg/顆（10顆/格）· 1 秒引爆，範圍 18m 未背對者致盲 3.5 秒並斷 Boss 招" },
+  { id: "smoke", name: "戰術煙霧彈", icon: "💨", weight: 0.40, stackSize: 10, price: 45, cdMs: 0, desc: "0 冷卻 · 0.40 kg/顆（10顆/格）· 1 秒釋放濃煙持續 15 秒，進入霧區螢幕霧化掩蔽" },
+];
+
+// 7 大彈藥包（反裝甲火箭與 40mm 榴彈分開販售）
 export const AMMO_SHOP_ITEMS = [
-  { id: "9mm",    name: "9mm 戰術彈匣 (+60發)",    weight: 0.72, price: 60,  rounds: 60, desc: "適用手槍與衝鋒槍（9mm 口徑）" },
-  { id: "556",    name: "5.56mm NATO 彈匣 (+60發)", weight: 1.08, price: 90,  rounds: 60, desc: "適用突擊步槍與輕機槍（5.56mm 口徑）" },
-  { id: "762",    name: "7.62mm 穿甲彈匣 (+40發)", weight: 1.04, price: 120, rounds: 40, desc: "適用戰鬥步槍、精準射手與狙擊槍（7.62mm 口徑）" },
-  { id: "12g",    name: "12G 霰彈彈藥 (+24發)",    weight: 1.08, price: 85,  rounds: 24, desc: "適用霰彈槍（12 Gauge 口徑）" },
-  { id: "338",    name: ".338 狙擊彈匣 (+20發)",   weight: 0.96, price: 160, rounds: 20, desc: "適用重型狙擊槍（.338 口徑，高穿甲）" },
-  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",   weight: 1.80, price: 180, rounds: 1,  desc: "補充反裝甲火箭彈（對裝甲車與群怪高爆破）" },
+  { id: "9mm",    name: "9mm 戰術彈匣 (+60發)",       weight: 0.72, price: 60,  rounds: 60, desc: "適用手槍與衝鋒槍（9mm 口徑）" },
+  { id: "556",    name: "5.56mm NATO 彈匣 (+60發)",    weight: 1.08, price: 90,  rounds: 60, desc: "適用突擊步槍與輕機槍（5.56mm 口徑）" },
+  { id: "762",    name: "7.62mm 穿甲彈匣 (+40發)",    weight: 1.04, price: 120, rounds: 40, desc: "適用戰鬥步槍、精準射手與狙擊槍（7.62mm 口徑）" },
+  { id: "12g",    name: "12G 霰彈彈藥 (+24發)",       weight: 1.08, price: 85,  rounds: 24, desc: "適用霰彈槍（12 Gauge 口徑）" },
+  { id: "338",    name: ".338 狙擊彈匣 (+20發)",      weight: 0.96, price: 160, rounds: 20, desc: "適用重型狙擊槍（.338 口徑，高穿甲）" },
+  { id: "40mm",   name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.90, price: 140, rounds: 3,  desc: "專用 40mm 榴彈炮／榴彈發射器（支援距離調節滾輪）" },
+  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",      weight: 1.80, price: 180, rounds: 1,  desc: "專用反裝甲火箭筒（對裝甲車與主戰坦克高破甲爆破）" },
 ];
 
 export const SHOP_ITEMS = [
   { id: "plate",      name: "抗彈板",       shortName: "抗彈板", icon: "🛡️", dot: "cyan",   price: 80,  cdMs: 8 * 1000,               sub: "+100衣甲", desc: "修補基礎防彈衣護值 +100（上限 200；軀幹中彈扣 70% 護值 / 30% HP）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
   { id: "med",        name: "恢復針劑",     shortName: "急救針", icon: "💉", dot: "green",  price: 80,  cdMs: 8 * 1000,               sub: "+30%血",   desc: "立即回復 +30 HP（基礎上限 100）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
-  { id: "sedative",   name: "神經鎮靜劑",   shortName: "鎮靜劑", icon: "🧪", dot: "cyan",   price: 120, cdMs: 15 * 1000, durMs: SEDATIVE_DURATION_MS, sub: "穩槍45s", desc: "V9.0 新物資：45 秒內槍身晃動減半（×0.5），抵銷殘血與高負重手抖 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
-  { id: "apAmmo",     name: "穿甲彈匣",     shortName: "穿甲彈", icon: "🔥", dot: "red",    price: 150, cdMs: 15 * 1000, durMs: AP_AMMO_DURATION_MS,  sub: "破甲+50%", desc: "V9.0 新物資：30 秒內對護甲與裝甲車傷害 +50% 並附加破甲 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
+  { id: "sedative",   name: "神經鎮靜劑",   shortName: "鎮靜劑", icon: "🧪", dot: "cyan",   price: 120, cdMs: 15 * 1000, durMs: SEDATIVE_DURATION_MS, sub: "穩槍45s", desc: "45 秒內槍身晃動減半（×0.5），抵銷殘血與高負重手抖 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
+  { id: "apAmmo",     name: "穿甲彈匣",     shortName: "穿甲彈", icon: "🔥", dot: "red",    price: 150, cdMs: 15 * 1000, durMs: AP_AMMO_DURATION_MS,  sub: "破甲+50%", desc: "30 秒內對護甲與裝甲車傷害 +50% 並附加破甲 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
   { id: "adrA",       name: "腎上腺素 A 型", shortName: "腎上腺A", buffLabel: "A型", icon: "🔴", dot: "red",    price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "目標+30%", desc: "目標框與命中判定放大 30% · 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
   { id: "adrB",       name: "腎上腺素 B 型", shortName: "腎上腺B", buffLabel: "B型", icon: "🟡", dot: "yellow", price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "換彈-30%", desc: "換彈速度加快 30%（時間 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
   { id: "adrC",       name: "腎上腺素 C 型", shortName: "腎上腺C", buffLabel: "C型", icon: "🔵", dot: "blue",   price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "散射-30%", desc: "減少子彈散射 30%（散佈 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
@@ -97,7 +110,12 @@ export function getTodayKey(ts = nowMs()) {
 }
 
 export function createDefaultInv() {
-  return { plate: 0, med: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0, dungeonKey: 0, hellKey: 0 };
+  return {
+    plate: 0, med: 0, sedative: 0, apAmmo: 0,
+    adrA: 0, adrB: 0, adrC: 0,
+    dungeonKey: 0, hellKey: 0,
+    frag: 0, flash: 0, smoke: 0,
+  };
 }
 
 export function createDefaultCd() {
@@ -151,7 +169,6 @@ export function getLootBagSummary(state) {
     totalWeight += Number(it?.weight || 0.25);
   });
 
-  // 納入裝備槍械、隨身補給與備彈重量（對齊實戰負重與圖二 UI 格數顯示）
   let usedSlots = bag.length;
   if (Array.isArray(state?.loadoutIds)) {
     state.loadoutIds.forEach((wid) => {
@@ -164,9 +181,21 @@ export function getLootBagSummary(state) {
     Object.keys(state.inv).forEach((k) => {
       const cnt = Math.max(0, Number(state.inv[k] || 0));
       if (cnt > 0) {
-        usedSlots += 1;
+        // 投擲物每格堆疊 10 顆，其餘消耗品每種佔 1 格
+        if (k === "frag" || k === "flash" || k === "smoke") {
+          usedSlots += Math.ceil(cnt / 10);
+        } else {
+          usedSlots += 1;
+        }
         totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.15);
       }
+    });
+  }
+  // 快捷欄已裝填的投擲物（上限 6 顆）同樣計入隨身負重
+  if (state?.quickThrowables && typeof state.quickThrowables === "object") {
+    ["frag", "flash", "smoke"].forEach((k) => {
+      const cnt = Math.max(0, Number(state.quickThrowables[k] || 0));
+      if (cnt > 0) totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.4);
     });
   }
   if (state?.ammoReserve && typeof state.ammoReserve === "object") {
@@ -234,6 +263,22 @@ function upgradeBagTier(targetBag) {
   st.maxBagWeight = targetBag.maxWeight;
   deps.playTone?.("loot");
   deps.showToast(`🎒 已升級為【${targetBag.name}】（負重上限 ${targetBag.maxWeight} kg）`, 2200);
+  renderShopModal();
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
+}
+
+function buyThrowableItem(tItem) {
+  const st = deps.getState();
+  if ((st.coins || 0) < tItem.price) {
+    deps.showToast(`🪙 遊戲幣不足（需要 ${tItem.price} 幣）`, 1400);
+    return;
+  }
+  st.coins -= tItem.price;
+  st.inv = st.inv || createDefaultInv();
+  st.inv[tItem.id] = (st.inv[tItem.id] || 0) + 1;
+  deps.playTone?.("hit");
+  deps.showToast(`${tItem.icon} 已購買 ${tItem.name} x1（背包持有 ${st.inv[tItem.id]}，可至包包配置快捷欄）`, 1700);
   renderShopModal();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
@@ -345,7 +390,7 @@ export function renderShopModal() {
     signBtn.textContent = daily.signedIn ? "✅ 今日已簽到" : `📅 每日簽到 +${DAILY_SIGNIN_COIN}`;
   }
 
-  // 同步積分商店：技術祕石（機率加成 + 失敗退料保底）與永久防彈盾牌
+  // 積分商店：技術祕石與永久防彈盾牌
   const ptsPanel = $("shop-panel-pts");
   if (ptsPanel && !$("pts-dynamic-extras")) {
     const extraWrap = document.createElement("div");
@@ -420,7 +465,7 @@ export function renderShopModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // 1) 常駐顯示：戰術背包狀態、零件／藍圖存量、防彈衣護值與戰利品變現卡
+  // 1) 戰術背包狀態、零件／藍圖存量與戰利品變現卡
   const lootSum = getLootBagSummary(st);
   const bag = st.lootBag || [];
   const nextBag = BAG_TIERS.find((b) => b.tier === lootSum.tier + 1) || null;
@@ -448,7 +493,7 @@ export function renderShopModal() {
   bagCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
   list.appendChild(bagCard);
 
-  // 2) 常駐顯示：下一階戰術背包升級卡
+  // 2) 下一階戰術背包升級卡
   const upgCard = document.createElement("div");
   upgCard.className = "shop-item";
   upgCard.style.borderColor = "rgba(251, 191, 36, 0.48)";
@@ -472,7 +517,26 @@ export function renderShopModal() {
   }
   list.appendChild(upgCard);
 
-  // 3) 戰術消耗品與副本鑰匙清單
+  // 3) V9.6 戰術投擲道具（0 冷卻・可堆疊 10 顆/格・快捷欄限配 6 顆）
+  THROWABLE_SHOP_ITEMS.forEach((tItem) => {
+    const bagCnt = Number(st.inv?.[tItem.id] || 0);
+    const eqCnt = Number(st.quickThrowables?.[tItem.id] || 0);
+    const row = document.createElement("div");
+    row.className = "shop-item";
+    row.style.borderColor = "rgba(250, 204, 21, 0.35)";
+    row.innerHTML = `
+      <div class="shop-item-info">
+        <b>${tItem.icon} ${escHtml(tItem.name)}</b>（背包：<span class="coin-num">${bagCnt}</span> · 快捷欄：${eqCnt}）
+        <div class="muted">${tItem.desc}</div>
+      </div>
+      <button type="button" class="btn-mini gold js-buy-throw">${tItem.price} 幣</button>`;
+    const btn = row.querySelector(".js-buy-throw");
+    if ((st.coins || 0) < tItem.price) btn?.classList.add("cant-afford");
+    btn?.addEventListener("click", () => buyThrowableItem(tItem));
+    list.appendChild(row);
+  });
+
+  // 4) 戰術消耗品與副本鑰匙清單
   SHOP_ITEMS.forEach((item) => {
     const owned = st.inv[item.id] || 0;
     const hasLimit = Boolean(item.dailyLimit && item.dailyKey);
@@ -498,7 +562,7 @@ export function renderShopModal() {
     list.appendChild(row);
   });
 
-  // 4) 6 大彈藥包販賣區
+  // 5) 7 大彈藥包販賣區（含分開販售的 40mm 榴彈與反裝甲火箭）
   AMMO_SHOP_ITEMS.forEach((ammoItem) => {
     const curCount = ammoItem.id === "rocket"
       ? (st.rockets || 0)
@@ -563,7 +627,6 @@ export function useSupplyItem(itemId) {
     return;
   }
 
-  // 抗彈板：修補基礎防彈衣護值 +100（上限 200）
   if (item.id === "plate") {
     const maxArmor = st.maxArmorHp || 200;
     if ((st.armorHp ?? maxArmor) >= maxArmor) {
