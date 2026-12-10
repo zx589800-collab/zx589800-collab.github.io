@@ -73,8 +73,8 @@
         <h3>一、五大槍械與戰術裝備圖鑑</h3>
         <div class="guide-grid">
           <div class="guide-item">
-            <b>🔫 五類主副武器</b>
-            <span>包含<strong>手槍</strong>（100m 單發、舉盾專用）、<strong>衝鋒槍</strong>（200m 高射速連發）、<strong>步槍</strong>（400m 附 2 倍鏡）、<strong>輕機槍</strong>（300m 50 發大彈匣）與<strong>狙擊槍</strong>（800m 附 4x/8x 狙擊鏡）。</span>
+            <b>🔫 75 槍合成工坊與五類操作</b>
+            <span>包含<strong>手槍</strong>（100m 單發、舉盾專用）、<strong>衝鋒槍</strong>（200m 高射速連發）、<strong>步槍</strong>（400m 附 2 倍鏡）、<strong>輕機槍</strong>（300m 50 發大彈匣）與<strong>狙擊槍</strong>（800m 附 4x/8x 狙擊鏡）；進階槍械皆以設計圖＋材料＋技術祕石合成。</span>
           </div>
           <div class="guide-item">
             <b>🛡️ 防爆盾與投擲物</b>
@@ -85,13 +85,13 @@
             <span>透過右側滾輪自由設定 0～300 公尺引爆距離，造成半徑 15 公尺範圍爆破傷害，對 V9.0 重裝甲載具具高效破甲效果。</span>
           </div>
           <div class="guide-item">
-            <b>🎒 隨身補給與 5 階戰利品</b>
-            <span>可隨身攜帶抗彈板、恢復針劑與 A／B／C 三型腎上腺素；搜刮戰利品箱可於商店或戰場黑市走私商高價變現。</span>
+            <b>🎒 隨身補給、四階背包與 5 階戰利品</b>
+            <span>可隨身攜帶抗彈板、恢復針劑、神經鎮靜劑、穿甲彈匣與 A／B／C 三型腎上腺素；搜刮戰利品箱可於商店或戰場黑市走私商高價變現。</span>
           </div>
         </div>
 
         <h3>二、五色公園副本、裝甲車與小隊共鬥機制</h3>
-        <p>系統自動掃描周邊真實公園與休憩園區，刷出<strong>前線守衛（普通／困難／地獄）</strong>、<strong>首領討伐</strong>與隨機空投物資箱，並支援 V9.0 雙層 8 方向裝甲載具與 4 種戰場 NPC 突發事件。</p>
+        <p>系統自動掃描周邊大小型公園與休憩據點，刷出<strong>據點防衛（普通／困難／地獄）</strong>、<strong>據點攻堅</strong>與隨機空投物資箱，並支援 V9.0 雙層 8 方向裝甲載具與 4 種戰場 NPC 突發事件。</p>
         <p>支援最多 <strong>6 人同隊協作</strong>：同小隊成員走近據點 80 公尺內即可免鑰匙加入共鬥，怪物血量隨參戰人數動態調整。</p>
 
         <h3>三、公平競技與戶外安全設計</h3>
@@ -142,7 +142,7 @@
 
     <!-- 副本戰鬥狀態橫幅 & Boss 大招警示 -->
     <div id="dungeon-banner" class="dungeon-banner hidden">
-      <span id="dg-banner-text">📡 前線守衛 · 第 1/2 波 · 剩 4 隻（PvP 保護）</span>
+      <span id="dg-banner-text">📡 據點防衛 · 第 1/2 波 · 剩 4 隻（PvP 保護）</span>
       <button id="btn-dungeon-exit" type="button" class="dg-exit-btn">撤退</button>
     </div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">⚠️ Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
@@ -377,7 +377,7 @@
       <div class="modal-body">
         <div id="dg-site-card" class="dg-site-card">
           <div class="dg-card-top">
-            <span id="dg-variant-badge" class="dg-variant-badge">🏰 前線守衛 · 普通</span>
+            <span id="dg-variant-badge" class="dg-variant-badge">🏰 據點防衛 · 普通</span>
             <span id="dg-rotation-info" class="dg-rotation-chip">4h 輪替</span>
           </div>
           <div class="dg-site-name" id="dg-site-name">公園據點</div>
@@ -431,7 +431,7 @@
 
     <div id="modal-armory" class="modal hidden">
       <div class="modal-head">
-        <h3>🔫 軍械庫與槍聲試聽</h3>
+        <h3>🔫 軍械合成工坊與槍聲試聽</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="modal-body">
@@ -467,13 +467,6 @@
 
         <div id="shop-panel-pts" class="shop-panel hidden">
           <div class="shop-balance">目前積分：🏆 <b id="shop-pts">0</b> 點（擊殺真人 +3 分 / 30 幣平分）</div>
-          <div class="shop-item">
-            <div class="shop-item-info">
-              <b>🚀 火箭彈</b>（持有：<span id="shop-rockets">0</span>）
-              <div class="muted">射距 0～300m 滾輪調整 · 15m 內傷害 35～90（對 V9.0 裝甲車高效破甲）</div>
-            </div>
-            <button id="btn-buy-rocket" type="button" class="btn-mini accent">10 分</button>
-          </div>
           <div class="shop-item">
             <div class="shop-item-info">
               <b>🎟️ 立即復活卷</b>（持有：<span id="shop-revives">0</span>）
@@ -521,12 +514,12 @@
           <div class="slider-head">
             <span>🎛️ 測試據點類型</span>
             <select id="sel-dg-test-variant" class="mini-select">
-              <option value="tower_normal">🏰 前線守衛·普通</option>
-              <option value="tower_hard">⚔️ 前線守衛·困難</option>
-              <option value="tower_hell">🔥 前線守衛·地獄</option>
-              <option value="boss_normal">🐉 首領討伐·普通</option>
-              <option value="boss_hard">👹 首領討伐·困難</option>
-              <option value="boss_hell">💀 首領討伐·地獄</option>
+              <option value="tower_normal">🏰 據點防衛·普通</option>
+              <option value="tower_hard">⚔️ 據點防衛·困難</option>
+              <option value="tower_hell">🔥 據點防衛·地獄</option>
+              <option value="boss_normal">🐉 據點攻堅·普通</option>
+              <option value="boss_hard">👹 據點攻堅·困難</option>
+              <option value="boss_hell">💀 據點攻堅·地獄</option>
             </select>
           </div>
         </div>
