@@ -1,7 +1,6 @@
 // ==========================================================
-// renderer.js v9.0 (Based on v8.7.8 3D)
-// AR 投影、1000m 作戰框過濾、300m 圈型雷達與畫面渲染模組
-// 支援 8 兵種戰術狀態標籤 + 多人共鬥動態朝向 + V9.0 雙層裝甲車 / 4種NPC / 戰利品箱 / 探頭標記
+// renderer.js v9.0.1 (增量更新)
+// 新增：新手測試標靶人物模型與頭/身/腿部位刻度、AR 地平線基準線、75槍 modelId 與備彈顯示、防彈衣/頭盔條
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -57,6 +56,32 @@ function getMobViewDir(state, mob) {
   if (Math.abs(rel) <= 45) return "front";
   if (Math.abs(rel) >= 135) return "back";
   return rel < 0 ? "right" : "left";
+}
+
+function drawHorizonLine(ctx, state, cw, ch, zoom) {
+  const fovV = FOV_V_DEG / zoom;
+  const horY = ch / 2 + (state.pitch / fovV) * ch;
+  if (horY < -24 || horY > ch + 24) return;
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(46, 242, 184, 0.28)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([6, 6]);
+  ctx.beginPath();
+  ctx.moveTo(18, horY);
+  ctx.lineTo(cw * 0.36, horY);
+  ctx.moveTo(cw * 0.64, horY);
+  ctx.lineTo(cw - 18, horY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = "rgba(46, 242, 184, 0.55)";
+  ctx.font = "bold 9px ui-monospace, SFMono-Regular, monospace";
+  ctx.textAlign = "left";
+  ctx.fillText("0° 地平線", 20, horY - 4);
+  ctx.textAlign = "right";
+  ctx.fillText(`${state.pitch >= 0 ? "+" : ""}${Math.round(state.pitch)}°`, cw - 20, horY - 4);
+  ctx.restore();
 }
 
 export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom) {
@@ -116,14 +141,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     const p = projectGeo(state, lat, lng, (raw.floor || 1) - state.floor, cw, ch, zoom);
     if (!p.visible || p.dist > AR_MAX_RANGE_M) return;
 
-    const scale = clamp(14 / Math.max(p.dist, 2), 0.14, 1) * Math.min(zoom, 2.2);
-    let w = clamp(76 * scale, 11, 76);
-    let h = clamp(102 * scale, 15, 102);
+    const scale = clamp(14 / Math.max(p.dist, 2), 0.16, 1.08) * Math.min(zoom, 2.2);
+    let w = clamp((isTest ? 84 : 76) * scale, isTest ? 24 : 11, isTest ? 116 : 76);
+    let h = clamp((isTest ? 108 : 102) * scale, isTest ? 32 : 15, isTest ? 142 : 102);
     let sx = p.sx;
     let sy = p.sy;
     let aiSnapped = false;
 
-    if (!isAlly && !state.inDungeon && state.aiEnabled && state.aiBoxes.length && p.dist <= 55 * Math.sqrt(zoom) && Math.abs(p.dH) <= 24) {
+    if (!isAlly && !isTest && !state.inDungeon && state.aiEnabled && state.aiBoxes.length && p.dist <= 55 * Math.sqrt(zoom) && Math.abs(p.dH) <= 24) {
       let best = null;
       let bestDist = 160;
       for (const b of state.aiBoxes) {
@@ -347,6 +372,9 @@ export function renderArFrame({
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
+
+  // V9.0 AR 地平線基準線
+  drawHorizonLine(ctx, state, cw, ch, zoom);
 
   if (state.aiEnabled && state.aiBoxes.length) {
     ctx.save();
@@ -583,6 +611,38 @@ export function renderArFrame({
     }
 
     const hasShield = Boolean(t.raw.shieldOn || (t.raw.riotActive && (t.raw.riotHp || 0) > 0));
+    const hasArmor = (t.raw.armorHp || 0) > 0;
+    const hasHelmet = (t.raw.helmetHp || 0) > 0;
+
+    // 新增：新手測試標靶顯示完整立體人物模型 + 頭/軀幹/四肢部位刻度
+    if (t.isTest) {
+      const mockMob = {
+        id: t.raw.id || "test_dummy",
+        kind: (t.raw.riotActive && (t.raw.riotHp || 0) > 0) ? "shield" : (t.raw.kind || "grunt"),
+        name: t.raw.codename || "測試標靶",
+        hp: t.raw.hp ?? 100,
+        maxHp: t.raw.maxHp ?? 100,
+        armor: t.raw.riotActive ? (t.raw.riotHp || 0) : (t.raw.armorHp || 0),
+        maxArmor: t.raw.riotActive ? 180 : 200,
+        isBoss: false,
+      };
+      drawPixelMob(ctx, mockMob, x, y, t.w, t.h, now, "front");
+
+      // 部位分界微刻度（頭 26% / 軀幹 26~68% / 四肢 68~100%）
+      ctx.save();
+      ctx.strokeStyle = "rgba(250, 204, 21, 0.35)";
+      ctx.lineWidth = 1;
+      const headY = y + t.h * 0.26;
+      const legY = y + t.h * 0.68;
+      ctx.beginPath();
+      ctx.moveTo(x + 2, headY); ctx.lineTo(x + 9, headY);
+      ctx.moveTo(x + t.w - 9, headY); ctx.lineTo(x + t.w - 2, headY);
+      ctx.moveTo(x + 2, legY); ctx.lineTo(x + 9, legY);
+      ctx.moveTo(x + t.w - 9, legY); ctx.lineTo(x + t.w - 2, legY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     const col = t.isAlly
       ? PARTY_COLORS.ally
       : (hasShield ? PARTY_COLORS.shield : (t.aiSnapped ? "#2ef2b8" : PARTY_COLORS.enemy));
@@ -611,14 +671,22 @@ export function renderArFrame({
       ctx.restore();
     }
 
-    const bw = Math.max(28, t.w);
+    const bw = Math.max(30, t.w);
     ctx.fillStyle = "rgba(0,0,0,0.6)";
     ctx.fillRect(t.sx - bw / 2, y - 7, bw, 4);
     ctx.fillStyle = t.isAlly ? PARTY_COLORS.ally : PARTY_COLORS.enemy;
     ctx.fillRect(t.sx - bw / 2, y - 7, bw * clamp((t.raw.hp ?? 100) / 100, 0, 1), 4);
+
+    let topBarY = y - 11;
+    if (hasArmor) {
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp((t.raw.armorHp || 0) / 200, 0, 1), 3);
+      topBarY -= 4;
+    }
     if (t.raw.riotActive && (t.raw.riotHp || 0) > 0) {
       ctx.fillStyle = PARTY_COLORS.shield;
-      ctx.fillRect(t.sx - bw / 2, y - 11, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 3);
+      ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 3);
+      topBarY -= 4;
     }
 
     ctx.font = "bold 10px sans-serif";
@@ -626,8 +694,9 @@ export function renderArFrame({
     ctx.fillStyle = t.isAlly ? "#e0f2fe" : "#fff";
     const prefix = t.isAlly ? "[隊] " : (t.aiSnapped ? "🤖 " : "");
     const shMark = hasShield ? " 🛡️" : "";
+    const helmMark = hasHelmet ? " 🪖" : "";
     const peekMark = t.raw.peeking ? " 👀" : "";
-    ctx.fillText(`${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")} [${t.raw.floor || 1}F]${shMark}${peekMark}`, t.sx, y - 14);
+    ctx.fillText(`${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")} [${t.raw.floor || 1}F]${helmMark}${shMark}${peekMark}`, t.sx, topBarY - 2);
     const accTag = !t.isTest && (t.raw.accuracy || 0) >= 18 ? ` (±${Math.round(t.raw.accuracy)}m)` : "";
     ctx.fillStyle = col;
     ctx.fillText(`${Math.round(t.dist)}m${accTag}`, t.sx, y + t.h + 12);
@@ -727,9 +796,11 @@ export function renderArFrame({
     ctx.restore();
   });
 
+  const wModelId = weapon.modelId || weapon.id;
+
   stepAndDrawWeaponFx({
     ctx, cw, ch, dt, now,
-    weaponId: state.rocketEquipped ? "rocket" : weapon.id,
+    weaponId: state.rocketEquipped ? "rocket" : wModelId,
     zoom,
     reloadingUntil: state.reloadingUntil,
     reloadMs: weapon.reloadMs,
@@ -772,7 +843,7 @@ export function renderArFrame({
     ctx.restore();
   } else {
     const adrC = getActiveAdrenaline(state, now) === "adrC";
-    const effSpread = (zoom > 1 ? state.spreadDeg * (weapon.id === "sniper" ? 0.08 : 0.38) : state.spreadDeg) * (adrC ? 0.7 : 1);
+    const effSpread = (zoom > 1 ? state.spreadDeg * (wModelId === "sniper" ? 0.08 : 0.38) : state.spreadDeg) * (adrC ? 0.7 : 1);
     const spreadPx = clamp(effSpread * (cw / (FOV_H_DEG / zoom)), 6, Math.min(cw, ch) * 0.32);
     const crossCol = adrC ? "#60a5fa" : "#2ef2b8";
     ctx.save();
@@ -797,10 +868,13 @@ export function renderArFrame({
     ctx.arc(cw / 2, ch / 2, 2, 0, Math.PI * 2);
     ctx.fill();
 
-    const curAmmo = state.ammo[state.weaponIdx];
+    const curAmmo = state.ammo[state.weaponIdx] ?? 0;
+    const reserveAmmo = state.ammoReserve && weapon.ammo ? state.ammoReserve[weapon.ammo] : null;
     const isReloading = state.reloadingUntil > now;
-    const ammoText = isReloading ? `${((state.reloadingUntil - now) / 1000).toFixed(1)}s` : String(curAmmo);
-    ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 19px ui-monospace, SFMono-Regular, monospace";
+    const ammoText = isReloading
+      ? `${((state.reloadingUntil - now) / 1000).toFixed(1)}s`
+      : (typeof reserveAmmo === "number" ? `${curAmmo}/${reserveAmmo}` : String(curAmmo));
+    ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 18px ui-monospace, SFMono-Regular, monospace";
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
     ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
