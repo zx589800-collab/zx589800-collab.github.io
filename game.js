@@ -1,10 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.0.6 - 主戰場核心控制器 (game.js)
-// 基於 v9.0.5 增量實作：
-// 1. 3D 傾斜補償羅盤＋低通平滑濾波（解決鏡頭上下晃動目標左右飄、對不準地平線）
-// 2. 基礎 HP 100 + 基礎防彈衣 200 護值（軀幹 70%衣/30%血、四肢真傷、副本頭盔防爆頭、250分永久防彈盾+破盾5分回復）
-// 3. 2 主武器 + 1 副武器（手槍/舉盾）攜帶、真實備彈消耗與 7 大配件改裝插槽
-// 4. 地獄級副本與高級寶箱機率掉落技術祕石
+// GLOBAL AR HUNT v9.1.1 - 主戰場核心控制器 (game.js)
+// 基於 v9.1.0 純增量更新：
+// 1. 技術祕石改為「合成機率加成(0~5顆,每顆+12%) + 失敗退料保底(30%~95%)」
+// 2. 合成失敗發放「破碎藍圖」，工坊可依數量重鑄 T1~T5 藍圖（T5 附帶萬用 +15% 機率）
+// 3. 完整保留 v9.1.0：3D 旋轉矩陣防漂移、新手 3 基礎槍、重武單主武、獨立改裝彈窗、Chen 單一開關
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -67,7 +66,7 @@ const MEDKIT_HEAL = 40;
 const MAX_HP = 100;
 const MAX_ARMOR_HP = 200;
 const RIOT_MAX_HP = 300;
-const RIOT_BROKEN_CD_MS = RIOT_BROKEN_RESET_MS; // 5 分鐘後才回復
+const RIOT_BROKEN_CD_MS = RIOT_BROKEN_RESET_MS;
 const ROCKET_BLAST_M = 15;
 const SPEED_LOCK_KMH = 60;
 const RESPAWN_MS = 5 * 60 * 1000;
@@ -77,6 +76,34 @@ const LEFT_HAND_KEY = "ar_left_hand_v1";
 const COMPASS_OFFSET_KEY = "ar_compass_offset_v1";
 const GUEST_UID_KEY = "ar_guest_uid_v1";
 
+// 重武器分類（裝備後僅能作為單一主武器，無法再裝備第二把主武器）
+const HEAVY_CATS = new Set(["lmg", "sniper", "launcher"]);
+const isHeavyWeapon = (w) => Boolean(w && HEAVY_CATS.has(w.cat));
+
+// 合成成功率、技術祕石加成、失敗退料比例與破碎藍圖重鑄表
+const CRAFT_BASE_RATE = { 1: 80, 2: 65, 3: 45, 4: 30, 5: 20 };
+const STONE_RATE_BONUS = 12; // 每顆技術祕石 +12% 成功率
+const STONE_REFUND_RATES = [0.30, 0.45, 0.60, 0.75, 0.85, 0.95]; // 投入 0~5 顆祕石失敗時零件退回比例
+const REFORGE_COSTS = { 1: 3, 2: 6, 3: 12, 4: 20, 5: 35 }; // 破碎藍圖重鑄 T1~T5 藍圖需求片數
+
+// 四階合成零件名稱（低級 → 軍規）
+const PART_LABELS = {
+  t1: "低級零件",
+  t2: "中級零件",
+  t3: "高級零件",
+  t4: "軍規零件",
+};
+
+const MOD_SLOT_LABELS = {
+  optic: "瞄準鏡",
+  muzzle: "槍口",
+  grip: "握把",
+  mag: "彈匣",
+  stock: "槍托",
+  laser: "側軌雷射",
+  barrel: "槍管護木",
+};
+
 const HELMET_TIERS = {
   1: { tier: 1, name: "T1 戰術頭盔", maxHp: 60,  reduce: 0.40 },
   2: { tier: 2, name: "T2 裝甲頭盔", maxHp: 100, reduce: 0.55 },
@@ -85,14 +112,14 @@ const HELMET_TIERS = {
 
 const CAT_META = {
   pistol:   { slot: 2, modelId: "pistol",  range: 100, auto: false, scopes: [1],       label: "副武·手槍" },
-  smg:      { slot: 0, modelId: "smg",     range: 200, auto: true,  scopes: [1],       label: "主武·衝鋒" },
-  shotgun:  { slot: 0, modelId: "shotgun", range: 85,  auto: false, scopes: [1],       label: "主武·霰彈" },
+  smg:      { slot: 1, modelId: "smg",     range: 200, auto: true,  scopes: [1],       label: "主武·衝鋒" },
+  shotgun:  { slot: 1, modelId: "shotgun", range: 85,  auto: false, scopes: [1],       label: "主武·霰彈" },
   ar:       { slot: 0, modelId: "rifle",   range: 400, auto: true,  scopes: [1, 2],    label: "主武·突擊" },
-  br:       { slot: 1, modelId: "rifle",   range: 460, auto: true,  scopes: [1, 2],    label: "主武·戰步" },
-  lmg:      { slot: 1, modelId: "lmg",     range: 340, auto: true,  scopes: [1, 2],    label: "主武·機槍" },
-  launcher: { slot: 1, modelId: "rocket",  range: 300, auto: false, scopes: [1],       label: "主武·重武" },
-  dmr:      { slot: 1, modelId: "sniper",  range: 620, auto: false, scopes: [1, 4],    label: "主武·射手" },
-  sniper:   { slot: 1, modelId: "sniper",  range: 800, auto: false, scopes: [1, 4, 8], label: "主武·狙擊" },
+  br:       { slot: 0, modelId: "rifle",   range: 460, auto: true,  scopes: [1, 2],    label: "主武·戰步" },
+  dmr:      { slot: 0, modelId: "sniper",  range: 620, auto: false, scopes: [1, 4],    label: "主武·射手" },
+  lmg:      { slot: 0, modelId: "lmg",     range: 340, auto: true,  scopes: [1, 2],    label: "重武·機槍" },
+  sniper:   { slot: 0, modelId: "sniper",  range: 800, auto: false, scopes: [1, 4, 8], label: "重武·狙擊" },
+  launcher: { slot: 0, modelId: "rocket",  range: 300, auto: false, scopes: [1],       label: "重武·火箭" },
 };
 
 const ARMORY_CATS = [
@@ -115,10 +142,11 @@ const TIER_COLORS = {
   4: { color: "#fbbf24", label: "T4 實驗" },
 };
 
+// 新手基礎槍械：僅 步槍(A01)、衝鋒槍(S01)、手槍(P01)
 const DEFAULT_WEAPONS = [
-  { id: "A01",  cat: "ar",     tier: 1, name: "M4A1 卡賓槍",  shortName: "主1·M4A1", slot: 0, modelId: "rifle",  range: 400, dmg: 38, rpm: 780, mag: 30, reloadMs: 2200, spread: 1.5, recoil: 1.1, headMult: 2.1, limbMult: 0.75, auto: true,  scopes: [1, 2],    ammo: "556", weight: 3.1, craftBp: 1, craftMats: 3, craftStone: 0, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser", "barrel"] },
-  { id: "SN01", cat: "sniper", tier: 1, name: "M700 雷明頓",  shortName: "主2·M700", slot: 1, modelId: "sniper", range: 800, dmg: 98, rpm: 45,  mag: 5,  reloadMs: 3000, spread: 0.5, recoil: 2.0, headMult: 2.4, limbMult: 0.75, auto: false, scopes: [1, 4, 8], ammo: "762", weight: 4.1, craftBp: 1, craftMats: 3, craftStone: 0, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "barrel"] },
-  { id: "P01",  cat: "pistol", tier: 1, name: "M9A3 貝瑞塔",  shortName: "副·M9A3",  slot: 2, modelId: "pistol", range: 100, dmg: 28, rpm: 380, mag: 15, reloadMs: 1500, spread: 1.6, recoil: 1.0, headMult: 2.0, limbMult: 0.75, auto: false, scopes: [1],       ammo: "9mm", weight: 0.95, craftBp: 1, craftMats: 3, craftStone: 0, attachSlots: ["optic", "muzzle", "mag", "laser"] },
+  { id: "A01", cat: "ar",     tier: 1, name: "M4A1 卡賓槍",  shortName: "M4A1",  slot: 0, modelId: "rifle",  range: 400, dmg: 38, rpm: 780, mag: 30, reloadMs: 2200, spread: 2.6, recoil: 1.35, headMult: 2.1, limbMult: 0.75, auto: true,  scopes: [1, 2], ammo: "556", weight: 3.1, craftBp: 1, partKey: "t1", craftParts: 4, craftStone: 0, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser", "barrel"] },
+  { id: "S01", cat: "smg",    tier: 1, name: "MP5A3 衝鋒槍", shortName: "MP5A3", slot: 1, modelId: "smg",    range: 200, dmg: 29, rpm: 800, mag: 30, reloadMs: 2100, spread: 3.0, recoil: 1.25, headMult: 2.0, limbMult: 0.75, auto: true,  scopes: [1],    ammo: "9mm", weight: 2.6, craftBp: 1, partKey: "t1", craftParts: 4, craftStone: 0, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser"] },
+  { id: "P01", cat: "pistol", tier: 1, name: "M9A3 貝瑞塔",  shortName: "M9A3",  slot: 2, modelId: "pistol", range: 100, dmg: 28, rpm: 380, mag: 15, reloadMs: 1500, spread: 2.5, recoil: 1.15, headMult: 2.0, limbMult: 0.75, auto: false, scopes: [1],    ammo: "9mm", weight: 0.95, craftBp: 1, partKey: "t1", craftParts: 3, craftStone: 0, attachSlots: ["optic", "muzzle", "mag", "laser"] },
 ];
 
 const AUTO_OVERRIDE_IDS = new Set(["P07", "SG07", "SG08"]);
@@ -132,8 +160,11 @@ function buildWeaponCatalog() {
     const fullName = typeof r.name === "object" ? (r.name.zh || r.name.en || r.id) : String(r.name || r.id);
     const shortName = fullName.split(" ")[0].slice(0, 6);
     const tier = clamp(Number(r.tier || 1), 1, 4);
+    const partKey = `t${tier}`;
+    const craftParts = tier * 3 + (HEAVY_CATS.has(r.cat) ? 3 : 1);
     const craftStone = Math.max(0, Number(r.craftStone || 0));
-    const craftMats = tier * 3 + (r.cat === "launcher" ? 4 : 0);
+    const spreadScale = (r.cat === "sniper" || r.cat === "dmr") ? 1.45 : (r.cat === "shotgun" ? 1.35 : 1.85);
+    const baseSpread = Number((Number(r.spread ?? 1.5) * spreadScale).toFixed(2));
     return {
       id: String(r.id),
       cat: r.cat || "ar",
@@ -147,8 +178,8 @@ function buildWeaponCatalog() {
       rpm: Number(r.rpm || 450),
       mag: Math.max(1, Number(r.mag || 30)),
       reloadMs: clamp(Math.round(Number(r.reload || 2.0) * 1000), 800, 4800),
-      spread: Number(r.spread ?? 1.5),
-      recoil: Number(r.recoil ?? 1.1),
+      spread: baseSpread,
+      recoil: Number((Number(r.recoil ?? 1.1) * 1.25).toFixed(2)),
       headMult: Number(r.headMult || 2.0),
       limbMult: Number(r.limbMult || 0.75),
       auto: AUTO_OVERRIDE_IDS.has(r.id) ? true : meta.auto,
@@ -156,7 +187,8 @@ function buildWeaponCatalog() {
       ammo: r.ammo || "556",
       weight: Number(r.weight || 2.5),
       craftBp: 1,
-      craftMats,
+      partKey,
+      craftParts,
       craftStone,
       attachSlots: Array.isArray(r.attachSlots) ? r.attachSlots.slice() : ["optic", "muzzle", "grip", "mag", "stock", "laser", "barrel"],
     };
@@ -166,13 +198,14 @@ function buildWeaponCatalog() {
 const WEAPON_CATALOG = buildWeaponCatalog();
 const WEAPON_MAP = new Map(WEAPON_CATALOG.map((w) => [w.id, w]));
 
-// 3 格攜帶系統：Slot 0 主武 1、Slot 1 主武 2、Slot 2 副武（手槍，舉盾專用）
-const STARTER_LOADOUT_IDS = ["A01", "SN01", "P01"].map((id, idx) =>
+// 新手 3 格配裝：主1 步槍(A01) / 主2 衝鋒槍(S01) / 副武 手槍(P01)
+const STARTER_LOADOUT_IDS = ["A01", "S01", "P01"].map((id, idx) =>
   WEAPON_MAP.has(id) ? id : DEFAULT_WEAPONS[idx].id
 );
 
 let armoryFilterCat = "all";
 let selectedModWeaponId = STARTER_LOADOUT_IDS[0];
+let selectedCraftStones = 0; // 本次合成投入的技術祕石數量 (0~5)
 
 const state = {
   uid: "",
@@ -181,10 +214,11 @@ const state = {
   codename: "獵鷹-01",
   boundCodename: "",
   isDevChen: false,
+  devTestMode: false, // Chen 專屬單一開關：開啟後全槍械 + 無限彈藥 + 全配件
   inGame: false,
   loginTs: 0,
 
-  // 定位與感測（含 3D 傾斜補償平滑值）
+  // 定位與感測（3D 旋轉矩陣平滑值）
   lat: 23.9739,
   lng: 121.6015,
   accuracy: 15,
@@ -235,21 +269,24 @@ const state = {
   sedativeUntil: 0,
   apAmmoUntil: 0,
 
-  // 75 槍合成工坊、7 大配件改裝、3 格武器攜帶與真實備彈
+  // 75 槍合成工坊、分級零件、分級藍圖、破碎藍圖、7 大配件改裝、3 格攜帶與真實備彈
   ownedWeapons: STARTER_LOADOUT_IDS.slice(),
   loadoutIds: STARTER_LOADOUT_IDS.slice(),
-  equippedMods: {},       // { [weaponId]: { optic, muzzle, grip, mag, stock, laser, barrel } }
-  ownedMods: [],          // 已購買配件 ID 清單
-  ammoReserve: { "9mm": 120, "556": 180, "762": 80, "12g": 48, "338": 30 },
+  equippedMods: {},
+  ownedMods: [],
+  ammoReserve: { "9mm": 120, "556": 180, "762": 60, "12g": 36, "338": 20 },
   blueprints: {},
   uniBlueprints: 0,
+  tierBlueprints: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 },
+  brokenBlueprints: 0,
+  parts: { t1: 0, t2: 0, t3: 0, t4: 0 },
   craftMats: 0,
   techStones: 0,
   weaponIdx: 0,
   ammo: STARTER_LOADOUT_IDS.map((id) => (WEAPON_MAP.get(id)?.mag || 30)),
   reloadingUntil: 0,
   scopeIdx: 0,
-  spreadDeg: 1.5,
+  spreadDeg: 2.6,
   firing: false,
   lastShotMs: 0,
   riotActive: false,
@@ -314,6 +351,52 @@ let adState = null;
 
 const nowMs = () => Date.now() + state.clockOffsetMs;
 
+function isWeaponOwned(id) {
+  return state.devTestMode || state.ownedWeapons.includes(id);
+}
+
+function isModOwned(id) {
+  return state.devTestMode || state.ownedMods.includes(id);
+}
+
+function ensurePartsObj() {
+  if (!state.parts || typeof state.parts !== "object") {
+    state.parts = { t1: 0, t2: 0, t3: 0, t4: 0 };
+  }
+  ["t1", "t2", "t3", "t4"].forEach((k) => {
+    state.parts[k] = Math.max(0, Number(state.parts[k] || 0));
+  });
+  return state.parts;
+}
+
+function ensureTierBlueprints() {
+  if (!state.tierBlueprints || typeof state.tierBlueprints !== "object") {
+    state.tierBlueprints = { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+  }
+  ["t1", "t2", "t3", "t4", "t5"].forEach((k) => {
+    state.tierBlueprints[k] = Math.max(0, Number(state.tierBlueprints[k] || 0));
+  });
+  return state.tierBlueprints;
+}
+
+function findAvailableBlueprint(w) {
+  const tb = ensureTierBlueprints();
+  const tierKey = `t${clamp(w.tier || 1, 1, 5)}`;
+  if (Number(state.blueprints?.[w.id] || 0) >= 1) {
+    return { ok: true, kind: "specific", label: "專屬設計圖", bonusRate: 0 };
+  }
+  if ((tb[tierKey] || 0) >= 1) {
+    return { ok: true, kind: "tier", key: tierKey, label: `T${w.tier}藍圖`, bonusRate: 0 };
+  }
+  if (Number(state.uniBlueprints || 0) >= 1) {
+    return { ok: true, kind: "uni", label: "通用藍圖", bonusRate: 0 };
+  }
+  if ((tb.t5 || 0) >= 1) {
+    return { ok: true, kind: "t5", key: "t5", label: "T5珍品藍圖", bonusRate: 15 };
+  }
+  return { ok: false, kind: "none", label: `T${w.tier}藍圖`, bonusRate: 0 };
+}
+
 // ── 計算含 7 大配件改裝插槽後的槍枝最終屬性 ──
 function getComputedWeaponStats(weaponId) {
   const base = WEAPON_MAP.get(weaponId) || DEFAULT_WEAPONS[0];
@@ -363,11 +446,15 @@ function getComputedWeaponStats(weaponId) {
 
 function getSlotWeapon(slotIdx) {
   const id = state.loadoutIds[slotIdx];
-  return getComputedWeaponStats(id || DEFAULT_WEAPONS[slotIdx]?.id || "A01");
+  if (!id) return null;
+  return getComputedWeaponStats(id);
 }
 
 function getCurrentWeapon() {
-  return getSlotWeapon(state.weaponIdx);
+  const cur = getSlotWeapon(state.weaponIdx);
+  if (cur) return cur;
+  state.weaponIdx = 0;
+  return getSlotWeapon(0) || DEFAULT_WEAPONS[0];
 }
 
 // ── 代號正規化與同裝置 1 小時鎖定 ──
@@ -527,6 +614,7 @@ function showLobbyError(msg) {
 function openModal(id) {
   const bd = $("modal-backdrop");
   if (!bd) return;
+  bd.style.zIndex = "1200";
   bd.classList.remove("hidden");
   bd.querySelectorAll(".modal").forEach((m) => m.classList.toggle("hidden", m.id !== id));
 }
@@ -555,7 +643,7 @@ async function initFirebase() {
     fb = { ...authMod, ...fsMod };
 
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = `GLOBAL SERVER v9.0 3D · CLOUD ONLINE (${WEAPON_CATALOG.length} 槍)`;
+    if (pillText) pillText.textContent = `GLOBAL SERVER v9.1 3D · CLOUD ONLINE (${WEAPON_CATALOG.length} 槍)`;
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
@@ -598,7 +686,21 @@ async function loadCloudProfile(uid) {
 
     state.blueprints = (d.blueprints && typeof d.blueprints === "object") ? { ...d.blueprints } : {};
     state.uniBlueprints = Number(d.uniBlueprints || 0);
+    state.brokenBlueprints = Math.max(0, Number(d.brokenBlueprints || 0));
+    state.tierBlueprints = (d.tierBlueprints && typeof d.tierBlueprints === "object")
+      ? {
+          t1: Number(d.tierBlueprints.t1 || 0),
+          t2: Number(d.tierBlueprints.t2 || 0),
+          t3: Number(d.tierBlueprints.t3 || 0),
+          t4: Number(d.tierBlueprints.t4 || 0),
+          t5: Number(d.tierBlueprints.t5 || 0),
+        }
+      : { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+
     state.craftMats = Number(d.craftMats || 0);
+    state.parts = (d.parts && typeof d.parts === "object")
+      ? { t1: Number(d.parts.t1 || 0), t2: Number(d.parts.t2 || 0), t3: Number(d.parts.t3 || 0), t4: Number(d.parts.t4 || 0) }
+      : { t1: Number(d.craftMats || 0), t2: 0, t3: 0, t4: 0 };
     state.techStones = Number(d.techStones || 0);
     if (d.equippedMods && typeof d.equippedMods === "object") state.equippedMods = { ...d.equippedMods };
     if (Array.isArray(d.ownedMods)) state.ownedMods = d.ownedMods.slice();
@@ -608,8 +710,12 @@ async function loadCloudProfile(uid) {
       state.ownedWeapons = Array.from(new Set([...STARTER_LOADOUT_IDS, ...d.ownedWeapons]));
     }
     if (Array.isArray(d.loadoutIds) && d.loadoutIds.length === 3) {
-      state.loadoutIds = d.loadoutIds.map((id, idx) => (WEAPON_MAP.has(id) ? id : STARTER_LOADOUT_IDS[idx]));
-      state.ammo = state.loadoutIds.map((id) => (getComputedWeaponStats(id)?.mag || 30));
+      state.loadoutIds = d.loadoutIds.map((id, idx) => {
+        if (idx === 1 && id == null) return null;
+        return WEAPON_MAP.has(id) ? id : STARTER_LOADOUT_IDS[idx];
+      });
+      if (isHeavyWeapon(WEAPON_MAP.get(state.loadoutIds[0]))) state.loadoutIds[1] = null;
+      state.ammo = state.loadoutIds.map((id) => (id ? (getComputedWeaponStats(id)?.mag || 30) : 0));
     }
     return { cloudClaimed: state.starterClaimed };
   } catch (_) {
@@ -775,58 +881,77 @@ function stopCamera() {
   if (video) video.srcObject = null;
 }
 
-// ── 3D 傾斜補償羅盤 + 平滑濾波（解決鏡頭上下晃動導致目標左右飄） ──
-function computeTiltCompensatedHeading(ev) {
+// ── 3D 旋轉矩陣後置鏡頭投影（徹底解決上下擺動鏡頭導致目標左右漂移） ──
+function computeCameraOrientation3D(ev) {
+  const degToRad = Math.PI / 180;
+  const betaRad = ((typeof ev.beta === "number" ? ev.beta : 90) * degToRad);
+  const gammaRad = ((typeof ev.gamma === "number" ? ev.gamma : 0) * degToRad);
+
+  const vU = -Math.cos(betaRad) * Math.cos(gammaRad);
+  const pitch = clamp((Math.asin(clamp(vU, -1, 1)) * 180) / Math.PI, -65, 65);
+
   if (typeof ev.webkitCompassHeading === "number" && !Number.isNaN(ev.webkitCompassHeading)) {
-    state.sensorSrc = "iOS Compass";
-    return normDeg(ev.webkitCompassHeading);
+    state.sensorSrc = "iOS 3D Compass";
+    return { heading: normDeg(ev.webkitCompassHeading), pitch };
   }
-  if (typeof ev.alpha !== "number" || Number.isNaN(ev.alpha)) return null;
-
-  const alphaRad = (ev.alpha * Math.PI) / 180;
-  const betaRad = ((ev.beta ?? 90) * Math.PI) / 180;
-  const gammaRad = ((ev.gamma ?? 0) * Math.PI) / 180;
-
-  // 將裝置仰俯與橫滾投影到水平面，消除手持仰俯造成的方位角左右跳動
-  const cosB = Math.cos(betaRad);
-  const sinB = Math.sin(betaRad);
-  const cosG = Math.cos(gammaRad);
-  const sinG = Math.sin(gammaRad);
-
-  const hx = -Math.cos(alphaRad) * sinG - Math.sin(alphaRad) * sinB * cosG;
-  const hy = -Math.sin(alphaRad) * sinG + Math.cos(alphaRad) * sinB * cosG;
-
-  let deg = (Math.atan2(hx, hy) * 180) / Math.PI;
-  if (Math.abs(cosB) < 0.25) {
-    deg = 360 - ev.alpha;
+  if (typeof ev.alpha !== "number" || Number.isNaN(ev.alpha)) {
+    return { heading: null, pitch };
   }
-  state.sensorSrc = ev.absolute ? "Tilt-Comp Abs" : "Tilt-Comp Rel";
-  return normDeg(deg);
+
+  const alphaRad = ev.alpha * degToRad;
+  const cA = Math.cos(alphaRad);
+  const sA = Math.sin(alphaRad);
+  const sB = Math.sin(betaRad);
+  const cG = Math.cos(gammaRad);
+  const sG = Math.sin(gammaRad);
+
+  const vE = -cA * sG - sA * sB * cG;
+  const vN = -sA * sG + cA * sB * cG;
+  const horizMag2 = vE * vE + vN * vN;
+
+  if (horizMag2 < 0.025) {
+    return { heading: null, pitch };
+  }
+
+  const heading = normDeg((Math.atan2(vE, vN) * 180) / Math.PI);
+  state.sensorSrc = ev.absolute ? "3D Matrix Abs" : "3D Matrix Rel";
+  return { heading, pitch };
 }
 
 let sensorsBound = false;
+let hasAbsoluteOrientation = false;
 async function startOrientationSensors() {
   if (sensorsBound) return;
   sensorsBound = true;
-  const handler = (ev) => {
-    const rawHead = computeTiltCompensatedHeading(ev);
-    if (rawHead != null) {
-      const targetHead = normDeg(rawHead + state.compassOffset);
+
+  const applyOrientation = (ev, isAbsEvent) => {
+    if (isAbsEvent) hasAbsoluteOrientation = true;
+    if (!isAbsEvent && hasAbsoluteOrientation && typeof ev.webkitCompassHeading !== "number") return;
+
+    const res = computeCameraOrientation3D(ev);
+    if (res.heading != null) {
+      const targetHead = normDeg(res.heading + state.compassOffset);
       if (state.smoothHeading == null) {
         state.smoothHeading = targetHead;
       } else {
         const d = diffDeg(targetHead, state.smoothHeading);
-        const alphaFilter = Math.abs(d) > 25 ? 0.35 : 0.16;
-        state.smoothHeading = normDeg(state.smoothHeading + d * alphaFilter);
+        if (Math.abs(d) >= 0.35) {
+          const factor = Math.abs(d) > 20 ? 0.38 : 0.18;
+          state.smoothHeading = normDeg(state.smoothHeading + d * factor);
+        }
       }
       state.heading = state.smoothHeading;
     }
 
-    if (typeof ev.beta === "number" && !Number.isNaN(ev.beta)) {
-      const targetPitch = clamp(ev.beta - 90, -55, 55);
-      state.smoothPitch = state.smoothPitch == null
-        ? targetPitch
-        : state.smoothPitch + (targetPitch - state.smoothPitch) * 0.22;
+    if (typeof res.pitch === "number" && !Number.isNaN(res.pitch)) {
+      if (state.smoothPitch == null) {
+        state.smoothPitch = res.pitch;
+      } else {
+        const dp = res.pitch - state.smoothPitch;
+        if (Math.abs(dp) >= 0.2) {
+          state.smoothPitch += dp * 0.22;
+        }
+      }
       state.pitch = state.smoothPitch;
     }
   };
@@ -834,10 +959,10 @@ async function startOrientationSensors() {
   try {
     if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
       const res = await DeviceOrientationEvent.requestPermission();
-      if (res === "granted") window.addEventListener("deviceorientation", handler, true);
+      if (res === "granted") window.addEventListener("deviceorientation", (ev) => applyOrientation(ev, false), true);
     } else {
-      window.addEventListener("deviceorientationabsolute", handler, true);
-      window.addEventListener("deviceorientation", handler, true);
+      window.addEventListener("deviceorientationabsolute", (ev) => applyOrientation(ev, true), true);
+      window.addEventListener("deviceorientation", (ev) => applyOrientation(ev, false), true);
     }
   } catch (_) {}
 
@@ -857,7 +982,7 @@ async function startOrientationSensors() {
     dragY = e.clientY;
     state.heading = normDeg(state.heading - dx * 0.25);
     state.smoothHeading = state.heading;
-    state.pitch = clamp(state.pitch + dy * 0.18, -55, 55);
+    state.pitch = clamp(state.pitch + dy * 0.18, -65, 65);
     state.smoothPitch = state.pitch;
     if (state.sensorSrc === "待機中") state.sensorSrc = "觸控拖曳";
   });
@@ -891,7 +1016,6 @@ function getAcLockState() {
   return { locked: false, reason: "" };
 }
 
-// ── 玩家受傷處理（基礎防彈衣 200 護值 + 副本頭盔 + 250分永久防彈盾牌破盾 5 分鐘回復） ──
 function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "torso") {
   const now = nowMs();
   if (!state.inGame || now < state.deadUntil || (state.inDungeon && state.dungeon?.spectating)) return;
@@ -899,7 +1023,6 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
 
   let dmg = Math.max(1, Math.round(rawDmg));
 
-  // 1) 若正在舉盾且盾牌未破，格擋正前方傷害（破盾後須等 5 分鐘才自動回復）
   if (state.riotActive && state.riotHp > 0 && now >= state.riotBrokenUntil) {
     const blocked = Math.min(state.riotHp, Math.round(dmg * 0.85));
     state.riotHp -= blocked;
@@ -912,7 +1035,6 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
       showToast("💥 防爆盾已破盾！須等 5 分鐘後才自動回復", 2600);
     }
   } else if (hitZone === "head") {
-    // 2) 命中頭部：無頭盔為爆頭真實傷害（不扣防彈衣）；有副本頭盔先扣頭盔並減傷
     if (state.helmetHp > 0 && state.helmetTier > 0) {
       const hMeta = HELMET_TIERS[state.helmetTier] || HELMET_TIERS[1];
       const hAbsorb = Math.min(state.helmetHp, Math.round(dmg * hMeta.reduce));
@@ -929,12 +1051,10 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
       playTone("hurt");
     }
   } else if (hitZone === "limb") {
-    // 3) 命中四肢：100% 真實傷害扣血（不扣防彈衣），並短暫致殘減速
     dmg = Math.max(1, Math.round(dmg * 0.85));
     state.crippledUntil = Math.max(state.crippledUntil || 0, now + 4000);
     playTone("hurt");
   } else {
-    // 4) 命中軀幹：有防彈衣護值時扣 70% 護值 + 30% HP；無護值時 100% 扣 HP
     if ((state.armorHp || 0) > 0) {
       const armorNeed = Math.round(dmg * 0.7);
       const armorLost = Math.min(state.armorHp, armorNeed);
@@ -968,7 +1088,7 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
   syncSelf(true);
 }
 
-// ── 2 主武器 + 1 副武器切換、真實備彈換彈、開鏡與三段部位射擊 ──
+// ── 2 主武器 + 1 副武器切換（重武器占用雙主武欄位） ──
 function getCurrentZoom() {
   if (state.rocketEquipped) return 1;
   const w = getCurrentWeapon();
@@ -979,29 +1099,40 @@ function renderWeaponStrip() {
   const strip = $("weapon-strip");
   if (!strip) return;
   strip.innerHTML = "";
-  const slotLabels = ["主1", "主2", "副武"];
+  const slotLabels = ["1", "2", "3"];
+  const heavyLock = isHeavyWeapon(getSlotWeapon(0));
+
   for (let idx = 0; idx < 3; idx++) {
     const w = getSlotWeapon(idx);
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "w-chip" + (!state.rocketEquipped && state.weaponIdx === idx ? " active" : "");
-    const baseName = w.name.split(" ")[0].slice(0, 5);
-    btn.innerHTML = `<span class="wp-name">${slotLabels[idx]}·${escHtml(baseName)}</span><span class="wp-range">${w.range}m</span>`;
-    btn.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      if (state.riotActive && idx !== 2) {
-        showToast("🛡️ 舉盾狀態下僅能使用副武器（手槍）", 1400);
-        return;
-      }
-      state.rocketEquipped = false;
-      $("rocket-wheel-panel")?.classList.add("hidden");
-      state.weaponIdx = idx;
-      state.scopeIdx = 0;
-      state.reloadingUntil = 0;
-      state.spreadDeg = w.spread;
-      renderWeaponStrip();
-      updateHudDom();
-    });
+    const isLockedSlot = idx === 1 && (heavyLock || !w);
+    btn.className = "w-chip"
+      + (!state.rocketEquipped && state.weaponIdx === idx && !isLockedSlot ? " active" : "")
+      + (isLockedSlot ? " locked" : "");
+
+    if (isLockedSlot) {
+      btn.disabled = true;
+      btn.innerHTML = `<span class="wp-name">2 重武占用</span><span class="wp-range">單主武</span>`;
+    } else {
+      const baseName = `${w.id} ${w.name.split(" ")[0]}`.slice(0, 10);
+      btn.innerHTML = `<span class="wp-name">${slotLabels[idx]} ${escHtml(baseName)}</span><span class="wp-range">${w.range}m</span>`;
+      btn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        if (state.riotActive && idx !== 2) {
+          showToast("🛡️ 舉盾狀態下僅能使用副武器（手槍）", 1400);
+          return;
+        }
+        state.rocketEquipped = false;
+        $("rocket-wheel-panel")?.classList.add("hidden");
+        state.weaponIdx = idx;
+        state.scopeIdx = 0;
+        state.reloadingUntil = 0;
+        state.spreadDeg = w.spread;
+        renderWeaponStrip();
+        updateHudDom();
+      });
+    }
     strip.appendChild(btn);
   }
 }
@@ -1012,7 +1143,7 @@ function startReload() {
   const w = getCurrentWeapon();
   const need = w.mag - (state.ammo[state.weaponIdx] || 0);
   if (need <= 0) return;
-  const reserve = Number(state.ammoReserve?.[w.ammo] || 0);
+  const reserve = state.devTestMode ? 9999 : Number(state.ammoReserve?.[w.ammo] || 0);
   if (reserve <= 0) {
     showToast(`⚠️ ${w.ammo.toUpperCase()} 備彈已耗盡，請至商店購買彈藥`, 1600);
     return;
@@ -1040,7 +1171,7 @@ function fireOneShot() {
   }
 
   if (state.rocketEquipped) {
-    if (state.rockets <= 0) {
+    if (!state.devTestMode && state.rockets <= 0) {
       showToast("🚀 火箭彈不足", 1600);
       state.rocketEquipped = false;
       $("rocket-wheel-panel")?.classList.add("hidden");
@@ -1048,7 +1179,7 @@ function fireOneShot() {
       updateHudDom();
       return;
     }
-    state.rockets -= 1;
+    if (!state.devTestMode) state.rockets -= 1;
     const dest = offsetLatLng(state.lat, state.lng, state.rocketDist, state.heading);
     const travelMs = clamp(state.rocketDist * 18, 220, 1900);
     state.flyingRockets.push({
@@ -1077,7 +1208,7 @@ function fireOneShot() {
   }
 
   state.lastShotMs = now;
-  state.ammo[state.weaponIdx] -= 1;
+  if (!state.devTestMode) state.ammo[state.weaponIdx] -= 1;
   playGunshot(w.modelId || w.id);
   triggerWeaponFireFx(w.modelId || w.id, getSoundStyle());
   advanceTutorialIf(0);
@@ -1087,11 +1218,12 @@ function fireOneShot() {
   const ch = canvas?.clientHeight || window.innerHeight;
   const zoom = getCurrentZoom();
   const adrC = getActiveAdrenaline(state, now) === "adrC";
-  const effSpread = (zoom > 1 ? state.spreadDeg * (w.modelId === "sniper" ? 0.08 : 0.38) : state.spreadDeg) * (adrC ? 0.7 : 1);
-  const spreadPx = clamp(effSpread * (cw / (58 / zoom)), 6, Math.min(cw, ch) * 0.32);
+  const swayPenalty = Math.max(1, state.swayMult || 1);
+  const effSpread = (zoom > 1 ? state.spreadDeg * (w.modelId === "sniper" ? 0.14 : 0.48) : state.spreadDeg) * (adrC ? 0.7 : 1) * swayPenalty;
+  const spreadPx = clamp(effSpread * (cw / (58 / zoom)), 9, Math.min(cw, ch) * 0.36);
 
   const ang = Math.random() * Math.PI * 2;
-  const rad = Math.random() * spreadPx * 0.65;
+  const rad = Math.sqrt(Math.random()) * spreadPx;
   const hitX = cw / 2 + Math.cos(ang) * rad;
   const hitY = ch / 2 + Math.sin(ang) * rad;
   const mz = getWeaponMuzzlePos(cw, ch, w.modelId || w.id, zoom, state.riotActive, state.leftHand);
@@ -1136,7 +1268,6 @@ function fireOneShot() {
       recordMobAggro(mob, state.uid, now);
       let eff = dmg;
       if (zone === "limb") {
-        // 四肢真傷：100% 扣血，不扣護甲
         playTone("hit");
       } else if ((mob.armor || 0) > 0) {
         const armorDmg = Math.round(dmg * apBoost);
@@ -1204,9 +1335,9 @@ function fireOneShot() {
     });
   }
 
-  state.spreadDeg = clamp(state.spreadDeg + w.spread * (w.recoil || 1) * 0.35, w.spread, w.spread * 2.8);
+  state.spreadDeg = clamp(state.spreadDeg + w.spread * (w.recoil || 1) * 0.65, w.spread, w.spread * 4.2);
   if (!w.auto) state.firing = false;
-  if (state.ammo[state.weaponIdx] === 0) startReload();
+  if (!state.devTestMode && state.ammo[state.weaponIdx] === 0) startReload();
   updateHudDom();
 }
 
@@ -1214,12 +1345,12 @@ function throwGrenade(type) {
   const now = nowMs();
   if (state.shieldOn || now < state.forcedShieldUntil) { showToast("🛡️ 保護裝置啟動中，無法投擲", 1400); return; }
   if (type === "flash") {
-    if (state.flashes <= 0) { showToast("⚡ 閃光彈已用完", 1300); return; }
-    if (!state.tutorial.active) state.flashes -= 1;
+    if (!state.devTestMode && state.flashes <= 0) { showToast("⚡ 閃光彈已用完", 1300); return; }
+    if (!state.tutorial.active && !state.devTestMode) state.flashes -= 1;
     advanceTutorialIf(3);
   } else {
-    if (state.smokesLeft <= 0) { showToast("💨 煙霧彈已用完", 1300); return; }
-    state.smokesLeft -= 1;
+    if (!state.devTestMode && state.smokesLeft <= 0) { showToast("💨 煙霧彈已用完", 1300); return; }
+    if (!state.devTestMode) state.smokesLeft -= 1;
   }
   const dest = offsetLatLng(state.lat, state.lng, 18, state.heading);
   state.flyingGrenades.push({
@@ -1289,7 +1420,7 @@ function stepProjectiles(now) {
   state.tracers = state.tracers.filter((tr) => now < tr.endMs);
 }
 
-// ── 地區副本開戰、波次推進與結算（掉落設計圖、材料、祕石與副本頭盔） ──
+// ── 地區副本開戰、波次推進與結算（掉落分級藍圖、分級零件、祕石與副本頭盔） ──
 function openDungeonSiteModal(site) {
   if (!site) return;
   selectedDungeonSite = site;
@@ -1326,7 +1457,8 @@ function openDungeonSiteModal(site) {
   }
 
   if ($("dg-reward-box")) {
-    $("dg-reward-box").innerHTML = `🎁 通關獎勵：🪙 <b>+${reward.coins} 幣</b> · 🏆 <b>+${reward.pts} 分</b> · 🪖 頭盔／設計圖／材料${v.difficulty === "hell" ? " · 💎機率掉祕石" : ""}`;
+    const partName = v.difficulty === "hell" ? "高級／軍規零件＋T3/T4藍圖" : (v.difficulty === "hard" ? "中級／高級零件＋T2/T3藍圖" : "低級／中級零件＋T1/T2藍圖");
+    $("dg-reward-box").innerHTML = `🎁 通關獎勵：🪙 <b>+${reward.coins} 幣</b> · 🏆 <b>+${reward.pts} 分</b> · 🪖 頭盔 · 🔩 ${partName}${v.difficulty === "hell" ? " · 💎機率掉祕石" : ""}`;
   }
 
   const keyRow = $("dg-key-row");
@@ -1383,14 +1515,36 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
     state.coins += rw.coins;
     state.points += rw.pts;
 
-    const matGain = dg.difficulty === "hell" ? 8 : (dg.difficulty === "hard" ? 5 : 3);
-    // 地獄級副本機率掉落技術祕石（65% 機率掉 1～2 顆）
-    const hellStoneRoll = dg.difficulty === "hell" && Math.random() < 0.65 ? (Math.random() < 0.35 ? 2 : 1) : 0;
-    state.craftMats += matGain;
-    state.techStones += hellStoneRoll;
-    state.uniBlueprints += 1;
+    const p = ensurePartsObj();
+    const tb = ensureTierBlueprints();
+    let partTxt = "";
+    let bpTxt = "";
+    if (dg.difficulty === "hell") {
+      p.t3 += 4;
+      p.t4 += 3;
+      const gotT4 = Math.random() < 0.45;
+      if (gotT4) { tb.t4 += 1; bpTxt = "📜T4藍圖x1"; }
+      else { tb.t3 += 1; bpTxt = "📜T3藍圖x1"; }
+      partTxt = "🔩高級x4＋軍規x3";
+    } else if (dg.difficulty === "hard") {
+      p.t2 += 4;
+      p.t3 += 2;
+      const gotT3 = Math.random() < 0.35;
+      if (gotT3) { tb.t3 += 1; bpTxt = "📜T3藍圖x1"; }
+      else { tb.t2 += 1; bpTxt = "📜T2藍圖x1"; }
+      partTxt = "🔩中級x4＋高級x2";
+    } else {
+      p.t1 += 4;
+      p.t2 += 2;
+      const gotT2 = Math.random() < 0.35;
+      if (gotT2) { tb.t2 += 1; bpTxt = "📜T2藍圖x1"; }
+      else { tb.t1 += 1; bpTxt = "📜T1藍圖x1"; }
+      partTxt = "🔩低級x4＋中級x2";
+    }
 
-    // 副本獲取頭盔（普通 T1 / 困難 T2 / 地獄 T3）
+    const hellStoneRoll = dg.difficulty === "hell" && Math.random() < 0.65 ? (Math.random() < 0.35 ? 2 : 1) : 0;
+    state.techStones += hellStoneRoll;
+
     const hTier = dg.difficulty === "hell" ? 3 : (dg.difficulty === "hard" ? 2 : 1);
     const hMeta = HELMET_TIERS[hTier];
     state.helmetTier = hTier;
@@ -1403,7 +1557,7 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
 
     const stoneTxt = hellStoneRoll > 0 ? `＋💎祕石x${hellStoneRoll}` : "";
     playTone("loot");
-    showToast(`🎉 通關「${dg.site.name}」！＋${rw.coins}幣 / 🪖${hMeta.name} / 🔩材料x${matGain} ${stoneTxt}`, 3400);
+    showToast(`🎉 通關「${dg.site.name}」！＋${rw.coins}幣 / 🪖${hMeta.name} / ${bpTxt} / ${partTxt} ${stoneTxt}`, 3600);
     renderSupplyStrip();
   }
   await releaseSiteSlot(db, fb, dg.site, state, cleared, dg.prevCooldownUntil, dg.difficulty, {
@@ -1571,84 +1725,290 @@ function revivePlayer(hp = MAX_HP, riotHp = RIOT_MAX_HP) {
   syncSelf(true);
 }
 
-// ── 75 槍合成工坊 + 7 大配件改裝插槽（不可用幣買槍，僅能合成與改裝） ──
-function craftWeapon(w) {
+// ── 75 槍合成工坊（設計圖 + 分級零件 + 技術祕石機率加成／失敗退料＋破碎藍圖重鑄） ──
+function equipWeaponToSlot(w, targetSlot) {
   if (!w) return;
-  const specBp = Number(state.blueprints[w.id] || 0);
-  const hasBp = specBp >= w.craftBp || state.uniBlueprints >= w.craftBp;
-  if (!hasBp) {
-    showToast(`📜 缺少「${w.shortName}設計圖」或通用設計圖（通關副本／開箱獲得）`, 2200);
-    return;
-  }
-  if (state.craftMats < w.craftMats) {
-    showToast(`🔩 軍規合成材料不足（需 ${w.craftMats}，現有 ${state.craftMats}）`, 2000);
-    return;
-  }
-  if (state.techStones < w.craftStone) {
-    showToast(`💎 技術祕石不足（需 ${w.craftStone}，現有 ${state.techStones}）`, 2000);
-    return;
+  if (w.cat === "pistol") {
+    state.loadoutIds[2] = w.id;
+    const comp = getComputedWeaponStats(w.id);
+    state.ammo[2] = comp.mag;
+    state.weaponIdx = 2;
+    state.spreadDeg = comp.spread;
+    showToast(`🔫 已裝備副武【${w.name}】`, 1500);
+  } else if (isHeavyWeapon(w)) {
+    state.loadoutIds[0] = w.id;
+    state.loadoutIds[1] = null;
+    const comp = getComputedWeaponStats(w.id);
+    state.ammo[0] = comp.mag;
+    state.ammo[1] = 0;
+    state.weaponIdx = 0;
+    state.spreadDeg = comp.spread;
+    showToast(`⚠️ 重武器【${w.name}】僅能作為單一主武器，已卸除主武 2`, 2200);
+  } else {
+    const slot = targetSlot === 1 ? 1 : 0;
+    if (slot === 1 && isHeavyWeapon(getSlotWeapon(0))) {
+      showToast("⚠️ 主武 1 已裝備重武器，請先替換主武 1 才可裝備雙主武", 2000);
+      return;
+    }
+    const other = slot === 0 ? 1 : 0;
+    if (state.loadoutIds[other] === w.id) {
+      state.loadoutIds[other] = state.loadoutIds[slot];
+      state.ammo[other] = state.ammo[slot];
+    }
+    state.loadoutIds[slot] = w.id;
+    const comp = getComputedWeaponStats(w.id);
+    state.ammo[slot] = comp.mag;
+    state.weaponIdx = slot;
+    state.spreadDeg = comp.spread;
+    showToast(`🔫 已裝備【${w.name}】至主武 ${slot + 1}`, 1500);
   }
 
-  if (specBp >= w.craftBp) state.blueprints[w.id] = specBp - w.craftBp;
-  else state.uniBlueprints -= w.craftBp;
-
-  state.craftMats -= w.craftMats;
-  state.techStones -= w.craftStone;
-
-  if (!state.ownedWeapons.includes(w.id)) state.ownedWeapons.push(w.id);
-  state.loadoutIds[w.slot] = w.id;
-  const stats = getComputedWeaponStats(w.id);
-  state.ammo[w.slot] = stats.mag;
-  state.weaponIdx = w.slot;
   selectedModWeaponId = w.id;
   state.scopeIdx = 0;
   state.reloadingUntil = 0;
-  state.spreadDeg = stats.spread;
-
-  playTone("loot");
-  showToast(`🔧 合成成功！已打造並裝備【${w.name}】！`, 2200);
+  playTone("reload");
   renderWeaponStrip();
   renderArmoryModal();
   updateHudDom();
   syncSelf(true);
 }
 
-function toggleAttachMod(weaponId, slotKey, att) {
-  state.equippedMods = state.equippedMods || {};
-  const curMap = { ...(state.equippedMods[weaponId] || {}) };
-  const isEquipped = curMap[slotKey] === att.id;
+function craftWeapon(w) {
+  if (!w) return;
+  const p = ensurePartsObj();
+  const tb = ensureTierBlueprints();
+  const bpInfo = findAvailableBlueprint(w);
 
-  if (isEquipped) {
-    delete curMap[slotKey];
-    state.equippedMods[weaponId] = curMap;
-    playTone("reload");
-    showToast(`🔧 已卸下「${att.name?.zh || att.id}」`, 1400);
+  if (!bpInfo.ok) {
+    showToast(`📜 缺少 T${w.tier} 藍圖（可通關副本或用破碎藍圖重鑄）`, 2200);
+    return;
+  }
+
+  const partLabel = PART_LABELS[w.partKey] || "低級零件";
+  if ((p[w.partKey] || 0) < w.craftParts) {
+    showToast(`🔩 ${partLabel}不足（需 ${w.craftParts}，現有 ${p[w.partKey] || 0}）`, 2000);
+    return;
+  }
+
+  const stonesUsed = clamp(selectedCraftStones, 0, 5);
+  if (stonesUsed > 0 && state.techStones < stonesUsed) {
+    showToast(`💎 技術祕石不足（設定投入 ${stonesUsed} 顆，現有 ${state.techStones} 顆）`, 2200);
+    return;
+  }
+
+  // 扣除藍圖、零件與本次投入的技術祕石
+  if (bpInfo.kind === "specific") state.blueprints[w.id] -= 1;
+  else if (bpInfo.kind === "tier") tb[bpInfo.key] -= 1;
+  else if (bpInfo.kind === "uni") state.uniBlueprints -= 1;
+  else if (bpInfo.kind === "t5") tb.t5 -= 1;
+
+  p[w.partKey] -= w.craftParts;
+  state.techStones -= stonesUsed;
+
+  const baseRate = (CRAFT_BASE_RATE[w.tier] || 45) + (bpInfo.bonusRate || 0);
+  const finalRate = Math.min(100, baseRate + stonesUsed * STONE_RATE_BONUS);
+  const rolled = Math.random() * 100;
+
+  if (rolled < finalRate) {
+    if (!state.ownedWeapons.includes(w.id)) state.ownedWeapons.push(w.id);
+    playTone("loot");
+    showToast(`🔧 合成成功（成功率 ${finalRate}%）！已打造【${w.name}】！`, 2400);
+    equipWeaponToSlot(w, w.slot);
   } else {
-    const owned = state.ownedMods.includes(att.id);
-    if (!owned) {
-      const cost = Math.max(50, Math.round((att.priceCR || 1000) / 10));
-      if ((state.coins || 0) < cost) {
-        showToast(`🪙 遊戲幣不足（購買配件需 ${cost} 幣）`, 1500);
-        return;
-      }
-      state.coins -= cost;
-      state.ownedMods.push(att.id);
-    }
-    curMap[slotKey] = att.id;
-    state.equippedMods[weaponId] = curMap;
-    playTone("hit");
-    showToast(`🔧 已裝配「${att.name?.zh || att.id}」`, 1500);
+    const refundRatio = STONE_REFUND_RATES[stonesUsed] ?? 0.30;
+    const refundParts = Math.ceil(w.craftParts * refundRatio);
+    const brokenGain = clamp(w.tier || 1, 1, 5);
+    p[w.partKey] += refundParts;
+    state.brokenBlueprints = (state.brokenBlueprints || 0) + brokenGain;
+    playTone("hurt");
+    showToast(`💥 合成失敗（成功率 ${finalRate}%）！退回 🔩${partLabel}x${refundParts}，獲得 🧩破碎藍圖x${brokenGain}`, 3200);
+    renderArmoryModal();
+    updateHudDom();
+    syncSelf(true);
   }
+}
 
-  const sIdx = state.loadoutIds.indexOf(weaponId);
-  if (sIdx >= 0) {
-    const comp = getComputedWeaponStats(weaponId);
-    state.ammo[sIdx] = Math.min(state.ammo[sIdx] || comp.mag, comp.mag);
+function reforgeBlueprint(tier) {
+  const cost = REFORGE_COSTS[tier];
+  if (!cost) return;
+  if ((state.brokenBlueprints || 0) < cost) {
+    showToast(`🧩 破碎藍圖不足（重鑄 T${tier} 藍圖需 ${cost} 片，現有 ${state.brokenBlueprints || 0} 片）`, 2000);
+    return;
   }
-  renderWeaponStrip();
+  const tb = ensureTierBlueprints();
+  state.brokenBlueprints -= cost;
+  tb[`t${tier}`] = (tb[`t${tier}`] || 0) + 1;
+  playTone("loot");
+  showToast(`✨ 重鑄成功！已消耗 ${cost} 片破碎藍圖合成【T${tier} 藍圖】x1`, 2200);
   renderArmoryModal();
   updateHudDom();
   syncSelf(true);
+}
+
+// ── 獨立槍械改裝介面（每把槍後方的「改裝」按鈕點擊開啟；瞄準具與配件皆以遊戲幣＋零件合成） ──
+function ensureWeaponModModal() {
+  let modal = $("modal-weapon-mod");
+  if (modal) return modal;
+  const bd = $("modal-backdrop");
+  if (!bd) return null;
+  modal = document.createElement("div");
+  modal.id = "modal-weapon-mod";
+  modal.className = "modal hidden";
+  modal.innerHTML = `
+    <div class="modal-head">
+      <h3 id="wmod-title">🛠️ 槍械改裝工坊</h3>
+      <button type="button" class="modal-close" id="btn-wmod-back">返回軍械</button>
+    </div>
+    <div id="wmod-body" class="modal-body"></div>`;
+  bd.appendChild(modal);
+  modal.querySelector("#btn-wmod-back")?.addEventListener("click", () => {
+    renderArmoryModal();
+    openModal("modal-armory");
+  });
+  return modal;
+}
+
+function craftAttachment(att) {
+  const p = ensurePartsObj();
+  const tier = clamp(Number(att.tier || 1), 1, 4);
+  const partKey = `t${tier}`;
+  const partsNeed = tier * 2;
+  const coinCost = Math.max(60, Math.round((att.priceCR || 600) / 10));
+
+  if ((state.coins || 0) < coinCost) {
+    showToast(`🪙 遊戲幣不足（合成需 ${coinCost} 幣）`, 1600);
+    return false;
+  }
+  if ((p[partKey] || 0) < partsNeed) {
+    showToast(`🔩 ${PART_LABELS[partKey]}不足（合成需 ${partsNeed}，現有 ${p[partKey] || 0}）`, 1800);
+    return false;
+  }
+  state.coins -= coinCost;
+  p[partKey] -= partsNeed;
+  if (!state.ownedMods.includes(att.id)) state.ownedMods.push(att.id);
+  playTone("loot");
+  showToast(`🔧 已合成配件【${att.name?.zh || att.id}】！`, 1600);
+  return true;
+}
+
+function openWeaponModModal(weaponId) {
+  selectedModWeaponId = weaponId;
+  const modal = ensureWeaponModModal();
+  if (!modal) return;
+  renderWeaponModModal();
+  openModal("modal-weapon-mod");
+}
+
+function renderWeaponModModal() {
+  const body = $("wmod-body");
+  const titleEl = $("wmod-title");
+  if (!body) return;
+
+  const wId = selectedModWeaponId || getCurrentWeapon().id;
+  const baseW = WEAPON_MAP.get(wId) || DEFAULT_WEAPONS[0];
+  const compW = getComputedWeaponStats(wId);
+  const allAtts = Array.isArray(window.ATTACHMENTS_DATA) ? window.ATTACHMENTS_DATA : [];
+  const p = ensurePartsObj();
+
+  if (titleEl) titleEl.textContent = `🛠️ 改裝：${baseW.name}`;
+  body.innerHTML = "";
+
+  const summary = document.createElement("div");
+  summary.className = "stats-box";
+  summary.style.margin = "0 0 10px 0";
+  summary.innerHTML = `
+    <div><b>${escHtml(baseW.name)}</b> ${isHeavyWeapon(baseW) ? '<span style="color:#fbbf24;">[重武器·單主武]</span>' : ""}</div>
+    <div>傷害 <b>${compW.dmg}</b> · 散布 <b>${compW.spread}°</b> · 後座 <b>${compW.recoil}</b> · 彈匣 <b>${compW.mag}</b> · 倍鏡 <b>${compW.scopes.join("x/")}x</b></div>
+    <div class="muted">🪙 ${state.coins}幣 · 🔩低:${p.t1} 中:${p.t2} 高:${p.t3} 軍:${p.t4}${state.devTestMode ? " · 🛠️測試模式全配件解鎖" : ""}</div>`;
+  body.appendChild(summary);
+
+  const curMap = state.equippedMods?.[wId] || {};
+  (baseW.attachSlots || []).forEach((slotKey) => {
+    const slotTitle = MOD_SLOT_LABELS[slotKey] || slotKey;
+    const candidates = allAtts.filter((a) => a.slot === slotKey);
+    if (candidates.length === 0) return;
+
+    const sec = document.createElement("div");
+    sec.className = "stats-box";
+    sec.style.margin = "0 0 8px 0";
+    sec.innerHTML = `<div style="font-weight:800;margin-bottom:6px;color:#38bdf8;">插槽：${slotTitle}</div>`;
+
+    candidates.forEach((att) => {
+      const owned = isModOwned(att.id);
+      const equipped = curMap[slotKey] === att.id;
+      const tier = clamp(Number(att.tier || 1), 1, 4);
+      const partKey = `t${tier}`;
+      const partsNeed = tier * 2;
+      const coinCost = Math.max(60, Math.round((att.priceCR || 600) / 10));
+
+      const row = document.createElement("div");
+      row.className = "armory-card";
+      row.style.marginBottom = "6px";
+      if (equipped) row.style.borderColor = "rgba(56, 189, 248, 0.8)";
+
+      const modTags = [];
+      if (att.mods?.zoom) modTags.push(`倍鏡 ${att.mods.zoom}x`);
+      if (att.mods?.spreadMult) modTags.push(`散布×${att.mods.spreadMult}`);
+      if (att.mods?.recoilMult) modTags.push(`後座×${att.mods.recoilMult}`);
+      if (att.mods?.magMult) modTags.push(`彈匣×${att.mods.magMult}`);
+      if (att.mods?.reloadMult) modTags.push(`換彈×${att.mods.reloadMult}`);
+      if (att.mods?.dmgMult) modTags.push(`傷害×${att.mods.dmgMult}`);
+
+      const btnHtml = equipped
+        ? `<button type="button" class="btn-mini js-mod-unequip">卸除</button>`
+        : (owned
+          ? `<button type="button" class="btn-mini accent js-mod-equip">裝上</button>`
+          : `<button type="button" class="btn-mini gold js-mod-craft">🔧 合成</button>`);
+
+      row.innerHTML = `
+        <div>
+          <b>${escHtml(att.name?.zh || att.id)}</b> <span class="muted">T${tier}</span>
+          <div class="muted">${modTags.join(" · ") || "戰術強化"}</div>
+          ${owned ? "" : `<div class="muted" style="color:#fde68a;">合成：🪙${coinCost}幣 ＋ 🔩${PART_LABELS[partKey]}x${partsNeed}</div>`}
+        </div>
+        <div class="armory-actions">${btnHtml}</div>`;
+
+      row.querySelector(".js-mod-unequip")?.addEventListener("click", () => {
+        const nextMap = { ...(state.equippedMods[wId] || {}) };
+        delete nextMap[slotKey];
+        state.equippedMods[wId] = nextMap;
+        playTone("reload");
+        renderWeaponModModal();
+        updateHudDom();
+        syncSelf(true);
+      });
+
+      row.querySelector(".js-mod-equip")?.addEventListener("click", () => {
+        if (!isWeaponOwned(wId)) {
+          showToast("⚠️ 需先合成此槍械後才能進行裝配", 1600);
+          return;
+        }
+        state.equippedMods[wId] = { ...(state.equippedMods[wId] || {}), [slotKey]: att.id };
+        const sIdx = state.loadoutIds.indexOf(wId);
+        if (sIdx >= 0) {
+          const updated = getComputedWeaponStats(wId);
+          state.ammo[sIdx] = Math.min(state.ammo[sIdx] || updated.mag, updated.mag);
+          state.spreadDeg = updated.spread;
+        }
+        playTone("hit");
+        showToast(`✅ 已裝配【${att.name?.zh || att.id}】`, 1400);
+        renderWeaponModModal();
+        updateHudDom();
+        syncSelf(true);
+      });
+
+      row.querySelector(".js-mod-craft")?.addEventListener("click", () => {
+        if (craftAttachment(att)) {
+          renderWeaponModModal();
+          updateHudDom();
+          syncSelf(true);
+        }
+      });
+
+      sec.appendChild(row);
+    });
+    body.appendChild(sec);
+  });
 }
 
 function renderArmoryModal() {
@@ -1675,65 +2035,56 @@ function renderArmoryModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // 1) 合成資源與 3 格配裝總覽
+  const p = ensurePartsObj();
+  const tb = ensureTierBlueprints();
+  const ownedCnt = state.devTestMode ? WEAPON_CATALOG.length : state.ownedWeapons.length;
+  const stonesUsed = clamp(selectedCraftStones, 0, 5);
+  const refundPct = Math.round((STONE_REFUND_RATES[stonesUsed] ?? 0.30) * 100);
+  const uniTag = state.uniBlueprints > 0 ? ` · 通用:${state.uniBlueprints}` : "";
+
+  // 1) 合成資源、技術祕石投入控制與破碎藍圖重鑄區
   const resBar = document.createElement("div");
   resBar.className = "stats-box";
   resBar.style.margin = "0 0 8px 0";
   resBar.innerHTML = `
-    <div><b>🔧 軍械合成工坊與 7 大改裝插槽</b>（已擁有 <b>${state.ownedWeapons.length}/${WEAPON_CATALOG.length}</b> 把 · 槍械僅限合成）</div>
-    <div>📜 設計圖：<b>${state.uniBlueprints}</b> · 🔩 材料：<b>${state.craftMats}</b> · 💎 技術祕石：<b>${state.techStones}</b></div>`;
-  list.appendChild(resBar);
-
-  // 2) 7 大配件改裝插槽面板（針對目前選中或目前裝備槍枝）
-  const modTargetId = WEAPON_MAP.has(selectedModWeaponId) ? selectedModWeaponId : getCurrentWeapon().id;
-  const modW = getComputedWeaponStats(modTargetId);
-  const allAtts = Array.isArray(window.ATTACHMENTS_DATA) ? window.ATTACHMENTS_DATA : [];
-  const modBox = document.createElement("div");
-  modBox.className = "stats-box";
-  modBox.style.margin = "0 0 8px 0";
-  modBox.style.borderColor = "rgba(56, 189, 248, 0.45)";
-
-  const ownedPickHtml = state.ownedWeapons.map((wid) => {
-    const ww = WEAPON_MAP.get(wid);
-    if (!ww) return "";
-    return `<option value="${escHtml(wid)}" ${wid === modTargetId ? "selected" : ""}>${escHtml(ww.id)} ${escHtml(ww.name.split(" ")[0])}</option>`;
-  }).join("");
-
-  modBox.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-      <b>🛠️ 7 大配件改裝槽</b>
-      <select id="sel-mod-weapon" class="mini-select">${ownedPickHtml}</select>
+    <div><b>🔧 軍械合成工坊</b>（持有 <b>${ownedCnt}/${WEAPON_CATALOG.length}</b> 把）</div>
+    <div>📜 藍圖：T1:<b>${tb.t1}</b> T2:<b>${tb.t2}</b> T3:<b>${tb.t3}</b> T4:<b>${tb.t4}</b> T5:<b>${tb.t5}</b>${uniTag}</div>
+    <div>🔩 零件：低:<b>${p.t1}</b> 中:<b>${p.t2}</b> 高:<b>${p.t3}</b> 軍:<b>${p.t4}</b> · 🧩 破碎藍圖:<b>${state.brokenBlueprints || 0}</b> · 💎 祕石:<b>${state.techStones}</b></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.2);">
+      <span style="font-size:12px;">💎 投入祕石：<b>${stonesUsed}</b> 顆（機率 <b>+${stonesUsed * STONE_RATE_BONUS}%</b> · 失敗退料 <b>${refundPct}%</b>）</span>
+      <span style="display:flex;gap:4px;">
+        <button type="button" class="btn-mini" id="btn-stone-dec">−</button>
+        <button type="button" class="btn-mini gold" id="btn-stone-inc">+</button>
+      </span>
     </div>
-    <div class="muted" style="margin-bottom:6px;">最終數值：傷 ${modW.dmg} · 散布 ${modW.spread}° · 後座 ${modW.recoil} · 彈匣 ${modW.mag} · 重 ${modW.weight}kg</div>
-    <div id="mod-slots-container" class="dg-tool-row"></div>`;
+    <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.2);">
+      <div class="muted" style="margin-bottom:4px;">🧩 破碎藍圖重鑄（T5 為萬用藍圖且額外 +15% 成功率）：</div>
+      <div class="dg-tool-row" id="reforge-btn-row"></div>
+    </div>`;
 
-  const slotsContainer = modBox.querySelector("#mod-slots-container");
-  (modW.attachSlots || []).forEach((slotKey) => {
-    const eqId = state.equippedMods?.[modTargetId]?.[slotKey] || "";
-    const candidates = allAtts.filter((a) => a.slot === slotKey);
-    const nextAtt = eqId
-      ? candidates.find((a) => a.id === eqId)
-      : candidates[0];
-    if (!nextAtt) return;
-    const isEq = Boolean(eqId);
-    const owned = state.ownedMods.includes(nextAtt.id);
-    const cost = Math.max(50, Math.round((nextAtt.priceCR || 1000) / 10));
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `btn-mini ${isEq ? "accent" : (owned ? "gold" : "")}`;
-    const labelName = nextAtt.name?.zh || nextAtt.id;
-    btn.textContent = isEq ? `✅ ${labelName} (卸除)` : (owned ? `🔧 裝上 ${labelName}` : `🔧 ${labelName} (${cost}幣)`);
-    btn.addEventListener("click", () => toggleAttachMod(modTargetId, slotKey, nextAtt));
-    slotsContainer?.appendChild(btn);
-  });
-
-  modBox.querySelector("#sel-mod-weapon")?.addEventListener("change", (e) => {
-    selectedModWeaponId = e.target.value;
+  resBar.querySelector("#btn-stone-dec")?.addEventListener("click", () => {
+    selectedCraftStones = clamp(selectedCraftStones - 1, 0, 5);
     renderArmoryModal();
   });
-  list.appendChild(modBox);
+  resBar.querySelector("#btn-stone-inc")?.addEventListener("click", () => {
+    selectedCraftStones = clamp(selectedCraftStones + 1, 0, 5);
+    renderArmoryModal();
+  });
 
-  // 3) 9 大類篩選列
+  const rfRow = resBar.querySelector("#reforge-btn-row");
+  [1, 2, 3, 4, 5].forEach((tier) => {
+    const cost = REFORGE_COSTS[tier];
+    const canReforge = (state.brokenBlueprints || 0) >= cost;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `btn-mini ${canReforge ? "gold" : ""}`;
+    btn.textContent = `T${tier}藍圖 (${cost}片)`;
+    btn.addEventListener("click", () => reforgeBlueprint(tier));
+    rfRow?.appendChild(btn);
+  });
+  list.appendChild(resBar);
+
+  // 2) 9 大類篩選列
   const bar = document.createElement("div");
   bar.className = "style-pills";
   bar.style.marginBottom = "8px";
@@ -1753,64 +2104,95 @@ function renderArmoryModal() {
     ? WEAPON_CATALOG
     : WEAPON_CATALOG.filter((w) => w.cat === armoryFilterCat);
 
-  const slotNames = ["主武1格", "主武2格", "副武格"];
+  const heavyInSlot0 = isHeavyWeapon(getSlotWeapon(0));
 
   filtered.forEach((w) => {
-    const owned = state.ownedWeapons.includes(w.id);
-    const equipped = state.loadoutIds[w.slot] === w.id;
+    const owned = isWeaponOwned(w.id);
+    const inSlot = state.loadoutIds.indexOf(w.id);
     const tc = TIER_COLORS[w.tier] || TIER_COLORS[1];
-    const specBp = Number(state.blueprints[w.id] || 0);
-    const canCraft = (specBp >= w.craftBp || state.uniBlueprints >= w.craftBp)
-      && state.craftMats >= w.craftMats
-      && state.techStones >= w.craftStone;
+    const bpInfo = findAvailableBlueprint(w);
+    const liveRate = Math.min(100, (CRAFT_BASE_RATE[w.tier] || 45) + (bpInfo.bonusRate || 0) + stonesUsed * STONE_RATE_BONUS);
+    const canCraft = bpInfo.ok
+      && (p[w.partKey] || 0) >= w.craftParts
+      && state.techStones >= stonesUsed;
 
-    const recipeText = `合成需求：📜設計圖x${w.craftBp}${specBp > 0 ? `(專屬:${specBp})` : ""} · 🔩材料x${w.craftMats}${w.craftStone > 0 ? ` · 💎祕石x${w.craftStone}` : ""}`;
+    const recipeText = `合成：📜${bpInfo.label}x1 · 🔩${PART_LABELS[w.partKey]}x${w.craftParts} · 成功率 ${liveRate}%`;
+    const heavyTag = isHeavyWeapon(w) ? " [重武·單主武]" : (w.cat === "pistol" ? " [副武]" : " [主武]");
 
-    const actionHtml = equipped
-      ? `<button type="button" class="btn-mini accent" disabled>✅ 裝備中</button>`
-      : (owned
-        ? `<button type="button" class="btn-mini accent js-equip-w">裝備</button>`
-        : `<button type="button" class="btn-mini ${canCraft ? "gold" : ""} js-craft-w">🔧 合成</button>`);
+    let equipHtml = "";
+    if (!owned) {
+      equipHtml = `<button type="button" class="btn-mini ${canCraft ? "gold" : ""} js-craft-w">🔧 合成</button>`;
+    } else if (inSlot >= 0) {
+      equipHtml = `<button type="button" class="btn-mini accent" disabled>✅ ${inSlot === 2 ? "副武" : `主${inSlot + 1}`}</button>`;
+    } else if (w.cat === "pistol") {
+      equipHtml = `<button type="button" class="btn-mini accent js-equip-2">裝副武</button>`;
+    } else if (isHeavyWeapon(w)) {
+      equipHtml = `<button type="button" class="btn-mini accent js-equip-0">裝單主武</button>`;
+    } else {
+      equipHtml = `<button type="button" class="btn-mini accent js-equip-0">裝主1</button>`
+        + (heavyInSlot0 ? "" : `<button type="button" class="btn-mini accent js-equip-1">裝主2</button>`);
+    }
 
     const card = document.createElement("div");
     card.className = "armory-card";
-    if (equipped) card.style.borderColor = "rgba(56, 189, 248, 0.78)";
+    if (inSlot >= 0) card.style.borderColor = "rgba(56, 189, 248, 0.78)";
 
     card.innerHTML = `
       <div>
-        <b style="color:${tc.color};">[${tc.label}] ${escHtml(w.name)}</b> <span class="muted">${slotNames[w.slot]} · ${w.ammo.toUpperCase()}</span>
-        <div class="muted">傷 ${w.dmg} (爆頭x${w.headMult} / 四肢x${w.limbMult}) · 射速 ${w.rpm} · 彈匣 ${w.mag}</div>
+        <b style="color:${tc.color};">[${tc.label}] ${escHtml(w.name)}</b> <span class="muted">${heavyTag} · ${w.ammo.toUpperCase()}</span>
+        <div class="muted">傷 ${w.dmg} (頭x${w.headMult}/肢x${w.limbMult}) · 散布 ${w.spread}° · 彈匣 ${w.mag}</div>
         ${owned ? "" : `<div class="muted" style="color:${canCraft ? "#fde68a" : "#94a3b8"};">${recipeText}</div>`}
       </div>
       <div class="armory-actions">
-        <button type="button" class="btn-mini js-mod-pick">改裝</button>
         <button type="button" class="btn-mini js-test-snd">🔊</button>
-        ${actionHtml}
+        <button type="button" class="btn-mini gold js-mod-open">改裝</button>
+        ${equipHtml}
       </div>`;
 
-    card.querySelector(".js-mod-pick")?.addEventListener("click", () => {
-      selectedModWeaponId = w.id;
-      renderArmoryModal();
-    });
     card.querySelector(".js-test-snd")?.addEventListener("click", () => playGunshot(w.modelId || w.id));
-    card.querySelector(".js-equip-w")?.addEventListener("click", () => {
-      state.loadoutIds[w.slot] = w.id;
-      const comp = getComputedWeaponStats(w.id);
-      state.ammo[w.slot] = comp.mag;
-      state.weaponIdx = w.slot;
-      selectedModWeaponId = w.id;
-      state.scopeIdx = 0;
-      state.reloadingUntil = 0;
-      state.spreadDeg = comp.spread;
-      playTone("reload");
-      showToast(`🔫 已裝備「${w.name}」至${slotNames[w.slot]}`, 1600);
-      renderWeaponStrip();
-      renderArmoryModal();
-      updateHudDom();
-      syncSelf(true);
-    });
+    card.querySelector(".js-mod-open")?.addEventListener("click", () => openWeaponModModal(w.id));
+    card.querySelector(".js-equip-0")?.addEventListener("click", () => equipWeaponToSlot(w, 0));
+    card.querySelector(".js-equip-1")?.addEventListener("click", () => equipWeaponToSlot(w, 1));
+    card.querySelector(".js-equip-2")?.addEventListener("click", () => equipWeaponToSlot(w, 2));
     card.querySelector(".js-craft-w")?.addEventListener("click", () => craftWeapon(w));
     list.appendChild(card);
+  });
+}
+
+// ── Chen 專屬單一開關測試面板 ──
+function setupChenTesterPanel() {
+  const panel = $("dev-chen-panel");
+  if (!panel) return;
+  panel.classList.toggle("hidden", !state.isDevChen);
+  if (!state.isDevChen) return;
+
+  panel.innerHTML = `
+    <div style="color:#fde047;font-weight:800;margin-bottom:4px;">🛠️ Chen 測試者模式</div>
+    <label class="toggle-row" style="padding:4px 0 0 0;">
+      <span>開啟全槍械・無限彈藥・全配件</span>
+      <input id="chk-chen-test-mode" type="checkbox" ${state.devTestMode ? "checked" : ""} />
+    </label>`;
+
+  panel.querySelector("#chk-chen-test-mode")?.addEventListener("change", (e) => {
+    state.devTestMode = Boolean(e.target.checked);
+    if (state.devTestMode) {
+      for (let i = 0; i < 3; i++) {
+        const sw = getSlotWeapon(i);
+        if (sw) state.ammo[i] = sw.mag;
+      }
+      showToast("🛠️ 測試模式已開啟：全 75 槍、無限彈藥與全配件已解鎖", 2200);
+    } else {
+      state.loadoutIds = state.loadoutIds.map((id, idx) => {
+        if (idx === 1 && id == null) return null;
+        if (id && state.ownedWeapons.includes(id)) return id;
+        return STARTER_LOADOUT_IDS[idx];
+      });
+      if (isHeavyWeapon(WEAPON_MAP.get(state.loadoutIds[0]))) state.loadoutIds[1] = null;
+      state.weaponIdx = 0;
+      showToast("🛠️ 測試模式已關閉，已還原正式存檔狀態", 1800);
+    }
+    renderWeaponStrip();
+    updateHudDom();
   });
 }
 
@@ -1840,7 +2222,6 @@ function setRocketDist(val) {
 
 function syncDungeonMapPins() {
   setDungeonMarkers(buildDungeonMapMarkers(state, (site) => {
-    closeTacMap();
     openDungeonSiteModal(site);
   }, nowMs()));
 }
@@ -1887,6 +2268,9 @@ async function syncSelf(force = false) {
       ammoReserve: state.ammoReserve,
       blueprints: state.blueprints,
       uniBlueprints: state.uniBlueprints,
+      tierBlueprints: ensureTierBlueprints(),
+      brokenBlueprints: Math.max(0, Number(state.brokenBlueprints || 0)),
+      parts: ensurePartsObj(),
       craftMats: state.craftMats,
       techStones: state.techStones,
       shieldOn: state.shieldOn || now < state.forcedShieldUntil,
@@ -1963,6 +2347,12 @@ function updateHudDom() {
     $("hp-num").textContent = `${Math.round(state.hp)} / 衣${Math.round(state.armorHp ?? 0)}${helmTag}`;
   }
   if ($("hp-fill")) $("hp-fill").style.width = `${clamp(state.hp, 0, MAX_HP)}%`;
+
+  if ($("hud-armor-num")) $("hud-armor-num").textContent = `${Math.round(state.armorHp ?? 0)}/${MAX_ARMOR_HP}`;
+  if ($("hud-armor-fill")) $("hud-armor-fill").style.width = `${clamp(((state.armorHp ?? 0) / MAX_ARMOR_HP) * 100, 0, 100)}%`;
+  const bagSum = getLootBagSummary(state);
+  if ($("hud-weight-pill")) $("hud-weight-pill").textContent = `負重: ${bagSum.pct}% (${bagSum.totalWeight}/${bagSum.maxWeight} kg)`;
+
   if ($("hud-floor")) $("hud-floor").textContent = `${state.floor}F`;
   if ($("hud-gps")) $("hud-gps").textContent = state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內";
   if ($("hud-heading")) $("hud-heading").textContent = `${String(Math.round(state.heading)).padStart(3, "0")}° ${cardinal(state.heading)} · ${Math.round(state.pitch)}°`;
@@ -1971,7 +2361,7 @@ function updateHudDom() {
   const broken = now < state.riotBrokenUntil || state.riotHp <= 0;
   const riotPill = $("riot-pill");
   if (riotPill) {
-    if (!state.hasRiotShield) {
+    if (!state.hasRiotShield && !state.devTestMode) {
       riotPill.classList.remove("broken");
       riotPill.textContent = "🛡️ 未解鎖(250分)";
     } else if (broken) {
@@ -1983,8 +2373,8 @@ function updateHudDom() {
     }
   }
   $("btn-riot")?.classList.toggle("active", state.riotActive);
-  $("btn-flash") && ($("btn-flash").textContent = `⚡ 閃光 ${state.flashes}`);
-  $("btn-smoke") && ($("btn-smoke").textContent = `💨 煙霧 ${state.smokesLeft}`);
+  $("btn-flash") && ($("btn-flash").textContent = `⚡ 閃光 ${state.devTestMode ? "∞" : state.flashes}`);
+  $("btn-smoke") && ($("btn-smoke").textContent = `💨 煙霧 ${state.devTestMode ? "∞" : state.smokesLeft}`);
   const shieldActive = state.shieldOn || now < state.forcedShieldUntil;
   const btnShield = $("btn-shield");
   if (btnShield) {
@@ -1996,13 +2386,17 @@ function updateHudDom() {
   const btnRocket = $("btn-rocket");
   if (btnRocket) {
     btnRocket.classList.toggle("armed", state.rocketEquipped);
-    btnRocket.textContent = `🚀 火箭 ${state.rockets}`;
+    btnRocket.textContent = `🚀 火箭 ${state.devTestMode ? "∞" : state.rockets}`;
   }
   const btnFire = $("btn-fire");
   if (btnFire) {
     btnFire.classList.toggle("rocket-mode", state.rocketEquipped);
     if ($("fire-title")) $("fire-title").textContent = state.rocketEquipped ? "LAUNCH" : "FIRE";
-    if ($("fire-sub")) $("fire-sub").textContent = state.rocketEquipped ? `${state.rocketDist}m` : (getCurrentWeapon().auto ? "長按連發" : "單發點擊");
+    if ($("fire-sub")) {
+      $("fire-sub").textContent = state.reloadingUntil > now
+        ? "換彈中..."
+        : (state.rocketEquipped ? `${state.rocketDist}m` : (getCurrentWeapon().auto ? "長按連發" : "單發點擊"));
+    }
   }
 
   const zoom = getCurrentZoom();
@@ -2045,7 +2439,7 @@ function updateHudDom() {
   const dgStats = getDungeonStats();
   if ($("set-dg-status")) $("set-dg-status").textContent = `${dgStats.osmStatus} · 載具 ${dgStats.v9Vehicles} / NPC ${dgStats.v9Npcs} / 寶箱 ${dgStats.v9Crates}`;
   if ($("set-ac-speed")) $("set-ac-speed").textContent = `${Math.round(state.speedKmh)} km/h`;
-  if ($("set-ac-status")) $("set-ac-status").textContent = ac.locked ? "行車鎖槍中" : "正常（3D 傾斜補償＋1h鎖定）";
+  if ($("set-ac-status")) $("set-ac-status").textContent = ac.locked ? "行車鎖槍中" : "正常（3D 矩陣防漂移＋1h鎖定）";
   if ($("set-ac-clock")) $("set-ac-clock").textContent = `${state.clockOffsetMs >= 0 ? "+" : ""}${state.clockOffsetMs} ms`;
   if ($("stat-skipped")) $("stat-skipped").textContent = String(state.syncSkipped);
   if ($("stat-batched")) $("stat-batched").textContent = String(state.hitBatched);
@@ -2092,6 +2486,7 @@ async function enterBattlefield(isGoogle = false) {
 
   state.codename = nameCheck.codename;
   state.isDevChen = state.codename.trim().toLowerCase() === "chen";
+  state.devTestMode = false;
   state.isGoogle = isGoogle;
   state.sessionId = generateSessionId();
   state.loginTs = nowMs();
@@ -2119,9 +2514,9 @@ async function enterBattlefield(isGoogle = false) {
   $("login-screen")?.classList.remove("active");
   $("game-screen")?.classList.add("active");
 
-  $("dev-chen-panel")?.classList.toggle("hidden", !state.isDevChen);
+  setupChenTesterPanel();
   if (state.isDevChen) {
-    showToast(`🛠️ 歡迎開發者 Chen！已載入 ${WEAPON_CATALOG.length} 槍合成工坊與測試面板`, 3200);
+    showToast("🛠️ 歡迎 Chen！可於「⚙️ 設定」一鍵開啟／關閉測試者模式", 2800);
   }
 
   renderWeaponStrip();
@@ -2146,6 +2541,7 @@ async function logoutToLobby(isKicked = false) {
   state.firing = false;
   state.riotActive = false;
   state.rocketEquipped = false;
+  state.devTestMode = false;
   $("rocket-wheel-panel")?.classList.add("hidden");
 
   clearTutorialHighlight();
@@ -2182,22 +2578,24 @@ function mainLoop(ts) {
   lastFrameMs = ts;
   const now = nowMs();
 
-  // 真實備彈換彈完成
   if (state.reloadingUntil > 0 && now >= state.reloadingUntil) {
     state.reloadingUntil = 0;
     const w = getCurrentWeapon();
-    const curInMag = state.ammo[state.weaponIdx] || 0;
-    const need = Math.max(0, w.mag - curInMag);
-    const avail = Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
-    const take = Math.min(need, avail);
-    state.ammoReserve[w.ammo] = avail - take;
-    state.ammo[state.weaponIdx] = curInMag + take;
+    if (state.devTestMode) {
+      state.ammo[state.weaponIdx] = w.mag;
+    } else {
+      const curInMag = state.ammo[state.weaponIdx] || 0;
+      const need = Math.max(0, w.mag - curInMag);
+      const avail = Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
+      const take = Math.min(need, avail);
+      state.ammoReserve[w.ammo] = avail - take;
+      state.ammo[state.weaponIdx] = curInMag + take;
+    }
   }
 
-  // 防爆盾破盾 5 分鐘後才自動回復
   if (state.riotBrokenUntil > 0 && now >= state.riotBrokenUntil) {
     state.riotBrokenUntil = 0;
-    if (state.hasRiotShield) {
+    if (state.hasRiotShield || state.devTestMode) {
       state.riotHp = RIOT_MAX_HP;
       showToast("🛡️ 防爆盾破盾冷卻已滿 5 分鐘，耐久已回復 (300/300)", 2200);
     }
@@ -2208,7 +2606,7 @@ function mainLoop(ts) {
   }
 
   const w = getCurrentWeapon();
-  state.spreadDeg = Math.max(w.spread, state.spreadDeg - dt * 5.2);
+  state.spreadDeg = Math.max(w.spread, state.spreadDeg - dt * 3.8);
   const bagSum = getLootBagSummary(state);
   const hpSway = state.hp < 35 ? 1.45 : 1.0;
   const wtSway = bagSum.pct >= 100 ? 1.6 : (bagSum.pct >= 75 ? 1.28 : 1.0);
@@ -2340,12 +2738,11 @@ function bindUiEvents() {
     updateHudDom();
   });
 
-  // 防爆盾：須先於積分商店（250 分）永久解鎖，舉盾時可用副武手槍（Slot 2）
   const riotBtn = $("btn-riot");
   const startRiot = (e) => {
     e.preventDefault();
     const now = nowMs();
-    if (!state.hasRiotShield) {
+    if (!state.hasRiotShield && !state.devTestMode) {
       showToast("🛡️ 尚未解鎖「特勤防爆盾牌」（請至積分商店以 250 分永久解鎖）", 2200);
       return;
     }
@@ -2355,7 +2752,7 @@ function bindUiEvents() {
     }
     if (!state.riotActive) {
       state.prevWeaponBeforeRiot = state.weaponIdx;
-      state.weaponIdx = 2; // 切換至副武器（手槍）
+      state.weaponIdx = 2;
       state.rocketEquipped = false;
       $("rocket-wheel-panel")?.classList.add("hidden");
       state.riotActive = true;
@@ -2389,7 +2786,7 @@ function bindUiEvents() {
     syncSelf(true);
   });
   on("btn-rocket", "click", () => {
-    if (state.rockets <= 0) { showToast("🚀 目前沒有火箭彈（副本、空投或商店取得）", 1500); return; }
+    if (!state.devTestMode && state.rockets <= 0) { showToast("🚀 目前沒有火箭彈（副本、空投或商店取得）", 1500); return; }
     state.rocketEquipped = !state.rocketEquipped;
     $("rocket-wheel-panel")?.classList.toggle("hidden", !state.rocketEquipped);
     renderWeaponStrip();
@@ -2508,52 +2905,6 @@ function bindUiEvents() {
   });
   on("btn-dg-spawn-airdrop", "click", () => { spawnAirdropNow(state.lat, state.lng); syncDungeonMapPins(); });
   on("btn-dg-reset-cd", "click", () => { clearTestSiteCooldown(); showToast("⏱️ 已重置室內測試冷卻", 1400); });
-
-  on("btn-dev-spawn-npc", "click", () => {
-    const role = $("dev-npc-select")?.value || "merchant";
-    spawnNPCByRole(role, state.lat, state.lng, state.heading);
-    closeAllModals();
-  });
-  on("btn-dev-spawn-apc", "click", () => {
-    spawnArmoredVehicle("apc", state.lat, state.lng, state.heading, 24);
-    closeAllModals();
-  });
-  on("btn-dev-spawn-tank", "click", () => {
-    spawnArmoredVehicle("tank", state.lat, state.lng, state.heading, 28);
-    closeAllModals();
-  });
-  on("btn-dev-spawn-crate", "click", () => {
-    const p = offsetLatLng(state.lat, state.lng, 5, state.heading);
-    spawnLootCrate(p.lat, p.lng, 5, "Chen 高級寶箱");
-    showToast("📦 已於前方 5m 放置 T5 高級寶箱", 1800);
-    closeAllModals();
-  });
-  on("btn-dev-grant-res", "click", () => {
-    state.coins += 2000;
-    state.points += 300;
-    state.rockets += 5;
-    state.inv.med += 5;
-    state.inv.plate += 5;
-    state.inv.sedative += 3;
-    state.inv.apAmmo += 3;
-    state.inv.adrA += 3;
-    state.inv.dungeonKey += 2;
-    state.inv.hellKey += 2;
-    state.uniBlueprints += 20;
-    state.craftMats += 150;
-    state.techStones += 40;
-    state.ammoReserve = { "9mm": 300, "556": 360, "762": 200, "12g": 120, "338": 80 };
-    playTone("loot");
-    showToast("💰 已發放 Chen 測試物資（+2000幣 / +300積分 / 設計圖 / 材料 / 祕石 / 備彈）", 2600);
-    renderSupplyStrip();
-    updateHudDom();
-    syncSelf(true);
-  });
-  on("btn-dev-clear-v9", "click", () => {
-    clearV9Scene();
-    showToast("🧹 已清除場上所有 V9.0 裝甲車、NPC 與戰利品箱", 1800);
-    updateHudDom();
-  });
 
   const selSnd = $("sel-sound-style");
   if (selSnd) {
