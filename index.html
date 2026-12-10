@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="GLOBAL AR HUNT 是一款免下載的 HTML5 實境定位（GPS + AR）多人戰術網頁遊戲，支援 6 人小隊免傷協作、五色公園共鬥副本、雙層裝甲車與 4 種戰場 NPC 事件。" />
-  <title>GLOBAL AR HUNT v9.0 3D | 全球實境戰術獵殺</title>
+  <title>GLOBAL AR HUNT v9.1 3D | 全球實境戰術獵殺</title>
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
        crossorigin="anonymous"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=9.0" />
+  <link rel="stylesheet" href="style.css?v=9.1.1" />
   <!--
     未來通過 Google AdSense H5 Games Ads 審核後，解除下方註解並將 ads.js 的 USE_GOOGLE_H5_ADS 改為 true 即可啟用真實獎勵廣告：
     <script>window.adsbygoogle = window.adsbygoogle || []; window.adBreak = window.adConfig = function(o){ adsbygoogle.push(o); };</script>
@@ -20,11 +20,11 @@
       <div class="login-card">
         <div id="server-pill" class="server-pill">
           <span class="dot"></span>
-          <span id="server-pill-text">GLOBAL SERVER v9.0 3D · CONNECTING</span>
+          <span id="server-pill-text">GLOBAL SERVER v9.1 3D · CONNECTING</span>
         </div>
 
         <div class="logo-badge" aria-hidden="true">◎</div>
-        <h1 class="brand-title">GLOBAL AR HUNT<br /><span>v9.0 3D</span></h1>
+        <h1 class="brand-title">GLOBAL AR HUNT<br /><span>v9.1 3D</span></h1>
         <p class="brand-sub">全球實境戰術獵殺</p>
         <p class="brand-meta">組隊共鬥副本 · 雙層裝甲載具 · 戰場 NPC 事件 · 雙幣商店</p>
 
@@ -68,13 +68,13 @@
       <!-- 遊戲完整圖鑑與戰術介紹（供新手閱讀與搜尋引擎索引） -->
       <article class="landing-guide" aria-label="遊戲介紹與戰術指南">
         <h2>📖 遊戲簡介與戰術指南</h2>
-        <p><strong>GLOBAL AR HUNT v9.0</strong> 是一款結合真實 GPS 地理位置與手機擴增實境（AR）視野的多人即時戰術網頁遊戲。玩家無需下載安裝額外應用程式，開啟瀏覽器即可將真實街道、廣場與社區公園化為即時戰場與合作據點。</p>
+        <p><strong>GLOBAL AR HUNT v9.1</strong> 是一款結合真實 GPS 地理位置與手機擴增實境（AR）視野的多人即時戰術網頁遊戲。玩家無需下載安裝額外應用程式，開啟瀏覽器即可將真實街道、廣場與社區公園化為即時戰場與合作據點。</p>
 
         <h3>一、五大槍械與戰術裝備圖鑑</h3>
         <div class="guide-grid">
           <div class="guide-item">
             <b>🔫 75 槍合成工坊與 2 主 1 副攜帶</b>
-            <span>包含<strong>手槍</strong>（100m 單發、舉盾專用）、<strong>衝鋒槍</strong>（200m 高射速連發）、<strong>步槍</strong>（400m 附 2 倍鏡）、<strong>輕機槍</strong>（300m 50 發大彈匣）與<strong>狙擊槍</strong>（800m 附 4x/8x 狙擊鏡）；進階槍械皆以設計圖＋材料＋技術祕石合成。</span>
+            <span>新兵配發<strong>步槍</strong>、<strong>衝鋒槍</strong>與<strong>手槍</strong>基礎三槍；重武器（機槍／狙擊／火箭炮）限單一主武。進階槍械以藍圖＋分級零件合成，可投入技術祕石提升成功率與失敗退料。</span>
           </div>
           <div class="guide-item">
             <b>🛡️ 護甲、頭盔與永久防爆盾</b>
@@ -104,7 +104,7 @@
           <span>·</span>
           <a href="./about.html">關於與聯絡我們</a>
         </div>
-        <div class="footer-copy">© 2026 GLOBAL AR HUNT v9.0 · HTML5 GPS + AR Tactical Web Game</div>
+        <div class="footer-copy">© 2026 GLOBAL AR HUNT v9.1 · HTML5 GPS + AR Tactical Web Game</div>
       </footer>
     </div>
   </main>
@@ -225,8 +225,14 @@
               <span id="hud-buff-pill" class="buff-pill hidden"></span>
             </div>
             <div class="hp-bare-row">
-              <span id="hp-num" class="hp-num">100</span>
+              <span class="bar-lbl">HP</span>
               <div class="hp-track"><div id="hp-fill" class="hp-fill"></div></div>
+              <span id="hp-num" class="hp-num">100</span>
+            </div>
+            <div class="armor-bare-row">
+              <span class="bar-lbl">衣甲</span>
+              <div class="armor-track"><div id="hud-armor-fill" class="armor-fill"></div></div>
+              <span id="hud-armor-num" class="armor-num">200/200</span>
             </div>
           </div>
 
@@ -235,6 +241,7 @@
         </div>
 
         <div class="top-right-col">
+          <div id="hud-weight-pill" class="weight-pill">負重: 0% (0/35 kg)</div>
           <div class="status-bar compact">
             <span id="hud-gps">GPS --</span>
             <span id="hud-heading" class="mono-green">000° N · 0°</span>
@@ -273,8 +280,6 @@
         <div id="supply-strip" class="supply-strip hidden"></div>
       </div>
 
-      <div id="weapon-strip" class="weapon-strip"></div>
-
       <div class="controls-grid">
         <div class="ctrl-left">
           <div id="riot-pill" class="riot-pill">🛡️ 300/300</div>
@@ -303,6 +308,8 @@
           </button>
         </div>
       </div>
+
+      <div id="weapon-strip" class="weapon-strip"></div>
     </footer>
 
     <!-- V9.0 NPC 戰術通訊對話框（平時隱藏，靠近 NPC 點擊互動鈕開啟） -->
@@ -488,7 +495,7 @@
 
     <div id="modal-settings" class="modal hidden">
       <div class="modal-head">
-        <h3>⚙️ 系統與 V9.0 測試工具</h3>
+        <h3>⚙️ 系統與 V9.1 測試工具</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="modal-body">
@@ -530,26 +537,7 @@
         </div>
 
         <!-- V9.0 Chen 開發者專屬測試面板（代號輸入 Chen 登入自動展開） -->
-        <div id="dev-chen-panel" class="stats-box hidden" style="border-color:rgba(250,204,21,0.65);">
-          <div style="color:#fde047;font-weight:800;margin-bottom:6px;">🛠️ V9.0 開發者實測面板 (Chen 專屬)</div>
-          <div class="slider-head" style="margin-bottom:6px;">
-            <span>💬 召喚戰場 NPC</span>
-            <select id="dev-npc-select" class="mini-select">
-              <option value="merchant">黑市走私商</option>
-              <option value="wounded_pmc">負傷特勤「灰狼」</option>
-              <option value="intel_officer">戰場情報官「夜鷹」</option>
-              <option value="engineer">戰地工程師「扳手」</option>
-            </select>
-          </div>
-          <div class="dg-tool-row">
-            <button id="btn-dev-spawn-npc" type="button" class="btn-mini gold">💬 召喚 NPC</button>
-            <button id="btn-dev-spawn-apc" type="button" class="btn-mini accent">🚜 刷裝甲車</button>
-            <button id="btn-dev-spawn-tank" type="button" class="btn-mini accent">🛡️ 刷主戰坦克</button>
-            <button id="btn-dev-spawn-crate" type="button" class="btn-mini gold">📦 刷 T5 珍品箱</button>
-            <button id="btn-dev-grant-res" type="button" class="btn-mini">💰 測試補給</button>
-            <button id="btn-dev-clear-v9" type="button" class="btn-mini">🧹 清除 V9 實體</button>
-          </div>
-        </div>
+        <div id="dev-chen-panel" class="stats-box hidden" style="border-color:rgba(250,204,21,0.65);"></div>
 
         <label class="toggle-row">
           <span>🤖 人形 AI 視覺磁吸（實驗·純本機）</span>
@@ -607,6 +595,6 @@
   <!-- V9.0 雙資料庫（掛載至 window.ItemDB / window.WeaponDB） -->
   <script src="items_data.js?v=9.0"></script>
   <script src="weapons_data.js?v=9.0"></script>
-  <script type="module" src="game.js?v=9.0"></script>
+  <script type="module" src="game.js?v=9.1.1"></script>
 </body>
 </html>
