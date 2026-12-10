@@ -1,17 +1,18 @@
 // ==========================================================
 // renderer.js v9.0 (Based on v8.7.8 3D)
 // AR 投影、1000m 作戰框過濾、300m 圈型雷達與畫面渲染模組
-// 支援 8 兵種戰術狀態標籤 + 多人共鬥動態朝向 + V9.0 探頭標記
+// 支援 8 兵種戰術狀態標籤 + 多人共鬥動態朝向 + V9.0 雙層裝甲車 / 4種NPC / 戰利品箱 / 探頭標記
 // ==========================================================
-import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=8.7.0";
-import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=8.6.1";
+import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
+import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
 import {
   SITE_TRIGGER_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M,
-  getAllDungeonSites, getSiteVariant, getSiteStatus, canJoinActiveSlot,
-} from "./dungeon.js?v=8.7.8";
-import { drawPixelMob } from "./sprites.js?v=8.7.8";
-import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=8.7.0";
-import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=8.7.1";
+  INTERACT_RANGE_NPC_M, INTERACT_RANGE_CRATE_M,
+  getAllDungeonSites, getSiteVariant, getSiteStatus, canJoinActiveSlot, getV9SceneEntities,
+} from "./dungeon.js?v=9.0";
+import { drawPixelMob, drawArmoredVehicle, drawFieldNPC, drawLootCrate } from "./sprites.js?v=9.0";
+import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
+import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=9.0";
 
 export const RADAR_RANGE_M = 300;
 export const AR_MAX_RANGE_M = 1000;
@@ -24,6 +25,14 @@ const SITE_COLORS = {
   cooldown: "#64748b",
   active: "#facc15",
   activeSelf: "#38bdf8",
+};
+
+const CRATE_RADAR_COLORS = {
+  1: "#d1d5db",
+  2: "#4ade80",
+  3: "#60a5fa",
+  4: "#c084fc",
+  5: "#fbbf24",
 };
 
 function resolveVariantColors(v) {
@@ -68,6 +77,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   const list = [];
   const sizeBoost = getActiveAdrenaline(state, now) === "adrA" ? 1.3 : 1;
 
+  // 1) 副本怪物
   if (state.inDungeon && Array.isArray(state.dungeonEnemies)) {
     state.dungeonEnemies.forEach((mob) => {
       if ((mob.hp ?? 0) <= 0) return;
@@ -78,10 +88,27 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const sc = clamp(15 / Math.max(p.dist, 2), 0.18, 1) * Math.min(zoom, 2.2) * (mob.isBoss ? 1.35 : 1);
       const w = clamp(82 * sc * sizeBoost, 22, 128);
       const h = clamp(104 * sc * sizeBoost, 26, 148);
-      list.push({ raw: mob, isMob: true, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, dead: false });
+      list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, dead: false });
     });
   }
 
+  // 2) V9.0 巡邏裝甲車／戰車（納入可射擊目標）
+  const v9 = getV9SceneEntities?.();
+  if (v9 && Array.isArray(v9.vehicles)) {
+    v9.vehicles.forEach((veh) => {
+      if (!veh || (veh.hp ?? 0) <= 0) return;
+      const vLat = veh.dispLat ?? veh.lat;
+      const vLng = veh.dispLng ?? veh.lng;
+      const p = projectGeo(state, vLat, vLng, (veh.floor || state.floor) - state.floor, cw, ch, zoom);
+      if (!p.visible || p.dist > AR_MAX_RANGE_M) return;
+      const sc = clamp(18 / Math.max(p.dist, 3), 0.22, 1.15) * Math.min(zoom, 2.2) * (veh.isTank ? 1.25 : 1.05);
+      const w = clamp(128 * sc * sizeBoost, 34, 190);
+      const h = clamp(96 * sc * sizeBoost, 26, 142);
+      list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, dead: false });
+    });
+  }
+
+  // 3) 真人玩家與測試標靶
   const pushOne = (raw, isTest) => {
     const isAlly = !isTest && isAllyPlayer(raw, state);
     const lat = isTest ? raw.lat : (raw.dispLat ?? raw.lat);
@@ -121,6 +148,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     list.push({
       raw,
       isMob: false,
+      isVehicle: false,
       isTest,
       isAlly,
       ...p,
@@ -255,6 +283,20 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
     }
   });
 
+  // V9.0 場景實體（戰利品箱、NPC、裝甲車）繪於雷達
+  const v9 = getV9SceneEntities?.();
+  if (v9) {
+    (v9.crates || []).forEach((c) => {
+      if (c && !c.opened) plot(c.lat, c.lng, CRATE_RADAR_COLORS[c.tier] || "#fbbf24", 2.8, "#0f172a", 1);
+    });
+    (v9.npcs || []).forEach((n) => {
+      if (n) plot(n.lat, n.lng, PARTY_COLORS.npc || "#a855f7", 3.6, "#ffffff", 1.2);
+    });
+    (v9.vehicles || []).forEach((v) => {
+      if (v && (v.hp ?? 0) > 0) plot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, PARTY_COLORS.vehicle || "#f97316", 4.6, "#fef08a", 1.5);
+    });
+  }
+
   state.medkits.forEach((m) => plot(m.lat, m.lng, "#34d399", 2.4));
   state.enemies.forEach((e) => {
     if ((e.deadUntil || 0) > now) return;
@@ -368,6 +410,62 @@ export function renderArFrame({
     }
   }
 
+  // V9.0 場景實體渲染：戰利品箱 + 戰場 NPC + 近距離互動按鈕偵測
+  const v9 = getV9SceneEntities?.();
+  let nearestContext = null;
+  if (v9) {
+    (v9.crates || []).forEach((c) => {
+      if (!c || c.opened) return;
+      const p = projectGeo(state, c.lat, c.lng, 0, cw, ch, zoom);
+      if (p.dist <= INTERACT_RANGE_CRATE_M && (!nearestContext || p.dist < nearestContext.dist)) {
+        nearestContext = { type: "crate", target: c, dist: p.dist, label: `📦 搜索戰利品箱 (T${c.tier || 1} · ${p.dist.toFixed(1)}m)` };
+      }
+      if (!p.visible || p.dist > 140) return;
+      const sc = clamp(12 / Math.max(p.dist, 1.5), 0.25, 1.1) * Math.min(zoom, 2);
+      const cwCrate = clamp(68 * sc, 24, 96);
+      const chCrate = clamp(68 * sc, 24, 96);
+      drawLootCrate(ctx, c, p.sx - cwCrate / 2, p.sy - chCrate / 2, cwCrate, chCrate, now);
+    });
+
+    (v9.npcs || []).forEach((npc) => {
+      if (!npc) return;
+      const p = projectGeo(state, npc.lat, npc.lng, 0, cw, ch, zoom);
+      if (p.dist <= INTERACT_RANGE_NPC_M && (!nearestContext || p.dist < nearestContext.dist)) {
+        nearestContext = { type: "npc", target: npc, dist: p.dist, label: `💬 與 ${npc.name} 通訊 (${p.dist.toFixed(1)}m)` };
+      }
+      if (!p.visible || p.dist > 160) return;
+      const sc = clamp(14 / Math.max(p.dist, 2), 0.22, 1.05) * Math.min(zoom, 2);
+      const nw = clamp(78 * sc, 24, 112);
+      const nh = clamp(98 * sc, 30, 134);
+      const nx = p.sx - nw / 2;
+      const ny = p.sy - nh / 2;
+      drawFieldNPC(ctx, npc, nx, ny, nw, nh, now);
+      ctx.save();
+      ctx.font = "bold 10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.shadowColor = "rgba(0,0,0,0.9)";
+      ctx.shadowBlur = 3;
+      ctx.fillStyle = "#e9d5ff";
+      ctx.fillText(`💬 ${npc.name}`, p.sx, ny - 6);
+      ctx.fillStyle = "#cbd5e1";
+      ctx.fillText(`${Math.round(p.dist)}m`, p.sx, ny + nh + 12);
+      ctx.restore();
+    });
+
+    v9.activeContext = nearestContext;
+  }
+
+  const ctxBtn = $("btn-context-action");
+  if (ctxBtn) {
+    if (nearestContext && !isSpectating && now >= state.deadUntil) {
+      ctxBtn.classList.remove("hidden");
+      ctxBtn.classList.toggle("locked", acLock.locked);
+      ctxBtn.textContent = nearestContext.label;
+    } else {
+      ctxBtn.classList.add("hidden");
+    }
+  }
+
   let nearMed = null;
   state.medkits.forEach((m) => {
     const p = projectGeo(state, m.lat, m.lng, 0, cw, ch, zoom);
@@ -403,6 +501,36 @@ export function renderArFrame({
     const x = t.sx - t.w / 2;
     const y = t.sy - t.h / 2;
 
+    // V9.0 巡邏裝甲車／戰車渲染
+    if (t.isVehicle) {
+      const veh = t.raw;
+      const isCharging = Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
+      ctx.save();
+      drawArmoredVehicle(ctx, veh, x, y, t.w, t.h, now, state.lat, state.lng);
+
+      const bw = Math.max(46, t.w * 0.85);
+      const barY = y - 10;
+      ctx.fillStyle = "rgba(0,0,0,0.78)";
+      ctx.fillRect(t.sx - bw / 2, barY, bw, 5.5);
+      ctx.fillStyle = isCharging ? "#fde047" : "#f97316";
+      ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(veh.hp / Math.max(1, veh.maxHp || 1), 0, 1), 5.5);
+      if ((veh.maxArmor || 0) > 0) {
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillRect(t.sx - bw / 2, barY - 5, bw * clamp((veh.armor || 0) / veh.maxArmor, 0, 1), 3.5);
+      }
+
+      ctx.font = "bold 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.shadowColor = "rgba(0,0,0,0.92)";
+      ctx.shadowBlur = 3;
+      ctx.fillStyle = isCharging ? "#fde047" : "#fed7aa";
+      ctx.fillText(`🚜 ${veh.name || "裝甲載具"}${isCharging ? " ⚡主砲蓄力!" : ""}`, t.sx, barY - ((veh.maxArmor || 0) > 0 ? 8 : 4));
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(`${Math.round(t.dist)}m · HP ${Math.round(veh.hp)}`, t.sx, y + t.h + 12);
+      ctx.restore();
+      return;
+    }
+
     if (t.isMob) {
       const mob = t.raw;
       const isStunned = now < (mob.stunUntil || 0);
@@ -410,7 +538,7 @@ export function renderArFrame({
       const isDashing = now < (mob.dashUntil || 0);
       const isEnraged = Boolean(mob.enraged || (mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35));
       const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
-      const isAiming = !isStunned && ((mob.kind === "sniper" && timeToAtk < 1200) || (mob.kind === "shooter" && timeToAtk < 850));
+      const isAiming = !isStunned && ((mob.kind === "sniper" && timeToAtk < 1200) || ((mob.kind === "shooter" || mob.kind === "grunt") && timeToAtk < 850));
       const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
       const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
       const viewDir = getMobViewDir(state, mob);
@@ -607,6 +735,8 @@ export function renderArFrame({
     reloadMs: weapon.reloadMs,
     riotActive: state.riotActive,
     hidden: now < state.deadUntil || isSpectating,
+    swayMult: state.swayMult || 1,
+    leftHand: Boolean(state.leftHand),
   });
 
   if (state.rocketEquipped) {
