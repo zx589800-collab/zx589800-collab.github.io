@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="GLOBAL AR HUNT 是一款免下載的 HTML5 實境定位（GPS + AR）多人戰術網頁遊戲，支援 6 人小隊免傷協作、五色公園共鬥副本、雙層裝甲車與 4 種戰場 NPC 事件。" />
-  <title>GLOBAL AR HUNT v9.2 3D | 全球實境戰術獵殺</title>
+  <title>GLOBAL AR HUNT v9.5 3D | 全球實境戰術獵殺</title>
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
        crossorigin="anonymous"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=9.2" />
+  <link rel="stylesheet" href="style.css?v=9.5" />
   <!--
     未來通過 Google AdSense H5 Games Ads 審核後，解除下方註解並將 ads.js 的 USE_GOOGLE_H5_ADS 改為 true 即可啟用真實獎勵廣告：
     <script>window.adsbygoogle = window.adsbygoogle || []; window.adBreak = window.adConfig = function(o){ adsbygoogle.push(o); };</script>
@@ -18,15 +18,22 @@
   <main id="login-screen" class="screen active">
     <div class="login-stack">
       <div class="login-card">
-        <div id="server-pill" class="server-pill">
-          <span class="dot"></span>
-          <span id="server-pill-text">GLOBAL SERVER v9.2 3D · CONNECTING</span>
+        <div class="login-top-bar">
+          <div id="server-pill" class="server-pill">
+            <span class="dot"></span>
+            <span id="server-pill-text">GLOBAL SERVER v9.5 3D · CONNECTING</span>
+          </div>
+          <select id="sel-lang" class="lang-select" aria-label="語言選擇">
+            <option value="zh">繁體中文</option>
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+          </select>
         </div>
 
         <div class="logo-badge" aria-hidden="true">◎</div>
-        <h1 class="brand-title">GLOBAL AR HUNT<br /><span>v9.2 3D</span></h1>
-        <p class="brand-sub">全球實境戰術獵殺</p>
-        <p class="brand-meta">組隊共鬥副本 · 雙層裝甲載具 · 戰場 NPC 事件 · 雙幣商店</p>
+        <h1 class="brand-title">GLOBAL AR HUNT<br /><span>v9.5 3D</span></h1>
+        <p id="ui-brand-sub" class="brand-sub">全球實境戰術獵殺</p>
+        <p id="ui-brand-meta" class="brand-meta">組隊共鬥副本 · 雙層裝甲載具 · 搜打撤與道路 NPC · 雙幣商店</p>
 
         <div id="mock-box" class="mock-box checking">
           <div class="mock-info">
@@ -38,13 +45,13 @@
 
         <div id="boot-error-box" class="boot-error hidden"></div>
 
-        <label class="field-label" for="input-codename">輸入作戰代號 (CODENAME)</label>
+        <label id="ui-lbl-codename" class="field-label" for="input-codename">輸入作戰代號 (CODENAME)</label>
         <input id="input-codename" class="text-input" type="text" maxlength="14" placeholder="例如：獵鷹-01" autocomplete="off" />
 
         <!-- 選填組隊區塊（留空為單人出擊） -->
         <div class="party-box">
           <div class="party-box-head">
-            <span class="field-label ally-text">👥 組隊入隊（選填 · 留空單人）</span>
+            <span id="ui-lbl-party" class="field-label ally-text">👥 組隊入隊（選填 · 留空單人）</span>
             <span class="party-cap">上限 6 人</span>
           </div>
           <div class="party-grid">
@@ -58,17 +65,17 @@
         <button id="btn-google-login" type="button" class="btn-secondary" disabled>G 使用 Google 帳號同步戰績</button>
 
         <ul class="rule-list">
-          <li><b>組隊共鬥副本：</b>同隊隊友於 <b>80m 內</b>可隨時加入共鬥；倒地可觀戰或復活，全隊覆滅進入 <b>5 秒搶救</b>（失敗冷卻 15m／地獄 30m）。</li>
-          <li><b>V9.2 戰場事件與載具：</b>巡邏裝甲車與戰車具獨立砲塔與厚重護甲（推薦火箭破甲），擊毀掉落 <b>T4/T5 戰利品箱</b>；可與黑市商、負傷特勤、情報官、工程師互動。</li>
-          <li><b>組隊與配色：</b>全球同圖最多 <b>6 人</b>；<b>隊友藍／敵人紅／護盾綠／副本怪黑／載具橘／NPC紫</b>。隊友槍枝與火箭免傷，閃光彈全場通用（黃）。</li>
-          <li><b>安全與補給：</b>時速 <b>≥ 60 km/h</b> 行車鎖槍；基礎 100 HP＋200 Armor，抗彈板補 +100 護值，防爆盾 250 分永久解鎖且破盾後 <b>5 分鐘</b>回復。</li>
+          <li><b>組隊共鬥與搜打撤：</b>同隊隊友於 <b>80m 內</b>可隨時加入共鬥；大型公園開放<b>搜打撤模式</b>（進場 30 秒保護、清區掉 T1～T5 寶箱）。</li>
+          <li><b>V9.5 遮蔽物與露頭：</b>躲入遮蔽物後<b>敵方不可見且免傷</b>，手機鏡頭伸出開火即視同露頭；隨機 NPC 與敵人皆套用多樣化外觀建模。</li>
+          <li><b>組隊與配色：</b>全球同圖最多 <b>6 人</b>；<b>隊友藍／敵人紅／護盾綠／副本怪黑／載具橘／NPC紫</b>。隊友槍枝與火箭免傷，閃光彈未背對即致盲。</li>
+          <li><b>安全與補給：</b>時速 <b>≥ 60 km/h</b> 行車鎖槍；基礎 100 HP＋200 Armor，雙原點短按急救／閃光、長壓 0.3s 扇形展開全部道具。</li>
         </ul>
       </div>
 
       <!-- 遊戲完整圖鑑與戰術介紹（供新手閱讀與搜尋引擎索引） -->
       <article class="landing-guide" aria-label="遊戲介紹與戰術指南">
         <h2>📖 遊戲簡介與戰術指南</h2>
-        <p><strong>GLOBAL AR HUNT v9.2</strong> 是一款結合真實 GPS 地理位置與手機擴增實境（AR）視野的多人即時戰術網頁遊戲。玩家無需下載安裝額外應用程式，開啟瀏覽器即可將真實街道、廣場與社區公園化為即時戰場與合作據點。</p>
+        <p><strong>GLOBAL AR HUNT v9.5</strong> 是一款結合真實 GPS 地理位置與手機擴增實境（AR）視野的多人即時戰術網頁遊戲。玩家無需下載安裝額外應用程式，開啟瀏覽器即可將真實街道、廣場與社區公園化為即時戰場與合作據點。</p>
 
         <h3>一、五大槍械與戰術裝備圖鑑</h3>
         <div class="guide-grid">
@@ -81,17 +88,17 @@
             <span>基礎 100 HP＋200 Armor 護值（軀幹扣 70% 護甲／30% 血量，四肢真傷）；頭盔由副本獲取並防爆頭；防爆盾於積分商店 250 分永久解鎖，破盾 5 分鐘後回復。</span>
           </div>
           <div class="guide-item">
-            <b>🚀 滾輪測距火箭筒</b>
-            <span>透過右側滾輪自由設定 0～300 公尺引爆距離，造成半徑 15 公尺範圍爆破傷害，對重裝甲載具具高效破甲效果。</span>
+            <b>💣 雙原點扇形輪盤與測距投擲</b>
+            <span>短按快速施打醫療針劑或投擲閃光彈，長壓 0.3 秒扇形展開抗彈板、鎮靜劑、煙霧彈與手榴彈（手榴彈 0～30m 與重武器支援距離調節滾輪）。</span>
           </div>
           <div class="guide-item">
-            <b>🎒 隨身補給、四階背包與 5 階戰利品</b>
-            <span>可隨身攜帶抗彈板、恢復針劑、神經鎮靜劑、穿甲彈匣與 A／B／C 三型腎上腺素；搜刮戰利品箱可於商店或戰場黑市走私商高價變現。</span>
+            <b>🎒 整合式背包、外觀紙娃娃與個人倉庫</b>
+            <span>可自訂角色膚色、髮型與服裝並配置頭盔／防彈背心／包包插槽；個人倉庫死亡不掉落（PvP 受擊鎖定 1 分鐘、副本中禁止存取）。</span>
           </div>
         </div>
 
-        <h3>二、五色公園副本、裝甲車與小隊共鬥機制</h3>
-        <p>系統自動掃描周邊大小型公園與休憩據點，刷出<strong>據點防衛（普通／困難／地獄）</strong>、<strong>據點攻堅</strong>與隨機空投物資箱，並支援雙層 8 方向裝甲載具與 4 種戰場 NPC 突發事件。</p>
+        <h3>二、全副本、搜打撤與 AI 道路隨機 NPC 事件</h3>
+        <p>涵蓋<strong>訊號塔守護（普通／困難）</strong>、<strong>攻堅陣地 Boss 戰（普通／困難／地獄）</strong>、<strong>高價值空投（隨機突發）</strong>、<strong>大型公園搜打撤</strong>，以及沿道路兩側（不跨路口、避開軍事區）行走 500～800m 的 <strong>AI 道路隨機 NPC 事件</strong>。</p>
         <p>支援最多 <strong>6 人同隊協作</strong>：同小隊成員走近據點 80 公尺內即可免鑰匙加入共鬥，怪物血量隨參戰人數動態調整。</p>
 
         <h3>三、公平競技與戶外安全設計</h3>
@@ -104,7 +111,7 @@
           <span>·</span>
           <a href="./about.html">關於與聯絡我們</a>
         </div>
-        <div class="footer-copy">© 2026 GLOBAL AR HUNT v9.2 · HTML5 GPS + AR Tactical Web Game</div>
+        <div class="footer-copy">© 2026 GLOBAL AR HUNT v9.5 · HTML5 GPS + AR Tactical Web Game</div>
       </footer>
     </div>
   </main>
@@ -124,7 +131,8 @@
       <div id="scope-label" class="scope-label">4x</div>
     </div>
 
-    <div id="shield-banner" class="shield-banner hidden">🛡️ 保護裝置啟動中 · 已鎖定開火 / 煙霧 / 閃光 / 火箭</div>
+    <div id="shield-banner" class="shield-banner hidden">🛡️ 自動保護啟動中 · 已鎖定開火與投擲</div>
+    <div id="cover-banner" class="cover-banner hidden">🧱 遮蔽物隱蔽中 · 敵方不可見且免傷（伸出鏡頭即露頭）</div>
     <div id="ac-banner" class="ac-banner hidden"></div>
 
     <!-- 新手互動教學浮動引導框 -->
@@ -142,7 +150,7 @@
 
     <!-- 副本戰鬥狀態橫幅 & Boss 大招警示 -->
     <div id="dungeon-banner" class="dungeon-banner hidden">
-      <span id="dg-banner-text">📡 據點防衛 · 第 1/2 波 · 剩 4 隻（PvP 保護）</span>
+      <span id="dg-banner-text">📡 訊號塔守護 · 第 1/2 波 · 剩 4 隻（PvP 保護）</span>
       <button id="btn-dungeon-exit" type="button" class="dg-exit-btn">撤退</button>
     </div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">⚠️ Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
@@ -180,22 +188,23 @@
           <span><i class="lg-dot ally"></i>隊友</span>
           <span><i class="lg-dot enemy"></i>敵人</span>
           <span><i class="lg-dot shield"></i>護盾</span>
-          <span><i class="lg-dot dg-tn"></i>防衛普</span>
-          <span><i class="lg-dot dg-th"></i>防衛困</span>
+          <span><i class="lg-dot dg-tn"></i>訊號塔普</span>
+          <span><i class="lg-dot dg-th"></i>訊號塔困</span>
           <span><i class="lg-dot dg-bn"></i>攻堅普</span>
           <span><i class="lg-dot dg-bh"></i>攻堅困</span>
           <span><i class="lg-dot dg-hell"></i>地獄</span>
           <span><i class="lg-dot dg-mob"></i>副怪</span>
           <span><i class="lg-dot med"></i>醫療</span>
-          <span><i class="lg-dot rocket"></i>火箭</span>
+          <span><i class="lg-dot rocket"></i>空投/事件</span>
         </div>
       </div>
     </section>
 
-    <aside id="rocket-wheel-panel" class="rocket-wheel-panel hidden" aria-label="火箭射擊距離滾輪">
+    <!-- 手榴彈（0~30m）與重武器（火箭筒／榴彈發射器）距離調節滾輪 -->
+    <aside id="rocket-wheel-panel" class="rocket-wheel-panel hidden" aria-label="投擲與重武距離滾輪">
       <div class="rw-head">
-        <span class="rw-tag">🚀 射距</span>
-        <b id="rw-readout" class="rw-readout">30m</b>
+        <span id="rw-tag" class="rw-tag">🎯 距離</span>
+        <b id="rw-readout" class="rw-readout">20m</b>
         <span id="rw-warn" class="rw-warn hidden">⚠️ 自傷</span>
       </div>
       <button id="rw-btn-up" type="button" class="rw-step-btn" title="增加 1 公尺">＋1m</button>
@@ -215,14 +224,14 @@
           </div>
           <div id="radar-tag" class="radar-tag">RADAR 300m · 地圖</div>
 
-          <div class="player-bare">
+          <!-- 左上純浮空狀態區（無黑底綠框、移除殺死分，保留給針劑 Buff、負面狀態與掩蔽/露頭標記） -->
+          <div class="player-bare floating-hud">
             <div class="player-bare-row">
               <span id="player-name" class="player-name">獵鷹</span>
-              <span class="player-kdp">
-                殺<b id="stat-kills">0</b>·死<b id="stat-deaths">0</b>·分<b id="stat-pts">0</b>
-              </span>
+              <span id="hud-cover-pill" class="cover-pill hidden"></span>
               <span id="hud-party-tag" class="party-tag hidden"></span>
               <span id="hud-buff-pill" class="buff-pill hidden"></span>
+              <span id="hud-debuff-pill" class="debuff-pill hidden"></span>
             </div>
             <div class="hp-bare-row">
               <span class="bar-lbl">HP</span>
@@ -241,14 +250,21 @@
         </div>
 
         <div class="top-right-col">
-          <div id="hud-weight-pill" class="weight-pill">負重: 0% (0/35 kg)</div>
+          <!-- 右上貼邊包包按鈕（｜xxkg 🎒｜ 綠/黃/紅亮燈）＋正下方地圖按鈕 -->
+          <div class="right-edge-dock">
+            <button id="btn-bag-dock" type="button" class="bag-edge-btn wt-green" title="開啟包包／槍械／個人倉庫／設定">
+              <span id="hud-weight-pill" class="bag-wt-txt">0.0kg</span>
+              <span class="bag-edge-icon">🎒</span>
+            </button>
+            <button id="btn-map" type="button" class="map-edge-btn" title="展開戰術地圖">🗺️ 地圖</button>
+          </div>
+
           <div class="status-bar compact">
             <span id="hud-gps">GPS --</span>
             <span id="hud-heading" class="mono-green">000° N · 0°</span>
             <span id="hud-online">在線 1</span>
           </div>
           <div class="btn-row">
-            <button id="btn-armory" type="button" class="pill-btn">🔫 軍械</button>
             <button id="btn-shop" type="button" class="pill-btn">🛒 商店</button>
             <button id="btn-rank" type="button" class="pill-btn">🏆 排名</button>
           </div>
@@ -261,7 +277,6 @@
             <button id="btn-party" type="button" class="icon-btn party-icon-btn" title="小隊管理">
               👥<span id="party-badge" class="party-badge hidden">1</span>
             </button>
-            <button id="btn-map" type="button" class="icon-btn" title="戰術地圖">🗺️</button>
             <button id="btn-calib" type="button" class="icon-btn" title="面對面羅盤校準">🧭</button>
             <button id="btn-settings" type="button" class="icon-btn" title="設定">⚙️</button>
           </div>
@@ -275,28 +290,48 @@
       <button id="btn-pickup-med" type="button" class="pickup-btn hidden">＋ 拾取醫療包 (+40 HP · +10幣)</button>
       <button id="btn-context-action" type="button" class="dungeon-near-btn hidden">💬 戰術互動</button>
 
-      <div class="supply-dock">
-        <button id="btn-toggle-supply" type="button" class="supply-toggle">🎒 補給 ▴</button>
-        <div id="supply-strip" class="supply-strip hidden"></div>
-      </div>
-
-      <div class="controls-grid">
-        <div class="ctrl-left">
+      <div id="controls-grid" class="controls-grid">
+        <!-- 左區：防爆盾（未購買時整個隱藏留空） -->
+        <div id="ctrl-riot-wrap" class="ctrl-left">
           <div id="riot-pill" class="riot-pill">🛡️ 300/300</div>
           <button id="btn-riot" type="button" class="round-btn riot-btn">
             <span class="rb-icon">🛡️</span>
             <span class="rb-title">長壓舉盾</span>
-            <span class="rb-sub">副武手槍·250分</span>
+            <span class="rb-sub">副武手槍</span>
           </button>
         </div>
 
-        <div class="ctrl-center">
-          <button id="btn-flash" type="button" class="tac-btn">⚡ 閃光 2</button>
-          <button id="btn-smoke" type="button" class="tac-btn">💨 煙霧 2</button>
-          <button id="btn-shield" type="button" class="tac-btn">🛡️ 護盾 關</button>
-          <button id="btn-rocket" type="button" class="tac-btn">🚀 火箭 0</button>
+        <!-- 中區：雙原點長壓扇形輪盤（戰術用品 / 戰術道具，支援設定中左右互換） -->
+        <div id="radial-dock" class="radial-dock">
+          <div id="radial-supply-wrap" class="radial-node radial-left">
+            <button id="btn-radial-supply" type="button" class="radial-origin supply-origin" title="短按醫療針劑 · 長壓 0.3s 向左展開抗彈板／鎮靜劑">
+              <span class="ro-icon">💉</span>
+              <span class="ro-lbl">用品</span>
+              <span id="radial-supply-cnt" class="ro-cnt">0</span>
+            </button>
+            <div id="radial-supply-fan" class="radial-fan fan-left hidden">
+              <button type="button" class="fan-item" data-supply="plate">🛡️<span>抗彈</span><b id="fan-cnt-plate">0</b></button>
+              <button type="button" class="fan-item" data-supply="sedative">🧪<span>鎮靜</span><b id="fan-cnt-sedative">0</b></button>
+              <button type="button" class="fan-item" data-supply="apAmmo">🔥<span>穿甲</span><b id="fan-cnt-apAmmo">0</b></button>
+              <button type="button" class="fan-item" data-supply="adrA">🔴<span>腎A</span><b id="fan-cnt-adrA">0</b></button>
+            </div>
+          </div>
+
+          <div id="radial-gadget-wrap" class="radial-node radial-right">
+            <button id="btn-radial-gadget" type="button" class="radial-origin gadget-origin" title="短按閃光彈 · 長壓 0.3s 向右展開煙霧彈／手榴彈">
+              <span id="radial-gadget-icon" class="ro-icon">⚡</span>
+              <span id="radial-gadget-lbl" class="ro-lbl">道具</span>
+              <span id="radial-gadget-cnt" class="ro-cnt">2</span>
+            </button>
+            <div id="radial-gadget-fan" class="radial-fan fan-right hidden">
+              <button type="button" class="fan-item" data-gadget="smoke">💨<span>煙霧</span><b id="fan-cnt-smoke">2</b></button>
+              <button type="button" class="fan-item" data-gadget="frag">💣<span>手榴彈</span><b id="fan-cnt-frag">2</b></button>
+              <button type="button" class="fan-item" data-gadget="flash">⚡<span>閃光</span><b id="fan-cnt-flash">2</b></button>
+            </div>
+          </div>
         </div>
 
+        <!-- 右區：換彈 / 開鏡 + 射擊大圓鈕 -->
         <div class="ctrl-right">
           <div class="mini-pair">
             <button id="btn-reload" type="button" class="sub-btn">🔄 換彈</button>
@@ -312,7 +347,7 @@
       <div id="weapon-strip" class="weapon-strip"></div>
     </footer>
 
-    <!-- V9.0 NPC 戰術通訊對話框（平時隱藏，靠近 NPC 點擊互動鈕開啟） -->
+    <!-- V9.5 NPC 戰術通訊對話框（平時隱藏，靠近 NPC 點擊互動鈕開啟） -->
     <aside id="npc-dialog-box" class="tut-box hidden" role="dialog" aria-label="NPC Comms">
       <div class="tut-head">
         <span id="npc-role-tag" class="tut-step-badge">特勤 NPC</span>
@@ -336,7 +371,7 @@
       </div>
     </div>
 
-    <!-- 副本全隊覆滅 5 秒搶救視窗 -->
+    <!-- 副本全隊覆滅 5 秒搶救視窗（含廣告取回 30% 物資價值） -->
     <div id="dg-wipe-overlay" class="death-overlay dg-wipe-overlay hidden">
       <div class="death-card dg-wipe-card">
         <h2 id="dg-wipe-title">💀 全隊覆滅！</h2>
@@ -344,10 +379,11 @@
         <div class="death-actions">
           <button id="btn-dg-wipe-revive" type="button" class="btn-primary">🎟️ 使用立即復活卷 (0)</button>
           <button id="btn-dg-wipe-ad" type="button" class="btn-gold">📺 看廣告復活（今日剩 3/3）</button>
+          <button id="btn-dg-wipe-recover" type="button" class="btn-ally">📺 看廣告取回 30% 物資價值</button>
           <button id="btn-dg-wipe-giveup" type="button" class="btn-secondary">🏳️ 放棄並撤出副本</button>
         </div>
         <div id="dg-wipe-note" class="death-note">
-          任一人點擊看廣告復活將暫停倒數；復活享 3 秒無敵保護，逾時無人復活則全隊撤出（失敗短冷卻 15m／地獄 30m）
+          任一人點擊看廣告復活將暫停倒數；若選擇取回物資，組隊時依 (全隊總價值×30%)÷人數 結算個人份額
         </div>
       </div>
     </div>
@@ -375,6 +411,80 @@
   </section>
 
   <div id="modal-backdrop" class="modal-backdrop hidden">
+    <!-- V9.5 Minecraft 風格整合式背包／槍械／個人倉庫／設定介面 -->
+    <div id="modal-bag" class="modal bag-shell hidden">
+      <div class="bag-layout">
+        <!-- 外側邊頁籤（由上往下：包包 → 槍械 → 個人倉庫 → 設定） -->
+        <nav class="bag-side-tabs" aria-label="裝備選單">
+          <button type="button" class="bag-side-tab active" data-bag-nav="bag">🎒<span>包包</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="armory">🔫<span>槍械</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="stash">📦<span>倉庫</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="settings">⚙️<span>設定</span></button>
+        </nav>
+
+        <div class="bag-main">
+          <div class="modal-head">
+            <h3 id="bag-modal-title">🎒 戰術背包與角色外觀</h3>
+            <button type="button" class="modal-close" data-close="1">✕</button>
+          </div>
+
+          <!-- 分頁 1：包包（上方 Minecraft 紙娃娃＋3 插槽，下方 5 分類物資） -->
+          <div id="bag-view-bag" class="modal-body">
+            <div class="mc-top-stage">
+              <div class="mc-equip-slots">
+                <div class="mc-slot" id="slot-equip-helmet" title="頭盔插槽">
+                  <span class="mc-slot-lbl">頭盔</span>
+                  <b id="slot-helmet-val">無</b>
+                </div>
+                <div class="mc-slot" id="slot-equip-vest" title="防彈背心插槽">
+                  <span class="mc-slot-lbl">防彈衣</span>
+                  <b id="slot-vest-val">200/200</b>
+                </div>
+                <div class="mc-slot" id="slot-equip-pack" title="戰術包包插槽">
+                  <span class="mc-slot-lbl">包包</span>
+                  <b id="slot-pack-val">35kg</b>
+                </div>
+              </div>
+
+              <div class="mc-doll-wrap">
+                <canvas id="paperdoll-canvas" width="110" height="146"></canvas>
+                <div class="muted" style="font-size:10px;">外觀同步套用於 NPC 池</div>
+              </div>
+
+              <div class="mc-appearance-ctrl">
+                <button type="button" class="btn-mini js-app-cycle" data-part="skin">膚色</button>
+                <button type="button" class="btn-mini js-app-cycle" data-part="hair">髮型</button>
+                <button type="button" class="btn-mini js-app-cycle" data-part="shirt">衣服</button>
+                <button type="button" class="btn-mini js-app-cycle" data-part="pants">褲子</button>
+                <button type="button" class="btn-mini js-app-cycle" data-part="shoes">鞋子</button>
+              </div>
+            </div>
+
+            <div class="bag-cat-tabs">
+              <button type="button" class="style-pill active" data-bag-cat="all">全部</button>
+              <button type="button" class="style-pill" data-bag-cat="tactical">戰術物資</button>
+              <button type="button" class="style-pill" data-bag-cat="parts">零件</button>
+              <button type="button" class="style-pill" data-bag-cat="blueprint">設計圖</button>
+              <button type="button" class="style-pill" data-bag-cat="special">重要物品</button>
+            </div>
+
+            <div id="bag-item-grid" class="bag-item-grid"></div>
+            <div id="bag-item-actions" class="bag-item-actions hidden"></div>
+          </div>
+
+          <!-- 分頁 2：個人倉庫（死亡不掉落；PvP 中彈鎖 1 分鐘；副本禁止開啟） -->
+          <div id="bag-view-stash" class="modal-body hidden">
+            <div id="stash-lock-banner" class="boot-error hidden"></div>
+            <div class="stats-box" style="margin-top:0;">
+              <div>📦 個人倉庫容量：<b id="stash-cap-info">可用 0.0 / 200kg · 0 / 150 格</b></div>
+              <div class="muted">死亡不會掉落；PvP 受擊後每中一槍重算鎖定 60 秒；副本與搜打撤中禁止存取。</div>
+            </div>
+            <div id="stash-item-grid" class="bag-item-grid"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 地區副本據點資訊與開啟彈窗 -->
     <div id="modal-dungeon" class="modal hidden">
       <div class="modal-head">
@@ -384,7 +494,7 @@
       <div class="modal-body">
         <div id="dg-site-card" class="dg-site-card">
           <div class="dg-card-top">
-            <span id="dg-variant-badge" class="dg-variant-badge">🏰 據點防衛 · 普通</span>
+            <span id="dg-variant-badge" class="dg-variant-badge">🏰 訊號塔守護 · 普通</span>
             <span id="dg-rotation-info" class="dg-rotation-chip">4h 輪替</span>
           </div>
           <div class="dg-site-name" id="dg-site-name">公園據點</div>
@@ -438,7 +548,7 @@
 
     <div id="modal-armory" class="modal hidden">
       <div class="modal-head">
-        <h3>🔫 軍械合成工坊與槍聲試聽</h3>
+        <h3>🔫 軍械合成工坊與內嵌改裝</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="modal-body">
@@ -495,19 +605,31 @@
 
     <div id="modal-settings" class="modal hidden">
       <div class="modal-head">
-        <h3>⚙️ 系統與 V9.2 測試工具</h3>
+        <h3>⚙️ 系統與 V9.5 測試工具</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="modal-body">
         <button id="btn-tut-replay" type="button" class="btn-gold small-btn">🎓 重播互動新手教學</button>
 
         <label class="toggle-row">
+          <span>🛡️ 自動保護裝置（免疫傷害且鎖槍）</span>
+          <input id="chk-shield" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>🧱 遮蔽物隱蔽免傷與手機露頭系統</span>
+          <input id="chk-cover-sys" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
           <span>🖥️ 全螢幕模式（隱藏瀏覽器工具列）</span>
           <input id="chk-fullscreen" type="checkbox" />
         </label>
         <label class="toggle-row">
-          <span>🤚 左手鏡像持槍模式 (V9.2)</span>
+          <span>🤚 左手模式（交換射擊／盾牌與鏡像持槍）</span>
           <input id="chk-left-hand" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>🔄 交換戰術用品／道具左右位置</span>
+          <input id="chk-swap-radials" type="checkbox" />
         </label>
         <label class="toggle-row">
           <span>🎯 單人測試標靶（含舉盾標靶）</span>
@@ -519,14 +641,17 @@
         </label>
         <div class="slider-block compact-block">
           <div class="slider-head">
-            <span>🎛️ 測試據點類型</span>
+            <span>🎛️ 測試副本／事件類型（全模式）</span>
             <select id="sel-dg-test-variant" class="mini-select">
-              <option value="tower_normal">🏰 據點防衛·普通</option>
-              <option value="tower_hard">⚔️ 據點防衛·困難</option>
-              <option value="tower_hell">🔥 據點防衛·地獄</option>
-              <option value="boss_normal">🐉 據點攻堅·普通</option>
-              <option value="boss_hard">👹 據點攻堅·困難</option>
-              <option value="boss_hell">💀 據點攻堅·地獄</option>
+              <option value="tower_normal">🏰 訊號塔守護·普通</option>
+              <option value="tower_hard">⚔️ 訊號塔守護·困難</option>
+              <option value="boss_normal">🐉 攻堅陣地(Boss)·普通</option>
+              <option value="boss_hard">👹 攻堅陣地(Boss)·困難</option>
+              <option value="boss_hell">💀 攻堅陣地(Boss)·地獄</option>
+              <option value="airdrop_normal">📦 高價值空投·普通</option>
+              <option value="airdrop_hard">🟥 高價值空投·困難</option>
+              <option value="extraction_park">🌲 大型公園搜打撤</option>
+              <option value="road_npc_event">🚶 AI 道路隨機 NPC 事件</option>
             </select>
           </div>
         </div>
@@ -593,8 +718,8 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <!-- V9.0 雙資料庫（掛載至 window.ItemDB / window.WeaponDB） -->
-  <script src="items_data.js?v=9.0"></script>
-  <script src="weapons_data.js?v=9.0"></script>
-  <script type="module" src="game.js?v=9.2"></script>
+  <script src="items_data.js?v=9.5"></script>
+  <script src="weapons_data.js?v=9.5"></script>
+  <script type="module" src="game.js?v=9.5"></script>
 </body>
 </html>
