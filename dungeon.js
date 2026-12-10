@@ -1,6 +1,10 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.0.1 - Extraction Dungeon, Armored Vehicles, NPCs & Event Scheduler
-// 以原碼增量更新：還原「據點防衛／據點攻堅」名稱、擴大掃描並保底刷出周圍小型副本、連動合成材料掉落
+// GLOBAL AR HUNT v9.1.1 - Extraction Dungeon, Armored Vehicles, NPCs & Event Scheduler
+// 基於 v9.0.1 純增量更新：
+// 1. 修復隨機空投進場需苦等 15 分鐘導致地圖看不到空投的問題（改為進場 15 秒首刷，之後每 10 分鐘刷新）
+// 2. 補齊戰場隨機 NPC／戰利品箱自動排程，避免隨機地圖事件空白
+// 3. 戰利品箱與裝甲車掉落完整對齊 v9.1.1 分級零件 (parts.t1~t4)、分級藍圖 (T1~T5) 與技術祕石
+// 4. 戰地工程師維修同步對齊基礎防彈衣 200 護值與永久防爆盾
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
@@ -18,8 +22,10 @@ const SLOT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const HELL_COOLDOWN_MS = 4 * 60 * 60 * 1000;
 const FAIL_COOLDOWN_MS = 10 * 60 * 1000;
 const HELL_FAIL_COOLDOWN_MS = 20 * 60 * 1000;
-const AIRDROP_INTERVAL_MS = 15 * 60 * 1000;
+const AIRDROP_FIRST_DELAY_MS = 15 * 1000;        // 進場 15 秒後首刷隨機空投
+const AIRDROP_INTERVAL_MS = 10 * 60 * 1000;      // 後續每 10 分鐘刷一次空投
 const AIRDROP_DURATION_MS = 10 * 60 * 1000;
+const FIELD_EVENT_INTERVAL_MS = 3 * 60 * 1000;   // 每 3 分鐘嘗試刷出 1 個隨機 NPC 或寶箱
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
 const OVERPASS_ENDPOINTS = [
@@ -89,9 +95,9 @@ export const EVENT_SCHEDULES = [
     hours: null,
     dateRange: null,
     chance: 0.45,
-    greeting: "看你的防爆盾磨損不少啊。給我一點工本費，我立刻幫你現場焊補到滿耐久並順便處理輕傷。",
+    greeting: "看你的防彈衣與盾牌磨損不少啊。給我一點工本費，我立刻幫你現場焊補到滿耐久並順便處理輕傷。",
     options: [
-      { label: "🔧 現場修復防爆盾至滿值＋回 25 HP (60 幣)", action: "repair_gear", costCoins: 60 },
+      { label: "🔧 現場補滿防彈衣與防爆盾＋回 25 HP (60 幣)", action: "repair_gear", costCoins: 60 },
       { label: "✖ 不用，謝謝", action: "close" },
     ],
   },
@@ -205,7 +211,7 @@ let ctx = {
 };
 
 let osmSites = [], localSmallSites = [], lastSmallCellKey = "";
-let activeAirdrop = null, lastAirdropSpawnMs = 0;
+let activeAirdrop = null, lastAirdropSpawnMs = 0, nextFieldEventMs = 0;
 let lastOsmFetchMs = 0, lastOsmLat = null, lastOsmLng = null, osmFetching = false, osmStatus = "尚未掃描";
 let testSite = null, testVariantId = localStorage.getItem(TEST_VARIANT_KEY) || "tower_normal";
 let slotDocsMap = new Map(), slotUnsub = null, slotSyncTimer = null;
@@ -225,6 +231,18 @@ let v9Scene = {
 };
 let idSeq = 1;
 const nextV9Id = (p) => `${p}_${Date.now().toString(36)}_${idSeq++}`;
+
+function ensureCraftBags(st) {
+  if (!st) return;
+  if (!st.parts || typeof st.parts !== "object") st.parts = { t1: 0, t2: 0, t3: 0, t4: 0 };
+  ["t1", "t2", "t3", "t4"].forEach((k) => { st.parts[k] = Math.max(0, Number(st.parts[k] || 0)); });
+  if (!st.tierBlueprints || typeof st.tierBlueprints !== "object") {
+    st.tierBlueprints = { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+  }
+  ["t1", "t2", "t3", "t4", "t5"].forEach((k) => {
+    st.tierBlueprints[k] = Math.max(0, Number(st.tierBlueprints[k] || 0));
+  });
+}
 
 export function initDungeon(options) {
   ctx = { ...ctx, ...options };
@@ -289,10 +307,10 @@ function saveOsmCache(lat, lng, sites) {
   try { localStorage.setItem(OSM_CACHE_KEY, JSON.stringify({ ts: Date.now(), lat, lng, sites })); } catch (_) {}
 }
 
-// ── 依玩家所在區塊穩定生成周圍 4 處小型據點（確保住商區／非大公園也能刷出小型副本） ──
+// ── 依玩家所在區塊穩定生成周圍 4 處小型據點 ──
 function ensureNearbySmallSites(lat, lng) {
   if (typeof lat !== "number" || typeof lng !== "number") return;
-  const cellLat = Math.round(lat * 250); // 約 440m 網格
+  const cellLat = Math.round(lat * 250);
   const cellLng = Math.round(lng * 250);
   const cellKey = `${cellLat}_${cellLng}`;
   if (cellKey === lastSmallCellKey && localSmallSites.length > 0) return;
@@ -305,7 +323,7 @@ function ensureNearbySmallSites(lat, lng) {
   for (let i = 0; i < 4; i++) {
     const seed = hashSiteSeed(`small_${cellKey}`, i + 1);
     const bearing = i * 90 + (seed % 56) + 14;
-    const dist = 115 + (seed % 245); // 115m ~ 360m
+    const dist = 115 + (seed % 245);
     const pos = offsetLatLng(centerLat, centerLng, dist, bearing);
     generated.push({
       id: `small_${cellKey}_${i}`,
@@ -374,20 +392,46 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
 }
 
 export function spawnAirdropNow(lat, lng) {
-  const now = ctx.now(), pos = offsetLatLng(lat, lng, 22 + Math.random() * 18, Math.random() * 360);
+  const now = ctx.now();
+  const distM = 35 + Math.random() * 60; // 35m ~ 95m，地圖與雷達皆清晰可見
+  const pos = offsetLatLng(lat, lng, distM, Math.random() * 360);
   const isHard = Math.random() < 0.45;
-  activeAirdrop = { id: "airdrop_active", name: isHard ? "高價值空投·紅箱" : "戰術物資空投", category: "空投事件", lat: pos.lat, lng: pos.lng, isAirdrop: true, difficulty: isHard ? "hard" : "normal", expiresAt: now + AIRDROP_DURATION_MS };
-  lastAirdropSpawnMs = now; ctx.onSitesUpdated?.();
-  ctx.showToast(isHard ? "🟥 緊急空投！高價值紅箱守衛已降落" : "📦 戰術空投已降落！前往爭奪物資", 2600);
+  activeAirdrop = {
+    id: "airdrop_active",
+    name: isHard ? "高價值空投·紅箱" : "戰術物資空投",
+    category: "隨機空投事件",
+    lat: pos.lat,
+    lng: pos.lng,
+    isAirdrop: true,
+    difficulty: isHard ? "hard" : "normal",
+    expiresAt: now + AIRDROP_DURATION_MS,
+  };
+  lastAirdropSpawnMs = now;
+  ctx.onSitesUpdated?.();
+  ctx.showToast(
+    isHard
+      ? `🟥 緊急空投！高價值紅箱已降落於附近 ${Math.round(distM)}m`
+      : `📦 戰術空投已降落於附近 ${Math.round(distM)}m！開啟地圖查看`,
+    2800
+  );
 }
 
 export function removeActiveAirdrop() { activeAirdrop = null; ctx.onSitesUpdated?.(); }
 
 export function stepAirdropSpawner(lat, lng, inDungeon, now = ctx.now()) {
-  if (activeAirdrop && now >= activeAirdrop.expiresAt) { activeAirdrop = null; ctx.onSitesUpdated?.(); }
+  if (activeAirdrop && now >= activeAirdrop.expiresAt) {
+    activeAirdrop = null;
+    ctx.onSitesUpdated?.();
+  }
   if (inDungeon || activeAirdrop) return;
-  if (!lastAirdropSpawnMs) { lastAirdropSpawnMs = now; return; }
-  if (now - lastAirdropSpawnMs >= AIRDROP_INTERVAL_MS) spawnAirdropNow(lat, lng);
+  if (!lastAirdropSpawnMs) {
+    // 進場 15 秒後立即刷出第一波隨機空投，不再讓玩家空等 15 分鐘
+    lastAirdropSpawnMs = now - AIRDROP_INTERVAL_MS + AIRDROP_FIRST_DELAY_MS;
+    return;
+  }
+  if (now - lastAirdropSpawnMs >= AIRDROP_INTERVAL_MS) {
+    spawnAirdropNow(lat, lng);
+  }
 }
 
 export function getAllDungeonSites() {
@@ -640,11 +684,13 @@ export function buildDungeonMapMarkers(playerState, onSelectSite, now = ctx.now(
       lng: site.lng,
       icon: site.isAirdrop ? (variant.difficulty === "hard" ? "🟥" : "📦") : variant.icon,
       label: `${site.name} [${variant.shortTag}]`,
+      variantId: variant.id,
       status: joinInfo.hasTeamSlot ? "joinable" : st.status,
       difficulty: variant.difficulty,
       isAirdrop: Boolean(site.isAirdrop),
       isTest: Boolean(site.isTest),
       isSmall: Boolean(site.isSmall),
+      expiresAt: site.expiresAt || 0,
       site,
       onClick: () => onSelectSite?.(site),
     };
@@ -999,6 +1045,7 @@ export function openLootCrate(crate) {
   const st = ctx.getState?.();
   if (!st) return null;
   crate.opened = true;
+  ensureCraftBags(st);
 
   const tier = clamp(Math.round(crate.tier || 1), 1, 5);
   const loot = rollLootForCrate(tier);
@@ -1006,16 +1053,39 @@ export function openLootCrate(crate) {
   st.lootBag.push(loot);
 
   const bonusCoins = Math.round(15 * tier);
-  const matGain = tier + 1;
-  const stoneGain = tier >= 4 ? (tier === 5 ? 2 : 1) : 0;
   st.coins = (st.coins || 0) + bonusCoins;
-  st.craftMats = (st.craftMats || 0) + matGain;
-  st.techStones = (st.techStones || 0) + stoneGain;
-  if (tier >= 4) st.uniBlueprints = (st.uniBlueprints || 0) + 1;
 
-  const extraTxt = `＋🔩${matGain}${stoneGain ? `＋💎${stoneGain}` : ""}${tier >= 4 ? "＋📜設計圖x1" : ""}`;
+  // 依寶箱階級發放分級零件、分級藍圖與技術祕石
+  const tags = [];
+  if (tier === 1) {
+    st.parts.t1 += 2;
+    tags.push("🔩低級x2");
+  } else if (tier === 2) {
+    st.parts.t2 += 2;
+    tags.push("🔩中級x2");
+    if (Math.random() < 0.30) { st.tierBlueprints.t1 += 1; tags.push("📜T1藍圖x1"); }
+  } else if (tier === 3) {
+    st.parts.t3 += 2;
+    tags.push("🔩高級x2");
+    if (Math.random() < 0.40) { st.tierBlueprints.t2 += 1; tags.push("📜T2藍圖x1"); }
+  } else if (tier === 4) {
+    st.parts.t3 += 2;
+    st.parts.t4 += 1;
+    st.tierBlueprints.t3 += 1;
+    tags.push("🔩高級x2+軍規x1", "📜T3藍圖x1");
+    if (Math.random() < 0.55) { st.techStones = (st.techStones || 0) + 1; tags.push("💎祕石x1"); }
+  } else {
+    st.parts.t4 += 3;
+    const isT5Bp = Math.random() < 0.25;
+    if (isT5Bp) { st.tierBlueprints.t5 += 1; tags.push("📜T5珍品藍圖x1"); }
+    else { st.tierBlueprints.t4 += 1; tags.push("📜T4藍圖x1"); }
+    const stones = Math.random() < 0.40 ? 2 : 1;
+    st.techStones = (st.techStones || 0) + stones;
+    tags.push("🔩軍規x3", `💎祕石x${stones}`);
+  }
+
   ctx.playTone?.("loot");
-  ctx.showToast?.(`📦 獲得 T${loot.tier}【${loot.name}】＋${bonusCoins}幣 ${extraTxt}`, 2800);
+  ctx.showToast?.(`📦 獲得 T${loot.tier}【${loot.name}】＋${bonusCoins}幣 ${tags.join(" ")}`, 3000);
   ctx.onLootPickup?.(loot, crate);
   ctx.updateHudDom?.();
   ctx.syncSelf?.(true);
@@ -1052,10 +1122,18 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
     }
 
     if (st) {
+      ensureCraftBags(st);
       st.coins = (st.coins || 0) + totalCoins;
       st.points = (st.points || 0) + totalPts;
-      st.craftMats = (st.craftMats || 0) + (vehicle.isTank ? 8 : 5);
-      st.techStones = (st.techStones || 0) + (vehicle.isTank ? 3 : 1);
+      if (vehicle.isTank) {
+        st.parts.t3 += 3;
+        st.parts.t4 += 4;
+        st.techStones = (st.techStones || 0) + 2;
+      } else {
+        st.parts.t2 += 3;
+        st.parts.t3 += 4;
+        st.techStones = (st.techStones || 0) + 1;
+      }
     }
 
     spawnLootCrate(vehicle.lat, vehicle.lng, vehicle.isTank ? 5 : 4, `${vehicle.name}殘骸箱`);
@@ -1064,8 +1142,8 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
     ctx.playTone?.("explosion");
     ctx.showToast?.(
       bountyCleared
-        ? `💥 懸賞完成！擊毀${vehicle.name} ＋${totalCoins} 幣 / ＋${totalPts} 分，掉落高階殘骸箱！`
-        : `💥 擊毀${vehicle.name}！＋${totalCoins} 幣 / ＋${totalPts} 分，已掉落高階殘骸箱！`,
+        ? `💥 懸賞完成！擊毀${vehicle.name} ＋${totalCoins} 幣 / ＋${totalPts} 分，掉落高階殘骸箱與零件！`
+        : `💥 擊毀${vehicle.name}！＋${totalCoins} 幣 / ＋${totalPts} 分，已掉落高階殘骸箱與零件！`,
       3200
     );
     ctx.updateHudDom?.();
@@ -1076,8 +1154,32 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
   return { hit: true, armored, effDmg, destroyed: false };
 }
 
+function stepRandomFieldEvents(state, now) {
+  if (state.inDungeon) return;
+  if (!nextFieldEventMs) {
+    nextFieldEventMs = now + 40 * 1000;
+    return;
+  }
+  if (now < nextFieldEventMs) return;
+  nextFieldEventMs = now + FIELD_EVENT_INTERVAL_MS;
+
+  const unopenedCrates = v9Scene.crates.filter((c) => !c.opened);
+  if (unopenedCrates.length < 2) {
+    const pos = offsetLatLng(state.lat, state.lng, 18 + Math.random() * 42, Math.random() * 360);
+    const r = Math.random();
+    const tier = r < 0.12 ? 4 : (r < 0.42 ? 3 : (r < 0.78 ? 2 : 1));
+    spawnLootCrate(pos.lat, pos.lng, tier);
+  } else if (v9Scene.npcs.length < 1) {
+    const roles = ["merchant", "wounded_pmc", "intel_officer", "engineer"];
+    const pick = roles[Math.floor(Math.random() * roles.length)];
+    spawnNPCByRole(pick, state.lat, state.lng, Math.random() * 360);
+  }
+}
+
 export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
   if (!state || !state.inGame) return;
+
+  stepRandomFieldEvents(state, now);
 
   if (v9Scene.bounty && now > v9Scene.bounty.expiresAt) {
     v9Scene.bounty = null;
@@ -1242,12 +1344,15 @@ function executeNpcOption(npc, opt) {
       return;
     }
     st.coins -= cost;
-    st.riotHp = 300;
-    st.riotBrokenUntil = 0;
+    st.armorHp = st.maxArmorHp || 200;
+    if (st.hasRiotShield) {
+      st.riotHp = 300;
+      st.riotBrokenUntil = 0;
+    }
     st.hp = Math.min(100, (st.hp || 100) + 25);
     npc.completed = true;
     ctx.playTone?.("hit");
-    ctx.showToast?.("🔧 現場焊補完成！防爆盾已恢復 300/300 並回復 +25 HP", 2200);
+    ctx.showToast?.("🔧 現場焊補完成！防彈衣與防爆盾已補滿並回復 +25 HP", 2200);
     ctx.onRepairGear?.();
     ctx.updateHudDom?.();
     ctx.syncSelf?.(true);
