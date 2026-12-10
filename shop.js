@@ -1,6 +1,6 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.0.1 - 遊戲幣經濟、商店、4階戰術背包與 V9.0 補給模組 (shop.js)
-// 以原碼增量更新：常駐顯示 4 階戰術背包升級與負重 + 新增 V9.0 神經鎮靜劑／穿甲彈匣
+// GLOBAL AR HUNT v9.0.2 - 遊戲幣經濟、商店、四階背包、彈藥與積分商店模組 (shop.js)
+// 以原碼增量更新：新增 6 大彈藥包、積分商店技術祕石(30分)與永久防彈盾牌(250分)、對齊 items_data.js
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -15,6 +15,9 @@ export const ADRENALINE_DURATION_MS = 30 * 1000;
 export const ADRENALINE_COOLDOWN_MS = 15 * 1000;
 export const SEDATIVE_DURATION_MS = 45 * 1000;
 export const AP_AMMO_DURATION_MS = 30 * 1000;
+export const RIOT_SHIELD_PTS_COST = 250;
+export const TECH_STONE_PTS_COST = 30;
+export const RIOT_BROKEN_RESET_MS = 5 * 60 * 1000; // 破盾 5 分鐘才回復
 
 const GUEST_STARTER_KEY = "ar_guest_starter_claimed_v1";
 
@@ -26,17 +29,27 @@ const LOOT_TIER_STYLE = {
   5: { color: "#fbbf24", label: "珍品" },
 };
 
-// V9.0 四階戰術背包定義
+// 對齊 items_data.js 四階負重背包規格
 export const BAG_TIERS = [
-  { tier: 1, name: "T1 制式戰術背包", maxWeight: 25, price: 0,    desc: "基礎出勤背包，上限 25 kg" },
-  { tier: 2, name: "T2 突擊擴容背包", maxWeight: 40, price: 350,  desc: "擴充至 40 kg，大幅延後高負重晃動" },
-  { tier: 3, name: "T3 特勤重載背包", maxWeight: 60, price: 800,  desc: "擴充至 60 kg，適合長時間公園搜刮" },
-  { tier: 4, name: "T4 外骨骼戰術包", maxWeight: 90, price: 1600, desc: "頂級 90 kg 負重上限，滿載珍品不手抖" },
+  { tier: 1, name: "無背包（戰術腰包）", maxWeight: 35, slots: 50,  price: 0,    desc: "基礎出勤負重上限 35 kg / 50 格" },
+  { tier: 2, name: "I 級輕型突擊包",     maxWeight: 45, slots: 70,  price: 350,  desc: "擴充至 45 kg / 70 格，減緩高負重晃動" },
+  { tier: 3, name: "II 級野戰行軍包",    maxWeight: 60, slots: 95,  price: 800,  desc: "擴充至 60 kg / 95 格，適合公園搜打撤" },
+  { tier: 4, name: "III 級特勤重裝背囊",  maxWeight: 70, slots: 120, price: 1500, desc: "頂級 70 kg / 120 格，滿載高階戰利品" },
+];
+
+// 6 大彈藥包（對應 weapons_data.js AMMO_DATA）
+export const AMMO_SHOP_ITEMS = [
+  { id: "9mm",    name: "9mm 戰術彈匣 (+60發)",    weight: 0.72, price: 60,  rounds: 60, desc: "適用手槍與衝鋒槍（9mm 口徑）" },
+  { id: "556",    name: "5.56mm NATO 彈匣 (+60發)", weight: 1.08, price: 90,  rounds: 60, desc: "適用突擊步槍與輕機槍（5.56mm 口徑）" },
+  { id: "762",    name: "7.62mm 穿甲彈匣 (+40發)", weight: 1.04, price: 120, rounds: 40, desc: "適用戰鬥步槍、精準射手與狙擊槍（7.62mm 口徑）" },
+  { id: "12g",    name: "12G 霰彈彈藥 (+24發)",    weight: 1.08, price: 85,  rounds: 24, desc: "適用霰彈槍（12 Gauge 口徑）" },
+  { id: "338",    name: ".338 狙擊彈匣 (+20發)",   weight: 0.96, price: 160, rounds: 20, desc: "適用重型狙擊槍（.338 口徑，高穿甲）" },
+  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",   weight: 1.80, price: 180, rounds: 1,  desc: "補充反裝甲火箭彈（對裝甲車與群怪高爆破）" },
 ];
 
 export const SHOP_ITEMS = [
-  { id: "plate",      name: "抗彈板",       shortName: "抗彈板", icon: "🛡️", dot: "cyan",   price: 80,  cdMs: 8 * 1000,               sub: "+100盾",   desc: "甲值 1～299 時立即修復 +100 護甲（破甲須等 2 分鐘重置）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
-  { id: "med",        name: "恢復針劑",     shortName: "急救針", icon: "💉", dot: "green",  price: 80,  cdMs: 8 * 1000,               sub: "+30%血",   desc: "立即回復 +30 HP（30% 血量）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
+  { id: "plate",      name: "抗彈板",       shortName: "抗彈板", icon: "🛡️", dot: "cyan",   price: 80,  cdMs: 8 * 1000,               sub: "+100衣甲", desc: "修補基礎防彈衣護值 +100（上限 200；軀幹中彈扣 70% 護值 / 30% HP）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
+  { id: "med",        name: "恢復針劑",     shortName: "急救針", icon: "💉", dot: "green",  price: 80,  cdMs: 8 * 1000,               sub: "+30%血",   desc: "立即回復 +30 HP（基礎上限 100）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
   { id: "sedative",   name: "神經鎮靜劑",   shortName: "鎮靜劑", icon: "🧪", dot: "cyan",   price: 120, cdMs: 15 * 1000, durMs: SEDATIVE_DURATION_MS, sub: "穩槍45s", desc: "V9.0 新物資：45 秒內槍身晃動減半（×0.5），抵銷殘血與高負重手抖 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
   { id: "apAmmo",     name: "穿甲彈匣",     shortName: "穿甲彈", icon: "🔥", dot: "red",    price: 150, cdMs: 15 * 1000, durMs: AP_AMMO_DURATION_MS,  sub: "破甲+50%", desc: "V9.0 新物資：30 秒內對護甲與裝甲車傷害 +50% 並附加破甲 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
   { id: "adrA",       name: "腎上腺素 A 型", shortName: "腎上腺A", buffLabel: "A型", icon: "🔴", dot: "red",    price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "目標+30%", desc: "目標框與命中判定放大 30% · 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
@@ -167,6 +180,26 @@ function upgradeBagTier(targetBag) {
   deps.syncSelf?.(true);
 }
 
+function buyAmmoPack(ammoItem) {
+  const st = deps.getState();
+  if ((st.coins || 0) < ammoItem.price) {
+    deps.showToast(`🪙 遊戲幣不足（需要 ${ammoItem.price} 幣）`, 1400);
+    return;
+  }
+  st.coins -= ammoItem.price;
+  if (ammoItem.id === "rocket") {
+    st.rockets = (st.rockets || 0) + ammoItem.rounds;
+  } else {
+    st.ammoReserve = st.ammoReserve || {};
+    st.ammoReserve[ammoItem.id] = (st.ammoReserve[ammoItem.id] || 0) + ammoItem.rounds;
+  }
+  deps.playTone?.("hit");
+  deps.showToast(`🔫 已購買 ${ammoItem.name}`, 1500);
+  renderShopModal();
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
+}
+
 export function claimStarterCoins(state, isGoogle, cloudClaimed) {
   if (cloudClaimed) {
     state.starterClaimed = true;
@@ -203,7 +236,6 @@ export function initShopUi(options) {
     deps.syncSelf?.(true);
   });
 
-  // 使用 pointerdown 讓左手長壓舉盾時，右手也能即時開關補給列
   $("btn-toggle-supply")?.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     const st = deps.getState();
@@ -254,11 +286,82 @@ export function renderShopModal() {
     signBtn.textContent = daily.signedIn ? "✅ 今日已簽到" : `📅 每日簽到 +${DAILY_SIGNIN_COIN}`;
   }
 
+  // 同步積分商店的技術祕石持有數與永久防彈盾狀態
+  const ptsPanel = $("shop-panel-pts");
+  if (ptsPanel && !$("pts-dynamic-extras")) {
+    const extraWrap = document.createElement("div");
+    extraWrap.id = "pts-dynamic-extras";
+    extraWrap.innerHTML = `
+      <div class="shop-item">
+        <div class="shop-item-info">
+          <b>💎 技術祕石</b>（持有：<span id="shop-tech-stones">0</span>）
+          <div class="muted">軍械工坊打造高階槍械材料（亦可於地獄副本與高級寶箱機率掉落）</div>
+        </div>
+        <button id="btn-buy-tech-stone" type="button" class="btn-mini accent">${TECH_STONE_PTS_COST} 分</button>
+      </div>
+      <div class="shop-item">
+        <div class="shop-item-info">
+          <b>🛡️ 特勤防爆盾牌（永久解鎖）</b><span id="shop-shield-badge" class="muted"></span>
+          <div class="muted">永久解鎖長壓舉盾（搭配手槍）；正面格擋至破盾後須等 5 分鐘才自動回復</div>
+        </div>
+        <button id="btn-buy-riot-shield" type="button" class="btn-mini gold">${RIOT_SHIELD_PTS_COST} 分</button>
+      </div>`;
+    ptsPanel.appendChild(extraWrap);
+
+    $("btn-buy-tech-stone")?.addEventListener("click", () => {
+      const s = deps.getState();
+      if ((s.points || 0) < TECH_STONE_PTS_COST) {
+        deps.showToast(`🏆 積分不足（需要 ${TECH_STONE_PTS_COST} 分）`, 1400);
+        return;
+      }
+      s.points -= TECH_STONE_PTS_COST;
+      s.techStones = (s.techStones || 0) + 1;
+      deps.playTone?.("hit");
+      deps.showToast(`💎 已兌換技術祕石 x1（持有 ${s.techStones}）`, 1500);
+      renderShopModal();
+      deps.updateHudDom?.();
+      deps.syncSelf?.(true);
+    });
+
+    $("btn-buy-riot-shield")?.addEventListener("click", () => {
+      const s = deps.getState();
+      if (s.hasRiotShield) {
+        deps.showToast("🛡️ 已永久擁有特勤防爆盾牌", 1400);
+        return;
+      }
+      if ((s.points || 0) < RIOT_SHIELD_PTS_COST) {
+        deps.showToast(`🏆 積分不足（需要 ${RIOT_SHIELD_PTS_COST} 分）`, 1400);
+        return;
+      }
+      s.points -= RIOT_SHIELD_PTS_COST;
+      s.hasRiotShield = true;
+      s.riotHp = deps.RIOT_MAX_HP || 300;
+      s.riotBrokenUntil = 0;
+      deps.playTone?.("loot");
+      deps.showToast("🛡️ 已永久解鎖「特勤防爆盾牌」！長壓左下角即可舉盾", 2400);
+      renderShopModal();
+      deps.updateHudDom?.();
+      deps.syncSelf?.(true);
+    });
+  }
+
+  if ($("shop-tech-stones")) $("shop-tech-stones").textContent = String(st.techStones || 0);
+  const shBtn = $("btn-buy-riot-shield");
+  if (shBtn) {
+    if (st.hasRiotShield) {
+      shBtn.disabled = true;
+      shBtn.textContent = "✅ 已永久擁有";
+    } else {
+      shBtn.disabled = false;
+      shBtn.textContent = `${RIOT_SHIELD_PTS_COST} 分`;
+    }
+  }
+
   const list = $("coin-shop-list");
   if (!list) return;
   list.innerHTML = "";
 
-  // 1) 常駐顯示：V9.0 戰術背包狀態與戰利品變現卡
+  // 1) 常駐顯示：戰術背包狀態、防彈衣護值與戰利品變現卡
   const lootSum = getLootBagSummary(st);
   const bag = st.lootBag || [];
   const nextBag = BAG_TIERS.find((b) => b.tier === lootSum.tier + 1) || null;
@@ -274,7 +377,7 @@ export function renderShopModal() {
   bagCard.style.borderColor = lootSum.overweight ? "rgba(239, 68, 68, 0.7)" : "rgba(56, 189, 248, 0.55)";
   bagCard.innerHTML = `
     <div class="shop-item-info">
-      <b>🎒 ${escHtml(lootSum.bagName)}</b>（負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · ${lootSum.pct}%）
+      <b>🎒 ${escHtml(lootSum.bagName)}</b>（負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · 軀幹防彈衣 <b>${Math.round(st.armorHp ?? 200)}/200</b>）
       <div class="muted">${previewChips}</div>
       <div class="muted">${lootSum.count > 0 ? "提示：找戰場「黑市走私商」NPC 出售可享 +15%～+25% 溢價" : "提示：負重 ≥ 75% 會增加開火手抖，可升級背包擴充上限"}</div>
     </div>
@@ -284,14 +387,14 @@ export function renderShopModal() {
   bagCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
   list.appendChild(bagCard);
 
-  // 2) 常駐顯示：下一階戰術背包升級卡（滿階顯示已達頂階）
+  // 2) 常駐顯示：下一階戰術背包升級卡
   const upgCard = document.createElement("div");
   upgCard.className = "shop-item";
   upgCard.style.borderColor = "rgba(251, 191, 36, 0.48)";
   if (nextBag) {
     upgCard.innerHTML = `
       <div class="shop-item-info">
-        <b>⬆️ 升級背包：${escHtml(nextBag.name)}</b>（上限 ${nextBag.maxWeight} kg）
+        <b>⬆️ 升級背包：${escHtml(nextBag.name)}</b>（上限 ${nextBag.maxWeight} kg / ${nextBag.slots} 格）
         <div class="muted">${nextBag.desc}</div>
       </div>
       <button type="button" class="btn-mini gold js-upg-bag">${nextBag.price} 幣</button>`;
@@ -301,7 +404,7 @@ export function renderShopModal() {
   } else {
     upgCard.innerHTML = `
       <div class="shop-item-info">
-        <b>🏆 戰術背包已達頂階（T4 外骨骼戰術包 · 90 kg）</b>
+        <b>🏆 戰術背包已達頂階（III 級特勤重裝背囊 · 70 kg）</b>
         <div class="muted">已擁有最高負重容量</div>
       </div>
       <button type="button" class="btn-mini accent" disabled>已滿階</button>`;
@@ -331,6 +434,25 @@ export function renderShopModal() {
       btn?.classList.add("cant-afford");
     }
     btn?.addEventListener("click", () => buyCoinItem(item));
+    list.appendChild(row);
+  });
+
+  // 4) 6 大彈藥包販賣區
+  AMMO_SHOP_ITEMS.forEach((ammoItem) => {
+    const curCount = ammoItem.id === "rocket"
+      ? (st.rockets || 0)
+      : (st.ammoReserve?.[ammoItem.id] || 0);
+    const row = document.createElement("div");
+    row.className = "shop-item";
+    row.innerHTML = `
+      <div class="shop-item-info">
+        <b>🔫 ${escHtml(ammoItem.name)}</b>（持有：<span class="coin-num">${curCount}</span> · ${ammoItem.weight} kg）
+        <div class="muted">${ammoItem.desc}</div>
+      </div>
+      <button type="button" class="btn-mini gold js-buy-ammo">${ammoItem.price} 幣</button>`;
+    const btn = row.querySelector(".js-buy-ammo");
+    if ((st.coins || 0) < ammoItem.price) btn?.classList.add("cant-afford");
+    btn?.addEventListener("click", () => buyAmmoPack(ammoItem));
     list.appendChild(row);
   });
 }
@@ -379,23 +501,21 @@ export function useSupplyItem(itemId) {
     return;
   }
 
+  // 抗彈板：修補基礎防彈衣護值 +100（上限 200）
   if (item.id === "plate") {
-    if (now < st.riotBrokenUntil || st.riotHp <= 0) {
-      deps.showToast(`💥 已破甲！須等 2 分鐘重置（剩 ${deps.fmtMMSS(Math.max(0, st.riotBrokenUntil - now))}）`, 1800);
-      return;
-    }
-    if (st.riotHp >= deps.RIOT_MAX_HP) {
-      deps.showToast(`🛡️ 防爆盾耐久已滿 (${deps.RIOT_MAX_HP}/${deps.RIOT_MAX_HP})`, 1200);
+    const maxArmor = st.maxArmorHp || 200;
+    if ((st.armorHp ?? maxArmor) >= maxArmor) {
+      deps.showToast(`🛡️ 防彈衣護值已滿 (${maxArmor}/${maxArmor})`, 1200);
       return;
     }
     const cdLeft = (st.itemCdUntil.plate || 0) - now;
     if (cdLeft > 0) { deps.showToast(`⏳ 抗彈板冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
     st.inv.plate -= 1;
-    const before = st.riotHp;
-    st.riotHp = Math.min(deps.RIOT_MAX_HP, st.riotHp + 100);
+    const before = st.armorHp ?? 0;
+    st.armorHp = Math.min(maxArmor, before + 100);
     st.itemCdUntil.plate = now + item.cdMs;
     deps.playTone?.("hit");
-    deps.showToast(`🛡️ 已插抗彈板 +${st.riotHp - before}（${st.riotHp}/${deps.RIOT_MAX_HP}）`, 1500);
+    deps.showToast(`🛡️ 已裝入抗彈板 +${st.armorHp - before} 護值（${st.armorHp}/${maxArmor}）`, 1500);
     renderSupplyStrip(); deps.updateHudDom?.(); deps.syncSelf?.(true);
     return;
   }
@@ -525,10 +645,9 @@ export function updateSupplyAndBuffTimers(st, now) {
     const cdUntil = st.itemCdUntil[item.id] || 0;
     const inCd = !isThisActive && now < cdUntil;
     const blockedByOther = item.isAdrenaline && activeId && !isThisActive;
-    const brokenPlate = item.id === "plate" && (now < st.riotBrokenUntil || st.riotHp <= 0);
 
     btn.classList.toggle("buff-active", isThisActive);
-    btn.classList.toggle("on-cd", inCd || Boolean(blockedByOther) || brokenPlate);
+    btn.classList.toggle("on-cd", inCd || Boolean(blockedByOther));
     btn.classList.toggle("empty", count <= 0 && !isThisActive);
     if (!subEl) return;
     if (isSedActive) {
@@ -537,8 +656,6 @@ export function updateSupplyAndBuffTimers(st, now) {
       subEl.textContent = `生效 ${Math.max(1, Math.ceil((st.apAmmoUntil - now) / 1000))}s · x${count}`;
     } else if (activeId === item.id && st.activeBuff) {
       subEl.textContent = `生效 ${Math.max(1, Math.ceil((st.activeBuff.endAt - now) / 1000))}s · x${count}`;
-    } else if (brokenPlate) {
-      subEl.textContent = `破甲 · x${count}`;
     } else if (inCd) {
       subEl.textContent = `CD ${Math.max(1, Math.ceil((cdUntil - now) / 1000))}s · x${count}`;
     } else {
