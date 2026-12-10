@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.1.1 - 主戰場核心控制器 (game.js)
-// 基於 v9.1.0 純增量更新：
-// 1. 技術祕石改為「合成機率加成(0~5顆,每顆+12%) + 失敗退料保底(30%~95%)」
-// 2. 合成失敗發放「破碎藍圖」，工坊可依數量重鑄 T1~T5 藍圖（T5 附帶萬用 +15% 機率）
-// 3. 完整保留 v9.1.0：3D 旋轉矩陣防漂移、新手 3 基礎槍、重武單主武、獨立改裝彈窗、Chen 單一開關
+// GLOBAL AR HUNT v9.2 - 主戰場核心控制器 (game.js)
+// 基於 v9.1.1 純增量更新：
+// 1. 版本號全面升級至 v9.2，移除登入頁 (75 槍) 字樣
+// 2. 左上雙條校正為純淨 HP (100/100) 與 Armor (200/200)，並精簡右上負重顯示防窄螢幕裁切
+// 3. 新增舊存檔一次性遷移，清理舊版預設送出的狙擊槍／機槍，確保初始僅配發步槍/衝鋒槍/手槍
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -256,6 +256,7 @@ const state = {
   points: 0,
   coins: 0,
   starterClaimed: false,
+  starterMigratedV92: true,
   rockets: 1,
   revives: 0,
   flashes: 2,
@@ -269,7 +270,7 @@ const state = {
   sedativeUntil: 0,
   apAmmoUntil: 0,
 
-  // 75 槍合成工坊、分級零件、分級藍圖、破碎藍圖、7 大配件改裝、3 格攜帶與真實備彈
+  // 軍械合成工坊、分級零件、分級藍圖、破碎藍圖、7 大配件改裝、3 格攜帶與真實備彈
   ownedWeapons: STARTER_LOADOUT_IDS.slice(),
   loadoutIds: STARTER_LOADOUT_IDS.slice(),
   equippedMods: {},
@@ -296,7 +297,7 @@ const state = {
   rocketEquipped: false,
   rocketDist: 30,
 
-  // 補給、V9.0 四階戰術背包、戰利品與組隊
+  // 補給、四階戰術背包、戰利品與組隊
   inv: createDefaultInv(),
   itemCdUntil: createDefaultCd(),
   activeBuff: null,
@@ -643,7 +644,7 @@ async function initFirebase() {
     fb = { ...authMod, ...fsMod };
 
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = `GLOBAL SERVER v9.1 3D · CLOUD ONLINE (${WEAPON_CATALOG.length} 槍)`;
+    if (pillText) pillText.textContent = "GLOBAL SERVER v9.2 3D · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
@@ -706,16 +707,28 @@ async function loadCloudProfile(uid) {
     if (Array.isArray(d.ownedMods)) state.ownedMods = d.ownedMods.slice();
     if (d.ammoReserve && typeof d.ammoReserve === "object") state.ammoReserve = { ...state.ammoReserve, ...d.ammoReserve };
 
-    if (Array.isArray(d.ownedWeapons) && d.ownedWeapons.length > 0) {
-      state.ownedWeapons = Array.from(new Set([...STARTER_LOADOUT_IDS, ...d.ownedWeapons]));
-    }
-    if (Array.isArray(d.loadoutIds) && d.loadoutIds.length === 3) {
-      state.loadoutIds = d.loadoutIds.map((id, idx) => {
-        if (idx === 1 && id == null) return null;
-        return WEAPON_MAP.has(id) ? id : STARTER_LOADOUT_IDS[idx];
-      });
-      if (isHeavyWeapon(WEAPON_MAP.get(state.loadoutIds[0]))) state.loadoutIds[1] = null;
+    // v9.2 一次性清理舊存檔中預設送出的狙擊槍／機槍，確保初始僅配發步槍/衝鋒槍/手槍
+    if (!d.starterMigratedV92) {
+      const LEGACY_STARTERS = new Set(["SN01", "L01"]);
+      const cleanedOwned = (Array.isArray(d.ownedWeapons) ? d.ownedWeapons : [])
+        .filter((id) => !LEGACY_STARTERS.has(id));
+      state.ownedWeapons = Array.from(new Set([...STARTER_LOADOUT_IDS, ...cleanedOwned]));
+      state.loadoutIds = STARTER_LOADOUT_IDS.slice();
       state.ammo = state.loadoutIds.map((id) => (id ? (getComputedWeaponStats(id)?.mag || 30) : 0));
+      state.starterMigratedV92 = true;
+    } else {
+      state.starterMigratedV92 = true;
+      if (Array.isArray(d.ownedWeapons) && d.ownedWeapons.length > 0) {
+        state.ownedWeapons = Array.from(new Set([...STARTER_LOADOUT_IDS, ...d.ownedWeapons]));
+      }
+      if (Array.isArray(d.loadoutIds) && d.loadoutIds.length === 3) {
+        state.loadoutIds = d.loadoutIds.map((id, idx) => {
+          if (idx === 1 && id == null) return null;
+          return WEAPON_MAP.has(id) ? id : STARTER_LOADOUT_IDS[idx];
+        });
+        if (isHeavyWeapon(WEAPON_MAP.get(state.loadoutIds[0]))) state.loadoutIds[1] = null;
+        state.ammo = state.loadoutIds.map((id) => (id ? (getComputedWeaponStats(id)?.mag || 30) : 0));
+      }
     }
     return { cloudClaimed: state.starterClaimed };
   } catch (_) {
@@ -1720,12 +1733,12 @@ function revivePlayer(hp = MAX_HP, riotHp = RIOT_MAX_HP) {
   $("dg-wipe-overlay")?.classList.add("hidden");
   $("dg-spectate-bar")?.classList.add("hidden");
   playTone("loot");
-  showToast(`✨ 已重返戰場！（${hp} HP · 衣甲 ${state.armorHp} · 3 秒保護）`, 2200);
+  showToast(`✨ 已重返戰場！（${hp} HP · Armor ${state.armorHp} · 3 秒保護）`, 2200);
   updateHudDom();
   syncSelf(true);
 }
 
-// ── 75 槍合成工坊（設計圖 + 分級零件 + 技術祕石機率加成／失敗退料＋破碎藍圖重鑄） ──
+// ── 軍械合成工坊（設計圖 + 分級零件 + 技術祕石機率加成／失敗退料＋破碎藍圖重鑄） ──
 function equipWeaponToSlot(w, targetSlot) {
   if (!w) return;
   if (w.cat === "pistol") {
@@ -2180,7 +2193,7 @@ function setupChenTesterPanel() {
         const sw = getSlotWeapon(i);
         if (sw) state.ammo[i] = sw.mag;
       }
-      showToast("🛠️ 測試模式已開啟：全 75 槍、無限彈藥與全配件已解鎖", 2200);
+      showToast("🛠️ 測試模式已開啟：全槍械、無限彈藥與全配件已解鎖", 2200);
     } else {
       state.loadoutIds = state.loadoutIds.map((id, idx) => {
         if (idx === 1 && id == null) return null;
@@ -2254,6 +2267,7 @@ async function syncSelf(force = false) {
       points: state.points,
       coins: state.coins,
       starterClaimed: state.starterClaimed,
+      starterMigratedV92: true,
       rockets: state.rockets,
       revives: state.revives,
       inv: state.inv,
@@ -2338,20 +2352,23 @@ function attachHitEventsListener() {
 
 function updateHudDom() {
   const now = nowMs();
-  if ($("player-name")) $("player-name").textContent = state.codename;
+  if ($("player-name")) {
+    $("player-name").textContent = state.helmetHp > 0 ? `${state.codename} 🪖` : state.codename;
+  }
   if ($("stat-kills")) $("stat-kills").textContent = String(state.kills);
   if ($("stat-deaths")) $("stat-deaths").textContent = String(state.deaths);
   if ($("stat-pts")) $("stat-pts").textContent = String(state.points);
-  if ($("hp-num")) {
-    const helmTag = state.helmetHp > 0 ? ` · 盔${Math.round(state.helmetHp)}` : "";
-    $("hp-num").textContent = `${Math.round(state.hp)} / 衣${Math.round(state.armorHp ?? 0)}${helmTag}`;
-  }
-  if ($("hp-fill")) $("hp-fill").style.width = `${clamp(state.hp, 0, MAX_HP)}%`;
 
+  // 左上雙條：HP 與 Armor 獨立乾淨顯示
+  if ($("hp-num")) $("hp-num").textContent = `${Math.round(state.hp)}/${MAX_HP}`;
+  if ($("hp-fill")) $("hp-fill").style.width = `${clamp(state.hp, 0, MAX_HP)}%`;
   if ($("hud-armor-num")) $("hud-armor-num").textContent = `${Math.round(state.armorHp ?? 0)}/${MAX_ARMOR_HP}`;
   if ($("hud-armor-fill")) $("hud-armor-fill").style.width = `${clamp(((state.armorHp ?? 0) / MAX_ARMOR_HP) * 100, 0, 100)}%`;
+
   const bagSum = getLootBagSummary(state);
-  if ($("hud-weight-pill")) $("hud-weight-pill").textContent = `負重: ${bagSum.pct}% (${bagSum.totalWeight}/${bagSum.maxWeight} kg)`;
+  if ($("hud-weight-pill")) {
+    $("hud-weight-pill").textContent = `負重 ${bagSum.pct}% (${Number(bagSum.totalWeight).toFixed(1)}/${bagSum.maxWeight}kg)`;
+  }
 
   if ($("hud-floor")) $("hud-floor").textContent = `${state.floor}F`;
   if ($("hud-gps")) $("hud-gps").textContent = state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內";
