@@ -1,12 +1,20 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.0 (Based on v8.7.8 3D - Unturned 純無框四方向方塊敵軍模組 sprites.js)
-// 8 種人類戰術敵軍 + 首領 + 保留殭屍模型｜支援 front / right / left / back 四方向
-// 已對齊 dungeon.js 兵種代碼（grunt -> 步槍蹲瞄 / commando -> 重裝霰彈）
-// 0 圖片檔 / 0 Firebase 額外流量 / 本機受擊閃白、破甲與回血粒子
+// GLOBAL AR HUNT v9.0 - Unturned 純無框四方向方塊敵軍、雙層裝甲車與 NPC 模組 (sprites.js)
+// 保留 v8.7.8 8種人類戰術敵軍 + 首領 + 殭屍模型 + 四方向渲染 + 本機粒子
+// 新增 V9.0：雙層裝甲車/戰車獨立砲塔渲染、4種戰場 NPC 渲染、5階稀有度戰利品箱
 // ==========================================================
+import { normDeg, diffDeg, bearingDeg } from "./utils.js?v=9.0";
 
 const mobFxCache = new Map();
 let lastPruneMs = 0;
+
+const RARITY_COLORS = {
+  1: { main: "#d1d5db", glow: "rgba(209, 213, 219, 0.25)", label: "普通" },
+  2: { main: "#4ade80", glow: "rgba(74, 222, 128, 0.30)", label: "精良" },
+  3: { main: "#60a5fa", glow: "rgba(96, 165, 250, 0.35)", label: "軍規" },
+  4: { main: "#c084fc", glow: "rgba(192, 132, 252, 0.42)", label: "機密" },
+  5: { main: "#fbbf24", glow: "rgba(251, 191, 36, 0.50)", label: "珍品" },
+};
 
 function hashStr(str) {
   let h = 2166136261;
@@ -109,6 +117,17 @@ function drawBlock(ctx, x, y, w, h, cFront, cTop, cSide, depth = 5) {
   ctx.fillRect(x, y, w, h);
 }
 
+// 將世界方位角轉換為相對於玩家的視角方向（"front" | "right" | "left" | "back"）
+function resolveViewDirFromWorldAngle(worldDeg, vLat, vLng, playerLat, playerLng) {
+  if (typeof worldDeg !== "number" || Number.isNaN(worldDeg)) return "front";
+  if (typeof playerLat !== "number" || typeof playerLng !== "number") return "front";
+  const toPlayer = bearingDeg(vLat, vLng, playerLat, playerLng);
+  const rel = diffDeg(worldDeg, toPlayer);
+  if (Math.abs(rel) <= 45) return "front";
+  if (Math.abs(rel) >= 135) return "back";
+  return rel < 0 ? "right" : "left";
+}
+
 // ==========================================================
 // 一、人類戰術敵軍四方向模型（front / right / back；left 由鏡像翻轉）
 // ==========================================================
@@ -188,7 +207,7 @@ function drawHumanRusher(ctx, t, hit, isStunned, dir) {
   ctx.fillRect(47, headY + 10, 3, 3);
 }
 
-// 2. 人類遠程步槍兵 (shooter / grunt) — 依朝向呈現「正面蹲瞄／側身蹲瞄／背對蹲瞄」
+// 2. 人類遠程步槍兵 (shooter / grunt)
 function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir) {
   const crouch = !isStunned && aimProg > 0 ? Math.min(1, aimProg * 3.5) : 0;
   const isAiming = crouch > 0.25;
@@ -374,7 +393,7 @@ function drawHumanShield(ctx, t, hit, isStunned, hasArmor, dir) {
   ctx.fillRect(23, 51 + bob, 6, 25);
 }
 
-// 4. 人類遠程狙擊手 (sniper) — 只有朝向自己時才有正面強反光，朝左右則側身深蹲狙擊
+// 4. 人類遠程狙擊手 (sniper)
 function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir) {
   const crouch = !isStunned && aimProg > 0 ? Math.min(1, aimProg * 3.8) : 0;
   const isAiming = crouch > 0.25;
@@ -479,7 +498,7 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir) {
   }
 }
 
-// 5. 人類戰地醫護兵 (medic) — 紅十字白鋼盔＋大型白色醫療背包
+// 5. 人類戰地醫護兵 (medic)
 function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir) {
   const swing = isStunned ? 0 : Math.sin(t * 7.2) * 4.5;
   const bob = isStunned ? 2 : Math.abs(Math.cos(t * 7.2)) * 2.5;
@@ -668,7 +687,7 @@ function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, dir) {
   }
 }
 
-// 7. 人類擲彈兵 (grenadier) — 支援側向拉臂後仰＋朝目標前揮擲彈
+// 7. 人類擲彈兵 (grenadier)
 function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, dir) {
   const throwing = !isStunned && throwProg > 0;
   const swing = (isStunned || throwing) ? 0 : Math.sin(t * 6.2) * 4;
@@ -889,7 +908,7 @@ function drawHumanBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, bl
 }
 
 // ==========================================================
-// 二、保留殭屍模型（供未來「殭屍副本」直接呼叫）
+// 二、保留殭屍模型（供殭屍副本直接呼叫）
 // ==========================================================
 
 function drawZombieRusher(ctx, t, hit, isStunned) {
@@ -957,7 +976,194 @@ function drawZombieBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, b
 }
 
 // ==========================================================
-// 三、統一渲染入口（viewDir: "front" | "right" | "left" | "back"）
+// 三、V9.0 雙層裝甲車／戰車、4 種戰場 NPC 與 5 階戰利品箱渲染
+// ==========================================================
+export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, playerLng) {
+  if (!vehicle) return;
+  const fx = getMobFx(vehicle, now);
+  const hit = now < fx.hitUntil;
+  const isTank = vehicle.kind === "tank" || vehicle.isTank;
+  const isCharging = Boolean(vehicle.chargeEndAt && now < vehicle.chargeEndAt);
+  const recoilOffset = now < (vehicle.recoilUntil || 0) ? 7 : 0;
+  const bob = Math.sin(now * 0.012) * 1.4;
+
+  const hullDir = resolveViewDirFromWorldAngle(
+    vehicle.heading ?? 0,
+    vehicle.dispLat ?? vehicle.lat,
+    vehicle.dispLng ?? vehicle.lng,
+    playerLat,
+    playerLng
+  );
+  const turretDir = resolveViewDirFromWorldAngle(
+    vehicle.turretHeading ?? vehicle.heading ?? 0,
+    vehicle.dispLat ?? vehicle.lat,
+    vehicle.dispLng ?? vehicle.lng,
+    playerLat,
+    playerLng
+  );
+
+  const scale = Math.min(w / 128, h / 96);
+  const drawW = 128 * scale;
+  const drawH = 96 * scale;
+  const ox = x + (w - drawW) / 2 + (hit ? fx.hitDir * 2.5 : 0);
+  const oy = y + (h - drawH) / 2;
+
+  const bodyF = hit ? "#ffffff" : (isTank ? "#3f6212" : "#334155");
+  const bodyT = hit ? "#ffffff" : (isTank ? "#65a30d" : "#64748b");
+  const bodyS = hit ? "#e2e8f0" : (isTank ? "#1a2e05" : "#0f172a");
+  const trackF = hit ? "#ffffff" : "#1e293b";
+  const trackT = hit ? "#ffffff" : "#475569";
+  const trackS = hit ? "#e2e8f0" : "#090d16";
+
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.scale(scale, scale);
+
+  // 接地陰影
+  ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
+  ctx.beginPath();
+  ctx.ellipse(64, 84, 52, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 第 1 層：下層車身與履帶/輪組（依 hullDir 切換）
+  ctx.save();
+  if (hullDir === "left") {
+    ctx.translate(128, 0);
+    ctx.scale(-1, 1);
+  }
+  if (hullDir === "right" || hullDir === "left") {
+    drawBlock(ctx, 16, 56 + bob, 96, 18, trackF, trackT, trackS, 6);
+    const treadStep = Math.floor(now / 80) % 6;
+    ctx.fillStyle = "#94a3b8";
+    for (let i = 0; i < 5; i++) {
+      ctx.fillRect(22 + i * 18 + treadStep, 60 + bob, 8, 8);
+    }
+    drawBlock(ctx, 18, 40 + bob, 92, 18, bodyF, bodyT, bodyS, 8);
+  } else {
+    drawBlock(ctx, 16, 54 + bob, 18, 22, trackF, trackT, trackS, 5);
+    drawBlock(ctx, 94, 54 + bob, 18, 22, trackF, trackT, trackS, 5);
+    drawBlock(ctx, 28, 42 + bob, 72, 24, bodyF, bodyT, bodyS, 10);
+    if (hullDir !== "back") {
+      ctx.fillStyle = isCharging ? "#fde047" : "#facc15";
+      ctx.fillRect(34, 56 + bob, 10, 6);
+      ctx.fillRect(84, 56 + bob, 10, 6);
+    }
+  }
+  ctx.restore();
+
+  // 第 2 層：上層獨立旋轉砲塔與主砲管（依 turretDir 切換）
+  ctx.save();
+  if (turretDir === "left") {
+    ctx.translate(128, 0);
+    ctx.scale(-1, 1);
+  }
+  const barrelLen = isTank ? 44 : 30;
+  const barrelH = isTank ? 8 : 5.5;
+  if (turretDir === "right" || turretDir === "left") {
+    drawBlock(ctx, 36, 22 + bob, 52, 18, bodyF, bodyT, bodyS, 7);
+    drawBlock(ctx, 88 - recoilOffset, 27 + bob, barrelLen, barrelH, "#475569", "#94a3b8", "#1e293b", 3);
+  } else if (turretDir === "back") {
+    drawBlock(ctx, 38, 22 + bob, 52, 20, bodyF, bodyT, bodyS, 8);
+    drawBlock(ctx, 60, 12 + bob, 8, 12, "#64748b", "#cbd5e1", "#334155", 2);
+  } else {
+    drawBlock(ctx, 38, 22 + bob, 52, 20, bodyF, bodyT, bodyS, 8);
+    drawBlock(ctx, 60, 32 + bob - recoilOffset * 0.5, barrelH, barrelLen * 0.75, "#475569", "#94a3b8", "#1e293b", 3);
+    ctx.fillStyle = isCharging ? "#ef4444" : "#38bdf8";
+    ctx.fillRect(46, 27 + bob, 10, 5);
+  }
+  ctx.restore();
+
+  ctx.restore();
+}
+
+export function drawFieldNPC(ctx, npc, x, y, w, h, now) {
+  if (!npc) return;
+  const role = npc.role || "merchant";
+  const bob = Math.sin(now * 0.004) * 2.2;
+  const scale = Math.min(w / 96, h / 112);
+  const drawW = 96 * scale;
+  const drawH = 112 * scale;
+  const ox = x + (w - drawW) / 2;
+  const oy = y + (h - drawH) / 2;
+
+  const rolePalette = {
+    merchant:      { suitF: "#312e81", suitT: "#4f46e5", suitS: "#1e1b4b", accent: "#facc15", badge: "黑市" },
+    wounded_pmc:   { suitF: "#7f1d1d", suitT: "#dc2626", suitS: "#450a0a", accent: "#4ade80", badge: "救援" },
+    intel_officer: { suitF: "#0f172a", suitT: "#0284c7", suitS: "#082f49", accent: "#38bdf8", badge: "情報" },
+    engineer:      { suitF: "#92400e", suitT: "#f59e0b", suitS: "#451a03", accent: "#fb923c", badge: "工程" },
+  };
+  const pal = rolePalette[role] || rolePalette.merchant;
+
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.scale(scale, scale);
+
+  // 可互動光圈
+  ctx.strokeStyle = pal.accent;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(48, 104, 24 + Math.sin(now * 0.006) * 2, 5.5, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  drawBlock(ctx, 33, 74, 11, 28, "#1e293b", "#334155", "#0f172a", 4);
+  drawBlock(ctx, 50, 74, 11, 28, "#1e293b", "#334155", "#0f172a", 4);
+  drawBlock(ctx, 31, 40 + bob, 32, 35, pal.suitF, pal.suitT, pal.suitS, 6);
+  drawBlock(ctx, 34, 15 + bob, 24, 23, "#eab38f", "#f5c6a5", "#c68b63", 6);
+  drawBlock(ctx, 33, 13 + bob, 26, 8, pal.suitF, pal.suitT, pal.suitS, 6);
+
+  ctx.fillStyle = pal.accent;
+  ctx.fillRect(38, 24 + bob, 6, 4);
+  ctx.fillRect(49, 24 + bob, 6, 4);
+
+  // 頭頂角色徽章
+  ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+  ctx.fillRect(24, -4 + bob, 44, 14);
+  ctx.strokeStyle = pal.accent;
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(24, -4 + bob, 44, 14);
+  ctx.fillStyle = pal.accent;
+  ctx.font = "bold 9px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(pal.badge, 46, 6 + bob);
+
+  ctx.restore();
+}
+
+export function drawLootCrate(ctx, crate, x, y, w, h, now) {
+  if (!crate) return;
+  const tier = Math.max(1, Math.min(5, Number(crate.tier || 1)));
+  const rc = RARITY_COLORS[tier] || RARITY_COLORS[1];
+  const floatY = Math.sin(now * 0.0045) * 3;
+  const scale = Math.min(w / 80, h / 80);
+  const drawW = 80 * scale;
+  const drawH = 80 * scale;
+  const ox = x + (w - drawW) / 2;
+  const oy = y + (h - drawH) / 2;
+
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.scale(scale, scale);
+
+  ctx.fillStyle = rc.glow;
+  ctx.beginPath();
+  ctx.ellipse(40, 68, 26, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  drawBlock(ctx, 20, 28 + floatY, 36, 34, "#334155", "#64748b", "#0f172a", 7);
+  ctx.strokeStyle = rc.main;
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(20, 28 + floatY, 36, 34);
+
+  ctx.fillStyle = rc.main;
+  ctx.font = "bold 9px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(`T${tier}·${rc.label}`, 38, 22 + floatY);
+
+  ctx.restore();
+}
+
+// ==========================================================
+// 四、統一渲染入口（viewDir: "front" | "right" | "left" | "back"）
 // ==========================================================
 export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
   const kind = mob.isBoss ? "boss" : (mob.kind || "rusher");
@@ -995,13 +1201,11 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
   ctx.translate(ox, oy);
   ctx.scale(scale, scale);
 
-  // 腳底接地陰影
   ctx.fillStyle = kind === "drone" ? "rgba(0, 0, 0, 0.24)" : "rgba(0, 0, 0, 0.38)";
   ctx.beginPath();
   ctx.ellipse(50, 108, mob.isBoss ? 34 : (kind === "drone" ? 18 : 24), 6.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Boss 蓄力或狂暴光環
   if (isCharging) {
     const pulse = 44 + Math.sin(now / 65) * 6;
     ctx.fillStyle = blink ? "rgba(250, 204, 21, 0.24)" : "rgba(239, 68, 68, 0.28)";
@@ -1015,7 +1219,6 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
     ctx.fill();
   }
 
-  // 繪製本體（朝左時自動做水平鏡像翻轉）
   ctx.save();
   if (isMirror) {
     ctx.translate(100, 0);
@@ -1049,7 +1252,6 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
   }
   ctx.restore();
 
-  // Boss 蓄力進度條
   if (isCharging) {
     const remRatio = Math.max(0, Math.min(1, (mob.chargeEndAt - now) / 2200));
     ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
@@ -1058,7 +1260,6 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
     ctx.fillRect(18, 109, 64 * (1 - remRatio), 5.5);
   }
 
-  // 閃光彈暈眩：頭頂 3 顆無框方塊星星繞圈旋轉
   if (isStunned) {
     for (let i = 0; i < 3; i++) {
       const a = now / 180 + (i * Math.PI * 2) / 3;
@@ -1069,7 +1270,6 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
     }
   }
 
-  // 破甲爆裂方塊碎片（純本機）
   for (let i = fx.shards.length - 1; i >= 0; i--) {
     const p = fx.shards[i];
     const age = now - p.born;
@@ -1085,7 +1285,6 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
     ctx.fillRect(px - p.sz / 2, py - p.sz / 2, p.sz, p.sz);
   }
 
-  // 醫護兵回血綠色十字粒子（純本機）
   for (let i = fx.heals.length - 1; i >= 0; i--) {
     const hObj = fx.heals[i];
     const age = now - hObj.born;
