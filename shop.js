@@ -1,7 +1,6 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.0 - 遊戲幣經濟、商店、戰術補給與 V9.0 戰利品背包模組 (shop.js)
-// 保留 v8.7.0 雙幣商店/每日簽到/5格垂直補給列/鑰匙限購
-// V9.0 新增：白→金 5 階戰利品背包明細、負重計算與商店一鍵變現
+// GLOBAL AR HUNT v9.0.1 - 遊戲幣經濟、商店、4階戰術背包與 V9.0 補給模組 (shop.js)
+// 以原碼增量更新：常駐顯示 4 階戰術背包升級與負重 + 新增 V9.0 神經鎮靜劑／穿甲彈匣
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -14,6 +13,8 @@ export const AD_REVIVE_DAILY_MAX = 3;
 export const KILL_COIN_REWARD = 30;
 export const ADRENALINE_DURATION_MS = 30 * 1000;
 export const ADRENALINE_COOLDOWN_MS = 15 * 1000;
+export const SEDATIVE_DURATION_MS = 45 * 1000;
+export const AP_AMMO_DURATION_MS = 30 * 1000;
 
 const GUEST_STARTER_KEY = "ar_guest_starter_claimed_v1";
 
@@ -25,14 +26,24 @@ const LOOT_TIER_STYLE = {
   5: { color: "#fbbf24", label: "珍品" },
 };
 
+// V9.0 四階戰術背包定義
+export const BAG_TIERS = [
+  { tier: 1, name: "T1 制式戰術背包", maxWeight: 25, price: 0,    desc: "基礎出勤背包，上限 25 kg" },
+  { tier: 2, name: "T2 突擊擴容背包", maxWeight: 40, price: 350,  desc: "擴充至 40 kg，大幅延後高負重晃動" },
+  { tier: 3, name: "T3 特勤重載背包", maxWeight: 60, price: 800,  desc: "擴充至 60 kg，適合長時間公園搜刮" },
+  { tier: 4, name: "T4 外骨骼戰術包", maxWeight: 90, price: 1600, desc: "頂級 90 kg 負重上限，滿載珍品不手抖" },
+];
+
 export const SHOP_ITEMS = [
-  { id: "plate", name: "抗彈板", shortName: "抗彈板", icon: "🛡️", dot: "cyan", price: 80, cdMs: 8 * 1000, sub: "+100盾", desc: "甲值 1～299 時立即修復 +100 護甲（破甲須等 2 分鐘重置）· 冷卻 8s", inQuickBar: true, isAdrenaline: false },
-  { id: "med", name: "恢復針劑", shortName: "急救針", icon: "💉", dot: "green", price: 80, cdMs: 8 * 1000, sub: "+30%血", desc: "立即回復 +30 HP（30% 血量）· 冷卻 8s", inQuickBar: true, isAdrenaline: false },
-  { id: "adrA", name: "腎上腺素 A 型", shortName: "腎上腺A", buffLabel: "A型", icon: "🔴", dot: "red", price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "目標+30%", desc: "目標框與命中判定放大 30% · 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true, isAdrenaline: true },
-  { id: "adrB", name: "腎上腺素 B 型", shortName: "腎上腺B", buffLabel: "B型", icon: "🟡", dot: "yellow", price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "換彈-30%", desc: "換彈速度加快 30%（時間 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true, isAdrenaline: true },
-  { id: "adrC", name: "腎上腺素 C 型", shortName: "腎上腺C", buffLabel: "C型", icon: "🔵", dot: "blue", price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "散射-30%", desc: "減少子彈散射 30%（散佈 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true, isAdrenaline: true },
-  { id: "dungeonKey", name: "副本鑰匙", shortName: "鑰匙", icon: "🔑", dot: "gold", price: 150, cdMs: 0, sub: "普/困用", desc: "立即跳過普通／困難據點 2 小時冷卻時間，直接開啟副本", inQuickBar: false, isAdrenaline: false },
-  { id: "hellKey", name: "地獄副本鑰匙", shortName: "地獄鑰匙", icon: "🗝️", dot: "red", price: 400, cdMs: 0, dailyLimit: HELL_KEY_DAILY_MAX, dailyKey: "hellKeyBought", sub: "地獄用", desc: `立即跳過地獄級據點 4 小時冷卻時間（單日限購 ${HELL_KEY_DAILY_MAX} 支）`, inQuickBar: false, isAdrenaline: false },
+  { id: "plate",      name: "抗彈板",       shortName: "抗彈板", icon: "🛡️", dot: "cyan",   price: 80,  cdMs: 8 * 1000,               sub: "+100盾",   desc: "甲值 1～299 時立即修復 +100 護甲（破甲須等 2 分鐘重置）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
+  { id: "med",        name: "恢復針劑",     shortName: "急救針", icon: "💉", dot: "green",  price: 80,  cdMs: 8 * 1000,               sub: "+30%血",   desc: "立即回復 +30 HP（30% 血量）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
+  { id: "sedative",   name: "神經鎮靜劑",   shortName: "鎮靜劑", icon: "🧪", dot: "cyan",   price: 120, cdMs: 15 * 1000, durMs: SEDATIVE_DURATION_MS, sub: "穩槍45s", desc: "V9.0 新物資：45 秒內槍身晃動減半（×0.5），抵銷殘血與高負重手抖 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
+  { id: "apAmmo",     name: "穿甲彈匣",     shortName: "穿甲彈", icon: "🔥", dot: "red",    price: 150, cdMs: 15 * 1000, durMs: AP_AMMO_DURATION_MS,  sub: "破甲+50%", desc: "V9.0 新物資：30 秒內對護甲與裝甲車傷害 +50% 並附加破甲 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
+  { id: "adrA",       name: "腎上腺素 A 型", shortName: "腎上腺A", buffLabel: "A型", icon: "🔴", dot: "red",    price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "目標+30%", desc: "目標框與命中判定放大 30% · 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
+  { id: "adrB",       name: "腎上腺素 B 型", shortName: "腎上腺B", buffLabel: "B型", icon: "🟡", dot: "yellow", price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "換彈-30%", desc: "換彈速度加快 30%（時間 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
+  { id: "adrC",       name: "腎上腺素 C 型", shortName: "腎上腺C", buffLabel: "C型", icon: "🔵", dot: "blue",   price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "散射-30%", desc: "減少子彈散射 30%（散佈 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
+  { id: "dungeonKey", name: "副本鑰匙",     shortName: "鑰匙",   icon: "🔑", dot: "gold",   price: 150, cdMs: 0, sub: "普/困用", desc: "立即跳過普通／困難據點 2 小時冷卻時間，直接開啟副本", inQuickBar: false, isAdrenaline: false },
+  { id: "hellKey",    name: "地獄副本鑰匙", shortName: "地獄鑰匙", icon: "🗝️", dot: "red",  price: 400, cdMs: 0, dailyLimit: HELL_KEY_DAILY_MAX, dailyKey: "hellKeyBought", sub: "地獄用", desc: `立即跳過地獄級據點 4 小時冷卻時間（單日限購 ${HELL_KEY_DAILY_MAX} 支）`, inQuickBar: false, isAdrenaline: false },
 ];
 
 export const QUICK_SUPPLY_ITEMS = SHOP_ITEMS.filter((it) => it.inQuickBar);
@@ -50,11 +61,11 @@ export function getTodayKey(ts = nowMs()) {
 }
 
 export function createDefaultInv() {
-  return { plate: 0, med: 0, adrA: 0, adrB: 0, adrC: 0, dungeonKey: 0, hellKey: 0 };
+  return { plate: 0, med: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0, dungeonKey: 0, hellKey: 0 };
 }
 
 export function createDefaultCd() {
-  return { plate: 0, med: 0, adrA: 0, adrB: 0, adrC: 0 };
+  return { plate: 0, med: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0 };
 }
 
 export function normalizeInv(raw) {
@@ -91,6 +102,10 @@ export function getActiveAdrenaline(state, now = nowMs()) {
   return state.activeBuff.id;
 }
 
+export function getBagMeta(tier = 1) {
+  return BAG_TIERS.find((b) => b.tier === tier) || BAG_TIERS[0];
+}
+
 export function getLootBagSummary(state) {
   const bag = Array.isArray(state?.lootBag) ? state.lootBag : [];
   let totalCoins = 0;
@@ -99,9 +114,12 @@ export function getLootBagSummary(state) {
     totalCoins += Number(it?.sellCoins || 25);
     totalWeight += Number(it?.weight || 0.25);
   });
-  const maxWeight = state?.maxBagWeight || 35;
+  const bagMeta = getBagMeta(state?.bagTier || 1);
+  const maxWeight = Math.max(bagMeta.maxWeight, Number(state?.maxBagWeight || bagMeta.maxWeight));
   const pct = Math.round((totalWeight / Math.max(1, maxWeight)) * 100);
   return {
+    tier: bagMeta.tier,
+    bagName: bagMeta.name,
     count: bag.length,
     totalCoins: Math.round(totalCoins),
     totalWeight: Number(totalWeight.toFixed(2)),
@@ -130,6 +148,23 @@ export function sellAllLootInShop(bonusMult = 1) {
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
   return earned;
+}
+
+function upgradeBagTier(targetBag) {
+  const st = deps.getState();
+  if ((st.bagTier || 1) >= targetBag.tier) return;
+  if ((st.coins || 0) < targetBag.price) {
+    deps.showToast(`🪙 遊戲幣不足（需要 ${targetBag.price} 幣）`, 1500);
+    return;
+  }
+  st.coins -= targetBag.price;
+  st.bagTier = targetBag.tier;
+  st.maxBagWeight = targetBag.maxWeight;
+  deps.playTone?.("loot");
+  deps.showToast(`🎒 已升級為【${targetBag.name}】（負重上限 ${targetBag.maxWeight} kg）`, 2200);
+  renderShopModal();
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
 }
 
 export function claimStarterCoins(state, isGoogle, cloudClaimed) {
@@ -208,7 +243,6 @@ export function renderShopModal() {
   const daily = ensureDailyReset(st);
 
   if ($("shop-pts")) $("shop-pts").textContent = st.points;
-  if ($("shop-rockets")) $("shop-rockets").textContent = st.rockets;
   if ($("shop-revives")) $("shop-revives").textContent = st.revives;
   if ($("shop-coins")) $("shop-coins").textContent = st.coins;
   if ($("daily-med-info")) {
@@ -224,29 +258,57 @@ export function renderShopModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // V9.0 戰利品背包變現卡（有搜到戰利品時置頂顯示）
+  // 1) 常駐顯示：V9.0 戰術背包狀態與戰利品變現卡
   const lootSum = getLootBagSummary(st);
-  if (lootSum.count > 0) {
-    const bag = st.lootBag || [];
-    const previewChips = bag.slice(0, 6).map((it) => {
-      const ts = LOOT_TIER_STYLE[it.tier] || LOOT_TIER_STYLE[1];
-      return `<span style="color:${ts.color};font-weight:700;">[T${it.tier || 1}] ${escHtml(it.name)}</span>`;
-    }).join("、") + (bag.length > 6 ? ` 等 ${bag.length} 件` : "");
+  const bag = st.lootBag || [];
+  const nextBag = BAG_TIERS.find((b) => b.tier === lootSum.tier + 1) || null;
+  const previewChips = lootSum.count > 0
+    ? bag.slice(0, 6).map((it) => {
+        const ts = LOOT_TIER_STYLE[it.tier] || LOOT_TIER_STYLE[1];
+        return `<span style="color:${ts.color};font-weight:700;">[T${it.tier || 1}] ${escHtml(it.name)}</span>`;
+      }).join("、") + (bag.length > 6 ? ` 等 ${bag.length} 件` : "")
+    : "目前尚無戰利品（擊毀裝甲車、開啟戰利品箱可獲得）";
 
-    const lootCard = document.createElement("div");
-    lootCard.className = "shop-item";
-    lootCard.style.borderColor = "rgba(251, 191, 36, 0.55)";
-    lootCard.innerHTML = `
+  const bagCard = document.createElement("div");
+  bagCard.className = "shop-item";
+  bagCard.style.borderColor = lootSum.overweight ? "rgba(239, 68, 68, 0.7)" : "rgba(56, 189, 248, 0.55)";
+  bagCard.innerHTML = `
+    <div class="shop-item-info">
+      <b>🎒 ${escHtml(lootSum.bagName)}</b>（負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · ${lootSum.pct}%）
+      <div class="muted">${previewChips}</div>
+      <div class="muted">${lootSum.count > 0 ? "提示：找戰場「黑市走私商」NPC 出售可享 +15%～+25% 溢價" : "提示：負重 ≥ 75% 會增加開火手抖，可升級背包擴充上限"}</div>
+    </div>
+    ${lootSum.count > 0
+      ? `<button type="button" class="btn-mini gold js-sell-all-loot">💰 變現 +${lootSum.totalCoins}</button>`
+      : `<button type="button" class="btn-mini" disabled>空背包</button>`}`;
+  bagCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
+  list.appendChild(bagCard);
+
+  // 2) 常駐顯示：下一階戰術背包升級卡（滿階顯示已達頂階）
+  const upgCard = document.createElement("div");
+  upgCard.className = "shop-item";
+  upgCard.style.borderColor = "rgba(251, 191, 36, 0.48)";
+  if (nextBag) {
+    upgCard.innerHTML = `
       <div class="shop-item-info">
-        <b>📦 搜打撤戰利品背包</b>（${lootSum.count} 件 · ${lootSum.totalWeight}/${lootSum.maxWeight} kg）
-        <div class="muted">${previewChips}</div>
-        <div class="muted">提示：找戰場「黑市走私商」NPC 出售可享 +15%～+25% 溢價</div>
+        <b>⬆️ 升級背包：${escHtml(nextBag.name)}</b>（上限 ${nextBag.maxWeight} kg）
+        <div class="muted">${nextBag.desc}</div>
       </div>
-      <button type="button" class="btn-mini gold js-sell-all-loot">💰 變現 +${lootSum.totalCoins}</button>`;
-    lootCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
-    list.appendChild(lootCard);
+      <button type="button" class="btn-mini gold js-upg-bag">${nextBag.price} 幣</button>`;
+    const uBtn = upgCard.querySelector(".js-upg-bag");
+    if ((st.coins || 0) < nextBag.price) uBtn?.classList.add("cant-afford");
+    uBtn?.addEventListener("click", () => upgradeBagTier(nextBag));
+  } else {
+    upgCard.innerHTML = `
+      <div class="shop-item-info">
+        <b>🏆 戰術背包已達頂階（T4 外骨骼戰術包 · 90 kg）</b>
+        <div class="muted">已擁有最高負重容量</div>
+      </div>
+      <button type="button" class="btn-mini accent" disabled>已滿階</button>`;
   }
+  list.appendChild(upgCard);
 
+  // 3) 戰術消耗品與副本鑰匙清單
   SHOP_ITEMS.forEach((item) => {
     const owned = st.inv[item.id] || 0;
     const hasLimit = Boolean(item.dailyLimit && item.dailyKey);
@@ -352,6 +414,38 @@ export function useSupplyItem(itemId) {
     return;
   }
 
+  if (item.id === "sedative") {
+    if (now < (st.sedativeUntil || 0)) {
+      deps.showToast(`🧪 神經鎮靜劑生效中（剩 ${Math.ceil((st.sedativeUntil - now) / 1000)}s）`, 1300);
+      return;
+    }
+    const cdLeft = (st.itemCdUntil.sedative || 0) - now;
+    if (cdLeft > 0) { deps.showToast(`⏳ 神經鎮靜劑冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
+    st.inv.sedative -= 1;
+    st.sedativeUntil = now + item.durMs;
+    st.itemCdUntil.sedative = st.sedativeUntil + item.cdMs;
+    deps.playTone?.("hit");
+    deps.showToast("🧪 神經鎮靜劑啟動！45 秒內晃動減半", 1800);
+    renderSupplyStrip(); updateSupplyAndBuffTimers(st, now); deps.syncSelf?.(true);
+    return;
+  }
+
+  if (item.id === "apAmmo") {
+    if (now < (st.apAmmoUntil || 0)) {
+      deps.showToast(`🔥 穿甲彈匣生效中（剩 ${Math.ceil((st.apAmmoUntil - now) / 1000)}s）`, 1300);
+      return;
+    }
+    const cdLeft = (st.itemCdUntil.apAmmo || 0) - now;
+    if (cdLeft > 0) { deps.showToast(`⏳ 穿甲彈匣冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
+    st.inv.apAmmo -= 1;
+    st.apAmmoUntil = now + item.durMs;
+    st.itemCdUntil.apAmmo = st.apAmmoUntil + item.cdMs;
+    deps.playTone?.("reload");
+    deps.showToast("🔥 裝填穿甲彈匣！30 秒內對護甲／裝甲車傷害 +50%", 1800);
+    renderSupplyStrip(); updateSupplyAndBuffTimers(st, now); deps.syncSelf?.(true);
+    return;
+  }
+
   if (item.isAdrenaline) {
     const activeId = getActiveAdrenaline(st, now);
     if (activeId) {
@@ -387,7 +481,6 @@ export function renderSupplyStrip() {
     btn.innerHTML = `
       <span class="sp-head"><i class="sp-dot ${item.dot}"></i><span class="sp-name">${item.shortName}</span></span>
       <span class="sp-sub">${item.sub} · x${count}</span>`;
-    // pointerdown 支援左手長壓舉盾＋右手同時點擊補血／抗彈板
     btn.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       useSupplyItem(item.id);
@@ -404,6 +497,14 @@ export function updateSupplyAndBuffTimers(st, now) {
       const rem = Math.max(1, Math.ceil((st.activeBuff.endAt - now) / 1000));
       pill.className = `buff-pill ${st.activeBuff.dot}`;
       pill.innerHTML = `<i class="bp-dot"></i>${st.activeBuff.label} ${rem}s`;
+    } else if (now < (st.apAmmoUntil || 0)) {
+      const rem = Math.max(1, Math.ceil((st.apAmmoUntil - now) / 1000));
+      pill.className = "buff-pill red";
+      pill.innerHTML = `<i class="bp-dot"></i>穿甲 ${rem}s`;
+    } else if (now < (st.sedativeUntil || 0)) {
+      const rem = Math.max(1, Math.ceil((st.sedativeUntil - now) / 1000));
+      pill.className = "buff-pill cyan";
+      pill.innerHTML = `<i class="bp-dot"></i>穩槍 ${rem}s`;
     } else {
       pill.className = "buff-pill hidden";
       pill.textContent = "";
@@ -418,7 +519,9 @@ export function updateSupplyAndBuffTimers(st, now) {
     if (!btn) return;
     const subEl = btn.querySelector(".sp-sub");
     const count = st.inv[item.id] || 0;
-    const isThisActive = activeId === item.id;
+    const isSedActive = item.id === "sedative" && now < (st.sedativeUntil || 0);
+    const isApActive = item.id === "apAmmo" && now < (st.apAmmoUntil || 0);
+    const isThisActive = activeId === item.id || isSedActive || isApActive;
     const cdUntil = st.itemCdUntil[item.id] || 0;
     const inCd = !isThisActive && now < cdUntil;
     const blockedByOther = item.isAdrenaline && activeId && !isThisActive;
@@ -428,7 +531,11 @@ export function updateSupplyAndBuffTimers(st, now) {
     btn.classList.toggle("on-cd", inCd || Boolean(blockedByOther) || brokenPlate);
     btn.classList.toggle("empty", count <= 0 && !isThisActive);
     if (!subEl) return;
-    if (isThisActive) {
+    if (isSedActive) {
+      subEl.textContent = `生效 ${Math.max(1, Math.ceil((st.sedativeUntil - now) / 1000))}s · x${count}`;
+    } else if (isApActive) {
+      subEl.textContent = `生效 ${Math.max(1, Math.ceil((st.apAmmoUntil - now) / 1000))}s · x${count}`;
+    } else if (activeId === item.id && st.activeBuff) {
       subEl.textContent = `生效 ${Math.max(1, Math.ceil((st.activeBuff.endAt - now) / 1000))}s · x${count}`;
     } else if (brokenPlate) {
       subEl.textContent = `破甲 · x${count}`;
