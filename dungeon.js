@@ -1,8 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V9.0 - Extraction Dungeon, Armored Vehicles, NPCs & Event Scheduler
-// 完整保留 v8.7.8 3D 三種副本/空投/測試快照/8兵種AI + 整合 V9.0 雙層裝甲車/4種NPC/EVENT_SCHEDULES
+// GLOBAL AR HUNT v9.0 - Extraction Dungeon, Armored Vehicles, NPCs & Event Scheduler
+// 保留 v8.7.8 3D 三種副本/空投/測試據點/8兵種AI + 對齊 shop.js ID
+// V9.0 實機整合：雙層8方向裝甲車巡邏與主砲、4種NPC真實交易/救援/懸賞/維修、5階戰利品箱
 // ==========================================================
-import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=8.7.0";
+import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
 export const SITE_TRIGGER_M = 80;
 export const AIRDROP_TRIGGER_M = 50;
@@ -27,7 +28,7 @@ const OVERPASS_ENDPOINTS = [
   "https://overpass.kumi.systems/api/interpreter",
 ];
 
-// ── V9.0 模組化突發事件排程表（日後新增活動只需在此複製貼上物件） ──
+// ── V9.0 模組化突發事件排程表（已對齊 shop.js 道具 ID 與遊戲幣經濟） ──
 export const EVENT_SCHEDULES = [
   {
     id: "evt_black_market",
@@ -39,11 +40,11 @@ export const EVENT_SCHEDULES = [
     hours: null,
     dateRange: null,
     chance: 0.55,
-    greeting: "特勤，這批軍規物資只在這裡停留幾分鐘。要趁現在把戰利品變現，還是補點高級補給？",
+    greeting: "特勤，這批軍規物資只在這裡停留幾分鐘。要趁現在把戰利品高價變現，還是補點高級針劑？",
     options: [
-      { label: "💰 高價出售背包戰利品 (+15% CR)", action: "sell_all_loot", bonusMult: 1.15 },
-      { label: "⚡ 購買戰鬥腎上腺素 x1 (750 CR)", action: "buy_supply", itemId: "adrenaline", costCR: 750 },
-      { label: "🧪 購買神經鎮靜劑 x1 (550 CR)", action: "buy_supply", itemId: "sedative", costCR: 550 },
+      { label: "💰 高價出售背包戰利品 (+15% 幣)", action: "sell_all_loot", bonusMult: 1.15 },
+      { label: "🔴 購買腎上腺素 A 型 x1 (85 幣)", action: "buy_supply", itemId: "adrA", costCoins: 85 },
+      { label: "🔵 購買腎上腺素 C 型 x1 (85 幣)", action: "buy_supply", itemId: "adrC", costCoins: 85 },
       { label: "✖ 結束通訊", action: "close" },
     ],
   },
@@ -57,9 +58,9 @@ export const EVENT_SCHEDULES = [
     hours: null,
     dateRange: null,
     chance: 0.50,
-    greeting: "咳……我的小隊被巡邏裝甲車伏擊了。如果你有急救針，救我一把，我把藏好的機密座標和技術祕石交給你！",
+    greeting: "咳……我的小隊被巡邏裝甲車伏擊了。如果你有恢復針劑，救我一把，我把藏好的紫金戰利品箱座標交給你！",
     options: [
-      { label: "💉 交出急救針 x1（換取技術祕石＋隱藏紫金箱）", action: "heal_wounded", costItem: "med_stim" },
+      { label: "💉 交出恢復針劑 x1（換取 T5 珍品箱＋120 幣）", action: "heal_wounded", costItem: "med" },
       { label: "✖ 暫時離開", action: "close" },
     ],
   },
@@ -73,9 +74,9 @@ export const EVENT_SCHEDULES = [
     hours: null,
     dateRange: null,
     chance: 0.45,
-    greeting: "雷達截獲敵方裝甲巡邏隊正進入公園。接下這份 180 秒緊急懸賞，擊毀裝甲載具立刻撥發功勳！",
+    greeting: "雷達截獲敵方裝甲巡邏車正進入區域。接下這份 180 秒緊急懸賞，擊毀裝甲載具立刻撥發高額獎金與積分！",
     options: [
-      { label: "🎯 接取懸賞：180秒內擊毀裝甲車 (+2500 CR / +25 MP)", action: "start_armor_bounty", durationSec: 180, rewardCR: 2500, rewardMP: 25 },
+      { label: "🎯 接取懸賞：180秒內擊毀裝甲車 (+250 幣 / +25 分)", action: "start_armor_bounty", durationSec: 180, rewardCoins: 250, rewardPts: 25 },
       { label: "✖ 拒絕任務", action: "close" },
     ],
   },
@@ -89,9 +90,9 @@ export const EVENT_SCHEDULES = [
     hours: null,
     dateRange: null,
     chance: 0.45,
-    greeting: "看你的抗彈板和盾牌磨損不少啊。給我一點工本費，我三秒內幫你現場焊補到滿耐久。",
+    greeting: "看你的防爆盾磨損不少啊。給我一點工本費，我立刻幫你現場焊補到滿耐久並順便處理輕傷。",
     options: [
-      { label: "🔧 緊急修復抗彈板與防爆盾 (600 CR)", action: "repair_gear", costCR: 600 },
+      { label: "🔧 現場修復防爆盾至滿值＋回 25 HP (60 幣)", action: "repair_gear", costCoins: 60 },
       { label: "✖ 不用，謝謝", action: "close" },
     ],
   },
@@ -105,13 +106,21 @@ export const EVENT_SCHEDULES = [
     hours: [18, 2],
     dateRange: null,
     chance: 0.85,
-    greeting: "週末夜戰特供！我手邊有剛解密的武器設計圖與技術祕石，手快有手慢無。",
+    greeting: "週末夜戰特供！我手邊有特價副本鑰匙，也高價收購你搜到的戰利品。",
     options: [
-      { label: "💎 購買技術祕石 x1 (2800 CR)", action: "buy_supply", itemId: "tech_stone", costCR: 2800 },
-      { label: "💰 週末高價收購戰利品 (+25% CR)", action: "sell_all_loot", bonusMult: 1.25 },
+      { label: "🔑 特價購買副本鑰匙 x1 (120 幣)", action: "buy_supply", itemId: "dungeonKey", costCoins: 120 },
+      { label: "💰 週末高價收購戰利品 (+25% 幣)", action: "sell_all_loot", bonusMult: 1.25 },
       { label: "✖ 結束通訊", action: "close" },
     ],
   },
+];
+
+const FALLBACK_LOOT_TABLE = [
+  { id: "L01", tier: 1, name: "戰術絕緣膠帶", sellCoins: 25, weight: 0.15 },
+  { id: "L16", tier: 2, name: "強化碳纖管", sellCoins: 55, weight: 0.55 },
+  { id: "L28", tier: 3, name: "軍用加密隨身碟", sellCoins: 110, weight: 0.08 },
+  { id: "L38", tier: 4, name: "熱成像感測核心", sellCoins: 210, weight: 0.60 },
+  { id: "L46", tier: 5, name: "999.9 軍儲金條", sellCoins: 420, weight: 1.00 },
 ];
 
 export const DUNGEON_MODES = {
@@ -155,12 +164,11 @@ export const DUNGEON_VARIANTS = [
 ];
 
 export const DUNGEON_DROP_POOL = [
-  { id: "med_s", name: "小型急救包", icon: "🩹", weight: 28 },
-  { id: "med_l", name: "大型醫療箱", icon: "🩺", weight: 16 },
-  { id: "plate", name: "強化護甲片", icon: "🦺", weight: 22 },
-  { id: "adr_a", name: "腎上腺素A型", icon: "💉", weight: 14 },
-  { id: "adr_b", name: "腎上腺素B型", icon: "⚡", weight: 10 },
-  { id: "adr_c", name: "腎上腺素C型", icon: "🎯", weight: 10 },
+  { id: "med", name: "恢復針劑", icon: "💉", weight: 28 },
+  { id: "plate", name: "抗彈板", icon: "🛡️", weight: 26 },
+  { id: "adrA", name: "腎上腺素 A 型", icon: "🔴", weight: 16 },
+  { id: "adrB", name: "腎上腺素 B 型", icon: "🟡", weight: 15 },
+  { id: "adrC", name: "腎上腺素 C 型", icon: "🔵", weight: 15 },
 ];
 
 const MOB_ARCHETYPES = {
@@ -191,8 +199,8 @@ let ctx = {
   getState: () => null, now: () => Date.now(), distMeters, offsetLatLng,
   fmtMMSS: (ms) => `${Math.max(0, Math.ceil(ms / 1000))}s`, showToast: () => {},
   onSitesUpdated: () => {}, onSlotUpdated: () => {},
-  onPlayerHit: null, onLootPickup: null, onExtractSuccess: null,
-  onConsumeItem: null, onSpendCR: null, onGrantReward: null, onSellAllLoot: null, onRepairGear: null,
+  playTone: null, updateHudDom: null, syncSelf: null, renderSupplyStrip: null,
+  onPlayerHit: null, onLootPickup: null, onSellAllLoot: null, onRepairGear: null,
 };
 
 let osmSites = [], activeAirdrop = null, lastAirdropSpawnMs = 0;
@@ -200,7 +208,7 @@ let lastOsmFetchMs = 0, lastOsmLat = null, lastOsmLng = null, osmFetching = fals
 let testSite = null, testVariantId = localStorage.getItem(TEST_VARIANT_KEY) || "tower_normal";
 let slotDocsMap = new Map(), slotUnsub = null, slotSyncTimer = null;
 
-// V9.0 額外場景實體（雙層 8 方向裝甲車、4 種 NPC、戰利品箱、撤離點與懸賞）
+// V9.0 場景實體（雙層 8 方向裝甲車、4 種 NPC、5 階戰利品箱與懸賞）
 let v9Scene = {
   active: false,
   timeLeftSec: 300,
@@ -226,7 +234,17 @@ export function initDungeon(options) {
 }
 
 export function getDungeonStats() {
-  return { osmCount: osmSites.length, osmStatus, hasAirdrop: Boolean(activeAirdrop), testEnabled: Boolean(testSite), testVariantId, nextRotationMs: getNextRotationMs(ctx.now()) };
+  return {
+    osmCount: osmSites.length,
+    osmStatus,
+    hasAirdrop: Boolean(activeAirdrop),
+    testEnabled: Boolean(testSite),
+    testVariantId,
+    nextRotationMs: getNextRotationMs(ctx.now()),
+    v9Vehicles: v9Scene.vehicles.filter((v) => v.hp > 0).length,
+    v9Npcs: v9Scene.npcs.length,
+    v9Crates: v9Scene.crates.filter((c) => !c.opened).length,
+  };
 }
 
 export function getTestSiteVariant() { return testVariantId; }
@@ -356,8 +374,8 @@ export function getSiteVariant(site, now = ctx.now()) {
 }
 
 export function getRequiredKeyMeta(difficulty) {
-  if (difficulty === "hell") return { keyId: "key_hell", name: "地獄鑰匙", icon: "🗝️", price: 140, cdHours: 4, failMin: 20 };
-  return { keyId: "key_std", name: "副本鑰匙", icon: "🔑", price: 65, cdHours: 2, failMin: 10 };
+  if (difficulty === "hell") return { keyId: "hellKey", name: "地獄副本鑰匙", icon: "🗝️", price: 400, cdHours: 4, failMin: 20 };
+  return { keyId: "dungeonKey", name: "副本鑰匙", icon: "🔑", price: 150, cdHours: 2, failMin: 10 };
 }
 
 export function getCooldownMs(difficulty) { return difficulty === "hell" ? HELL_COOLDOWN_MS : SLOT_COOLDOWN_MS; }
@@ -755,6 +773,7 @@ export function stepMedicHeal(mob, allMobs, now = ctx.now()) {
   const amount = Math.round(Math.max(18, (target.maxHp || 100) * 0.16));
   target.hp = Math.min(target.maxHp || 100, target.hp + amount);
   mob.nextHealAt = now + 6500;
+  mob.healFxUntil = now + 1100;
   return { healed: true, targetName: target.name, amount };
 }
 
@@ -849,10 +868,205 @@ export function getModeReward(modeId, difficulty, isLeader = true) {
   };
 }
 
-// ── V9.0 戰術 NPC 對話框與突發事件輔助接口 ──
+// ==========================================================
+// V9.0 雙層 8 方向裝甲車／戰車、5 階戰利品箱與 4 種戰場 NPC 實機互動
+// ==========================================================
+
+export function spawnArmoredVehicle(kind = "apc", playerLat, playerLng, playerHeading = 0, distM = 28) {
+  const now = ctx.now();
+  const isTank = kind === "tank";
+  const pos = offsetLatLng(playerLat, playerLng, distM, playerHeading);
+  const veh = {
+    id: nextV9Id(isTank ? "tank" : "apc"),
+    kind: isTank ? "tank" : "apc",
+    isTank,
+    name: isTank ? "重型主戰坦克" : "裝甲運兵巡邏車",
+    lat: pos.lat,
+    lng: pos.lng,
+    dispLat: pos.lat,
+    dispLng: pos.lng,
+    anchorLat: playerLat,
+    anchorLng: playerLng,
+    floor: ctx.getState?.()?.floor || 1,
+    heading: normDeg(playerHeading + 90),
+    turretHeading: normDeg(playerHeading + 180),
+    orbitDir: Math.random() < 0.5 ? 1 : -1,
+    speedMps: isTank ? 2.4 : 3.4,
+    hp: isTank ? 1200 : 650,
+    maxHp: isTank ? 1200 : 650,
+    armor: isTank ? 600 : 280,
+    maxArmor: isTank ? 600 : 280,
+    dmg: isTank ? 32 : 18,
+    range: isTank ? 95 : 75,
+    attackMs: isTank ? 5200 : 3400,
+    nextAttackAt: now + 3200,
+    chargeEndAt: 0,
+    recoilUntil: 0,
+    rewardCoins: isTank ? 260 : 140,
+    rewardPts: isTank ? 30 : 16,
+  };
+  v9Scene.vehicles.push(veh);
+  v9Scene.active = true;
+  ctx.showToast?.(`🚜 警告！${veh.name} 已出現在前方 ${Math.round(distM)}m 處！`, 2600);
+  return veh;
+}
+
+export function spawnLootCrate(lat, lng, tier = 3, label = "") {
+  const crate = {
+    id: nextV9Id("crate"),
+    lat,
+    lng,
+    tier: clamp(Math.round(tier), 1, 5),
+    label: label || `T${clamp(Math.round(tier), 1, 5)} 戰利品箱`,
+    opened: false,
+  };
+  v9Scene.crates.push(crate);
+  return crate;
+}
+
+function rollLootForCrate(tier) {
+  if (typeof window !== "undefined" && window.ItemDB?.getLootByTier) {
+    const pool = window.ItemDB.getLootByTier(tier);
+    if (Array.isArray(pool) && pool.length > 0) {
+      const picked = pool[Math.floor(Math.random() * pool.length)];
+      return {
+        id: picked.id,
+        tier: picked.tier,
+        name: picked.name?.zh || picked.id,
+        sellCoins: Math.max(20, Math.round((picked.sellCR || 200) / 30)),
+        weight: picked.weight || 0.3,
+      };
+    }
+  }
+  const fb = FALLBACK_LOOT_TABLE.find((it) => it.tier === tier) || FALLBACK_LOOT_TABLE[0];
+  return { ...fb };
+}
+
+export function openLootCrate(crate) {
+  if (!crate || crate.opened) return null;
+  const st = ctx.getState?.();
+  if (!st) return null;
+  crate.opened = true;
+
+  const loot = rollLootForCrate(crate.tier || 1);
+  if (!Array.isArray(st.lootBag)) st.lootBag = [];
+  st.lootBag.push(loot);
+
+  const bonusCoins = Math.round(15 * (crate.tier || 1));
+  st.coins = (st.coins || 0) + bonusCoins;
+
+  ctx.playTone?.("loot");
+  ctx.showToast?.(`📦 獲得 T${loot.tier}【${loot.name}】（估值 ${loot.sellCoins} 幣）＋${bonusCoins} 幣！`, 2600);
+  ctx.onLootPickup?.(loot, crate);
+  ctx.updateHudDom?.();
+  ctx.syncSelf?.(true);
+  return loot;
+}
+
+export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now = ctx.now()) {
+  if (!vehicle || vehicle.hp <= 0) return { hit: false, destroyed: false };
+  const dmg = Math.max(1, Math.round(rawDmg));
+  let effDmg = dmg;
+  let armored = false;
+
+  if ((vehicle.armor || 0) > 0) {
+    armored = true;
+    const armorHit = isExplosive ? Math.round(dmg * 1.8) : Math.max(4, Math.round(dmg * 0.45));
+    vehicle.armor = Math.max(0, vehicle.armor - armorHit);
+    effDmg = isExplosive ? Math.round(dmg * 0.9) : Math.max(2, Math.round(dmg * 0.25));
+    if (!isExplosive) ctx.playTone?.("ricochet");
+  }
+
+  vehicle.hp = Math.max(0, vehicle.hp - effDmg);
+
+  if (vehicle.hp <= 0) {
+    const st = ctx.getState?.();
+    let bountyCleared = false;
+    let totalCoins = vehicle.rewardCoins || 140;
+    let totalPts = vehicle.rewardPts || 16;
+
+    if (v9Scene.bounty && v9Scene.bounty.type === "armor" && now <= v9Scene.bounty.expiresAt) {
+      bountyCleared = true;
+      totalCoins += v9Scene.bounty.rewardCoins || 250;
+      totalPts += v9Scene.bounty.rewardPts || 25;
+      v9Scene.bounty = null;
+    }
+
+    if (st) {
+      st.coins = (st.coins || 0) + totalCoins;
+      st.points = (st.points || 0) + totalPts;
+    }
+
+    spawnLootCrate(vehicle.lat, vehicle.lng, vehicle.isTank ? 5 : 4, `${vehicle.name}殘骸箱`);
+    v9Scene.vehicles = v9Scene.vehicles.filter((v) => v.hp > 0);
+
+    ctx.playTone?.("explosion");
+    ctx.showToast?.(
+      bountyCleared
+        ? `💥 懸賞完成！擊毀${vehicle.name} ＋${totalCoins} 幣 / ＋${totalPts} 分，掉落高階殘骸箱！`
+        : `💥 擊毀${vehicle.name}！＋${totalCoins} 幣 / ＋${totalPts} 分，已掉落高階殘骸箱！`,
+      3200
+    );
+    ctx.updateHudDom?.();
+    ctx.syncSelf?.(true);
+    return { hit: true, armored, effDmg, destroyed: true, rewardCoins: totalCoins, rewardPts: totalPts, bountyCleared };
+  }
+
+  return { hit: true, armored, effDmg, destroyed: false };
+}
+
+export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
+  if (!state || !state.inGame) return;
+
+  // 懸賞倒數逾期檢查
+  if (v9Scene.bounty && now > v9Scene.bounty.expiresAt) {
+    v9Scene.bounty = null;
+    ctx.showToast?.("⏳ 裝甲車緊急懸賞已逾時失效", 2000);
+  }
+
+  if (!Array.isArray(v9Scene.vehicles) || v9Scene.vehicles.length === 0) return;
+
+  const playerAlive = now >= (state.deadUntil || 0) && !(state.inDungeon && state.dungeon?.spectating);
+
+  for (const veh of v9Scene.vehicles) {
+    if (!veh || veh.hp <= 0) continue;
+    const dist = distMeters(veh.lat, veh.lng, state.lat, state.lng);
+    const bearToPlayer = bearingDeg(veh.lat, veh.lng, state.lat, state.lng);
+
+    // 1) 下層車身繞玩家／據點環繞巡邏
+    const targetMoveBear = dist > 42
+      ? bearToPlayer
+      : (dist < 18 ? normDeg(bearToPlayer + 180) : normDeg(bearToPlayer + (veh.orbitDir || 1) * 85));
+    veh.heading = lerpAngle(veh.heading ?? targetMoveBear, targetMoveBear, Math.min(1, dt * 1.4));
+    const nextPos = offsetLatLng(veh.lat, veh.lng, (veh.speedMps || 2.8) * dt, veh.heading);
+    veh.lat = nextPos.lat;
+    veh.lng = nextPos.lng;
+    veh.dispLat = veh.lat;
+    veh.dispLng = veh.lng;
+
+    // 2) 上層砲塔獨立平滑轉向鎖定玩家
+    veh.turretHeading = lerpAngle(veh.turretHeading ?? veh.heading, bearToPlayer, Math.min(1, dt * 2.6));
+
+    // 3) 主砲蓄力與開火（玩家未開啟被動護盾且在射程內）
+    if (playerAlive && !state.shieldOn && dist <= (veh.range || 80)) {
+      if (veh.chargeEndAt && now >= veh.chargeEndAt) {
+        veh.chargeEndAt = 0;
+        veh.recoilUntil = now + 260;
+        veh.nextAttackAt = now + (veh.attackMs || 3800);
+        ctx.playTone?.("cannon");
+        ctx.onPlayerHit?.(veh.dmg || 20, veh.name || "裝甲載具");
+      } else if (!veh.chargeEndAt && now >= (veh.nextAttackAt || 0) && Math.abs(diffDeg(veh.turretHeading, bearToPlayer)) <= 22) {
+        veh.chargeEndAt = now + (veh.isTank ? 1600 : 1100);
+      }
+    } else if (veh.chargeEndAt) {
+      veh.chargeEndAt = 0;
+    }
+  }
+}
+
 export function spawnNPCByRole(role, playerLat, playerLng, playerHeading = 0) {
   const evt = EVENT_SCHEDULES.find((e) => e.role === role) || EVENT_SCHEDULES[0];
-  const pos = offsetLatLng(playerLat, playerLng, 6, playerHeading);
+  const pos = offsetLatLng(playerLat, playerLng, 5.5, playerHeading);
   const npc = {
     id: nextV9Id("npc"),
     eventId: evt.id,
@@ -867,8 +1081,121 @@ export function spawnNPCByRole(role, playerLat, playerLng, playerHeading = 0) {
     completed: false,
   };
   v9Scene.npcs.push(npc);
-  ctx.showToast?.(`💬 已召喚 NPC：${npc.name}`, 1800);
+  v9Scene.active = true;
+  ctx.playTone?.("npc");
+  ctx.showToast?.(`💬 前方出現 ${npc.name}（走近 ${INTERACT_RANGE_NPC_M}m 內可通訊）`, 2200);
   return npc;
+}
+
+function executeNpcOption(npc, opt) {
+  const st = ctx.getState?.();
+  if (!st || !opt) return;
+
+  if (opt.action === "close") {
+    closeNPCDialog();
+    return;
+  }
+
+  if (opt.action === "sell_all_loot") {
+    const bag = Array.isArray(st.lootBag) ? st.lootBag : [];
+    if (bag.length === 0) {
+      ctx.showToast?.("🎒 背包內目前沒有戰利品可出售（擊毀裝甲車或開啟寶箱可獲得）", 2000);
+      return;
+    }
+    const mult = opt.bonusMult || 1.15;
+    const baseSum = bag.reduce((s, it) => s + Number(it.sellCoins || 25), 0);
+    const earned = Math.round(baseSum * mult);
+    st.lootBag = [];
+    st.coins = (st.coins || 0) + earned;
+    ctx.playTone?.("loot");
+    ctx.showToast?.(`💰 已高價出售 ${bag.length} 件戰利品！獲得 ＋${earned} 遊戲幣`, 2400);
+    ctx.onSellAllLoot?.(earned, bag.length);
+    ctx.updateHudDom?.();
+    ctx.syncSelf?.(true);
+    closeNPCDialog();
+    return;
+  }
+
+  if (opt.action === "buy_supply") {
+    const cost = Number(opt.costCoins || 85);
+    if ((st.coins || 0) < cost) {
+      ctx.showToast?.(`🪙 遊戲幣不足（需要 ${cost} 幣）`, 1600);
+      return;
+    }
+    st.coins -= cost;
+    st.inv = st.inv || {};
+    st.inv[opt.itemId] = (st.inv[opt.itemId] || 0) + 1;
+    ctx.playTone?.("hit");
+    ctx.showToast?.(`✅ 交易完成！已放入隨身補給（剩餘 ${st.coins} 幣）`, 1800);
+    ctx.renderSupplyStrip?.();
+    ctx.updateHudDom?.();
+    ctx.syncSelf?.(true);
+    return;
+  }
+
+  if (opt.action === "heal_wounded") {
+    const reqId = opt.costItem || "med";
+    if (Number(st.inv?.[reqId] || 0) <= 0) {
+      ctx.showToast?.("💉 背包沒有恢復針劑，請先至商店購買", 1800);
+      return;
+    }
+    if (npc.completed) {
+      ctx.showToast?.("這名特勤已經接受過救治了！", 1500);
+      closeNPCDialog();
+      return;
+    }
+    st.inv[reqId] -= 1;
+    st.coins = (st.coins || 0) + 120;
+    st.points = (st.points || 0) + 15;
+    npc.completed = true;
+    const cratePos = offsetLatLng(npc.lat, npc.lng, 4.5, st.heading || 0);
+    spawnLootCrate(cratePos.lat, cratePos.lng, 5, "灰狼的機密珍品箱");
+    ctx.playTone?.("loot");
+    ctx.showToast?.("💉 救援成功！獲得 ＋120 幣 / ＋15 分，旁邊出現 T5 珍品箱！", 2800);
+    ctx.renderSupplyStrip?.();
+    ctx.updateHudDom?.();
+    ctx.syncSelf?.(true);
+    closeNPCDialog();
+    return;
+  }
+
+  if (opt.action === "start_armor_bounty") {
+    const now = ctx.now();
+    const durMs = (opt.durationSec || 180) * 1000;
+    v9Scene.bounty = {
+      type: "armor",
+      expiresAt: now + durMs,
+      rewardCoins: opt.rewardCoins || 250,
+      rewardPts: opt.rewardPts || 25,
+    };
+    npc.completed = true;
+    if (!v9Scene.vehicles.some((v) => v.hp > 0)) {
+      spawnArmoredVehicle("apc", st.lat, st.lng, st.heading || 0, 26);
+    }
+    ctx.playTone?.("npc");
+    ctx.showToast?.(`🎯 懸賞啟動！${opt.durationSec || 180} 秒內擊毀裝甲車即領 ＋${v9Scene.bounty.rewardCoins} 幣`, 2600);
+    closeNPCDialog();
+    return;
+  }
+
+  if (opt.action === "repair_gear") {
+    const cost = Number(opt.costCoins || 60);
+    if ((st.coins || 0) < cost) {
+      ctx.showToast?.(`🪙 遊戲幣不足（需要 ${cost} 幣）`, 1600);
+      return;
+    }
+    st.coins -= cost;
+    st.riotHp = 300;
+    st.riotBrokenUntil = 0;
+    st.hp = Math.min(100, (st.hp || 100) + 25);
+    npc.completed = true;
+    ctx.playTone?.("hit");
+    ctx.showToast?.("🔧 現場焊補完成！防爆盾已恢復 300/300 並回復 +25 HP", 2200);
+    ctx.onRepairGear?.();
+    ctx.updateHudDom?.();
+    ctx.syncSelf?.(true);
+    closeNPCDialog();
+  }
 }
 
 export function openNPCDialog(npc) {
@@ -883,7 +1210,7 @@ export function openNPCDialog(npc) {
   box.classList.remove("hidden", "under-attack");
   if (roleTag) roleTag.textContent = npc.roleTag || "特勤 NPC";
   if (nameEl) nameEl.textContent = npc.name;
-  if (textEl) textEl.textContent = npc.completed ? "交易與協助已完成，祝你順利撤離！" : npc.greeting;
+  if (textEl) textEl.textContent = npc.completed ? "協助已完成，祝你順利撤離！（若仍需交易請直接點選）" : npc.greeting;
 
   optsEl.innerHTML = "";
   (npc.options || []).forEach((opt) => {
@@ -891,12 +1218,7 @@ export function openNPCDialog(npc) {
     btn.type = "button";
     btn.className = "npc-opt-btn";
     btn.textContent = opt.label;
-    btn.addEventListener("click", () => {
-      if (opt.action === "close") { closeNPCDialog(); return; }
-      ctx.showToast?.(`✅ 已執行：${opt.label}`, 1600);
-      npc.completed = true;
-      closeNPCDialog();
-    });
+    btn.addEventListener("click", () => executeNpcOption(npc, opt));
     optsEl.appendChild(btn);
   });
 }
@@ -909,7 +1231,22 @@ export function closeNPCDialog() {
 
 export function triggerContextAction() {
   if (!v9Scene.activeContext) return;
-  if (v9Scene.activeContext.type === "npc") openNPCDialog(v9Scene.activeContext.target);
+  if (v9Scene.activeContext.type === "npc") {
+    openNPCDialog(v9Scene.activeContext.target);
+  } else if (v9Scene.activeContext.type === "crate") {
+    openLootCrate(v9Scene.activeContext.target);
+  }
+}
+
+export function clearV9Scene() {
+  closeNPCDialog();
+  v9Scene.active = false;
+  v9Scene.bounty = null;
+  v9Scene.activeContext = null;
+  v9Scene.vehicles = [];
+  v9Scene.npcs = [];
+  v9Scene.crates = [];
+  v9Scene.extractions = [];
 }
 
 export function getV9SceneEntities() {
