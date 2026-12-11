@@ -65,10 +65,10 @@
         <button id="btn-google-login" type="button" class="btn-secondary" disabled>G 使用 Google 帳號同步戰績</button>
 
         <ul class="rule-list">
-          <li><b>組隊共鬥與突圍：</b>副本需走近 <b>5m 內</b>開啟；小型公園／活動中心／聚會所生成訊號塔與攻堅戰，大型公園開放<b>突圍模式</b>（進場 30 秒保護、清區掉 T1～T5 寶箱）。</li>
+          <li><b>組隊共鬥與突圍：</b>中小型公園需走近 <b>5m 內</b>開啟（進出鎖定 <b>4 小時</b>）；≥15 公頃大型公園為 <b>24 小時突圍模式</b>（入口 <b>3m</b> 開啟、進場 30 秒保護）。</li>
           <li><b>V9.6 強制遮蔽與露頭：</b>躲入遮蔽物後<b>敵方不可見且免傷</b>，手機鏡頭伸出即視同露頭；圓形雷達探測 <b>1200m</b>、AR 畫面顯示 <b>1000m</b> 內敵人。</li>
           <li><b>組隊與配色：</b>全球同圖最多 <b>6 人</b>；<b>隊友藍／敵人紅／護盾綠／副本怪黑／載具橘／NPC紫</b>。隊友槍枝與火箭免傷，閃光彈未背對即致盲。</li>
-          <li><b>安全與補給：</b>時速 <b>40～180 km/h</b> 自動開啟載具保護（<b>&gt;180 km/h</b> 跳點違規 3 次踢出）；投擲物 0 冷卻、快捷欄配置上限 <b>6 顆</b>；副本中禁開自動保護，PvP 互射鎖 <b>2 分鐘</b>／擊殺鎖 <b>5 分鐘</b>。</li>
+          <li><b>安全與補給：</b>時速 <b>40～180 km/h</b> 自動開啟載具保護（<b>&gt;180 km/h</b> 跳點違規 3 次踢出）；投擲物 0 冷卻、快捷欄配置上限 <b>6 顆</b>；手動保護可按射擊鍵快捷解除。</li>
         </ul>
       </div>
 
@@ -88,17 +88,17 @@
             <span>基礎 100 HP＋200 Armor 護值（軀幹扣 70% 護甲／30% 血量，四肢真傷）；頭盔由副本獲取並防爆頭；防爆盾於積分商店 250 分永久解鎖，破盾 5 分鐘後回復。</span>
           </div>
           <div class="guide-item">
-            <b>💣 雙原點扇形輪盤與 6 格投擲配置</b>
-            <span>手榴彈、閃光彈、煙霧彈皆為 0 冷卻，可於包包自由配置最多 6 顆至快捷欄；手榴彈 0～30m 與重武器滑軌即滑即定，並支援 ±1m 微調。</span>
+            <b>💣 雙扇形輪盤與仰角控距投擲</b>
+            <span>手榴彈、閃光彈、煙霧彈皆為 0 冷卻、長按扇形滑選即手持，依鏡頭仰俯角決定距離（2～30m）與拋物線，按射擊鍵投出後快速切回槍械。</span>
           </div>
           <div class="guide-item">
             <b>🎒 整合式背包、外觀紙娃娃與個人倉庫</b>
-            <span>可自訂角色膚色、髮型與服裝並配置頭盔／防彈背心／包包插槽；個人倉庫死亡不掉落（PvP 受擊鎖定 1 分鐘、副本中禁止存取）。</span>
+            <span>可自訂角色性別、膚色、髮型與服裝並配置頭盔／防彈背心／包包插槽；個人倉庫死亡不掉落（PvP 受擊鎖定 1 分鐘、副本中禁止存取）。</span>
           </div>
         </div>
 
         <h3>二、全副本、突圍與 AI 道路隨機 NPC 事件</h3>
-        <p>涵蓋<strong>訊號塔守護（普通／困難）</strong>、<strong>攻堅陣地 Boss 戰（普通／困難／地獄）</strong>、<strong>高價值空投（隨機突發）</strong>、<strong>大型公園突圍</strong>，以及沿道路兩側（不跨路口、避開軍事區）行走 500～800m 的 <strong>AI 道路隨機 NPC 事件</strong>（敵軍分級 T1～T7）。</p>
+        <p>涵蓋<strong>訊號塔守護（普通／困難）</strong>、<strong>攻堅陣地 Boss 戰（普通／困難／地獄）</strong>、<strong>高價值空投（隨機突發）</strong>、<strong>大型公園突圍（24H 真實邊界）</strong>，以及沿道路兩側（不跨路口、避開軍事區）行走 500～800m 的 <strong>AI 道路隨機 NPC 事件</strong>（敵軍分級 T1～T7）。</p>
         <p>支援最多 <strong>6 人同隊協作</strong>：同小隊成員走近據點 80 公尺內即可免鑰匙加入共鬥，怪物血量隨參戰人數動態調整。</p>
 
         <h3>三、公平競技、交易所與戶外安全設計</h3>
@@ -177,7 +177,7 @@
       <button id="map-alert-banner" type="button" class="map-alert-banner hidden">⚠️ 遭受攻擊！點此立即返回戰場</button>
       <div id="tac-map" class="tac-map"></div>
       <div class="map-bottombar">
-        <div id="map-dist-info" class="map-dist-info">點擊地圖可量距 · 點擊彩色公園圖釘可開啟副本（需走近 5m）</div>
+        <div id="map-dist-info" class="map-dist-info">點擊地圖可量距 · 點擊彩色公園圖釘可開啟副本（中小型 5m／大型突圍入口 3m）</div>
         <div class="map-ctrl-row">
           <button id="btn-map-follow" type="button" class="map-ctrl-btn active">🔒 跟隨：開</button>
           <button id="btn-map-center" type="button" class="map-ctrl-btn">🎯 置中</button>
@@ -199,22 +199,6 @@
         </div>
       </div>
     </section>
-
-    <!-- 手榴彈（0~30m）與重武器（火箭筒／40mm榴彈）距離調節滑軌（即滑即定） -->
-    <aside id="rocket-wheel-panel" class="rocket-wheel-panel hidden" aria-label="投擲與重武距離滾輪">
-      <div class="rw-head">
-        <span id="rw-tag" class="rw-tag">🎯 距離</span>
-        <b id="rw-readout" class="rw-readout">15m</b>
-        <span id="rw-warn" class="rw-warn hidden">⚠️ 自傷</span>
-      </div>
-      <button id="rw-btn-up" type="button" class="rw-step-btn" title="增加 1 公尺">＋1m</button>
-      <div class="rw-viewport">
-        <div class="rw-focus-bar" aria-hidden="true"></div>
-        <div id="rocket-wheel" class="rocket-wheel"></div>
-      </div>
-      <button id="rw-btn-down" type="button" class="rw-step-btn" title="減少 1 公尺">−1m</button>
-      <button id="rw-btn-cancel" type="button" class="rw-cancel-btn">收起</button>
-    </aside>
 
     <!-- V9.6 頂部三欄 HUD：左(雷達+精簡浮空血條+6人名冊) / 中(定位羅盤傾斜角在線) / 右(包包 / 隊友+地圖 / 樓層+設定) -->
     <header class="hud-top">
@@ -303,64 +287,87 @@
       <button id="btn-pickup-med" type="button" class="pickup-btn hidden">＋ 拾取醫療包 (+40 HP · +10幣)</button>
       <button id="btn-context-action" type="button" class="dungeon-near-btn hidden">💬 戰術互動</button>
 
+      <!-- V9.6 底部三欄對稱操作區（左右留白防返回誤觸；道具/用品置於舉盾與射擊正上方；中央預留給重武距離滑軌） -->
       <div id="controls-grid" class="controls-grid">
-        <!-- 左區：防爆盾（未購買時整個隱藏留空） -->
-        <div id="ctrl-riot-wrap" class="ctrl-left">
-          <div id="riot-pill" class="riot-pill">🛡️ 300/300</div>
-          <button id="btn-riot" type="button" class="round-btn riot-btn">
-            <span class="rb-icon">🛡️</span>
-            <span class="rb-title">長壓舉盾</span>
-            <span class="rb-sub">副武手槍</span>
-          </button>
-        </div>
-
-        <!-- 中區：雙原點長壓扇形輪盤（戰術用品 / 戰術道具，支援設定中左右互換） -->
-        <div id="radial-dock" class="radial-dock">
-          <div id="radial-supply-wrap" class="radial-node radial-left">
-            <button id="btn-radial-supply" type="button" class="radial-origin supply-origin" title="短按醫療針劑 · 長壓 0.3s 向左展開抗彈板／鎮靜劑">
-              <span class="ro-icon">💉</span>
-              <span class="ro-lbl">用品</span>
-              <span id="radial-supply-cnt" class="ro-cnt">0</span>
-            </button>
-            <div id="radial-supply-fan" class="radial-fan fan-left hidden">
-              <button type="button" class="fan-item" data-supply="plate">🛡️<span>抗彈</span><b id="fan-cnt-plate">0</b></button>
-              <button type="button" class="fan-item" data-supply="sedative">🧪<span>鎮靜</span><b id="fan-cnt-sedative">0</b></button>
-              <button type="button" class="fan-item" data-supply="apAmmo">🔥<span>穿甲</span><b id="fan-cnt-apAmmo">0</b></button>
-              <button type="button" class="fan-item" data-supply="adrA">🔴<span>腎A</span><b id="fan-cnt-adrA">0</b></button>
+        <!-- 左欄：上方「道具」扇形節點 ＋ 下方「防爆盾」（未購買時盾牌保留佔位不影響道具高度） -->
+        <div class="ctrl-col ctrl-left-col">
+          <div id="slot-radial-left" class="ctrl-radial-slot">
+            <div id="radial-gadget-wrap" class="radial-node" data-side="left">
+              <button id="btn-radial-gadget" type="button" class="radial-origin gadget-origin" title="短按手持預設投擲物 · 長壓滑選煙霧／手榴彈／閃光">
+                <span id="radial-gadget-icon" class="ro-icon">⚡</span>
+                <span id="radial-gadget-lbl" class="ro-lbl">道具</span>
+                <span id="radial-gadget-cnt" class="ro-cnt">2</span>
+              </button>
+              <div id="radial-gadget-fan" class="radial-fan fan-arc hidden">
+                <button type="button" class="fan-item" data-gadget="smoke"><span class="fi-ic">💨</span><span class="fi-tx">煙霧</span><b id="fan-cnt-smoke">2</b></button>
+                <button type="button" class="fan-item" data-gadget="frag"><span class="fi-ic">💣</span><span class="fi-tx">手榴彈</span><b id="fan-cnt-frag">2</b></button>
+                <button type="button" class="fan-item" data-gadget="flash"><span class="fi-ic">⚡</span><span class="fi-tx">閃光</span><b id="fan-cnt-flash">2</b></button>
+              </div>
             </div>
           </div>
 
-          <div id="radial-gadget-wrap" class="radial-node radial-right">
-            <button id="btn-radial-gadget" type="button" class="radial-origin gadget-origin" title="短按閃光彈 · 長壓 0.3s 向右展開煙霧彈／手榴彈（0冷卻）">
-              <span id="radial-gadget-icon" class="ro-icon">⚡</span>
-              <span id="radial-gadget-lbl" class="ro-lbl">道具</span>
-              <span id="radial-gadget-cnt" class="ro-cnt">2</span>
+          <div id="ctrl-riot-wrap" class="ctrl-riot-wrap">
+            <div id="riot-pill" class="riot-pill">🛡️ 300/300</div>
+            <button id="btn-riot" type="button" class="round-btn riot-btn">
+              <span class="rb-icon">🛡️</span>
+              <span class="rb-title">舉盾</span>
+              <span class="rb-sub">副武手槍</span>
             </button>
-            <div id="radial-gadget-fan" class="radial-fan fan-right hidden">
-              <button type="button" class="fan-item" data-gadget="smoke">💨<span>煙霧</span><b id="fan-cnt-smoke">2</b></button>
-              <button type="button" class="fan-item" data-gadget="frag">💣<span>手榴彈</span><b id="fan-cnt-frag">2</b></button>
-              <button type="button" class="fan-item" data-gadget="flash">⚡<span>閃光</span><b id="fan-cnt-flash">2</b></button>
-            </div>
           </div>
         </div>
 
-        <!-- 右區：換彈 / 開鏡 + 射擊大圓鈕 -->
-        <div class="ctrl-right">
-          <div class="mini-pair">
-            <button id="btn-reload" type="button" class="sub-btn">🔄 換彈</button>
-            <button id="btn-scope" type="button" class="sub-btn">🔍 1x</button>
+        <!-- 中欄：火箭筒／40mm 榴彈槍距離調節滑軌（切換重武時才顯示，位於原道具／用品區） -->
+        <div class="ctrl-center-col">
+          <aside id="rocket-wheel-panel" class="rocket-wheel-panel hidden" aria-label="重武器距離滑軌">
+            <div class="rw-head">
+              <span id="rw-tag" class="rw-tag">🚀 射距</span>
+              <b id="rw-readout" class="rw-readout">30m</b>
+              <span id="rw-warn" class="rw-warn hidden">⚠️ 自傷</span>
+              <button id="rw-btn-cancel" type="button" class="rw-cancel-btn">收起</button>
+            </div>
+            <div class="rw-slider-row">
+              <button id="rw-btn-down" type="button" class="rw-step-btn" title="減少 1 公尺">−1</button>
+              <input id="rw-range" class="rw-range" type="range" min="0" max="300" step="1" value="30" />
+              <button id="rw-btn-up" type="button" class="rw-step-btn" title="增加 1 公尺">+1</button>
+            </div>
+          </aside>
+        </div>
+
+        <!-- 右欄：上方「用品」扇形節點 ＋ 下方「換彈/倍鏡 + 射擊鍵」 -->
+        <div class="ctrl-col ctrl-right-col">
+          <div id="slot-radial-right" class="ctrl-radial-slot">
+            <div id="radial-supply-wrap" class="radial-node" data-side="right">
+              <button id="btn-radial-supply" type="button" class="radial-origin supply-origin" title="短按醫療針劑 · 長壓滑選抗彈板／鎮靜／穿甲／腎A">
+                <span class="ro-icon">💉</span>
+                <span class="ro-lbl">用品</span>
+                <span id="radial-supply-cnt" class="ro-cnt">0</span>
+              </button>
+              <div id="radial-supply-fan" class="radial-fan fan-arc hidden">
+                <button type="button" class="fan-item" data-supply="plate"><span class="fi-ic">🛡️</span><span class="fi-tx">抗彈</span><b id="fan-cnt-plate">0</b></button>
+                <button type="button" class="fan-item" data-supply="sedative"><span class="fi-ic">🧪</span><span class="fi-tx">鎮靜</span><b id="fan-cnt-sedative">0</b></button>
+                <button type="button" class="fan-item" data-supply="apAmmo"><span class="fi-ic">🔥</span><span class="fi-tx">穿甲</span><b id="fan-cnt-apAmmo">0</b></button>
+                <button type="button" class="fan-item" data-supply="adrA"><span class="fi-ic">🔴</span><span class="fi-tx">腎A</span><b id="fan-cnt-adrA">0</b></button>
+              </div>
+            </div>
           </div>
-          <button id="btn-fire" type="button" class="round-btn fire-btn">
-            <span id="fire-title" class="rb-fire">FIRE</span>
-            <span id="fire-sub" class="rb-sub">長按連發</span>
-          </button>
+
+          <div class="fire-cluster">
+            <div class="mini-pair">
+              <button id="btn-reload" type="button" class="sub-btn">🔄 換彈</button>
+              <button id="btn-scope" type="button" class="sub-btn">🔍 1x</button>
+            </div>
+            <button id="btn-fire" type="button" class="round-btn fire-btn">
+              <span id="fire-title" class="rb-fire">FIRE</span>
+              <span id="fire-sub" class="rb-sub">長按連發</span>
+            </button>
+          </div>
         </div>
       </div>
 
       <div id="weapon-strip" class="weapon-strip"></div>
     </footer>
 
-    <!-- V9.6 NPC 戰術通訊對話框（平時隱藏，靠近 NPC 點擊互動鈕開啟） -->
+    <!-- V9.6 NPC 戰術通訊對話框（平時隱藏，靠近 NPC 3m 內點擊互動鈕開啟） -->
     <aside id="npc-dialog-box" class="tut-box hidden" role="dialog" aria-label="NPC Comms">
       <div class="tut-head">
         <span id="npc-role-tag" class="tut-step-badge">特勤 NPC</span>
@@ -424,7 +431,7 @@
   </section>
 
   <div id="modal-backdrop" class="modal-backdrop hidden">
-    <!-- V9.6 Minecraft 風格整合式背包／槍械／個人倉庫介面（已移除設定頁籤） -->
+    <!-- V9.6 Minecraft 風格整合式背包／槍械／個人倉庫介面 -->
     <div id="modal-bag" class="modal bag-shell hidden">
       <div class="bag-layout">
         <!-- 外側邊頁籤（由上往下：包包 → 槍械 → 個人倉庫） -->
@@ -440,7 +447,7 @@
             <button type="button" class="modal-close" data-close="1">✕</button>
           </div>
 
-          <!-- 分頁 1：包包（上方 Minecraft 紙娃娃＋3 插槽，中段 6 格投擲配置，下方 5 分類物資） -->
+          <!-- 分頁 1：包包 -->
           <div id="bag-view-bag" class="modal-body">
             <div class="mc-top-stage">
               <div class="mc-equip-slots">
@@ -464,6 +471,7 @@
               </div>
 
               <div class="mc-appearance-ctrl">
+                <button type="button" class="btn-mini js-app-cycle" data-part="gender">性別</button>
                 <button type="button" class="btn-mini js-app-cycle" data-part="skin">膚色</button>
                 <button type="button" class="btn-mini js-app-cycle" data-part="hair">髮型</button>
                 <button type="button" class="btn-mini js-app-cycle" data-part="shirt">衣服</button>
@@ -484,7 +492,7 @@
             <div id="bag-item-actions" class="bag-item-actions hidden"></div>
           </div>
 
-          <!-- 分頁 2：個人倉庫（死亡不掉落；PvP 中彈鎖 1 分鐘；副本禁止開啟） -->
+          <!-- 分頁 2：個人倉庫 -->
           <div id="bag-view-stash" class="modal-body hidden">
             <div id="stash-lock-banner" class="boot-error hidden"></div>
             <div class="stats-box" style="margin-top:0;">
@@ -518,7 +526,7 @@
 
         <div id="dg-key-row" class="dg-key-row hidden">
           <span id="dg-key-label">🔑 持有副本鑰匙：<b id="dg-key-count">0</b> 把</span>
-          <span id="dg-key-hint" class="muted">可跳過 2 小時冷卻</span>
+          <span id="dg-key-hint" class="muted">可跳過 4 小時鎖定</span>
         </div>
 
         <button id="btn-dg-join" type="button" class="btn-ally hidden">👥 加入隊友共鬥（免扣鑰匙）</button>
@@ -526,8 +534,8 @@
         <button id="btn-dg-start-key" type="button" class="btn-gold hidden">🔑 消耗 1 把鑰匙立即開打</button>
 
         <div class="party-rule-foot">
-          <div>• 正式副本需走近 <b>5m 內</b>開啟；同隊隊友於 <b>80m 內</b>可免鑰匙加入共鬥</div>
-          <div>• 通關冷卻 <b>2h／地獄 4h</b>；全隊覆滅失敗冷卻 <b>10m／地獄 20m</b>（皆可用鑰匙跳過）</div>
+          <div>• 中小型公園需走近 <b>5m 內</b>開啟；大型公園突圍 <b>24H 開放</b>（離公園入口 <b>3m</b> 開啟）</div>
+          <div>• 中小型公園進出無論成敗一律鎖定 <b>4 小時</b>（可用鑰匙跳過）；每日輪替開放時段與地點皆不同</div>
           <div>• 副本內<b>禁止開啟自動保護</b>；倒地可觀戰或復活（享 3 秒無敵），全隊覆滅進入 5 秒搶救倒數</div>
         </div>
       </div>
@@ -623,10 +631,10 @@
       <div class="modal-body">
         <button id="btn-tut-replay" type="button" class="btn-gold small-btn">🎓 重播互動新手教學</button>
 
-        <!-- V9.6 自動保護改為按鈕（副本禁開／互射鎖2分／擊殺真人鎖5分） -->
+        <!-- V9.6 自動保護改為按鈕（副本禁開／互射鎖2分／擊殺真人鎖5分／射擊鍵可快捷解除） -->
         <div class="slider-block compact-block">
           <button id="btn-toggle-shield" type="button" class="btn-secondary small-btn">🛡️ 自動保護：已關閉（點此開啟）</button>
-          <div class="muted small-note">副本中禁止開啟；PvP 互射每槍鎖定 2 分鐘，擊殺玩家鎖定 5 分鐘；40~180 km/h 載具自動保護。</div>
+          <div class="muted small-note">手動保護時可點射擊鍵快捷解除；副本禁開，PvP 互射鎖 2 分鐘／擊殺鎖 5 分鐘；40~180 km/h 載具自動保護。</div>
         </div>
 
         <div class="muted small-note" style="padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.14);">
