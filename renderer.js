@@ -1,14 +1,13 @@
 // ==========================================================
 // renderer.js v9.6 (增量更新版)
-// 1. 新增殘血準心抖動 (getCrosshairCenter，HP < 35% 觸發呼吸＋心跳抖動，鎮靜劑可抑制)
-// 2. 納入人物移動散佈擴散 (moveSpreadMult) 並縮小步槍散佈、對齊射手 2x / 狙擊 4x 甜蜜點
-// 3. 修復測試副本 AI 敵人偶發消失但仍打得到的問題（獨立繪製保護＋備援輪廓，測試期間隱藏野外箱）
-// 4. 重新接通「室內作戰：人形 AI 視覺磁吸」框線與磁吸顯示
+// 1. 寶箱與 NPC 規則統一：10m 內才於 AR 畫面顯示，超出 10m 僅於雷達顯示標點；靠近 3m 內顯示開啟／對話互動鈕
+// 2. 大型公園「突圍」改為偵測距離公園入口 3m 內顯示開啟按鈕；中小型公園維持 5m 開啟
+// 3. 完整保留殘血準心抖動、移動散佈擴散、步槍縮散、測試副本 AI 繪製保護與室內作戰磁吸框
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
 import {
-  SITE_TRIGGER_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M,
+  SITE_TRIGGER_M, EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M,
   INTERACT_RANGE_NPC_M, INTERACT_RANGE_CRATE_M,
   getAllDungeonSites, getSiteVariant, getSiteStatus, canJoinActiveSlot, getV9SceneEntities,
 } from "./dungeon.js?v=9.0";
@@ -23,7 +22,8 @@ export const RADAR_RANGE_M = 300;          // 內圈戰術距離與重武滾輪�
 export const RADAR_PLAYER_RANGE_M = 1200;  // 圓形雷達最遠探測玩家敵人距離
 export const AR_MAX_RANGE_M = 1000;        // AR 射擊畫面顯示距離
 export const NPC_AR_VISIBLE_M = 10;        // 隨機 NPC 走近 10m 內才於 AR 畫面顯示人物
-export const SITE_OPEN_M = 5;              // 副本靠近 5m 內才可開啟
+export const CRATE_AR_VISIBLE_M = 10;      // 寶箱走近 10m 內才於 AR 畫面顯示模型（超出 10m 僅於雷達與地圖顯示）
+export const SITE_OPEN_M = 5;              // 中小型公園副本靠近 5m 內才可開啟
 export const FOV_H_DEG = 58;
 export const FOV_V_DEG = 46;
 const FRAG_BLAST_M = 10;
@@ -71,24 +71,20 @@ export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
 
   let zoomMult = 1.0;
   if (cat === "sniper" || wModelId === "sniper") {
-    // 狙擊槍：1x 不開鏡極大，4x 為甜蜜點，8x 因高倍放大晃動略大於 4x
     if (zoom <= 1) zoomMult = 2.45;
     else if (zoom <= 2) zoomMult = 0.55;
     else if (zoom <= 4) zoomMult = 0.13;
     else zoomMult = 0.25;
   } else if (cat === "dmr") {
-    // 射手步槍：初始配 2x，2x~4x 為甜蜜點
     if (zoom <= 1) zoomMult = 1.20;
     else if (zoom <= 2) zoomMult = 0.24;
     else if (zoom <= 4) zoomMult = 0.18;
     else zoomMult = 0.32;
   } else if (cat === "ar" || cat === "br") {
-    // 步槍散佈縮小
     if (zoom <= 1) zoomMult = 0.76;
     else if (zoom <= 2) zoomMult = 0.36;
     else zoomMult = 0.52;
   } else if (cat === "shotgun") {
-    // 霰彈槍固定維持散射錐面積（不開倍鏡）
     zoomMult = 1.15;
   } else {
     if (zoom <= 1) zoomMult = 0.95;
@@ -213,7 +209,6 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     let sy = p.sy;
     let aiSnapped = false;
 
-    // 室內作戰模式：人形 AI 視覺磁吸（僅於室內／人少時建議開啟）
     if (!isAlly && !isTest && !state.inDungeon && state.aiEnabled && state.aiBoxes?.length && p.dist <= 55 * Math.sqrt(zoom) && Math.abs(p.dH) <= 24) {
       let best = null;
       let bestDist = 160;
@@ -257,7 +252,6 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   return list;
 }
 
-// 雙段雷達半徑換算：0~300m 對應內圈 0~66%，300~1200m 對應外圈 66%~98%
 function mapRadarRadius(distM, R) {
   if (distM <= RADAR_RANGE_M) {
     return (distM / RADAR_RANGE_M) * (R * 0.66);
@@ -306,9 +300,11 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
 
   if (state.inDungeon && state.dungeon?.site) {
     const s = state.dungeon.site;
+    const refLat = s.centerLat ?? s.lat;
+    const refLng = s.centerLng ?? s.lng;
     const maxR = s.isAirdrop ? AIRDROP_TRIGGER_M : (s.radiusM || SITE_TRIGGER_M);
-    const d = distMeters(state.lat, state.lng, s.lat, s.lng);
-    const a = toRad(bearingDeg(state.lat, state.lng, s.lat, s.lng) - state.heading - 90);
+    const d = distMeters(state.lat, state.lng, refLat, refLng);
+    const a = toRad(bearingDeg(state.lat, state.lng, refLat, refLng) - state.heading - 90);
     const rr = mapRadarRadius(Math.min(d, RADAR_PLAYER_RANGE_M), R);
     const sx = cx + Math.cos(a) * rr;
     const sy = cy + Math.sin(a) * rr;
@@ -377,16 +373,19 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
     const v = getSiteVariant(s, now);
     const vc = resolveVariantColors(v);
     const st = getSiteStatus(s, state, now);
+    const pLat = s.entrance?.lat ?? s.lat;
+    const pLng = s.entrance?.lng ?? s.lng;
     if (st.status === "cooldown") {
-      plot(s.lat, s.lng, SITE_COLORS.cooldown, 3.0, "#cbd5e1", 1.1, RADAR_PLAYER_RANGE_M);
+      plot(pLat, pLng, SITE_COLORS.cooldown, 3.0, "#cbd5e1", 1.1, RADAR_PLAYER_RANGE_M);
     } else if (st.status === "active") {
-      plot(s.lat, s.lng, vc.color, 3.5, st.isMine ? SITE_COLORS.activeSelf : SITE_COLORS.active, 1.6, RADAR_PLAYER_RANGE_M);
+      plot(pLat, pLng, vc.color, 3.5, st.isMine ? SITE_COLORS.activeSelf : SITE_COLORS.active, 1.6, RADAR_PLAYER_RANGE_M);
     } else {
       const isHell = v.difficulty === "hell";
-      plot(s.lat, s.lng, vc.color, isHell ? 3.8 : 3.2, vc.stroke, isHell ? 1.6 : 1.2, RADAR_PLAYER_RANGE_M);
+      plot(pLat, pLng, vc.color, isHell ? 3.8 : 3.2, vc.stroke, isHell ? 1.6 : 1.2, RADAR_PLAYER_RANGE_M);
     }
   });
 
+  // 寶箱與 NPC 超出 10m 仍於雷達顯示標點
   const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
   const v9 = getV9SceneEntities?.();
   if (v9) {
@@ -411,7 +410,7 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
     if (!ally && e.inCover && !e.peeking) return;
     const lat = e.dispLat ?? e.lat;
     const lng = e.dispLng ?? e.lng;
-    const shielded = Boolean(e.shieldOn || (e.riotActive && (e.riotHp || 0) > 0));
+    const shielded = Boolean(e.shieldOn || e.npcSafe || (e.riotActive && (e.riotHp || 0) > 0));
     if (ally) plot(lat, lng, PARTY_COLORS.ally, 3.8, shielded ? PARTY_COLORS.shield : "#ffffff", 1.3, RADAR_PLAYER_RANGE_M);
     else plot(lat, lng, shielded ? PARTY_COLORS.shield : PARTY_COLORS.enemy, 3.5, shielded ? PARTY_COLORS.enemy : null, 1.3, RADAR_PLAYER_RANGE_M);
   });
@@ -460,7 +459,6 @@ export function renderArFrame({
 
   drawHorizonLine(ctx, state, cw, ch, zoom);
 
-  // 室內作戰（人形 AI 視覺磁吸）偵測框
   if (state.aiEnabled && state.aiBoxes?.length) {
     ctx.save();
     ctx.strokeStyle = "rgba(46, 242, 184, 0.35)";
@@ -469,7 +467,7 @@ export function renderArFrame({
     ctx.restore();
   }
 
-  // ── 1) 副本與空投靠近按鈕（V9.6：副本靠近 5m 內才開啟） ──
+  // ── 1) 副本與空投靠近按鈕（大型公園突圍離入口 3m 開啟；中小型公園 5m 開啟） ──
   const lootBtn = $("btn-open-airdrop");
   const nearBtn = $("btn-near-dungeon");
   if (lootBtn) {
@@ -490,8 +488,10 @@ export function renderArFrame({
       const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
       let nearest = null;
       for (const s of sites) {
-        const d = distMeters(state.lat, state.lng, s.lat, s.lng);
-        const openMaxD = s.isTest ? 999 : SITE_OPEN_M;
+        const refLat = s.isLargePark ? (s.entrance?.lat ?? s.lat) : s.lat;
+        const refLng = s.isLargePark ? (s.entrance?.lng ?? s.lng) : s.lng;
+        const d = distMeters(state.lat, state.lng, refLat, refLng);
+        const openMaxD = s.isTest ? 999 : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : SITE_OPEN_M);
         if (d <= openMaxD && (!nearest || d < nearest.dist)) nearest = { site: s, dist: d };
       }
       if (nearest) {
@@ -511,7 +511,9 @@ export function renderArFrame({
             ? `${icon} ${ns.name} (${nearest.dist.toFixed(1)}m) · 點擊開啟`
             : (ns.isTest
               ? `🧪 ${ns.name} [${v.shortTag}] · 無獎勵測試`
-              : `${v.icon} ${ns.name} [${v.shortTag}] (${nearest.dist.toFixed(1)}m) · 開啟`);
+              : (ns.isLargePark
+                ? `🌲 ${ns.name} [突圍·24H] 入口 (${nearest.dist.toFixed(1)}m) · 開啟`
+                : `${v.icon} ${ns.name} [${v.shortTag}] (${nearest.dist.toFixed(1)}m) · 開啟`));
         }
         nearBtn.dataset.siteId = ns.id;
       } else {
@@ -524,7 +526,7 @@ export function renderArFrame({
     }
   }
 
-  // ── 2) 場景實體繪製（測試副本期間不繪製野外寶箱，避免干擾） ──
+  // ── 2) 場景實體繪製（寶箱與 NPC 統一：10m 內才顯示於 AR 畫面，3m 內才可互動） ──
   const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
   const v9 = getV9SceneEntities?.();
   let nearestContext = null;
@@ -534,9 +536,10 @@ export function renderArFrame({
         if (!c || c.opened) return;
         const p = projectGeo(state, c.lat, c.lng, 0, cw, ch, zoom);
         if (p.dist <= INTERACT_RANGE_CRATE_M && (!nearestContext || p.dist < nearestContext.dist)) {
-          nearestContext = { type: "crate", target: c, dist: p.dist, label: `📦 搜索戰利品箱 (T${c.tier || 1} · ${p.dist.toFixed(1)}m)` };
+          nearestContext = { type: "crate", target: c, dist: p.dist, label: `📦 開啟戰利品箱 (T${c.tier || 1} · ${p.dist.toFixed(1)}m)` };
         }
-        if (!p.visible || p.dist > 140) return;
+        // V9.6：寶箱與 NPC 一樣，超出 10m 不顯示在遊戲畫面中（僅於雷達與地圖顯示）
+        if (!p.visible || p.dist > CRATE_AR_VISIBLE_M) return;
         const sc = clamp(12 / Math.max(p.dist, 1.5), 0.25, 1.1) * Math.min(zoom, 2);
         const cwCrate = clamp(68 * sc, 24, 96);
         const chCrate = clamp(68 * sc, 24, 96);
@@ -549,12 +552,12 @@ export function renderArFrame({
       });
     }
 
-    // 隨機 NPC 走近 10m 內才於 AR 畫面顯示人物
+    // 隨機 NPC 走近 10m 內才於 AR 畫面顯示人物，3m 內出現對話鈕
     (v9.npcs || []).forEach((npc) => {
       if (!npc) return;
       const p = projectGeo(state, npc.lat, npc.lng, 0, cw, ch, zoom);
       if (p.dist <= INTERACT_RANGE_NPC_M && (!nearestContext || p.dist < nearestContext.dist)) {
-        nearestContext = { type: "npc", target: npc, dist: p.dist, label: `💬 與 ${npc.name} 通訊 (${p.dist.toFixed(1)}m)` };
+        nearestContext = { type: "npc", target: npc, dist: p.dist, label: `💬 與 ${npc.name} 對話 (${p.dist.toFixed(1)}m)` };
       }
       if (!p.visible || p.dist > NPC_AR_VISIBLE_M) return;
       const sc = clamp(14 / Math.max(p.dist, 2), 0.28, 1.05) * Math.min(zoom, 2);
@@ -681,7 +684,6 @@ export function renderArFrame({
         const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
         const viewDir8 = getEntityViewDir8(state, mob);
 
-        // 獨立繪製保護＋備援輪廓：杜絕測試副本 AI 敵人消失但仍可被命中
         ctx.save();
         try {
           drawPixelMob(ctx, mob, x, y, t.w, t.h, now, viewDir8);
@@ -731,7 +733,7 @@ export function renderArFrame({
         return;
       }
 
-      const hasShield = Boolean(t.raw.shieldOn || (t.raw.riotActive && (t.raw.riotHp || 0) > 0));
+      const hasShield = Boolean(t.raw.shieldOn || t.raw.npcSafe || (t.raw.riotActive && (t.raw.riotHp || 0) > 0));
       const hasArmor = (t.raw.armorHp || 0) > 0;
       const hasHelmet = (t.raw.helmetHp || 0) > 0;
 
@@ -812,7 +814,7 @@ export function renderArFrame({
       ctx.textAlign = "center";
       ctx.fillStyle = t.isAlly ? "#e0f2fe" : "#fff";
       const prefix = t.isAlly ? "[隊] " : (t.aiSnapped ? "🤖 " : "");
-      const shMark = hasShield ? " 🛡️" : "";
+      const shMark = t.raw.npcSafe ? " 💬任務保護" : (hasShield ? " 🛡️" : "");
       const helmMark = hasHelmet ? " 🪖" : "";
       const coverMark = t.isAlly && t.raw.inCover && !t.raw.peeking ? " 🧱" : "";
       const peekMark = t.raw.peeking ? " 👀" : "";
