@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT v9.6 (獨立戰術地圖模組 map.js)
-// 基於 v9.1.1 純增量更新：
-// 1. 移除 NPC / 載具 / 空投常駐遮擋標籤，改為點擊事件後顯示 8 秒自動消失
-// 2. 新增大型公園「突圍」據點配色 (#10b981) 與 1200m 外圈雷達範圍顯示
-// 3. 完整保留所有匯出介面與地圖量距／重武測距連動
+// 增量更新：
+// 1. 大型公園「突圍」(≥15公頃) 改繪製真實公園多邊形邊界 (L.polygon) 與入口圖釘，不再以圓圈標示
+// 2. 中小型公園依實際公園面積繪製等比圓形邊界
+// 3. 戰術地圖不限距離顯示所有寶箱與 NPC，點擊事件氣泡 8 秒後自動消失
 // ==========================================================
 import { getV9SceneEntities } from "./dungeon.js?v=9.0";
 
@@ -151,7 +151,7 @@ function resolveDungeonMarkerColor(item) {
   if (item.status === "cooldown") return "#64748b";
   if (item.status === "joinable") return "#38bdf8";
   const vid = item.variantId || "";
-  if (vid === "extraction_park") return "#10b981";
+  if (vid === "extraction_park" || item.isLargePark) return "#10b981";
   if (vid === "tower_normal") return "#6366f1";
   if (vid === "tower_hard") return "#a855f7";
   if (vid === "tower_hell") return "#dc2626";
@@ -307,9 +307,42 @@ function renderDungeonMarkers() {
     if (item.isAirdrop && item.expiresAt && now >= item.expiresAt) return;
     const isEnemy = Boolean(item.isEnemy || item.type === "enemy");
     const isAirdrop = Boolean(item.isAirdrop);
+    const isLargePark = Boolean(item.isLargePark || item.variantId === "extraction_park");
     const col = resolveDungeonMarkerColor(item);
-    const radiusM = item.radiusM || (!isEnemy ? (isAirdrop ? 50 : (item.variantId === "extraction_park" ? 180 : 80)) : 0);
 
+    // 1) 大型公園突圍：改畫真實公園多邊形邊界（不畫圓圈），並將圖釘置於公園入口
+    if (isLargePark && Array.isArray(item.polygon) && item.polygon.length >= 3) {
+      L.polygon(item.polygon, {
+        color: col,
+        weight: 2.2,
+        dashArray: "6 4",
+        fillColor: col,
+        fillOpacity: 0.14,
+        interactive: false,
+      }).addTo(dungeonGroup);
+
+      const entLat = item.entrance?.lat ?? item.lat;
+      const entLng = item.entrance?.lng ?? item.lng;
+      const m = L.circleMarker([entLat, entLng], {
+        radius: 9,
+        color: "#fef08a",
+        weight: 2.6,
+        fillColor: col,
+        fillOpacity: 0.98,
+      }).addTo(dungeonGroup);
+
+      const areaTxt = item.areaHa ? ` · ${item.areaHa}公頃` : "";
+      const tipText = `🌲 ${item.name} [突圍·24H]${areaTxt} · 入口 3m 開啟`;
+      m.on("click", (ev) => {
+        L.DomEvent.stopPropagation(ev);
+        showTimedMapTip(entLat, entLng, tipText, EVENT_TIP_DURATION_MS);
+        if (typeof item.onClick === "function") item.onClick(item);
+      });
+      return;
+    }
+
+    // 2) 中小型公園／空投：圓形邊界大小依公園實際面積決定
+    const radiusM = item.radiusM || (!isEnemy ? (isAirdrop ? 50 : 65) : 0);
     if (radiusM) {
       L.circle([item.lat, item.lng], {
         radius: radiusM,
@@ -453,7 +486,7 @@ export function updateTacMap(state, force = false) {
     });
   };
 
-  // 1) 戰場隨機事件（點擊顯示 8 秒後自動消失，不再常駐擋地圖）
+  // 1) 戰場隨機事件（戰術地圖顯示不限距離，點擊顯示 8 秒後自動消失）
   const v9 = getV9SceneEntities?.();
   if (v9) {
     (v9.crates || []).forEach((c) => {
