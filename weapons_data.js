@@ -1,29 +1,29 @@
 /**
- * GLOBAL AR HUNT V9.0 - Weapons, Ammo & Attachments Database
- * 75 支槍械（9大類、4階級）| 6大彈藥 | 7大實體配件 | 三語支援 (zh/en/ja)
+ * GLOBAL AR HUNT V9.6 - Weapons, Ammo & Attachments Database
+ * 75 支槍械（9大類、4階級）| 7大彈藥（40mm榴彈與火箭分離）| 7大實體配件 | 三語支援 (zh/en/ja)
  */
 (function (global) {
   "use strict";
 
-  const WEAPONS_DATA_VERSION = "9.0";
+  const WEAPONS_DATA_VERSION = "9.6";
 
   // =========================================================================
-  // 1. 槍械分類定義（9 大類）
+  // 1. 槍械分類定義（9 大類：對齊 V9.6 基礎射程與初始倍鏡）
   // =========================================================================
   const WEAPON_CATEGORIES = {
-    pistol:   { id: "pistol",   slot: "sidearm", shieldOk: true,  name: { zh: "手槍",       en: "Pistol",         ja: "ハンドガン" } },
-    smg:      { id: "smg",      slot: "primary", shieldOk: false, name: { zh: "衝鋒槍",     en: "SMG",            ja: "サブマシンガン" } },
-    ar:       { id: "ar",       slot: "primary", shieldOk: false, name: { zh: "突擊步槍",   en: "Assault Rifle",  ja: "アサルトライフル" } },
-    br:       { id: "br",       slot: "primary", shieldOk: false, name: { zh: "戰鬥步槍",   en: "Battle Rifle",   ja: "バトルライフル" } },
-    shotgun:  { id: "shotgun",  slot: "primary", shieldOk: false, name: { zh: "霰彈槍",     en: "Shotgun",        ja: "ショットガン" } },
-    dmr:      { id: "dmr",      slot: "primary", shieldOk: false, name: { zh: "精準射手",   en: "DMR",            ja: "マークスマン" } },
-    sniper:   { id: "sniper",   slot: "primary", shieldOk: false, name: { zh: "狙擊步槍",   en: "Sniper Rifle",   ja: "スナイパー" } },
-    lmg:      { id: "lmg",      slot: "primary", shieldOk: false, name: { zh: "輕機槍",     en: "LMG",            ja: "軽機関銃" } },
-    launcher: { id: "launcher", slot: "primary", shieldOk: false, name: { zh: "反裝甲重武", en: "Launcher",       ja: "ランチャー" } }
+    pistol:   { id: "pistol",   slot: "sidearm", shieldOk: true,  range: 90,   defaultScopes: [1],    name: { zh: "手槍",       en: "Pistol",         ja: "ハンドガン" } },
+    smg:      { id: "smg",      slot: "primary", shieldOk: false, range: 180,  defaultScopes: [1],    name: { zh: "衝鋒槍",     en: "SMG",            ja: "サブマシンガン" } },
+    ar:       { id: "ar",       slot: "primary", shieldOk: false, range: 420,  defaultScopes: [1],    name: { zh: "突擊步槍",   en: "Assault Rifle",  ja: "アサルトライフル" } },
+    br:       { id: "br",       slot: "primary", shieldOk: false, range: 520,  defaultScopes: [1],    name: { zh: "戰鬥步槍",   en: "Battle Rifle",   ja: "バトルライフル" } },
+    shotgun:  { id: "shotgun",  slot: "primary", shieldOk: false, range: 65,   defaultScopes: [1],    name: { zh: "霰彈槍",     en: "Shotgun",        ja: "ショットガン" } },
+    dmr:      { id: "dmr",      slot: "primary", shieldOk: false, range: 720,  defaultScopes: [1, 2], name: { zh: "精準射手",   en: "DMR",            ja: "マークスマン" } },
+    sniper:   { id: "sniper",   slot: "primary", shieldOk: false, range: 1000, defaultScopes: [1, 4], name: { zh: "狙擊步槍",   en: "Sniper Rifle",   ja: "スナイパー" } },
+    lmg:      { id: "lmg",      slot: "primary", shieldOk: false, range: 450,  defaultScopes: [1],    name: { zh: "輕機槍",     en: "LMG",            ja: "軽機関銃" } },
+    launcher: { id: "launcher", slot: "primary", shieldOk: false, range: 300,  defaultScopes: [1],    name: { zh: "反裝甲重武", en: "Launcher",       ja: "ランチャー" } }
   };
 
   // =========================================================================
-  // 2. 六大彈藥資料庫（CR 售價、單發重量、穿甲係數、對裝甲載具倍率）
+  // 2. 七大彈藥資料庫（40mm 榴彈與反裝甲火箭獨立分開）
   // =========================================================================
   const AMMO_DATA = {
     "9mm": {
@@ -70,6 +70,15 @@
       weightPerRound: 0.048,
       armorPen: 0.92,
       vehicleDmgMult: 0.85
+    },
+    "40mm": {
+      id: "40mm",
+      name: { zh: "40mm 高爆榴彈", en: "40mm HE Grenade", ja: "40mm 榴弾" },
+      packSize: 3,
+      priceCR: 420,
+      weightPerRound: 0.30,
+      armorPen: 0.85,
+      vehicleDmgMult: 1.65
     },
     "rocket": {
       id: "rocket",
@@ -130,9 +139,9 @@
   const SLOTS_PISTOL   = ["optic", "muzzle", "mag", "laser"];
   const SLOTS_SMG      = ["optic", "muzzle", "grip", "mag", "stock", "laser"];
   const SLOTS_RIFLE    = ["optic", "muzzle", "grip", "mag", "stock", "laser", "barrel"];
-  const SLOTS_SHOTGUN  = ["optic", "muzzle", "grip", "stock", "laser", "barrel"];
+  const SLOTS_SHOTGUN  = ["muzzle", "grip", "stock", "laser", "barrel"];
   const SLOTS_SNIPER   = ["optic", "muzzle", "grip", "mag", "stock", "barrel"];
-  const SLOTS_LAUNCHER = ["optic"];
+  const SLOTS_LAUNCHER = ["optic", "laser"];
 
   function w(
     id, cat, tier, nameZh, nameEn, nameJa, ammo,
@@ -143,23 +152,26 @@
     return {
       id,
       cat,
-      tier,                                 // 1:白(制式) 2:藍(精良) 3:紫(特勤) 4:金(實驗/頂級)
-      slot: catMeta.slot,                   // "sidearm" | "primary"
-      shieldOk: catMeta.shieldOk,           // true 僅限手槍（舉防爆盾時可用）
+      tier,                                      // 1:白(制式) 2:藍(精良) 3:紫(特勤) 4:金(實驗/頂級)
+      slot: catMeta.slot,                        // "sidearm" | "primary"
+      shieldOk: catMeta.shieldOk,                // true 僅限手槍（舉防爆盾時可用）
+      range: catMeta.range,                      // 基礎射程 (m)
+      scopes: catMeta.defaultScopes.slice(),     // 初始可用倍鏡
+      pellets: cat === "shotgun" ? 8 : 1,        // 霰彈槍 8 顆散射彈丸
       name: { zh: nameZh, en: nameEn, ja: nameJa },
-      ammo,                                 // 對應 AMMO_DATA key
-      dmg,                                  // 基礎軀幹傷害
-      rpm,                                  // 射速（每分鐘發數）
-      mag,                                  // 基礎彈匣容量
-      reload,                               // 基礎換彈秒數
-      spread,                               // 基礎準心散布（度）
-      recoil,                               // 後座力係數
-      headMult,                             // 爆頭倍率 (2.0 ~ 2.5)
-      limbMult: 0.75,                       // 四肢倍率（命中腿部觸發致殘）
-      weight,                               // 裝備重量 (kg)
-      priceCR,                              // CR 商店售價（0 代表僅限打造／掉落）
-      craftStone,                           // 工作台打造所需「技術祕石」數量
-      attachSlots: attachSlots.slice()      // 可裝配實體配件槽位
+      ammo,                                      // 對應 AMMO_DATA key
+      dmg,                                       // 基礎軀幹傷害
+      rpm,                                       // 射速（每分鐘發數）
+      mag,                                       // 基礎彈匣容量
+      reload,                                    // 基礎換彈秒數
+      spread,                                    // 基礎準心散布（度）
+      recoil,                                    // 後座力係數
+      headMult,                                  // 爆頭倍率 (2.0 ~ 2.5)
+      limbMult: 0.75,                            // 四肢倍率（命中腿部觸發致殘）
+      weight,                                    // 裝備重量 (kg)
+      priceCR,                                   // CR 商店售價（0 代表僅限打造／掉落）
+      craftStone,                                // 工作台打造參考祕石數
+      attachSlots: attachSlots.slice()           // 可裝配實體配件槽位
     };
   }
 
@@ -193,28 +205,28 @@
     w("S09", "smg", 4, "B&T APC9K Pro",      "B&T APC9K",       "APC9K",           "9mm", 39,  980, 30, 1.7, 1.1, 0.7, 2.2, 2.1, 15500,  5, SLOTS_SMG),
 
     // ---------- [3] 突擊步槍 Assault Rifle (12 支: A01 ~ A12) ----------
-    w("A01", "ar", 1, "M4A1 卡賓槍",         "M4A1",            "M4A1",            "556", 38,  780, 30, 2.2, 1.5, 1.1, 2.1, 3.1,  4500,  0, SLOTS_RIFLE),
-    w("A02", "ar", 1, "AK-74M 突擊步槍",     "AK-74M",          "AK-74M",          "556", 41,  650, 30, 2.4, 1.7, 1.3, 2.1, 3.4,  4200,  0, SLOTS_RIFLE),
-    w("A03", "ar", 1, "AUG A3 無托步槍",     "AUG A3",          "AUG A3",          "556", 39,  720, 30, 2.5, 1.4, 1.0, 2.1, 3.6,  4800,  0, SLOTS_RIFLE),
-    w("A04", "ar", 2, "FAMAS F1",            "FAMAS F1",        "FAMAS F1",        "556", 37,  920, 25, 2.4, 1.7, 1.2, 2.1, 3.6,  6400,  0, SLOTS_RIFLE),
-    w("A05", "ar", 2, "HK G36C",             "G36C",            "G36C",            "556", 40,  750, 30, 2.2, 1.4, 1.0, 2.1, 3.0,  6800,  0, SLOTS_RIFLE),
-    w("A06", "ar", 2, "AK-12 現代化型",      "AK-12",           "AK-12",           "556", 43,  700, 30, 2.3, 1.4, 1.1, 2.2, 3.3,  7400,  1, SLOTS_RIFLE),
-    w("A07", "ar", 2, "FN SCAR-L",           "SCAR-L",          "SCAR-L",          "556", 42,  660, 30, 2.2, 1.2, 0.9, 2.2, 3.3,  7800,  1, SLOTS_RIFLE),
-    w("A08", "ar", 3, "HK416A5 特勤步槍",    "HK416A5",         "HK416A5",         "556", 44,  850, 30, 2.0, 1.2, 1.0, 2.2, 3.2, 11800,  3, SLOTS_RIFLE),
-    w("A09", "ar", 3, "SIG MCX Spear-LT",    "MCX Spear-LT",    "MCX Spear-LT",    "556", 45,  800, 30, 2.0, 1.1, 0.9, 2.2, 3.1, 12400,  3, SLOTS_RIFLE),
-    w("A10", "ar", 3, "CZ Bren 2 Ms",        "CZ Bren 2",       "CZ Bren 2",       "762", 49,  720, 30, 2.1, 1.3, 1.2, 2.2, 3.3, 12900,  3, SLOTS_RIFLE),
-    w("A11", "ar", 4, "AN-94 雙連發步槍",    "AN-94 Abakan",    "AN-94",           "556", 48,  900, 30, 2.2, 1.0, 0.8, 2.3, 3.8, 19800,  6, SLOTS_RIFLE),
-    w("A12", "ar", 4, "AS VAL Mod.4 消音",   "AS VAL Mod.4",    "AS VAL",          "762", 52,  900, 30, 2.0, 1.1, 0.9, 2.3, 2.8, 21500,  6, SLOTS_RIFLE),
+    w("A01", "ar", 1, "M4A1 卡賓槍",         "M4A1",            "M4A1",            "556", 38,  780, 30, 2.2, 1.3, 1.1, 2.1, 3.1,  4500,  0, SLOTS_RIFLE),
+    w("A02", "ar", 1, "AK-74M 突擊步槍",     "AK-74M",          "AK-74M",          "556", 41,  650, 30, 2.4, 1.5, 1.3, 2.1, 3.4,  4200,  0, SLOTS_RIFLE),
+    w("A03", "ar", 1, "AUG A3 無托步槍",     "AUG A3",          "AUG A3",          "556", 39,  720, 30, 2.5, 1.2, 1.0, 2.1, 3.6,  4800,  0, SLOTS_RIFLE),
+    w("A04", "ar", 2, "FAMAS F1",            "FAMAS F1",        "FAMAS F1",        "556", 37,  920, 25, 2.4, 1.5, 1.2, 2.1, 3.6,  6400,  0, SLOTS_RIFLE),
+    w("A05", "ar", 2, "HK G36C",             "G36C",            "G36C",            "556", 40,  750, 30, 2.2, 1.2, 1.0, 2.1, 3.0,  6800,  0, SLOTS_RIFLE),
+    w("A06", "ar", 2, "AK-12 現代化型",      "AK-12",           "AK-12",           "556", 43,  700, 30, 2.3, 1.2, 1.1, 2.2, 3.3,  7400,  1, SLOTS_RIFLE),
+    w("A07", "ar", 2, "FN SCAR-L",           "SCAR-L",          "SCAR-L",          "556", 42,  660, 30, 2.2, 1.0, 0.9, 2.2, 3.3,  7800,  1, SLOTS_RIFLE),
+    w("A08", "ar", 3, "HK416A5 特勤步槍",    "HK416A5",         "HK416A5",         "556", 44,  850, 30, 2.0, 1.0, 1.0, 2.2, 3.2, 11800,  3, SLOTS_RIFLE),
+    w("A09", "ar", 3, "SIG MCX Spear-LT",    "MCX Spear-LT",    "MCX Spear-LT",    "556", 45,  800, 30, 2.0, 0.9, 0.9, 2.2, 3.1, 12400,  3, SLOTS_RIFLE),
+    w("A10", "ar", 3, "CZ Bren 2 Ms",        "CZ Bren 2",       "CZ Bren 2",       "762", 49,  720, 30, 2.1, 1.1, 1.2, 2.2, 3.3, 12900,  3, SLOTS_RIFLE),
+    w("A11", "ar", 4, "AN-94 雙連發步槍",    "AN-94 Abakan",    "AN-94",           "556", 48,  900, 30, 2.2, 0.85,0.8, 2.3, 3.8, 19800,  6, SLOTS_RIFLE),
+    w("A12", "ar", 4, "AS VAL Mod.4 消音",   "AS VAL Mod.4",    "AS VAL",          "762", 52,  900, 30, 2.0, 0.9, 0.9, 2.3, 2.8, 21500,  6, SLOTS_RIFLE),
 
     // ---------- [4] 戰鬥步槍 Battle Rifle (6 支: B01 ~ B06) ----------
-    w("B01", "br", 2, "FN FAL OSW",          "FAL OSW",         "FAL OSW",         "762", 56,  600, 20, 2.5, 1.6, 1.6, 2.2, 4.1,  8200,  1, SLOTS_RIFLE),
-    w("B02", "br", 2, "HK G3A3",             "HK G3A3",         "G3A3",            "762", 58,  550, 20, 2.7, 1.5, 1.6, 2.2, 4.4,  8500,  1, SLOTS_RIFLE),
-    w("B03", "br", 3, "FN SCAR-H 重型",      "SCAR-H",          "SCAR-H",          "762", 62,  620, 20, 2.3, 1.3, 1.4, 2.3, 3.7, 13600,  3, SLOTS_RIFLE),
-    w("B04", "br", 3, "HK417 精準戰步",      "HK417",           "HK417",           "762", 64,  580, 20, 2.3, 1.2, 1.4, 2.3, 4.2, 14200,  4, SLOTS_RIFLE),
-    w("B05", "br", 4, "XM7 世代步槍",        "SIG XM7 Spear",   "XM7 Spear",       "762", 68,  700, 20, 2.1, 1.1, 1.3, 2.4, 3.8, 22800,  6, SLOTS_RIFLE),
-    w("B06", "br", 4, "ASh-12.7 重口徑",     "ASh-12.7",        "ASh-12.7",        "762", 82,  520, 20, 2.6, 1.6, 1.9, 2.4, 5.2, 24000,  7, SLOTS_RIFLE),
+    w("B01", "br", 2, "FN FAL OSW",          "FAL OSW",         "FAL OSW",         "762", 56,  600, 20, 2.5, 1.4, 1.6, 2.2, 4.1,  8200,  1, SLOTS_RIFLE),
+    w("B02", "br", 2, "HK G3A3",             "HK G3A3",         "G3A3",            "762", 58,  550, 20, 2.7, 1.3, 1.6, 2.2, 4.4,  8500,  1, SLOTS_RIFLE),
+    w("B03", "br", 3, "FN SCAR-H 重型",      "SCAR-H",          "SCAR-H",          "762", 62,  620, 20, 2.3, 1.1, 1.4, 2.3, 3.7, 13600,  3, SLOTS_RIFLE),
+    w("B04", "br", 3, "HK417 精準戰步",      "HK417",           "HK417",           "762", 64,  580, 20, 2.3, 1.0, 1.4, 2.3, 4.2, 14200,  4, SLOTS_RIFLE),
+    w("B05", "br", 4, "XM7 世代步槍",        "SIG XM7 Spear",   "XM7 Spear",       "762", 68,  700, 20, 2.1, 0.95,1.3, 2.4, 3.8, 22800,  6, SLOTS_RIFLE),
+    w("B06", "br", 4, "ASh-12.7 重口徑",     "ASh-12.7",        "ASh-12.7",        "762", 82,  520, 20, 2.6, 1.4, 1.9, 2.4, 5.2, 24000,  7, SLOTS_RIFLE),
 
-    // ---------- [5] 霰彈槍 Shotgun (8 支: SG01 ~ SG08) ----------
+    // ---------- [5] 霰彈槍 Shotgun (8 支: SG01 ~ SG08，8 顆散射彈型、無倍鏡) ----------
     w("SG01", "shotgun", 1, "M870 戰術泵動", "Remington M870",  "M870",            "12g", 115,  75,  8, 3.2, 4.2, 2.2, 2.0, 3.4,  3400,  0, SLOTS_SHOTGUN),
     w("SG02", "shotgun", 1, "Mossberg 590A1","Mossberg 590A1",  "M590A1",          "12g", 120,  72,  8, 3.3, 4.0, 2.3, 2.0, 3.5,  3800,  0, SLOTS_SHOTGUN),
     w("SG03", "shotgun", 2, "SPAS-12 戰鬥霰彈","SPAS-12",       "SPAS-12",         "12g", 118, 165,  8, 3.4, 4.1, 2.1, 2.0, 4.2,  6500,  0, SLOTS_SHOTGUN),
@@ -224,7 +236,7 @@
     w("SG07", "shotgun", 4, "AA-12 全自動",  "AA-12 Auto",      "AA-12",           "12g", 105, 340, 20, 3.1, 4.5, 1.6, 2.0, 5.2, 18900,  5, SLOTS_SHOTGUN),
     w("SG08", "shotgun", 4, "Origin-12 特戰","Origin-12",       "Origin-12",       "12g", 116, 360, 12, 2.4, 3.9, 1.8, 2.1, 4.0, 20500,  6, SLOTS_SHOTGUN),
 
-    // ---------- [6] 精準射手步槍 DMR (8 支: D01 ~ D08) ----------
+    // ---------- [6] 精準射手步槍 DMR (8 支: D01 ~ D08，初始 2x 倍鏡) ----------
     w("D01", "dmr", 1, "SKS 現代化改裝",     "SKS Tactical",    "SKS改",           "762", 58,  260, 10, 2.6, 1.1, 1.3, 2.2, 3.8,  4100,  0, SLOTS_RIFLE),
     w("D02", "dmr", 2, "M14 EBR 增強型",     "Mk14 EBR",        "M14 EBR",         "762", 68,  240, 20, 2.7, 0.9, 1.5, 2.3, 5.1,  7900,  1, SLOTS_RIFLE),
     w("D03", "dmr", 2, "SVD 德拉古諾夫",     "SVD Dragunov",    "SVD",             "762", 74,  210, 10, 2.5, 0.8, 1.6, 2.3, 4.3,  8400,  1, SLOTS_RIFLE),
@@ -234,7 +246,7 @@
     w("D07", "dmr", 4, "VSS 絞絲機微聲",     "VSS Vintorez",    "VSS",             "762", 72,  420, 20, 2.0, 0.7, 0.9, 2.4, 2.9, 20800,  5, SLOTS_RIFLE),
     w("D08", "dmr", 4, "M110A1 CSASS",       "M110A1 CSASS",    "M110A1",          "762", 86,  280, 20, 2.2, 0.5, 1.2, 2.5, 4.1, 22400,  6, SLOTS_RIFLE),
 
-    // ---------- [7] 狙擊步槍 Sniper Rifle (8 支: SN01 ~ SN08) ----------
+    // ---------- [7] 狙擊步槍 Sniper Rifle (8 支: SN01 ~ SN08，基礎 1000m 射程、初始 4x 倍鏡) ----------
     w("SN01", "sniper", 1, "M700 雷明頓",    "Remington M700",  "M700",            "762",  98,  45,  5, 3.0, 0.5, 2.0, 2.4, 4.1,  5200,  0, SLOTS_SNIPER),
     w("SN02", "sniper", 1, "莫辛納甘戰術改", "Mosin-Nagant Mod","モシン・ナガン",  "762", 104,  42,  5, 3.4, 0.6, 2.2, 2.4, 4.3,  4800,  0, SLOTS_SNIPER),
     w("SN03", "sniper", 2, "M24 SWS 狙擊系統","M24 SWS",        "M24 SWS",         "762", 112,  48,  5, 2.9, 0.4, 1.9, 2.4, 5.4,  8900,  1, SLOTS_SNIPER),
@@ -253,10 +265,10 @@
     w("L06", "lmg", 4, "PKP 佩切涅格",       "PKP Pecheneg",    "PKPペチェネグ",   "762", 58,  740,100, 4.2, 1.8, 1.5, 2.2, 8.7, 23200,  6, SLOTS_RIFLE),
     w("L07", "lmg", 4, "XM250 次世代機槍",   "SIG XM250",       "XM250",           "762", 61,  800,100, 3.8, 1.5, 1.3, 2.2, 6.2, 26500,  7, SLOTS_RIFLE),
 
-    // ---------- [9] 重型反裝甲／發射器 Launcher (5 支: R01 ~ R05) ----------
-    w("R01", "launcher", 1, "M79 榴彈發射器", "M79 Grenade",    "M79",             "rocket", 190, 28, 1, 2.6, 2.2, 2.0, 1.5, 2.9,  7500, 1, SLOTS_LAUNCHER),
+    // ---------- [9] 重型反裝甲／發射器 Launcher (5 支: R01~R05；R01/R03 改用 40mm 榴彈) ----------
+    w("R01", "launcher", 1, "M79 榴彈發射器", "M79 Grenade",    "M79",             "40mm",   190, 28, 1, 2.6, 2.2, 2.0, 1.5, 2.9,  7500, 1, SLOTS_LAUNCHER),
     w("R02", "launcher", 2, "RPG-7V2 火箭筒", "RPG-7V2",        "RPG-7V2",         "rocket", 260, 22, 1, 3.4, 2.0, 2.5, 1.5, 6.3, 12800, 2, SLOTS_LAUNCHER),
-    w("R03", "launcher", 2, "M320 戰術榴彈",  "M320 GLM",       "M320",            "rocket", 210, 34, 1, 2.3, 1.8, 1.8, 1.5, 1.8, 11500, 2, SLOTS_LAUNCHER),
+    w("R03", "launcher", 2, "M320 戰術榴彈",  "M320 GLM",       "M320",            "40mm",   210, 34, 1, 2.3, 1.8, 1.8, 1.5, 1.8, 11500, 2, SLOTS_LAUNCHER),
     w("R04", "launcher", 3, "M3 卡爾古斯塔夫","Carl Gustaf M3", "カールグスタフ",  "rocket", 320, 20, 1, 3.8, 1.4, 2.6, 1.5, 8.5, 19500, 5, SLOTS_LAUNCHER),
     w("R05", "launcher", 4, "FGM-148 標槍",   "FGM-148 Javelin","ジャベリン",      "rocket", 420, 16, 1, 4.5, 0.8, 2.2, 1.5, 11.8,29800, 8, SLOTS_LAUNCHER)
   ];
@@ -269,6 +281,17 @@
 
   const attachmentMap = Object.create(null);
   ATTACHMENTS_DATA.forEach((att) => { attachmentMap[att.id] = att; });
+
+  function isAttachmentValidForWeapon(base, slot, att) {
+    if (!base || !att || att.slot !== slot) return false;
+    const zoom = Number(att.mods?.zoom || 1);
+    if (base.cat === "pistol" && slot === "optic" && zoom >= 2) return false;
+    if (base.cat === "shotgun" && ((slot === "optic" && zoom >= 2) || att.id === "mag_drum")) return false;
+    if (base.cat === "lmg" && slot === "optic" && zoom > 2) return false;
+    if (base.cat === "sniper" && att.id === "mag_drum") return false;
+    if (base.cat === "launcher" && slot === "optic" && zoom > 1.5) return false;
+    return true;
+  }
 
   const WeaponDB = {
     version: WEAPONS_DATA_VERSION,
@@ -299,7 +322,7 @@
     },
 
     /**
-     * 計算裝配實體配件後的最終實戰數據
+     * 計算裝配實體配件後的最終實戰數據（套用 V9.6 合理化配件限制與初始倍鏡）
      * @param {string} weaponId 槍枝 ID（如 "A01"）
      * @param {Object} equippedAttachments 例如 { optic: "opt_2x", muzzle: "muz_sup" }
      */
@@ -314,7 +337,7 @@
       let reloadMult = 1.0;
       let magMult = 1.0;
       let rangeMult = 1.0;
-      let zoom = 1.0;
+      let zoom = base.scopes[base.scopes.length - 1] || 1.0;
       let armorPenBonus = (base.tier - 1) * 0.06;
       let totalWeight = base.weight;
       let silenced = (base.id === "A12" || base.id === "D07");
@@ -324,7 +347,7 @@
         const attId = equippedAttachments[slot];
         if (!attId || !base.attachSlots.includes(slot)) return;
         const att = attachmentMap[attId];
-        if (!att || att.slot !== slot) return;
+        if (!isAttachmentValidForWeapon(base, slot, att)) return;
 
         totalWeight += att.weight;
         visualTags.push(att.visualTag);
@@ -347,6 +370,8 @@
         slot: base.slot,
         shieldOk: base.shieldOk,
         ammo: base.ammo,
+        pellets: base.pellets,
+        range: Math.round(base.range * rangeMult),
         dmg: Math.round(base.dmg * dmgMult),
         rpm: base.rpm,
         mag: Math.max(1, Math.round(base.mag * magMult)),
