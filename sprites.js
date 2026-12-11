@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.6 - Unturned 純無框 8 方向方塊角色、男女外觀紙娃娃、雙層 8 面載具與 NPC 模組 (sprites.js)
+// GLOBAL AR HUNT v10.0 - Unturned 純無框 8 方向方塊角色、玩家走跑動作同步、男女外觀紙娃娃、雙層 8 面載具與 NPC 模組 (sprites.js)
 // 增量更新：
-// 1. 新增男性／女性體型區分（肩寬、手臂、五官細節）與高馬尾、鮑伯頭等髮型
-// 2. 玩家自訂、一般戰場／道路 NPC、真人玩家與人類敵軍全面套用男女多樣化外觀（女性 NPC 自動避開光頭）
+// 1. drawPlayerAvatar 支援玩家 moveState (idle / walk / run) 8 方向即時步伐與手臂擺動、跑步前傾與腳底揚塵
+// 2. 完整保留男性／女性體型區分（肩寬、手臂、五官細節）與高馬尾、鮑伯頭等髮型
 // 3. 保留無號右移 (>>>) 與正整數安全取餘防護，杜絕 undefined 屬性崩潰
 // ==========================================================
 import { normDeg, diffDeg, bearingDeg } from "./utils.js?v=9.0";
@@ -1204,7 +1204,7 @@ function drawZombieBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, b
 }
 
 // ==========================================================
-// 三、雙層 8 方向裝甲車／主戰坦克、8 面男女 NPC、真人玩家與紙娃娃預覽
+// 三、雙層 8 方向裝甲車／主戰坦克、8 面男女 NPC、真人玩家（含走跑動作）與紙娃娃預覽
 // ==========================================================
 export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, playerLng) {
   if (!vehicle) return;
@@ -1429,13 +1429,41 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   ctx.restore();
 }
 
-// 真人玩家／隊友 8 面立體人物模型（套用玩家男女自訂外觀＋裝備）
+// 真人玩家／隊友 8 面立體人物模型（V10.0：即時同步站立 idle / 走路 walk / 跑步 run 動作）
+function resolvePlayerMoveState(player) {
+  if (player.moveState === "run" || player.moveState === "walk" || player.moveState === "idle") {
+    return player.moveState;
+  }
+  const spd = Number(player.speedKmh || 0);
+  if (spd >= 7.5) return "run";
+  if (spd >= 1.8) return "walk";
+  return "idle";
+}
+
 export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front", isAlly = false) {
   if (!player) return;
-  const app = player.appearance || generateAppearanceFromSeed(player.uid || player.codename || "p");
+  const seedKey = player.uid || player.codename || "p";
+  const app = player.appearance || generateAppearanceFromSeed(seedKey);
   const pal = resolveAppearancePalette(app, false);
   const fm = pal.isFemale ? 1 : 0;
-  const bob = Math.sin(now * 0.005) * 1.8;
+
+  const moveState = resolvePlayerMoveState(player);
+  const isRun = moveState === "run";
+  const isWalk = moveState === "walk";
+  const phaseOffset = (hashStr(seedKey) % 100) * 0.0628;
+  const t = now * 0.001 + phaseOffset;
+
+  const strideFreq = isRun ? 12.5 : (isWalk ? 7.4 : 0);
+  const strideSin = strideFreq > 0 ? Math.sin(t * strideFreq) : 0;
+  const strideCos = strideFreq > 0 ? Math.cos(t * strideFreq) : 0;
+
+  const legSwing = isRun ? strideSin * 10.5 : (isWalk ? strideSin * 5.6 : 0);
+  const armSwing = isRun ? strideSin * 8.5 : (isWalk ? strideSin * 4.4 : 0);
+  const bob = isRun
+    ? Math.abs(strideCos) * 4.4
+    : (isWalk ? Math.abs(strideCos) * 2.2 : Math.sin(t * 3.2) * 1.1);
+  const sideLeanRad = isRun ? 0.09 : (isWalk ? 0.03 : 0);
+
   const norm = normalizeDir8(viewDir);
   const shift = norm.base === "front_right" ? 3 : (norm.base === "back_right" ? -3 : 0);
 
@@ -1449,10 +1477,21 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
   ctx.translate(ox, oy);
   ctx.scale(scale, scale);
 
+  // 地面陰影（跑步時隨跳動略微縮放）
   ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
   ctx.beginPath();
-  ctx.ellipse(48, 104, 22, 5.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(48, 104, isRun ? 24 - bob * 0.5 : 22, 5.5, 0, 0, Math.PI * 2);
   ctx.fill();
+
+  // 跑步時腳底輕微揚塵特效
+  if (isRun) {
+    const dustPhase = (t * 6) % 1;
+    ctx.fillStyle = `rgba(226, 232, 240, ${(0.36 * (1 - dustPhase)).toFixed(2)})`;
+    const dx = norm.mirror ? 14 : -14;
+    ctx.beginPath();
+    ctx.arc(48 + dx * (0.4 + dustPhase), 102 - dustPhase * 6, 3 + dustPhase * 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.save();
   if (norm.mirror) {
@@ -1462,34 +1501,81 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
 
   const vestCol = isAlly ? ["#1d4ed8", "#3b82f6", "#1e3a8a"] : ["#334155", "#475569", "#1e293b"];
   if (norm.base === "right") {
-    drawBlock(ctx, 41, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 41, 96, 12 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+    // 側面雙腿前後跨步
+    const backLegX = 40 - legSwing * 0.92;
+    const frontLegX = 43 + legSwing * 0.92;
+    const backLift = Math.max(0, -legSwing * 0.32);
+    const frontLift = Math.max(0, legSwing * 0.32);
+
+    drawBlock(ctx, backLegX, 74 - backLift * 0.4, 11 - fm, 22 - backLift * 0.45, pal.pants.s, pal.pants.t, pal.pants.f, 4);
+    drawBlock(ctx, backLegX, 96 - backLift * 0.85, 12 - fm, 6, pal.shoes.s, pal.shoes.f, pal.shoes.s, 4);
+
+    drawBlock(ctx, frontLegX, 74 - frontLift * 0.4, 11 - fm, 22 - frontLift * 0.45, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, frontLegX, 96 - frontLift * 0.85, 12 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+
+    // 上半身依走跑狀態微微前傾
+    ctx.save();
+    ctx.translate(47, 74);
+    ctx.rotate(sideLeanRad);
+    ctx.translate(-47, -74);
+
+    // 後側擺臂
+    if (isWalk || isRun) {
+      drawBlock(ctx, 41 - armSwing * 0.72, 43 + bob, 8.5 - fm * 1.2, 21, pal.shirt.s, pal.shirt.f, pal.shirt.s, 3.5);
+    }
+
     drawBlock(ctx, 36 + fm, 40 + bob, 22 - fm * 2, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, 5.5);
     if ((player.armorHp ?? 100) > 0) drawBlock(ctx, 37 + fm, 43 + bob, 20 - fm * 2, 23, vestCol[0], vestCol[1], vestCol[2], 6);
     drawBlock(ctx, 36, 15 + bob, 22, 23, pal.skin.f, pal.skin.t, pal.skin.s, 5.5);
     drawHairBlock(ctx, pal.hair, 36, 15 + bob, 22, "right");
     if ((player.helmetTier || 0) > 0) drawBlock(ctx, 35, 13 + bob, 24, 9, "#334155", "#64748b", "#0f172a", 6);
     if (fm) drawFemaleFaceDetail(ctx, 52, 52, 24 + bob, "right");
-    if (player.riotActive) drawBlock(ctx, 60, 30 + bob, 10, 50, "#0284c7", "#38bdf8", "#0369a1", 4);
+
+    // 前側擺臂（未舉盾時隨步伐前後擺動）
+    if (player.riotActive) {
+      drawBlock(ctx, 60, 30 + bob, 10, 50, "#0284c7", "#38bdf8", "#0369a1", 4);
+    } else {
+      drawBlock(ctx, 42 + armSwing * 0.82, 43 + bob, 9 - fm * 1.5, 21, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+      drawBlock(ctx, 42 + armSwing * 0.82, 64 + bob, 9 - fm * 1.5, 5, pal.skin.f, pal.skin.t, pal.skin.s, 3.5);
+    }
+    ctx.restore();
   } else {
     const depth = (norm.base === "front_right" || norm.base === "back_right") ? 8 : 6;
-    drawBlock(ctx, 33 + fm, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 33 + fm, 96, 11 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-    drawBlock(ctx, 50, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 50, 96, 11 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-    drawBlock(ctx, 31 + fm * 2, 40 + bob, 32 - fm * 4, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, depth);
-    if ((player.armorHp ?? 100) > 0) drawBlock(ctx, 33 + fm * 2, 43 + bob, 28 - fm * 4, 23, vestCol[0], vestCol[1], vestCol[2], depth + 0.5);
-    drawBlock(ctx, 21 + fm * 3, 43 + bob, 9 - fm * 1.5, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
-    drawBlock(ctx, 64 - fm * 1.5, 43 + bob, 9 - fm * 1.5, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
-    drawBlock(ctx, 34, 15 + bob, 24, 23, norm.base.startsWith("back") ? pal.skin.s : pal.skin.f, pal.skin.t, pal.skin.s, depth);
-    drawHairBlock(ctx, pal.hair, 34, 15 + bob, 24, norm.base);
-    if ((player.helmetTier || 0) > 0) drawBlock(ctx, 33, 13 + bob, 26, 9, "#334155", "#64748b", "#0f172a", depth);
+    const legLOff = legSwing * 0.45;
+    const legROff = -legSwing * 0.45;
+    const armLOff = -armSwing * 0.55;
+    const armROff = armSwing * 0.55;
+    const leanY = isRun ? 2.2 : 0;
+
+    // 雙腿高低交錯跨步
+    drawBlock(ctx, 33 + fm, 74 + legLOff, 11 - fm, 22 - legLOff * 0.45, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 33 + fm, 96 + legLOff * 0.55, 11 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+    drawBlock(ctx, 50, 74 + legROff, 11 - fm, 22 - legROff * 0.45, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 50, 96 + legROff * 0.55, 11 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+
+    // 軀幹與防彈背心
+    drawBlock(ctx, 31 + fm * 2, 40 + bob + leanY, 32 - fm * 4, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, depth);
+    if ((player.armorHp ?? 100) > 0) drawBlock(ctx, 33 + fm * 2, 43 + bob + leanY, 28 - fm * 4, 23, vestCol[0], vestCol[1], vestCol[2], depth + 0.5);
+
+    // 左右手臂與手掌隨步伐交替擺動
+    const armH = 23 - (isRun ? 2 : 0);
+    drawBlock(ctx, 21 + fm * 3, 43 + bob + leanY + armLOff, 9 - fm * 1.5, armH, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+    drawBlock(ctx, 21 + fm * 3, 43 + bob + leanY + armLOff + armH, 9 - fm * 1.5, 4.5, pal.skin.f, pal.skin.t, pal.skin.s, 3.5);
+
+    drawBlock(ctx, 64 - fm * 1.5, 43 + bob + leanY + armROff, 9 - fm * 1.5, armH, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+    drawBlock(ctx, 64 - fm * 1.5, 43 + bob + leanY + armROff + armH, 9 - fm * 1.5, 4.5, pal.skin.f, pal.skin.t, pal.skin.s, 3.5);
+
+    // 頭部與頭盔
+    const headY = 15 + bob + leanY;
+    drawBlock(ctx, 34, headY, 24, 23, norm.base.startsWith("back") ? pal.skin.s : pal.skin.f, pal.skin.t, pal.skin.s, depth);
+    drawHairBlock(ctx, pal.hair, 34, headY, 24, norm.base);
+    if ((player.helmetTier || 0) > 0) drawBlock(ctx, 33, headY - 2, 26, 9, "#334155", "#64748b", "#0f172a", depth);
     if (!norm.base.startsWith("back")) {
       ctx.fillStyle = isAlly ? "#38bdf8" : "#ef4444";
-      ctx.fillRect(38 + shift, 24 + bob, 6, 3.5);
-      ctx.fillRect(49 + shift, 24 + bob, 6, 3.5);
-      if (fm) drawFemaleFaceDetail(ctx, 38 + shift, 49 + shift, 24 + bob, norm.base);
-      if (player.riotActive) drawBlock(ctx, 14 + shift, 30 + bob, 24, 50, "#0284c7", "#38bdf8", "#0369a1", 5);
+      ctx.fillRect(38 + shift, headY + 9, 6, 3.5);
+      ctx.fillRect(49 + shift, headY + 9, 6, 3.5);
+      if (fm) drawFemaleFaceDetail(ctx, 38 + shift, 49 + shift, headY + 9, norm.base);
+      if (player.riotActive) drawBlock(ctx, 14 + shift, 30 + bob + leanY, 24, 50, "#0284c7", "#38bdf8", "#0369a1", 5);
     }
   }
   ctx.restore();
