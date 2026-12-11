@@ -1,11 +1,12 @@
 /**
- * GLOBAL AR HUNT V9.0 - Items, Backpacks, Armor, Supplies & 50 Loot Database
- * 四階背包 | 抗彈板與 250 MP 防爆盾 | 戰術藥劑 | 50種白→金戰利品 | 三語支援 (zh/en/ja)
+ * GLOBAL AR HUNT V9.6 - Items, Backpacks, Armor, Supplies, 5-Tier Craft Parts & 50 Loot Database
+ * 四階背包 | 抗彈板與 250 MP 防爆盾 | 戰術藥劑 | T1~T5 五級細項零件庫 | 50種白→金戰利品 | 榮譽幣匯率(1:10)與彩券 | 三語支援
  */
 (function (global) {
   "use strict";
 
-  const ITEMS_DATA_VERSION = "9.0";
+  const ITEMS_DATA_VERSION = "9.6";
+  const HONOR_TO_COINS_RATE = 10; // 定案：1 榮譽幣 = 10 戰爭信用
 
   // =========================================================================
   // 1. 稀有度光譜定義（白 → 綠 → 藍 → 紫 → 金）
@@ -77,7 +78,7 @@
       type: "armor_plate",
       tier: 2,
       maxDurability: 100,
-      absorbRate: 0.60, // 吸收 60% 軀幹傷害
+      absorbRate: 0.60,
       weight: 2.5,
       priceCR: 1800,
       priceMP: 0,
@@ -89,7 +90,7 @@
       type: "armor_plate",
       tier: 3,
       maxDurability: 200,
-      absorbRate: 0.75, // 吸收 75% 軀幹傷害
+      absorbRate: 0.75,
       weight: 3.4,
       priceCR: 4200,
       priceMP: 0,
@@ -101,7 +102,7 @@
       type: "helmet",
       tier: 2,
       maxDurability: 60,
-      absorbRate: 0.35, // 減免 35% 頭部傷害
+      absorbRate: 0.35,
       weight: 1.1,
       priceCR: 2200,
       priceMP: 0,
@@ -113,7 +114,7 @@
       type: "helmet",
       tier: 4,
       maxDurability: 110,
-      absorbRate: 0.55, // 減免 55% 頭部傷害
+      absorbRate: 0.55,
       weight: 1.8,
       priceCR: 6800,
       priceMP: 25,
@@ -124,19 +125,19 @@
       id: "riot_shield",
       type: "shield",
       tier: 4,
-      maxDurability: 300, // 耐久 300，主動舉盾完全擋下正前方彈道
+      maxDurability: 300,
       absorbRate: 1.0,
-      sidearmOnly: true,  // 舉盾時僅能搭配手槍射擊
+      sidearmOnly: true,
       weight: 6.5,
       priceCR: 0,
-      priceMP: 250,       // 特勤功勳 250 MP 專屬兌換
+      priceMP: 250,
       visualTag: "riot_shield",
       name: { zh: "特勤防爆盾牌", en: "Tactical Ballistic Shield", ja: "特勤防弾シールド" }
     }
   };
 
   // =========================================================================
-  // 4. 戰術補給品與特殊材料（對應 HUD 4向輪盤 ID 與工作台打造）
+  // 4. 戰術補給品與特殊材料
   // =========================================================================
   const SUPPLIES_DATA = {
     med_stim: {
@@ -198,10 +199,10 @@
       weight: 0.2,
       maxStack: 50,
       priceCR: 0,
-      priceMP: 30, // 功勳商店兌換或副本 Boss / 救援事件掉落
+      priceMP: 30,
       effect: null,
       name: { zh: "技術祕石", en: "Tech Core Stone", ja: "技術秘石" },
-      desc: { zh: "軍械工作台打造高階槍械的必備核心材料", en: "Core material for crafting high-tier weapons", ja: "高ランク武器製作に必須のコア素材" }
+      desc: { zh: "軍械工作台打造槍械時可投入，提升成功率並提高失敗退料比例", en: "Boosts crafting success rate & refund ratio", ja: "武器製作の成功率と失敗時の返却率を上昇" }
     },
     weapon_blueprint: {
       id: "weapon_blueprint",
@@ -214,11 +215,67 @@
       effect: null,
       name: { zh: "加密武器設計圖", en: "Encrypted Blueprint", ja: "暗号化武器設計図" },
       desc: { zh: "解鎖頂級 T3/T4 實驗槍械的打造權限", en: "Unlocks T3/T4 weapon crafting recipes", ja: "T3/T4武器の製造レシピを解放" }
+    },
+    lottery_ticket: {
+      id: "lottery_ticket",
+      cat: "special",
+      tier: 5,
+      weight: 0,       // 不佔重量
+      slots: 1,        // 佔 1 格
+      maxStack: 1,     // 每人每月限購 1 張
+      priceCoins: 100, // 遊戲幣商店 100 戰爭信用購買
+      effect: null,
+      name: { zh: "月度續獎池彩券", en: "Monthly Jackpot Ticket", ja: "月間ジャックポット抽選券" },
+      desc: { zh: "每月限購 1 張（佔 1 格、0 kg），月底抽出 3 名幸運兒平分交易所抽成續獎池", en: "1 per month (1 slot, 0kg). 3 winners split the exchange tax pool.", ja: "月1枚限定（1枠・0kg）。月末に3名が取引所プールを山分け" }
     }
   };
 
   // =========================================================================
-  // 5. 雲端倉庫規格（150 ~ 400 格，僅限安全區，戰鬥/PVP結束後鎖定 60 秒）
+  // 5. V9.6 T1~T5 五級細項合成零件庫（每級 3 項，共 15 種，依等級決定掉落率）
+  // =========================================================================
+  function partItem(id, tier, icon, nameZh, nameEn, nameJa, weight, baseCoins, dropWeight, honorTrade = false) {
+    return {
+      id,
+      tier,               // 1 ~ 5
+      icon,
+      weight,
+      baseCoins,          // 交易所基準價（戰爭信用），玩家定價限 ±20%
+      baseHonor: honorTrade ? Math.max(1, Math.round(baseCoins / HONOR_TO_COINS_RATE)) : 0,
+      honorTrade,         // T4/T5 支援榮譽幣交易
+      dropWeight,         // 同池抽取權重（等級越高越稀少）
+      name: { zh: nameZh, en: nameEn, ja: nameJa }
+    };
+  }
+
+  const CRAFT_PARTS_DATA = [
+    // T1 普通基礎零件（高掉落率）
+    partItem("p1_screw",  1, "🔩", "工業螺絲組",     "Industrial Screws",    "工業ネジセット",     0.12,  18, 36, false),
+    partItem("p1_spring", 1, "🌀", "基礎復進彈簧",   "Recoil Spring",        "基本リコイルバネ",   0.10,  20, 34, false),
+    partItem("p1_steel",  1, "🧱", "冷軋鋼板片",     "Cold-Rolled Steel",    "冷間圧延鋼板",       0.25,  22, 30, false),
+
+    // T2 精良戰術零件
+    partItem("p2_carbon", 2, "🥢", "強化碳纖護管",   "Carbon Fiber Tube",    "強化カーボン管",     0.18,  45, 22, false),
+    partItem("p2_bear",   2, "⚙️", "精密鋼珠軸承",   "Precision Bearing",    "精密ベアリング",     0.15,  50, 20, false),
+    partItem("p2_alloy",  2, "🪙", "鋁合金機匣胚料", "Alloy Receiver Blank", "アルミレシーバー材", 0.30,  55, 18, false),
+
+    // T3 軍規改裝零件
+    partItem("p3_lens",   3, "🔍", "軍規鍍膜鏡片",   "Mil-Spec Coated Lens", "軍規光学レンズ",     0.12, 110, 12, false),
+    partItem("p3_poly",   3, "🧩", "戰術聚合物組件", "Tactical Polymer Kit", "戦術ポリマー部品",   0.22, 120, 11, false),
+    partItem("p3_gas",    3, "🧪", "高壓導氣活塞",   "Gas Piston Assembly",  "高圧ガスピストン",   0.26, 130, 10, false),
+
+    // T4 機密特勤零件（支援榮譽幣交易）
+    partItem("p4_ti",     4, "🛡️", "鈦合金槍機組",   "Titanium Bolt Group",  "チタンボルト組",     0.28, 260,  5, true),
+    partItem("p4_chip",   4, "💾", "熱成像感測晶片", "Thermal Sensor Chip",  "サーマル制御チップ", 0.08, 290,  4, true),
+    partItem("p4_barrel", 4, "🔧", "氮化精密槍管胚", "Nitride Match Barrel", "窒化精密バレル材",   0.45, 310,  4, true),
+
+    // T5 珍品實驗零件（極低掉落率，支援榮譽幣交易）
+    partItem("p5_quant",  5, "💠", "量子校準核心",   "Quantum Calib Core",   "量子較正コア",       0.15, 620,  2, true),
+    partItem("p5_coil",   5, "⚡", "實驗室超導線圈", "Superconductor Coil",  "超電導コイル",       0.32, 680,  1.5, true),
+    partItem("p5_tung",   5, "👑", "航太碳化鎢核心", "Tungsten Carbide Core","航空タングステン核", 0.50, 750,  1, true),
+  ];
+
+  // =========================================================================
+  // 6. 雲端倉庫規格（150 ~ 400 格，僅限安全區，戰鬥/PVP結束後鎖定 60 秒）
   // =========================================================================
   const STASH_CONFIG = {
     baseSlots: 150,
@@ -234,13 +291,13 @@
   };
 
   // =========================================================================
-  // 6. 50 種白→金全光譜戰利品資料庫（搜打撤核心物資）
+  // 7. 50 種白→金全光譜戰利品資料庫（突圍核心物資）
   // =========================================================================
   function loot(id, tier, cat, nameZh, nameEn, nameJa, weight, sellCR) {
     return {
       id,
-      tier,       // 1:白 2:綠 3:藍 4:紫 5:金
-      cat,        // "parts" | "medical" | "electronics" | "intel" | "valuable"
+      tier,
+      cat,
       slots: 1,
       weight,
       sellCR,
@@ -311,7 +368,7 @@
   ];
 
   // =========================================================================
-  // 7. 統一查詢與負重懲罰計算工具（ItemDB）
+  // 8. 統一查詢與負重懲罰計算工具（ItemDB）
   // =========================================================================
   const lootMap = Object.create(null);
   LOOT_ITEMS_DATA.forEach((item) => { lootMap[item.id] = item; });
@@ -319,9 +376,14 @@
   const backpackMap = Object.create(null);
   BACKPACKS_DATA.forEach((bp) => { backpackMap[bp.id] = bp; });
 
+  const craftPartMap = Object.create(null);
+  CRAFT_PARTS_DATA.forEach((pt) => { craftPartMap[pt.id] = pt; });
+
   const ItemDB = {
     version: ITEMS_DATA_VERSION,
-    totalLootCount: LOOT_ITEMS_DATA.length, // 50
+    honorToCoinsRate: HONOR_TO_COINS_RATE,
+    totalLootCount: LOOT_ITEMS_DATA.length,
+    totalCraftPartsCount: CRAFT_PARTS_DATA.length,
 
     getLoot(id) {
       return lootMap[id] || null;
@@ -339,18 +401,71 @@
       return SUPPLIES_DATA[id] || null;
     },
 
+    getCraftPart(id) {
+      return craftPartMap[id] || null;
+    },
+
+    getCraftPartsByTier(tier) {
+      return CRAFT_PARTS_DATA.filter((pt) => pt.tier === tier);
+    },
+
+    /**
+     * 依等級掉落率抽取細項零件（等級越高權重越低）
+     * @param {number} maxTier 允許掉落的最高階級 (1~5)
+     * @param {number} minTier 允許掉落的最低階級 (1~5)
+     */
+    rollCraftPart(maxTier = 5, minTier = 1) {
+      const lo = Math.max(1, Math.min(5, minTier));
+      const hi = Math.max(lo, Math.min(5, maxTier));
+      const pool = CRAFT_PARTS_DATA.filter((pt) => pt.tier >= lo && pt.tier <= hi);
+      if (pool.length === 0) return CRAFT_PARTS_DATA[0];
+      const totalW = pool.reduce((s, pt) => s + (pt.dropWeight || 1), 0);
+      let r = Math.random() * totalW;
+      for (const pt of pool) {
+        r -= (pt.dropWeight || 1);
+        if (r <= 0) return pt;
+      }
+      return pool[0];
+    },
+
+    /**
+     * 依槍枝等級產生對應的 T1~T5 細項零件需求配方
+     */
+    getWeaponPartRecipe(tier = 1, isHeavy = false) {
+      const t = Math.max(1, Math.min(5, Number(tier) || 1));
+      const partsOfTier = this.getCraftPartsByTier(t);
+      const primary = partsOfTier[0] || CRAFT_PARTS_DATA[0];
+      const secondary = partsOfTier[1] || primary;
+      const req = [
+        { partId: primary.id, count: isHeavy ? t + 2 : t + 1 },
+        { partId: secondary.id, count: isHeavy ? t + 1 : Math.max(1, t) }
+      ];
+      // T4 以上重武額外需要 1 個 T5 珍品核心零件
+      if (t >= 4 && isHeavy) {
+        const t5Parts = this.getCraftPartsByTier(5);
+        if (t5Parts[0]) req.push({ partId: t5Parts[0].id, count: 1 });
+      }
+      return req;
+    },
+
+    /**
+     * 依配件等級產生細項零件需求
+     */
+    getAttachmentPartRecipe(tier = 1) {
+      const t = Math.max(1, Math.min(5, Number(tier) || 1));
+      const partsOfTier = this.getCraftPartsByTier(t);
+      const picked = partsOfTier[2] || partsOfTier[0] || CRAFT_PARTS_DATA[0];
+      return [{ partId: picked.id, count: Math.max(1, t) }];
+    },
+
     getAnyItem(id) {
-      return lootMap[id] || SUPPLIES_DATA[id] || ARMOR_DATA[id] || backpackMap[id] || null;
+      return lootMap[id] || craftPartMap[id] || SUPPLIES_DATA[id] || ARMOR_DATA[id] || backpackMap[id] || null;
     },
 
     getLootByTier(tier) {
       return LOOT_ITEMS_DATA.filter((item) => item.tier === tier);
     },
 
-    /**
-     * 依權重隨機抽取一件搜打撤戰利品
-     * @param {number} playerCount 同場玩家人數（人越多高階機率越高）
-     */
     rollRandomLoot(playerCount = 1) {
       const bonus = Math.min(0.18, Math.max(0, playerCount - 1) * 0.03);
       const r = Math.random();
@@ -365,18 +480,12 @@
       return pool[Math.floor(Math.random() * pool.length)];
     },
 
-    /**
-     * 計算負重百分比與實戰懲罰（腎上腺素可暫時無視散布懲罰）
-     * @param {number} currentWeight 目前總重量 (kg)
-     * @param {number} maxWeight 背包上限 (kg)
-     * @param {boolean} adrenalineActive 是否處於腎上腺素狀態
-     */
     calcCarryStatus(currentWeight, maxWeight, adrenalineActive = false) {
       const cap = Math.max(1, maxWeight || 35);
       const pct = Math.round((currentWeight / cap) * 100);
-      let state = "light";       // light / normal / heavy / overload
-      let spreadPenalty = 1.0;   // 準心散布倍率
-      let speedMult = 1.0;       // 移動靈敏度
+      let state = "light";
+      let spreadPenalty = 1.0;
+      let speedMult = 1.0;
 
       if (pct >= 100) {
         state = "overload";
@@ -409,10 +518,12 @@
   };
 
   // 掛載至全域 window
+  global.HONOR_TO_COINS_RATE = HONOR_TO_COINS_RATE;
   global.RARITY_TIERS = RARITY_TIERS;
   global.BACKPACKS_DATA = BACKPACKS_DATA;
   global.ARMOR_DATA = ARMOR_DATA;
   global.SUPPLIES_DATA = SUPPLIES_DATA;
+  global.CRAFT_PARTS_DATA = CRAFT_PARTS_DATA;
   global.STASH_CONFIG = STASH_CONFIG;
   global.LOOT_ITEMS_DATA = LOOT_ITEMS_DATA;
   global.ItemDB = ItemDB;
