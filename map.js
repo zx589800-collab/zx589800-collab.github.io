@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.1.1 (Based on v9.0 獨立戰術地圖模組)
-// 增量更新：
-// 1. 強化隨機空投事件圖釘（常駐倒數標籤 + 頂部狀態提示），解決空投不明顯/消失問題
-// 2. 大地圖同步渲染 V9.0 隨機事件（戰利品箱、4 種戰場 NPC、裝甲車／主戰坦克）
-// 3. 據點顏色精準對齊五色圖例（防衛普/困、攻堅普/困、地獄、冷卻）
+// GLOBAL AR HUNT v9.6 (獨立戰術地圖模組 map.js)
+// 基於 v9.1.1 純增量更新：
+// 1. 移除 NPC / 載具 / 空投常駐遮擋標籤，改為點擊事件後顯示 8 秒自動消失
+// 2. 新增大型公園「突圍」據點配色 (#10b981) 與 1200m 外圈雷達範圍顯示
+// 3. 完整保留所有匯出介面與地圖量距／重武測距連動
 // ==========================================================
 import { getV9SceneEntities } from "./dungeon.js?v=9.0";
 
@@ -44,10 +44,12 @@ const CRATE_COLORS = {
 };
 
 const RADAR_RANGE_M = 300;
+const RADAR_OUTER_M = 1200;
 const ROCKET_BLAST_M = 15;
 const SMOKE_RADIUS_M = 12;
 const FOV_H_DEG = 58;
 const UPDATE_INTERVAL_MS = 240;
+const EVENT_TIP_DURATION_MS = 8000; // 事件消息點擊後顯示 8 秒自動消失
 
 let mapInst = null;
 let tileLayer = null;
@@ -61,6 +63,7 @@ let alertTimer = null;
 let selfMarker = null;
 let selfAccCircle = null;
 let radarCircle = null;
+let radarOuterCircle = null;
 let fovCone = null;
 let entityGroup = null;
 let fxGroup = null;
@@ -68,6 +71,10 @@ let rocketGroup = null;
 let dungeonGroup = null;
 let customTapMarker = null;
 let pendingDungeonItems = [];
+
+// 8 秒自動消失的單一事件訊息氣泡（不受 240ms 圖層重繪影響）
+let activeTipLayer = null;
+let activeTipTimer = null;
 
 // 由 game.js 注入的輔助函式與回呼
 let deps = null;
@@ -87,6 +94,36 @@ function fmtRemainMMSS(ms) {
   const m = String(Math.floor(sec / 60)).padStart(2, "0");
   const s = String(sec % 60).padStart(2, "0");
   return `${m}:${s}`;
+}
+
+function clearTimedMapTip() {
+  if (activeTipTimer) {
+    clearTimeout(activeTipTimer);
+    activeTipTimer = null;
+  }
+  if (activeTipLayer && mapInst) {
+    try { mapInst.removeLayer(activeTipLayer); } catch (_) {}
+  }
+  activeTipLayer = null;
+}
+
+function showTimedMapTip(lat, lng, text, durationMs = EVENT_TIP_DURATION_MS) {
+  if (!mapInst || !window.L || !text) return;
+  clearTimedMapTip();
+  const L = window.L;
+  activeTipLayer = L.tooltip({
+    permanent: true,
+    direction: "top",
+    offset: [0, -8],
+    interactive: false,
+  })
+    .setLatLng([lat, lng])
+    .setContent(text)
+    .addTo(mapInst);
+
+  activeTipTimer = setTimeout(() => {
+    clearTimedMapTip();
+  }, durationMs);
 }
 
 function checkIsAlly(player, state) {
@@ -114,6 +151,7 @@ function resolveDungeonMarkerColor(item) {
   if (item.status === "cooldown") return "#64748b";
   if (item.status === "joinable") return "#38bdf8";
   const vid = item.variantId || "";
+  if (vid === "extraction_park") return "#10b981";
   if (vid === "tower_normal") return "#6366f1";
   if (vid === "tower_hard") return "#a855f7";
   if (vid === "tower_hell") return "#dc2626";
@@ -167,6 +205,7 @@ function ensureMapInstance(state) {
   });
 
   mapInst.on("click", (e) => {
+    clearTimedMapTip();
     const st = deps.getState();
     const clickLat = e.latlng.lat;
     const clickLng = e.latlng.lng;
@@ -194,6 +233,16 @@ function ensureMapInstance(state) {
       updateTacMap(st, true);
     }
   });
+
+  radarOuterCircle = L.circle([state.lat, state.lng], {
+    radius: RADAR_OUTER_M,
+    color: COLORS.self,
+    weight: 1,
+    opacity: 0.25,
+    dashArray: "8 6",
+    fill: false,
+    interactive: false,
+  }).addTo(mapInst);
 
   radarCircle = L.circle([state.lat, state.lng], {
     radius: RADAR_RANGE_M,
@@ -259,7 +308,7 @@ function renderDungeonMarkers() {
     const isEnemy = Boolean(item.isEnemy || item.type === "enemy");
     const isAirdrop = Boolean(item.isAirdrop);
     const col = resolveDungeonMarkerColor(item);
-    const radiusM = item.radiusM || (!isEnemy ? (isAirdrop ? 50 : 80) : 0);
+    const radiusM = item.radiusM || (!isEnemy ? (isAirdrop ? 50 : (item.variantId === "extraction_park" ? 180 : 80)) : 0);
 
     if (radiusM) {
       L.circle([item.lat, item.lng], {
@@ -285,20 +334,13 @@ function renderDungeonMarkers() {
       ? `${item.icon || "📦"} ${item.name} · 剩 ${fmtRemainMMSS(item.expiresAt - now)}`
       : (item.label || item.name || "");
 
-    if (tipText) {
-      m.bindTooltip(tipText, {
-        permanent: isAirdrop,
-        direction: "top",
-        offset: [0, isAirdrop ? -8 : -6],
-      });
-    }
-
-    if (typeof item.onClick === "function") {
-      m.on("click", (ev) => {
-        L.DomEvent.stopPropagation(ev);
+    m.on("click", (ev) => {
+      L.DomEvent.stopPropagation(ev);
+      if (tipText) showTimedMapTip(item.lat, item.lng, tipText, EVENT_TIP_DURATION_MS);
+      if (typeof item.onClick === "function") {
         item.onClick(item);
-      });
-    }
+      }
+    });
   });
 }
 
@@ -358,6 +400,7 @@ export function openTacMap() {
 
 export function closeTacMap() {
   isOpen = false;
+  clearTimedMapTip();
   $("map-overlay")?.classList.add("hidden");
   $("map-alert-banner")?.classList.add("hidden");
 }
@@ -392,6 +435,7 @@ export function updateTacMap(state, force = false) {
 
   selfMarker.setLatLng(pos);
   radarCircle.setLatLng(pos);
+  if (radarOuterCircle) radarOuterCircle.setLatLng(pos);
   selfAccCircle.setLatLng(pos);
   selfAccCircle.setRadius(clamp(state.accuracy || 15, 4, 120));
   fovCone.setLatLngs(buildConeLatLngs(state.lat, state.lng, state.heading, 85, FOV_H_DEG));
@@ -402,36 +446,42 @@ export function updateTacMap(state, force = false) {
 
   entityGroup.clearLayers();
 
-  // 1) V9.0 戰場隨機事件（戰利品箱、4 種戰場 NPC、裝甲車／主戰坦克）
+  const bindClickTip = (marker, lat, lng, text) => {
+    marker.on("click", (ev) => {
+      L.DomEvent.stopPropagation(ev);
+      showTimedMapTip(lat, lng, text, EVENT_TIP_DURATION_MS);
+    });
+  };
+
+  // 1) 戰場隨機事件（點擊顯示 8 秒後自動消失，不再常駐擋地圖）
   const v9 = getV9SceneEntities?.();
   if (v9) {
     (v9.crates || []).forEach((c) => {
       if (!c || c.opened) return;
       const d = Math.round(deps.distMeters(state.lat, state.lng, c.lat, c.lng));
       const cCol = CRATE_COLORS[c.tier] || CRATE_COLORS[3];
-      L.circleMarker([c.lat, c.lng], {
+      const mk = L.circleMarker([c.lat, c.lng], {
         radius: 6,
         color: "#0f172a",
         weight: 1.8,
         fillColor: cCol,
         fillOpacity: 0.96,
-      })
-        .bindTooltip(`📦 T${c.tier || 1} 寶箱 · ${d}m`, { direction: "top", offset: [0, -5] })
-        .addTo(entityGroup);
+      }).addTo(entityGroup);
+      bindClickTip(mk, c.lat, c.lng, `📦 T${c.tier || 1} 寶箱 · ${d}m`);
     });
 
     (v9.npcs || []).forEach((npc) => {
       if (!npc) return;
       const d = Math.round(deps.distMeters(state.lat, state.lng, npc.lat, npc.lng));
-      L.circleMarker([npc.lat, npc.lng], {
+      const remTxt = npc.expiresAt ? ` · 剩 ${fmtRemainMMSS(npc.expiresAt - now)}` : "";
+      const mk = L.circleMarker([npc.lat, npc.lng], {
         radius: 7.5,
         color: "#ffffff",
         weight: 2,
         fillColor: COLORS.npc,
         fillOpacity: 0.98,
-      })
-        .bindTooltip(`💬 ${npc.name} · ${d}m`, { permanent: true, direction: "top", offset: [0, -6] })
-        .addTo(entityGroup);
+      }).addTo(entityGroup);
+      bindClickTip(mk, npc.lat, npc.lng, `💬 ${npc.name} · ${d}m${remTxt}`);
     });
 
     (v9.vehicles || []).forEach((veh) => {
@@ -439,33 +489,31 @@ export function updateTacMap(state, force = false) {
       const vLat = veh.dispLat ?? veh.lat;
       const vLng = veh.dispLng ?? veh.lng;
       const d = Math.round(deps.distMeters(state.lat, state.lng, vLat, vLng));
-      L.circleMarker([vLat, vLng], {
+      const mk = L.circleMarker([vLat, vLng], {
         radius: veh.isTank ? 9.5 : 8.5,
         color: "#fef08a",
         weight: 2.4,
         fillColor: COLORS.vehicle,
         fillOpacity: 0.98,
-      })
-        .bindTooltip(`🚜 ${veh.name} · ${d}m`, { permanent: true, direction: "top", offset: [0, -7] })
-        .addTo(entityGroup);
+      }).addTo(entityGroup);
+      bindClickTip(mk, vLat, vLng, `🚜 ${veh.name} · ${d}m`);
     });
   }
 
   // 2) 醫療包
   state.medkits.forEach((m) => {
     const d = Math.round(deps.distMeters(state.lat, state.lng, m.lat, m.lng));
-    L.circleMarker([m.lat, m.lng], {
+    const mk = L.circleMarker([m.lat, m.lng], {
       radius: 5,
       color: "#ecfdf5",
       weight: 1.5,
       fillColor: COLORS.medkit,
       fillOpacity: 0.95,
-    })
-      .bindTooltip(`MED ${d}m`, { direction: "top", offset: [0, -4] })
-      .addTo(entityGroup);
+    }).addTo(entityGroup);
+    bindClickTip(mk, m.lat, m.lng, `💚 醫療包 · ${d}m`);
   });
 
-  // 3) 隊友與真人敵人
+  // 3) 隊友與真人敵人（點擊顯示 8 秒）
   let allyCount = 0;
   state.enemies.forEach((e) => {
     const isAlly = checkIsAlly(e, state);
@@ -480,39 +528,27 @@ export function updateTacMap(state, force = false) {
     const peekTag = e.peeking ? " 👀" : "";
 
     if (isAlly) {
-      L.circleMarker([lat, lng], {
+      const mk = L.circleMarker([lat, lng], {
         radius: 7.5,
         color: shielded ? COLORS.shield : "#ffffff",
         weight: shielded ? 2.6 : 1.8,
         fillColor: COLORS.ally,
         fillOpacity: 0.98,
-      })
-        .bindTooltip(`[隊] ${e.codename || "隊友"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${d}m`, {
-          permanent: true,
-          direction: "top",
-          offset: [0, -6],
-          className: "map-ally-tip",
-        })
-        .addTo(entityGroup);
+      }).addTo(entityGroup);
+      bindClickTip(mk, lat, lng, `[隊] ${e.codename || "隊友"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${d}m`);
     } else {
-      L.circleMarker([lat, lng], {
+      const mk = L.circleMarker([lat, lng], {
         radius: 7,
         color: shielded ? COLORS.enemy : "#ffffff",
         weight: shielded ? 2.4 : 1.8,
         fillColor: shielded ? COLORS.shield : COLORS.enemy,
         fillOpacity: 0.95,
-      })
-        .bindTooltip(`${e.codename || "敵人"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${d}m`, {
-          permanent: d <= 120,
-          direction: "top",
-          offset: [0, -6],
-          className: "map-enemy-tip",
-        })
-        .addTo(entityGroup);
+      }).addTo(entityGroup);
+      bindClickTip(mk, lat, lng, `${e.codename || "敵人"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${d}m`);
     }
   });
 
-  // 頂部狀態列（含空投進行中提示）
+  // 頂部狀態列
   const gpsEl = $("map-gps-info");
   if (gpsEl) {
     const accStr = state.hasGps ? `±${Math.round(state.accuracy)}m` : "--";
@@ -522,24 +558,19 @@ export function updateTacMap(state, force = false) {
     gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · 在線 ${state.enemies.size + 1}${allyStr}${dropStr}`;
   }
 
-  // 4) 副本敵人（黑色填滿＋白框）
+  // 4) 副本敵人
   if (state.dungeonEnemies && typeof state.dungeonEnemies.forEach === "function") {
     state.dungeonEnemies.forEach((mob) => {
       if ((mob.hp ?? 1) <= 0) return;
       const d = Math.round(deps.distMeters(state.lat, state.lng, mob.lat, mob.lng));
-      L.circleMarker([mob.lat, mob.lng], {
+      const mk = L.circleMarker([mob.lat, mob.lng], {
         radius: mob.isBoss ? 9 : 6.5,
         color: "#ffffff",
         weight: mob.isBoss ? 2.5 : 1.8,
         fillColor: COLORS.dungeonEnemy,
         fillOpacity: 0.96,
-      })
-        .bindTooltip(`${mob.name || "副本敵人"} · ${d}m`, {
-          permanent: Boolean(mob.isBoss),
-          direction: "top",
-          offset: [0, -6],
-        })
-        .addTo(entityGroup);
+      }).addTo(entityGroup);
+      bindClickTip(mk, mob.lat, mob.lng, `[T${mob.tier || 1}] ${mob.name || "副本敵人"} · ${d}m`);
     });
   }
 
@@ -548,15 +579,14 @@ export function updateTacMap(state, force = false) {
     state.targets.forEach((t) => {
       const d = Math.round(deps.distMeters(state.lat, state.lng, t.lat, t.lng));
       const shielded = Boolean(t.riotActive && (t.riotHp || 0) > 0);
-      L.circleMarker([t.lat, t.lng], {
+      const mk = L.circleMarker([t.lat, t.lng], {
         radius: 6,
         color: shielded ? COLORS.shield : "#fffbeb",
         weight: shielded ? 2.2 : 1.5,
         fillColor: shielded ? COLORS.shield : COLORS.target,
         fillOpacity: 0.9,
-      })
-        .bindTooltip(`${t.codename}${shielded ? " 🛡️" : ""} · ${d}m`, { direction: "top", offset: [0, -5] })
-        .addTo(entityGroup);
+      }).addTo(entityGroup);
+      bindClickTip(mk, t.lat, t.lng, `${t.codename}${shielded ? " 🛡️" : ""} · ${d}m`);
     });
   }
 
