@@ -2,7 +2,7 @@
 // GLOBAL AR HUNT v10.0 - 副本輪替、大型公園任一邊界 3m 突圍、裝甲載具與 NPC 系統 (dungeon.js 瘦身版)
 // 1. 公園資料、多邊形距離算法與雙段獨立 OSM 掃描已拆出至 parks_data.js
 // 2. 大型公園突圍改為「任一邊界 3m 內或園區內」皆可開啟，超界給予 12m 邊界緩衝
-// 3. 保留每日變動 4 小時輪替、中小型進出鎖 4 小時、T1~T3 隨機箱與 NPC 脫戰檢查
+// 3. 路上隨機寶箱調整為每 6 分鐘生成（T1 65% / T2 30% / T3 5%），並保留 NPC 脫戰檢查
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -41,7 +41,7 @@ const NPC_SPAWN_MAX_INTERVAL_MS = 6 * 60 * 1000;
 const NPC_MAX_ACTIVE = 3;
 const NPC_SPAWN_MIN_M = 25;
 const NPC_SPAWN_MAX_M = 65;
-const FIELD_CRATE_INTERVAL_MS = 4 * 60 * 1000;
+const FIELD_CRATE_INTERVAL_MS = 6 * 60 * 1000;
 
 export const EVENT_SCHEDULES = [
   {
@@ -1112,7 +1112,7 @@ function stepRandomFieldEvents(state, now) {
   if (unopenedCrates.length < 2) {
     const pos = offsetLatLng(state.lat, state.lng, 22 + Math.random() * 40, Math.random() * 360);
     const r = Math.random();
-    spawnLootCrate(pos.lat, pos.lng, r < 0.50 ? 1 : (r < 0.85 ? 2 : 3));
+    spawnLootCrate(pos.lat, pos.lng, r < 0.65 ? 1 : (r < 0.95 ? 2 : 3));
   }
 }
 
