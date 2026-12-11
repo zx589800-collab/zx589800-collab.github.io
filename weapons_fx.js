@@ -1,19 +1,16 @@
 // ==========================================================
-// weapons_fx.js v9.6
-// 增量更新：
-// 1. 新增煙霧彈 (smoke) 與閃光彈 (flash) 第一人稱手持立體模型
-// 2. 新增各槍種專屬換彈動畫（退匣、推匣、拉柄／霰彈逐發塞彈／機槍換箱／重武裝填）
-// 3. 新增換槍抬槍動畫（支援一般切槍與投後 -50% 速切）
-// 4. 新增人物第一人稱「補抗彈板」與「打針（依藥劑變色）」動作特效
-// 5. 修正 getWeaponStyle 位元右移為無號右移 (>>>)，防止負索引異常
+// weapons_fx.js v10.0（瘦身版）
+// 1. 抽離補抗彈板與打針特效至 action_fx.js
+// 2. 新增泵動式霰彈槍開火後「左手拉護木後退 → 拋紅殼 → 推回上膛」手部動作
+// 3. 保留全槍種幾何造型、配件紙娃娃、換彈動畫、換槍抬槍與三種投擲物手持模型
 // ==========================================================
+import { drawFirstPersonActionFx } from "./action_fx.js?v=10.0";
 
 const W = 320;
 const H = 260;
 const OX = 205;
 const OY = 178;
 
-// 第一人稱軸測投影：+x 朝槍口(左上)、+y 朝上、+z 朝右(露左側面與背面)
 function proj(x, y, z) {
   return [
     OX - x * 0.82 + y * 0.14 + z * 0.62,
@@ -41,14 +38,12 @@ function quad(g, p1, p2, p3, p4, color) {
   g.fill();
 }
 
-// 繪製純無框三面立體方塊（頂面 cTop / 左側面 cSide / 背面 cBack）
 function box(g, x0, x1, y0, y1, z0, z1, cTop, cSide, cBack) {
   quad(g, proj(x0, y1, z0), proj(x1, y1, z0), proj(x1, y1, z1), proj(x0, y1, z1), cTop);
   quad(g, proj(x0, y0, z0), proj(x1, y0, z0), proj(x1, y1, z0), proj(x0, y1, z0), cSide);
   quad(g, proj(x0, y0, z0), proj(x0, y1, z0), proj(x0, y1, z1), proj(x0, y0, z1), cBack);
 }
 
-// 確定性字串雜湊（確保每把槍都有專屬且固定的結構變體與配色）
 function hashWeaponId(str) {
   const s = String(str || "A01");
   let h = 2166136261;
@@ -96,94 +91,17 @@ function drawBlockyLeftHand(g, x = 58, y = -10) {
 }
 
 const WEAPON_SPECS = {
-  pistol: {
-    scale: 1.95,
-    muzzle: pObj(74, 8, 0),
-    grip: pObj(-6, -24, 0),
-    eject: pObj(26, 12, 6),
-    recoilX: 8, recoilY: 12, recoilScale: 0.08, recoilRot: 0.09,
-    shellColor: "#facc15", shellSize: [7, 3.5],
-  },
-  smg: {
-    scale: 1.85,
-    muzzle: pObj(108, 6, 0),
-    grip: pObj(-12, -26, 0),
-    eject: pObj(22, 10, 7),
-    recoilX: 7, recoilY: 10, recoilScale: 0.065, recoilRot: 0.06,
-    shellColor: "#fde047", shellSize: [6, 3],
-  },
-  shotgun: {
-    scale: 1.84,
-    muzzle: pObj(134, 7, 0),
-    grip: pObj(-14, -26, 0),
-    eject: pObj(20, 10, 8),
-    recoilX: 13, recoilY: 17, recoilScale: 0.105, recoilRot: 0.1,
-    shellColor: "#ef4444", shellSize: [9.5, 4.5],
-  },
-  rifle: {
-    scale: 1.82,
-    muzzle: pObj(136, 6, 0),
-    grip: pObj(-14, -26, 0),
-    eject: pObj(18, 10, 8),
-    recoilX: 9, recoilY: 13, recoilScale: 0.075, recoilRot: 0.075,
-    shellColor: "#f59e0b", shellSize: [8, 3.5],
-  },
-  lmg: {
-    scale: 1.8,
-    muzzle: pObj(138, 6, 0),
-    grip: pObj(-14, -26, 0),
-    eject: pObj(16, 12, 9),
-    recoilX: 10, recoilY: 12, recoilScale: 0.07, recoilRot: 0.065,
-    shellColor: "#fbbf24", shellSize: [9, 3.5],
-  },
-  sniper: {
-    scale: 1.66,
-    muzzle: pObj(164, 6, 0),
-    grip: pObj(-16, -26, 0),
-    eject: pObj(14, 11, 8),
-    recoilX: 14, recoilY: 18, recoilScale: 0.12, recoilRot: 0.11,
-    shellColor: "#fb923c", shellSize: [10, 4],
-  },
-  gl: {
-    scale: 1.84,
-    muzzle: pObj(118, 7, 0),
-    grip: pObj(-14, -26, 0),
-    eject: pObj(18, 10, 8),
-    recoilX: 14, recoilY: 15, recoilScale: 0.10, recoilRot: 0.09,
-    shellColor: "#eab308", shellSize: [10, 5.5],
-  },
-  rocket: {
-    scale: 1.82,
-    muzzle: pObj(132, 8, 0),
-    grip: pObj(-12, -26, 0),
-    eject: pObj(-48, 8, 0),
-    recoilX: 16, recoilY: 16, recoilScale: 0.11, recoilRot: 0.09,
-    shellColor: null,
-  },
-  frag: {
-    scale: 1.9,
-    muzzle: pObj(36, 12, 0),
-    grip: pObj(-4, -22, 0),
-    eject: pObj(20, 14, 4),
-    recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22,
-    shellColor: null,
-  },
-  smoke: {
-    scale: 1.9,
-    muzzle: pObj(36, 14, 0),
-    grip: pObj(-4, -22, 0),
-    eject: pObj(20, 14, 4),
-    recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22,
-    shellColor: null,
-  },
-  flash: {
-    scale: 1.9,
-    muzzle: pObj(36, 14, 0),
-    grip: pObj(-4, -22, 0),
-    eject: pObj(20, 14, 4),
-    recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22,
-    shellColor: null,
-  },
+  pistol:  { scale: 1.95, muzzle: pObj(74, 8, 0),  grip: pObj(-6, -24, 0),  eject: pObj(26, 12, 6), recoilX: 8,  recoilY: 12, recoilScale: 0.08,  recoilRot: 0.09,  shellColor: "#facc15", shellSize: [7, 3.5] },
+  smg:     { scale: 1.85, muzzle: pObj(108, 6, 0), grip: pObj(-12, -26, 0), eject: pObj(22, 10, 7), recoilX: 7,  recoilY: 10, recoilScale: 0.065, recoilRot: 0.06,  shellColor: "#fde047", shellSize: [6, 3] },
+  shotgun: { scale: 1.84, muzzle: pObj(134, 7, 0), grip: pObj(-14, -26, 0), eject: pObj(20, 10, 8), recoilX: 13, recoilY: 17, recoilScale: 0.105, recoilRot: 0.1,   shellColor: "#ef4444", shellSize: [9.5, 4.5] },
+  rifle:   { scale: 1.82, muzzle: pObj(136, 6, 0), grip: pObj(-14, -26, 0), eject: pObj(18, 10, 8), recoilX: 9,  recoilY: 13, recoilScale: 0.075, recoilRot: 0.075, shellColor: "#f59e0b", shellSize: [8, 3.5] },
+  lmg:     { scale: 1.8,  muzzle: pObj(138, 6, 0), grip: pObj(-14, -26, 0), eject: pObj(16, 12, 9), recoilX: 10, recoilY: 12, recoilScale: 0.07,  recoilRot: 0.065, shellColor: "#fbbf24", shellSize: [9, 3.5] },
+  sniper:  { scale: 1.66, muzzle: pObj(164, 6, 0), grip: pObj(-16, -26, 0), eject: pObj(14, 11, 8), recoilX: 14, recoilY: 18, recoilScale: 0.12,  recoilRot: 0.11,  shellColor: "#fb923c", shellSize: [10, 4] },
+  gl:      { scale: 1.84, muzzle: pObj(118, 7, 0), grip: pObj(-14, -26, 0), eject: pObj(18, 10, 8), recoilX: 14, recoilY: 15, recoilScale: 0.10,  recoilRot: 0.09,  shellColor: "#eab308", shellSize: [10, 5.5] },
+  rocket:  { scale: 1.82, muzzle: pObj(132, 8, 0), grip: pObj(-12, -26, 0), eject: pObj(-48, 8, 0), recoilX: 16, recoilY: 16, recoilScale: 0.11,  recoilRot: 0.09,  shellColor: null },
+  frag:    { scale: 1.9,  muzzle: pObj(36, 12, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4), recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
+  smoke:   { scale: 1.9,  muzzle: pObj(36, 14, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4), recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
+  flash:   { scale: 1.9,  muzzle: pObj(36, 14, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4), recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
 };
 
 const THROWABLE_IDS = new Set(["frag", "smoke", "flash"]);
@@ -231,13 +149,15 @@ const fxState = {
   soundStyle: "tactical",
   lastWeaponId: "rifle",
   lastLeftHand: false,
+  pumpStartMs: 0,
+  pumpDurMs: 440,
+  pumpShellSpawned: false,
   shells: [],
   puffs: [],
   lastEjectWorld: null,
   lastMuzzleWorld: null,
 };
 
-// ── 槍械配件紙娃娃疊加繪製（已套用槍種合理化過濾） ──
 function drawPaperdollAttachments(g, id, mods, barrelEndX) {
   if (!mods || typeof mods !== "object") return;
   if (id === "rocket" || id === "gl" || THROWABLE_IDS.has(id)) return;
@@ -248,24 +168,18 @@ function drawPaperdollAttachments(g, id, mods, barrelEndX) {
   if (mods.barrel && !isPistol) {
     box(g, barrelEndX - 18, barrelEndX + 10, 2, 10, -4.4, 4.4, "#334155", "#1e293b", "#0f172a");
   }
-
   if (mods.muzzle) {
     const mStr = String(mods.muzzle).toLowerCase();
     const isSup = mStr.includes("sup") || mStr.includes("sil") || mStr.includes("01") || mStr.includes("02");
     const mx0 = barrelEndX + (mods.barrel && !isPistol ? 8 : 0);
-    if (isSup) {
-      box(g, mx0, mx0 + (isPistol ? 22 : 28), 3, 12, -4.5, 4.5, "#334155", "#1e293b", "#0f172a");
-    } else {
-      box(g, mx0, mx0 + 12, 2, 12, -5.2, 5.2, "#475569", "#334155", "#0f172a");
-    }
+    if (isSup) box(g, mx0, mx0 + (isPistol ? 22 : 28), 3, 12, -4.5, 4.5, "#334155", "#1e293b", "#0f172a");
+    else box(g, mx0, mx0 + 12, 2, 12, -5.2, 5.2, "#475569", "#334155", "#0f172a");
   }
-
   if (mods.optic) {
     const oStr = String(mods.optic).toLowerCase();
     const topY = isLmg ? 19 : (isPistol ? 15 : 16);
     const isHigh = oStr.includes("8") || oStr.includes("6") || oStr.includes("sniper") || oStr.includes("04");
     const isMid = oStr.includes("4") || oStr.includes("2") || oStr.includes("acog") || oStr.includes("03");
-
     if (isHigh && !isPistol && !isShotgun && !isLmg) {
       box(g, -4, 62, topY + 3, topY + 15, -6.5, 6.5, "#334155", "#1e293b", "#0f172a");
       box(g, 54, 72, topY + 2, topY + 16, -7.8, 7.8, "#475569", "#334155", "#0f172a");
@@ -278,11 +192,9 @@ function drawPaperdollAttachments(g, id, mods, barrelEndX) {
       box(g, 12, 16, topY + 3.5, topY + 6, -1.2, 1.2, "#ef4444", "#ef4444", "#ef4444");
     }
   }
-
   if (mods.grip && !isPistol) {
     box(g, 64, 74, -22, -4, -4, 4, "#1e293b", "#0f172a", "#020617");
   }
-
   if (mods.mag && !isShotgun) {
     const mStr = String(mods.mag).toLowerCase();
     if (!isPistol && (mStr.includes("drum") || mStr.includes("03") || mStr.includes("04"))) {
@@ -293,11 +205,9 @@ function drawPaperdollAttachments(g, id, mods, barrelEndX) {
       box(g, 28, 46, -46, -24, -5, 5, "#1e293b", "#0f172a", "#020617");
     }
   }
-
   if (mods.stock && !isPistol) {
     box(g, -62, -24, -12, 14, -6.5, 6.5, "#475569", "#334155", "#0f172a");
   }
-
   if (mods.laser) {
     const lx0 = isPistol ? 34 : 66;
     const ly0 = isPistol ? -6 : 2;
@@ -307,7 +217,6 @@ function drawPaperdollAttachments(g, id, mods, barrelEndX) {
 }
 
 function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
-  // 手持破片手榴彈
   if (id === "frag") {
     drawBlockyRightHand(g, -2, -24);
     box(g, 14, 44, -6, 26, -12, 12, "#4d7c0f", "#3f6212", "#365314");
@@ -317,8 +226,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
     box(g, 12, 22, 27, 36, -13, -7, "#e2e8f0", "#cbd5e1", "#94a3b8");
     return;
   }
-
-  // 手持煙霧彈（長柱形戰術煙霧罐＋淺灰白警示帶）
   if (id === "smoke") {
     drawBlockyRightHand(g, -2, -24);
     box(g, 16, 42, -10, 32, -10, 10, "#64748b", "#475569", "#1e293b");
@@ -329,14 +236,11 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
     box(g, 12, 21, 33, 41, -11, -6, "#fde047", "#facc15", "#ca8a04");
     return;
   }
-
-  // 手持閃光彈（金屬蜂巢孔罐體＋青黃高亮環）
   if (id === "flash") {
     drawBlockyRightHand(g, -2, -24);
     box(g, 16, 42, -8, 30, -9.5, 9.5, "#cbd5e1", "#94a3b8", "#475569");
     box(g, 15.5, 42.5, 16, 22, -10, 10, "#fde047", "#eab308", "#a16207");
     box(g, 15.5, 42.5, -2, 4, -10, 10, "#38bdf8", "#0284c7", "#0369a1");
-    // 閃光排氣孔
     box(g, 20, 26, 7, 13, -10.2, -9.5, "#0f172a", "#0f172a", "#0f172a");
     box(g, 31, 37, 7, 13, -10.2, -9.5, "#0f172a", "#0f172a", "#0f172a");
     box(g, 22, 36, 30, 38, -5.5, 5.5, "#475569", "#334155", "#0f172a");
@@ -352,13 +256,11 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
   const dL = st.barrelDelta;
   const arch = st.arch;
 
-  // ── 1. 手槍（4 種不同結構：左輪 / 沙鷹重管 / 緊湊衝鋒 / 制式半自動） ──
   if (id === "pistol") {
     const up = String(rawWeaponId || "").toUpperCase();
     const isRevolver = up === "P11" || up === "P12" || arch === 1;
     const isDeagle = up === "P08" || up === "P09" || arch === 2;
     const isAutoPistol = up === "P07" || arch === 3;
-
     if (isRevolver) {
       box(g, -18, 4, -34, -4, -4.8, 4.8, "#92400e", "#78350f", "#451a03");
       drawBlockyRightHand(g, -4, -22);
@@ -370,7 +272,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, 82);
       return;
     }
-
     if (isDeagle) {
       const endX = 82;
       box(g, -14, 10, -34, -2, -6, 6, "#334155", "#1e293b", "#0f172a");
@@ -382,23 +283,19 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
     const endX = (isAutoPistol ? 78 : 70) + Math.round(dL * 0.5);
     box(g, -14, 8, -32, -2, -5, 5, fTop, fSide, fBack);
     box(g, -15, 9, isAutoPistol ? -44 : -36, -32, -5.5, 5.5, bTop, bSide, bBack);
     drawBlockyRightHand(g, -4, -22);
     box(g, -14, endX - 6, -4, 3, -5.5, 5.5, bTop, bSide, bBack);
     box(g, -16, endX, 3, 15 + st.receiverTall, -6, 6, fTop, bTop, bSide);
-    if (isAutoPistol) {
-      box(g, 38, 48, -18, -4, -3.5, 3.5, "#1e293b", "#0f172a", "#020617");
-    }
+    if (isAutoPistol) box(g, 38, 48, -18, -4, -3.5, 3.5, "#1e293b", "#0f172a", "#020617");
     box(g, endX, endX + 4, 5, 11, -3, 3, "#475569", "#334155", "#0f172a");
     box(g, endX - 8, endX - 3, 15, 18.5, -1.6, 1.6, acc, acc, acc);
     drawPaperdollAttachments(g, id, equippedMods, endX);
     return;
   }
 
-  // ── 2. 衝鋒槍 ──
   if (id === "smg") {
     if (arch === 1) {
       const endX = 96;
@@ -415,7 +312,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
     if (arch === 2) {
       const endX = 104;
       box(g, 76, endX, -2, 6, -3.8, 3.8, bSide, bBack, "#0f172a");
@@ -433,18 +329,14 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
     const endX = 108 + dL;
     box(g, 82, endX, 2, 10, -3.5, 3.5, bSide, bBack, "#0f172a");
     box(g, 38, 52, arch === 3 ? -44 : -36, -4, -4.2, 4.2, "#334155", "#1e293b", "#0f172a");
     drawBlockyLeftHand(g, 56, -8);
     box(g, 46, 84, -4, 14, -7, 7, fTop, fSide, fBack);
     box(g, -18, 48, -6, 16 + st.receiverTall, -8, 8, bTop, bSide, bBack);
-    if (arch === 3) {
-      box(g, -44, -18, 5, 11, -3.5, 3.5, "#64748b", "#475569", "#1e293b");
-    } else {
-      box(g, -44, -18, -5, 12, -5.5, 5.5, fTop, fSide, fBack);
-    }
+    if (arch === 3) box(g, -44, -18, 5, 11, -3.5, 3.5, "#64748b", "#475569", "#1e293b");
+    else box(g, -44, -18, -5, 12, -5.5, 5.5, fTop, fSide, fBack);
     box(g, -16, 0, -30, -6, -5, 5, "#334155", "#1e293b", "#0f172a");
     drawBlockyRightHand(g, -10, -24);
     if (!equippedMods?.optic) {
@@ -455,10 +347,11 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
     return;
   }
 
-  // ── 3. 霰彈槍 ──
   if (id === "shotgun") {
-    const sgType = arch % 3;
-    if (sgType === 1) {
+    const up = String(rawWeaponId || "").toUpperCase();
+    const isAutoSg = up === "SG07" || up === "SG08";
+    const isDouble = up === "SG06";
+    if (isDouble) {
       const endX = 132;
       box(g, 48, endX, 4, 12, -7.5, -0.8, bTop, bSide, bBack);
       box(g, 48, endX, 4, 12, 0.8, 7.5, bTop, bSide, bBack);
@@ -471,8 +364,7 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
-    if (sgType === 2) {
+    if (isAutoSg) {
       const endX = 136;
       box(g, 58, endX, 3, 14, -6.5, 6.5, bSide, bBack, "#0f172a");
       box(g, 24, 46, -34, -4, -6, 6, "#1e293b", "#0f172a", "#020617");
@@ -481,18 +373,14 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       box(g, -54, -24, -10, 14, -7, 7, fSide, fBack, "#0f172a");
       box(g, -18, -2, -30, -6, -5, 5, "#334155", "#1e293b", "#0f172a");
       drawBlockyRightHand(g, -12, -24);
-      if (!equippedMods?.optic) {
-        box(g, 6, 32, 17, 23, -5, 5, "#334155", "#1e293b", "#0f172a");
-      }
+      if (!equippedMods?.optic) box(g, 6, 32, 17, 23, -5, 5, "#334155", "#1e293b", "#0f172a");
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
+    // 泵動式霰彈槍（基礎管體與機匣，護木與左手改於繪製層動態前後泵動）
     const endX = 134 + dL;
     box(g, 56, endX, 5, 13, -4.2, 4.2, bTop, bSide, bBack);
     box(g, 56, endX - 10, -2, 5, -3.8, 3.8, bSide, bBack, "#0f172a");
-    drawBlockyLeftHand(g, 74, -10);
-    box(g, 64, 102, -5, 6, -7.2, 7.2, fTop, fSide, fBack);
     box(g, -22, 58, -6, 15 + st.receiverTall, -7.8, 7.8, bTop, bSide, bBack);
     for (let sx = 6; sx <= 30; sx += 8) {
       box(g, sx, sx + 5, -1, 9, -9.5, -7.8, "#ef4444", "#dc2626", "#facc15");
@@ -508,13 +396,11 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
     return;
   }
 
-  // ── 4. 突擊／戰鬥步槍 ──
   if (id === "rifle") {
     const up = String(rawWeaponId || "").toUpperCase();
     const isAk = up === "A02" || up === "A03" || arch === 1;
     const isBullpup = up === "A08" || up === "A09" || arch === 2;
     const isScar = up.startsWith("B") || arch === 3;
-
     if (isBullpup) {
       const endX = 128 + dL;
       box(g, 92, endX, 3, 9, -3, 3, bTop, bSide, bBack);
@@ -530,7 +416,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
     if (isAk) {
       const endX = 138 + dL;
       box(g, 96, endX, 3, 8.5, -2.8, 2.8, "#475569", "#334155", "#0f172a");
@@ -547,7 +432,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
     if (isScar) {
       const endX = 142 + dL;
       box(g, 104, endX, 3, 10, -3.2, 3.2, "#475569", "#334155", "#0f172a");
@@ -565,7 +449,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
     const endX = 136 + dL;
     box(g, 102, endX - 4, 3, 9, -2.8, 2.8, bTop, bSide, bBack);
     box(g, endX - 6, endX + 2, 2, 10, -3.5, 3.5, "#475569", "#334155", "#0f172a");
@@ -588,7 +471,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
     return;
   }
 
-  // ── 5. 輕機槍 ──
   if (id === "lmg") {
     const lmgType = arch % 3;
     const endX = 140 + dL;
@@ -605,16 +487,13 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       drawPaperdollAttachments(g, id, equippedMods, endX);
       return;
     }
-
     box(g, 102, endX, 3, 10, -3.5, 3.5, bTop, bSide, bBack);
     if (lmgType === 1) {
       box(g, 24, 52, -34, -4, -15, 15, "#334155", "#1e293b", "#0f172a");
       box(g, 92, 124, -6, 2, -5.5, 5.5, "#1e293b", "#0f172a", "#020617");
     } else {
       box(g, 24, 58, -32, -2, -13, 8, fTop, fSide, fBack);
-      for (let bx = 28; bx <= 50; bx += 6) {
-        box(g, bx, bx + 4, -2, 6, -11, -5, "#fde047", "#eab308", "#a16207");
-      }
+      for (let bx = 28; bx <= 50; bx += 6) box(g, bx, bx + 4, -2, 6, -11, -5, "#fde047", "#eab308", "#a16207");
       box(g, 52, 82, 16, 24, -2.5, 2.5, "#334155", "#1e293b", "#0f172a");
     }
     drawBlockyLeftHand(g, 74, -8);
@@ -631,7 +510,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
     return;
   }
 
-  // ── 6. 狙擊／射手槍 ──
   if (id === "sniper") {
     const snType = arch % 3;
     const endX = 164 + dL;
@@ -666,7 +544,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       box(g, -8, 4, 4, 9, 7.5, 15, "#e2e8f0", "#cbd5e1", "#64748b");
       drawBlockyRightHand(g, -14, -24);
     }
-
     if (!equippedMods?.optic) {
       box(g, 2, 10, 14, 21, -4, 4, "#334155", "#1e293b", "#0f172a");
       box(g, 44, 52, 14, 21, -4, 4, "#334155", "#1e293b", "#0f172a");
@@ -678,7 +555,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
     return;
   }
 
-  // ── 7. 40mm 轉輪榴彈發射器 (gl) ──
   if (id === "gl") {
     box(g, 62, 118, 2, 15, -7, 7, "#475569", "#334155", "#0f172a");
     box(g, 114, 120, 1, 16, -7.8, 7.8, "#1e293b", "#0f172a", "#020617");
@@ -695,7 +571,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
     return;
   }
 
-  // ── 8. 反裝甲火箭筒 ──
   if (arch % 2 === 1) {
     box(g, 104, 138, 1, 17, -10, 10, "#4d7c0f", "#3f6212", "#365314");
     box(g, 134, 148, 4, 14, -6, 6, "#ef4444", "#dc2626", "#991b1b");
@@ -719,6 +594,26 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
   box(g, 42, 56, -24, -3, -5, 5, "#334155", "#1e293b", "#0f172a");
   box(g, -18, -4, -28, -3, -5, 5, "#334155", "#1e293b", "#0f172a");
   drawBlockyRightHand(g, -10, -24);
+}
+
+// ── V10.0 繪製泵動式霰彈槍的動態護木與左手（隨 pumpSlide 0~1 前後拉動） ──
+function drawPumpForendAndHand(ctx, spec, scale, rawWeaponId, pumpSlide) {
+  const st = getWeaponStyle(rawWeaponId, "shotgun");
+  const [fTop, fSide, fBack] = st.pal.furn;
+  const pullBack = clamp01(pumpSlide) * 28;
+
+  ctx.save();
+  ctx.translate(-spec.grip.x * scale, -spec.grip.y * scale);
+  ctx.scale(scale, scale);
+  drawBlockyLeftHand(ctx, 74 - pullBack, -10 - pumpSlide * 3);
+  box(ctx, 64 - pullBack, 102 - pullBack, -5, 6, -7.2, 7.2, fTop, fSide, fBack);
+  ctx.restore();
+}
+
+function isPumpShotgunId(modelId, rawWeaponId) {
+  if (modelId !== "shotgun") return false;
+  const up = String(rawWeaponId || "").toUpperCase();
+  return up !== "SG06" && up !== "SG07" && up !== "SG08";
 }
 
 function makeModSignature(equippedMods) {
@@ -752,59 +647,35 @@ function getWeaponCanvas(weaponId, rawWeaponId = "", equippedMods = null) {
   return cached;
 }
 
-// ── V9.6 各槍種換彈姿態曲線（下沉／側傾／微震） ──
 function computeReloadPose(modelId, prog) {
   const p = clamp01(prog);
   if (modelId === "shotgun") {
-    // 霰彈槍：側傾露裝彈口 → 3 次逐發塞彈節奏 → 最後泵動上膛
     const tiltIn = p < 0.14 ? p / 0.14 : (p > 0.88 ? (1 - p) / 0.12 : 1);
     const pulse = (p >= 0.16 && p <= 0.78) ? Math.abs(Math.sin(((p - 0.16) / 0.62) * Math.PI * 3)) : 0;
     const pump = (p >= 0.80 && p <= 0.94) ? Math.sin(((p - 0.80) / 0.14) * Math.PI) : 0;
-    return {
-      dipY: tiltIn * 36 + pulse * 10 - pump * 16,
-      shiftX: -tiltIn * 24 + pump * 12,
-      tilt: -tiltIn * 0.36 + pump * 0.12,
-    };
+    return { dipY: tiltIn * 36 + pulse * 10 - pump * 16, shiftX: -tiltIn * 24 + pump * 12, tilt: -tiltIn * 0.36 + pump * 0.12 };
   }
   if (modelId === "pistol") {
     const wave = Math.sin(p * Math.PI);
     const snap = (p >= 0.78 && p <= 0.92) ? Math.sin(((p - 0.78) / 0.14) * Math.PI) : 0;
-    return {
-      dipY: wave * 42 - snap * 12,
-      shiftX: -wave * 18,
-      tilt: -wave * 0.42 + snap * 0.16,
-    };
+    return { dipY: wave * 42 - snap * 12, shiftX: -wave * 18, tilt: -wave * 0.42 + snap * 0.16 };
   }
   if (modelId === "lmg") {
     const wave = Math.sin(p * Math.PI);
     const slam = (p >= 0.78 && p <= 0.90) ? Math.sin(((p - 0.78) / 0.12) * Math.PI) : 0;
-    return {
-      dipY: wave * 54 + slam * 14,
-      shiftX: -wave * 14,
-      tilt: -wave * 0.28 + slam * 0.10,
-    };
+    return { dipY: wave * 54 + slam * 14, shiftX: -wave * 14, tilt: -wave * 0.28 + slam * 0.10 };
   }
   if (modelId === "gl" || modelId === "rocket") {
     const wave = Math.sin(p * Math.PI);
     const lock = (p >= 0.80 && p <= 0.94) ? Math.sin(((p - 0.80) / 0.14) * Math.PI) : 0;
-    return {
-      dipY: wave * 68 - lock * 14,
-      shiftX: -wave * 20,
-      tilt: -wave * 0.40 + lock * 0.15,
-    };
+    return { dipY: wave * 68 - lock * 14, shiftX: -wave * 20, tilt: -wave * 0.40 + lock * 0.15 };
   }
-  // 步槍／衝鋒槍／狙擊槍：傾槍退匣 → 推入新匣微震 → 拉動槍機回彈
   const wave = Math.sin(p * Math.PI);
   const insertKick = (p >= 0.62 && p <= 0.72) ? Math.sin(((p - 0.62) / 0.10) * Math.PI) : 0;
   const boltKick = (p >= 0.78 && p <= 0.92) ? Math.sin(((p - 0.78) / 0.14) * Math.PI) : 0;
-  return {
-    dipY: wave * 46 - insertKick * 12 + boltKick * 8,
-    shiftX: -wave * 20 + boltKick * 16,
-    tilt: -wave * 0.34 + insertKick * 0.08 + boltKick * 0.12,
-  };
+  return { dipY: wave * 46 - insertKick * 12 + boltKick * 8, shiftX: -wave * 20 + boltKick * 16, tilt: -wave * 0.34 + insertKick * 0.08 + boltKick * 0.12 };
 }
 
-// ── V9.6 繪製換彈中的動態彈匣／霰彈殼／火箭彈體／拉柄手勢 ──
 function drawReloadPartsOverlay(ctx, modelId, spec, scale, prog) {
   const p = clamp01(prog);
   const ox = -spec.grip.x * scale;
@@ -816,7 +687,6 @@ function drawReloadPartsOverlay(ctx, modelId, spec, scale, prog) {
 
   ctx.save();
   if (modelId === "shotgun") {
-    // 逐發塞入紅色霰彈殼
     if (p >= 0.16 && p <= 0.78) {
       const sub = ((p - 0.16) / 0.62 * 3) % 1;
       const [sx, sy] = px(22, -38 + sub * 36, -6);
@@ -824,7 +694,6 @@ function drawReloadPartsOverlay(ctx, modelId, spec, scale, prog) {
       ctx.fillRect(sx - 6 * scale, sy - 3 * scale, 12 * scale, 6 * scale);
       ctx.fillStyle = "#facc15";
       ctx.fillRect(sx - 6 * scale, sy - 3 * scale, 4 * scale, 6 * scale);
-      // 左手托彈
       ctx.fillStyle = "#475569";
       ctx.fillRect(sx - 8 * scale, sy + 4 * scale, 18 * scale, 12 * scale);
     }
@@ -870,7 +739,6 @@ function drawReloadPartsOverlay(ctx, modelId, spec, scale, prog) {
       ctx.fillRect(rx - 14 * scale, ry + 4 * scale, 18 * scale, 12 * scale);
     }
   } else {
-    // 步槍／衝鋒槍／狙擊槍：退匣 → 推入新彈匣 → 拉動槍機
     if (p >= 0.12 && p <= 0.40) {
       const t = (p - 0.12) / 0.28;
       const [mx, my] = px(36, -20 - t * 56, 0);
@@ -892,159 +760,6 @@ function drawReloadPartsOverlay(ctx, modelId, spec, scale, prog) {
     }
   }
   ctx.restore();
-}
-
-// ── V9.6 第一人稱「補抗彈板」與「打針」動作特效 ──
-const INJECT_THEMES = {
-  med:      { liquid: "#4ade80", cap: "#16a34a", glow: "rgba(74, 222, 128, 0.30)", tag: "急救針" },
-  sedative: { liquid: "#38bdf8", cap: "#0284c7", glow: "rgba(56, 189, 248, 0.30)", tag: "鎮靜劑" },
-  adrA:     { liquid: "#ef4444", cap: "#b91c1c", glow: "rgba(239, 68, 68, 0.32)", tag: "腎上腺 A" },
-  adrB:     { liquid: "#facc15", cap: "#ca8a04", glow: "rgba(250, 204, 21, 0.32)", tag: "腎上腺 B" },
-  adrC:     { liquid: "#3b82f6", cap: "#1d4ed8", glow: "rgba(59, 130, 246, 0.32)", tag: "腎上腺 C" },
-};
-
-function drawFirstPersonActionFx(ctx, cw, ch, actionFx, now, leftHand = false) {
-  if (!actionFx || !actionFx.endAt || now >= actionFx.endAt) return 0;
-  const dur = Math.max(200, actionFx.endAt - (actionFx.startAt || now));
-  const p = clamp01((now - (actionFx.startAt || now)) / dur);
-
-  // 槍身下收比例（0 = 正常持槍，1 = 完全下收讓位給動作）
-  let hideRatio = 1;
-  if (p < 0.14) hideRatio = p / 0.14;
-  else if (p > 0.84) hideRatio = (1 - p) / 0.16;
-
-  if (actionFx.type === "plate") {
-    // 補抗彈板：由底部雙手托起陶瓷插板 → 推進胸甲插槽 → 青色裝甲鎖定微閃
-    const rise = p < 0.42 ? (1 - Math.pow(1 - p / 0.42, 3)) : 1;
-    const insert = p >= 0.48 && p <= 0.78 ? Math.sin(((p - 0.48) / 0.30) * Math.PI * 0.5) : (p > 0.78 ? 1 : 0);
-    const out = p > 0.82 ? (p - 0.82) / 0.18 : 0;
-    const jolt = (p >= 0.68 && p <= 0.80) ? Math.sin(p * 110) * 3 : 0;
-
-    const pw = Math.min(180, cw * 0.44);
-    const ph = pw * 1.12;
-    const cx = cw * 0.5 + jolt;
-    const cy = ch * 1.15 - rise * (ch * 0.44) + insert * (ch * 0.14) + out * (ch * 0.42);
-
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate((1 - rise) * -0.14 + (insert * 0.04));
-
-    // 切角戰術抗彈插板
-    const hw = pw / 2, hh = ph / 2, cut = pw * 0.2;
-    ctx.fillStyle = "#1e293b";
-    ctx.beginPath();
-    ctx.moveTo(-hw + cut, -hh);
-    ctx.lineTo(hw - cut, -hh);
-    ctx.lineTo(hw, -hh + cut);
-    ctx.lineTo(hw, hh);
-    ctx.lineTo(-hw, hh);
-    ctx.lineTo(-hw, -hh + cut);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = p >= 0.66 ? "#38bdf8" : "#64748b";
-    ctx.lineWidth = p >= 0.66 ? 3.5 : 2;
-    ctx.stroke();
-
-    // 內層陶瓷紋路與青色辨識條
-    ctx.fillStyle = "#334155";
-    ctx.fillRect(-hw * 0.74, -hh * 0.52, pw * 0.74, ph * 0.62);
-    ctx.fillStyle = p >= 0.66 ? "#38bdf8" : "#0284c7";
-    ctx.fillRect(-hw * 0.62, -hh * 0.25, pw * 0.62, 10);
-    ctx.fillStyle = "#e0f2fe";
-    ctx.font = "900 13px ui-monospace, monospace";
-    ctx.textAlign = "center";
-    ctx.fillText("ARMOR PLATE", 0, hh * 0.16);
-
-    // 左右戰術手套
-    ctx.fillStyle = "#334155";
-    ctx.fillRect(-hw - 20, -14, 28, 46);
-    ctx.fillRect(hw - 8, -14, 28, 46);
-    ctx.fillStyle = "#475569";
-    ctx.fillRect(-hw - 12, -8, 22, 32);
-    ctx.fillRect(hw - 10, -8, 22, 32);
-    ctx.restore();
-
-    // 裝甲卡榫鎖定光暈
-    if (p >= 0.66 && p <= 0.94) {
-      const ga = Math.sin(((p - 0.66) / 0.28) * Math.PI);
-      const grad = ctx.createRadialGradient(cw / 2, ch * 0.65, cw * 0.12, cw / 2, ch * 0.65, cw * 0.7);
-      grad.addColorStop(0, "rgba(56, 189, 248, 0)");
-      grad.addColorStop(1, `rgba(56, 189, 248, ${(ga * 0.34).toFixed(3)})`);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, cw, ch);
-    }
-    return hideRatio;
-  }
-
-  // 打針動作（醫療針／鎮靜劑／腎上腺素 A/B/C）
-  const theme = INJECT_THEMES[actionFx.type] || INJECT_THEMES.med;
-  const enter = p < 0.30 ? (1 - Math.pow(1 - p / 0.30, 3)) : 1;
-  const jab = p >= 0.30 && p < 0.44 ? Math.sin(((p - 0.30) / 0.14) * Math.PI * 0.5) : (p >= 0.44 && p < 0.82 ? 1 : 0);
-  const plunge = p >= 0.42 && p <= 0.80 ? clamp01((p - 0.42) / 0.38) : (p > 0.80 ? 1 : 0);
-  const exit = p > 0.80 ? (p - 0.80) / 0.20 : 0;
-
-  const dirSign = leftHand ? -1 : 1;
-  const sx = cw * (0.5 + dirSign * 0.22) + dirSign * ((1 - enter) * 140 + exit * 160 - jab * 28);
-  const sy = ch * 0.72 + (1 - enter) * 150 + exit * 150 - jab * 14;
-  const rot = dirSign * (-0.68 - jab * 0.12);
-
-  ctx.save();
-  ctx.translate(sx, sy);
-  ctx.rotate(rot);
-
-  // 針頭
-  ctx.fillStyle = "#e2e8f0";
-  ctx.fillRect(-2, -96, 4, 30);
-  ctx.fillStyle = "#94a3b8";
-  ctx.fillRect(-6, -68, 12, 10);
-
-  // 透明針筒外管
-  ctx.fillStyle = "rgba(15, 23, 42, 0.84)";
-  ctx.fillRect(-13, -58, 26, 86);
-  ctx.strokeStyle = "#cbd5e1";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(-13, -58, 26, 86);
-
-  // 針筒內藥液（隨推壓進度逐漸打入體內清空）
-  const liqH = Math.max(0, 74 * (1 - plunge));
-  if (liqH > 1) {
-    ctx.fillStyle = theme.liquid;
-    ctx.fillRect(-10, -54, 20, liqH);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
-    ctx.fillRect(-7, -54, 5, liqH);
-  }
-
-  // 推桿與拇指壓柄（隨 plunge 往上推）
-  const plungerY = 20 - plunge * 68;
-  ctx.fillStyle = "#334155";
-  ctx.fillRect(-10, plungerY - 6, 20, 7);
-  ctx.fillStyle = "#94a3b8";
-  ctx.fillRect(-4, plungerY, 8, 52);
-  ctx.fillStyle = theme.cap;
-  ctx.fillRect(-14, plungerY + 48, 28, 9);
-
-  // 握持手套
-  ctx.fillStyle = "#334155";
-  ctx.fillRect(-22, -6, 44, 30);
-  ctx.fillStyle = "#475569";
-  ctx.fillRect(-18, -2, 36, 20);
-  ctx.restore();
-
-  // 藥液注入時的螢幕邊緣微光脈衝
-  if (plunge > 0.1 && p < 0.96) {
-    const pulse = Math.sin(plunge * Math.PI);
-    const grad = ctx.createRadialGradient(cw / 2, ch / 2, cw * 0.2, cw / 2, ch / 2, cw * 0.78);
-    grad.addColorStop(0, "rgba(0, 0, 0, 0)");
-    grad.addColorStop(1, theme.glow);
-    ctx.save();
-    ctx.globalAlpha = pulse;
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, cw, ch);
-    ctx.restore();
-  }
-
-  return hideRatio;
 }
 
 function computeWeaponTransform(
@@ -1139,7 +854,7 @@ function spawnShell(weaponId) {
   });
 }
 
-export function triggerWeaponFireFx(weaponId, soundStyle = "tactical") {
+export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}) {
   const modelId = resolveWeaponModelId(weaponId);
   fxState.lastWeaponId = modelId;
   fxState.soundStyle = soundStyle;
@@ -1148,7 +863,15 @@ export function triggerWeaponFireFx(weaponId, soundStyle = "tactical") {
   fxState.flashUntil = THROWABLE_IDS.has(modelId)
     ? 0
     : performance.now() + (soundStyle === "suppressed" ? 36 : 62);
-  spawnShell(modelId);
+
+  const isPump = Boolean(opts?.isPump) || (modelId === "shotgun" && !opts?.isAuto && isPumpShotgunId(modelId, opts?.rawWeaponId || weaponId));
+  if (isPump) {
+    fxState.pumpStartMs = performance.now() + 80;
+    fxState.pumpDurMs = 440;
+    fxState.pumpShellSpawned = false;
+  } else {
+    spawnShell(modelId);
+  }
 }
 
 function drawMuzzleFlash(ctx, x, y, style, seed) {
@@ -1201,7 +924,6 @@ export function stepAndDrawWeaponFx({
 
   fxState.recoil = Math.max(0, fxState.recoil - safeDt * 9.2);
 
-  // 第一人稱動作（補抗彈板／打針）優先計算槍身下收比例
   const actionHide = (!hidden && actionFx && actionFx.endAt > now)
     ? drawFirstPersonActionFx(ctx, cw, ch, actionFx, now, leftHand)
     : 0;
@@ -1210,6 +932,7 @@ export function stepAndDrawWeaponFx({
 
   if (drawGun) {
     const { canvas, spec } = getWeaponCanvas(modelId, rawWeaponId || weaponId, equippedMods);
+    const isPumpSg = isPumpShotgunId(modelId, rawWeaponId || weaponId);
 
     const tSec = now * 0.0022;
     const sw = Math.max(0.2, Math.min(3.0, Number(swayMult) || 1));
@@ -1220,7 +943,6 @@ export function stepAndDrawWeaponFx({
     let extraShiftX = 0;
     let extraTilt = actionHide * -0.35;
 
-    // 換槍抬槍動畫（由下方抬起並微微傾斜歸位）
     if (equipUntil > now && equipMs > 0) {
       const ep = clamp01(1 - (equipUntil - now) / equipMs);
       const ease = 1 - Math.pow(1 - ep, 3);
@@ -1228,15 +950,35 @@ export function stepAndDrawWeaponFx({
       extraTilt += -(1 - ease) * 0.42 + Math.sin(ep * Math.PI) * 0.05;
     }
 
-    // 專屬換彈動作
     const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
     let reloadProg = 0;
+    let pumpSlide = 0;
+
     if (isReloading) {
       reloadProg = clamp01(1 - (reloadingUntil - now) / reloadMs);
       const pose = computeReloadPose(modelId, reloadProg);
       extraDipY += pose.dipY;
       extraShiftX += pose.shiftX;
       extraTilt += pose.tilt;
+      if (isPumpSg && reloadProg >= 0.80 && reloadProg <= 0.96) {
+        pumpSlide = Math.sin(((reloadProg - 0.80) / 0.16) * Math.PI);
+      }
+    } else if (isPumpSg && fxState.pumpStartMs > 0) {
+      const pNow = performance.now();
+      const elapsed = pNow - fxState.pumpStartMs;
+      if (elapsed >= 0 && elapsed <= fxState.pumpDurMs) {
+        const pp = elapsed / fxState.pumpDurMs;
+        pumpSlide = Math.sin(pp * Math.PI);
+        extraTilt += -pumpSlide * 0.18;
+        extraDipY += pumpSlide * 14;
+        extraShiftX += -pumpSlide * 8;
+        if (pp >= 0.46 && !fxState.pumpShellSpawned) {
+          fxState.pumpShellSpawned = true;
+          spawnShell("shotgun");
+        }
+      } else if (elapsed > fxState.pumpDurMs) {
+        fxState.pumpStartMs = 0;
+      }
     }
 
     const tf = computeWeaponTransform(
@@ -1272,6 +1014,10 @@ export function stepAndDrawWeaponFx({
       W * tf.scale,
       H * tf.scale
     );
+
+    if (isPumpSg) {
+      drawPumpForendAndHand(ctx, spec, tf.scale, rawWeaponId || weaponId, pumpSlide);
+    }
 
     if (isReloading) {
       drawReloadPartsOverlay(ctx, modelId, spec, tf.scale, reloadProg);
