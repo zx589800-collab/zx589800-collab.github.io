@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.6 - 遊戲幣經濟、商店、四階背包、投擲物、彈藥與積分商店模組 (shop.js)
-// 基於 v9.1.1 純增量更新：
-// 1. 新增販售手榴彈 / 閃光彈 / 煙霧彈（0 冷卻、佔背包重量、每格堆疊 10 顆、快捷欄限配 6 顆）
-// 2. 反裝甲火箭與 40mm 榴彈分開販售（7 大彈藥包）
-// 3. 負重與格數計算完整納入投擲物堆疊與快捷欄裝備重量
+// GLOBAL AR HUNT v9.6 - 遊戲幣經濟、商店、四階背包、投擲物、彈藥、積分商店與交易所模組 (shop.js)
+// 增量更新：
+// 1. 新增「⚖️ 交易所」分頁：基準價 ±20% 販售、賣家實得 90%、10% 抽成入月度續獎池、T4/T5 支援榮譽幣 (1:10)
+// 2. 遊戲幣商店新增「🎟️ 月度續獎池彩券」（100 信用、每月限購 1 張、佔 1 格 0 kg、每月抽 3 人平分獎池）
+// 3. 負重與格數納入 T1~T5 細項零件與彩券，並將「搜打撤」統一更名為「突圍」
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -20,10 +20,15 @@ export const SEDATIVE_DURATION_MS = 45 * 1000;
 export const AP_AMMO_DURATION_MS = 30 * 1000;
 export const RIOT_SHIELD_PTS_COST = 250;
 export const TECH_STONE_PTS_COST = 30;
-export const RIOT_BROKEN_RESET_MS = 5 * 60 * 1000; // 破盾 5 分鐘才回復
-export const QUICK_THROWABLE_MAX = 6;              // 快捷欄最多配置 6 顆投擲物
+export const RIOT_BROKEN_RESET_MS = 5 * 60 * 1000;
+export const QUICK_THROWABLE_MAX = 6;
+export const HONOR_TO_COINS_RATE = 10; // 定案：1 榮譽幣 = 10 戰爭信用
+export const LOTTERY_TICKET_PRICE = 100;
+export const EXCHANGE_TAX_RATE = 0.10; // 10% 抽成匯入月度續獎池
 
 const GUEST_STARTER_KEY = "ar_guest_starter_claimed_v1";
+const LOCAL_EXCHANGE_KEY = "ar_local_exchange_v96";
+const LOCAL_LOTTERY_KEY = "ar_local_lottery_pool_v96";
 
 const LOOT_TIER_STYLE = {
   1: { color: "#d1d5db", label: "普通" },
@@ -32,6 +37,8 @@ const LOOT_TIER_STYLE = {
   4: { color: "#c084fc", label: "機密" },
   5: { color: "#fbbf24", label: "珍品" },
 };
+
+const BP_BASE_COINS = { t1: 80, t2: 180, t3: 360, t4: 750, t5: 1500 };
 
 const AMMO_UNIT_WEIGHT = {
   "9mm": 0.012,
@@ -57,22 +64,19 @@ const SUPPLY_UNIT_WEIGHT = {
   smoke: 0.40,
 };
 
-// 對齊 items_data.js 四階負重背包規格
 export const BAG_TIERS = [
   { tier: 1, name: "無背包（戰術腰包）", maxWeight: 35, slots: 50,  price: 0,    desc: "基礎出勤負重上限 35 kg / 50 格" },
   { tier: 2, name: "I 級輕型突擊包",     maxWeight: 45, slots: 70,  price: 350,  desc: "擴充至 45 kg / 70 格，減緩高負重晃動" },
-  { tier: 3, name: "II 級野戰行軍包",    maxWeight: 60, slots: 95,  price: 800,  desc: "擴充至 60 kg / 95 格，適合公園搜打撤" },
+  { tier: 3, name: "II 級野戰行軍包",    maxWeight: 60, slots: 95,  price: 800,  desc: "擴充至 60 kg / 95 格，適合大型公園突圍" },
   { tier: 4, name: "III 級特勤重裝背囊",  maxWeight: 70, slots: 120, price: 1500, desc: "頂級 70 kg / 120 格，滿載高階戰利品" },
 ];
 
-// V9.6 戰術投擲道具（0 冷卻、佔背包重量、每格堆疊 10 顆、快捷欄限配 6 顆）
 export const THROWABLE_SHOP_ITEMS = [
   { id: "frag",  name: "破片手榴彈", icon: "💣", weight: 0.45, stackSize: 10, price: 60, cdMs: 0, desc: "0 冷卻 · 0.45 kg/顆（10顆/格）· 可調投距 0~30m，1 秒引爆高爆傷害（過近會自傷）" },
   { id: "flash", name: "戰術閃光彈", icon: "⚡", weight: 0.35, stackSize: 10, price: 45, cdMs: 0, desc: "0 冷卻 · 0.35 kg/顆（10顆/格）· 1 秒引爆，範圍 18m 未背對者致盲 3.5 秒並斷 Boss 招" },
   { id: "smoke", name: "戰術煙霧彈", icon: "💨", weight: 0.40, stackSize: 10, price: 45, cdMs: 0, desc: "0 冷卻 · 0.40 kg/顆（10顆/格）· 1 秒釋放濃煙持續 15 秒，進入霧區螢幕霧化掩蔽" },
 ];
 
-// 7 大彈藥包（反裝甲火箭與 40mm 榴彈分開販售）
 export const AMMO_SHOP_ITEMS = [
   { id: "9mm",    name: "9mm 戰術彈匣 (+60發)",       weight: 0.72, price: 60,  rounds: 60, desc: "適用手槍與衝鋒槍（9mm 口徑）" },
   { id: "556",    name: "5.56mm NATO 彈匣 (+60發)",    weight: 1.08, price: 90,  rounds: 60, desc: "適用突擊步槍與輕機槍（5.56mm 口徑）" },
@@ -99,6 +103,11 @@ export const QUICK_SUPPLY_ITEMS = SHOP_ITEMS.filter((it) => it.inQuickBar);
 
 let deps = null;
 let currentTab = "coins";
+let exchangeListings = [];
+let lotteryPoolState = { month: "", coinsPool: 0, ticketHolders: [], winners: [] };
+let unsubExchange = null;
+let unsubLottery = null;
+
 const nowMs = () => (deps?.now ? deps.now() : Date.now());
 
 export function getTodayKey(ts = nowMs()) {
@@ -107,6 +116,11 @@ export function getTodayKey(ts = nowMs()) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+export function getMonthKey(ts = nowMs()) {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
 export function createDefaultInv() {
@@ -181,7 +195,6 @@ export function getLootBagSummary(state) {
     Object.keys(state.inv).forEach((k) => {
       const cnt = Math.max(0, Number(state.inv[k] || 0));
       if (cnt > 0) {
-        // 投擲物每格堆疊 10 顆，其餘消耗品每種佔 1 格
         if (k === "frag" || k === "flash" || k === "smoke") {
           usedSlots += Math.ceil(cnt / 10);
         } else {
@@ -191,12 +204,26 @@ export function getLootBagSummary(state) {
       }
     });
   }
-  // 快捷欄已裝填的投擲物（上限 6 顆）同樣計入隨身負重
   if (state?.quickThrowables && typeof state.quickThrowables === "object") {
     ["frag", "flash", "smoke"].forEach((k) => {
       const cnt = Math.max(0, Number(state.quickThrowables[k] || 0));
       if (cnt > 0) totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.4);
     });
+  }
+  // 納入 T1~T5 五級細項零件重量與格數（20 個/格）
+  if (state?.craftParts && typeof state.craftParts === "object") {
+    Object.keys(state.craftParts).forEach((pid) => {
+      const cnt = Math.max(0, Number(state.craftParts[pid] || 0));
+      if (cnt > 0) {
+        usedSlots += Math.ceil(cnt / 20);
+        const meta = typeof window !== "undefined" ? window.ItemDB?.getCraftPart?.(pid) : null;
+        totalWeight += cnt * Number(meta?.weight || 0.15);
+      }
+    });
+  }
+  // 當月續獎池彩券：佔 1 格、0 kg
+  if (state?.lotteryTicketMonth === getMonthKey()) {
+    usedSlots += 1;
   }
   if (state?.ammoReserve && typeof state.ammoReserve === "object") {
     Object.keys(state.ammoReserve).forEach((k) => {
@@ -244,7 +271,7 @@ export function sellAllLootInShop(bonusMult = 1) {
   st.lootBag = [];
   st.coins = (st.coins || 0) + earned;
   deps.playTone?.("loot");
-  deps.showToast(`💰 已出售 ${count} 件戰利品！獲得 ＋${earned} 遊戲幣`, 2000);
+  deps.showToast(`💰 已出售 ${count} 件戰利品！獲得 ＋${earned} 戰爭信用`, 2000);
   renderShopModal();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
@@ -255,7 +282,7 @@ function upgradeBagTier(targetBag) {
   const st = deps.getState();
   if ((st.bagTier || 1) >= targetBag.tier) return;
   if ((st.coins || 0) < targetBag.price) {
-    deps.showToast(`🪙 遊戲幣不足（需要 ${targetBag.price} 幣）`, 1500);
+    deps.showToast(`🪙 戰爭信用不足（需要 ${targetBag.price} 幣）`, 1500);
     return;
   }
   st.coins -= targetBag.price;
@@ -271,7 +298,7 @@ function upgradeBagTier(targetBag) {
 function buyThrowableItem(tItem) {
   const st = deps.getState();
   if ((st.coins || 0) < tItem.price) {
-    deps.showToast(`🪙 遊戲幣不足（需要 ${tItem.price} 幣）`, 1400);
+    deps.showToast(`🪙 戰爭信用不足（需要 ${tItem.price} 幣）`, 1400);
     return;
   }
   st.coins -= tItem.price;
@@ -287,7 +314,7 @@ function buyThrowableItem(tItem) {
 function buyAmmoPack(ammoItem) {
   const st = deps.getState();
   if ((st.coins || 0) < ammoItem.price) {
-    deps.showToast(`🪙 遊戲幣不足（需要 ${ammoItem.price} 幣）`, 1400);
+    deps.showToast(`🪙 戰爭信用不足（需要 ${ammoItem.price} 幣）`, 1400);
     return;
   }
   st.coins -= ammoItem.price;
@@ -302,6 +329,463 @@ function buyAmmoPack(ammoItem) {
   renderShopModal();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
+}
+
+async function buyMonthlyLotteryTicket() {
+  const st = deps.getState();
+  const monthKey = getMonthKey();
+  if (st.lotteryTicketMonth === monthKey) {
+    deps.showToast(`🎟️ 本月 (${monthKey}) 已購買過續獎池彩券（每人每月限購 1 張）`, 1800);
+    return;
+  }
+  if ((st.coins || 0) < LOTTERY_TICKET_PRICE) {
+    deps.showToast(`🪙 戰爭信用不足（需要 ${LOTTERY_TICKET_PRICE} 幣）`, 1400);
+    return;
+  }
+  st.coins -= LOTTERY_TICKET_PRICE;
+  st.lotteryTicketMonth = monthKey;
+  await addLotteryPoolTicketAndCoins(monthKey, st.uid, st.codename, LOTTERY_TICKET_PRICE);
+  deps.playTone?.("loot");
+  deps.showToast(`🎟️ 已購入 ${monthKey} 月度續獎池彩券！（佔 1 格、0 kg；月底抽出 3 名平分獎池）`, 2600);
+  renderShopModal();
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
+}
+
+// ==========================================================
+// V9.6 交易所與月度續獎池（支援 Firestore 雲端同步＋本機備援）
+// ==========================================================
+function loadLocalExchangeState() {
+  try {
+    const raw = localStorage.getItem(LOCAL_EXCHANGE_KEY);
+    if (raw) exchangeListings = JSON.parse(raw) || [];
+  } catch (_) { exchangeListings = []; }
+  try {
+    const m = getMonthKey();
+    const rawP = localStorage.getItem(LOCAL_LOTTERY_KEY);
+    const parsed = rawP ? JSON.parse(rawP) : null;
+    if (parsed && parsed.month === m) lotteryPoolState = parsed;
+    else lotteryPoolState = { month: m, coinsPool: 0, ticketHolders: [], winners: [] };
+  } catch (_) {}
+}
+
+function saveLocalExchangeState() {
+  try { localStorage.setItem(LOCAL_EXCHANGE_KEY, JSON.stringify(exchangeListings.slice(0, 60))); } catch (_) {}
+  try { localStorage.setItem(LOCAL_LOTTERY_KEY, JSON.stringify(lotteryPoolState)); } catch (_) {}
+}
+
+async function addLotteryPoolTicketAndCoins(monthKey, uid, codename, addCoins = 0) {
+  if (lotteryPoolState.month !== monthKey) {
+    lotteryPoolState = { month: monthKey, coinsPool: 0, ticketHolders: [], winners: [] };
+  }
+  lotteryPoolState.coinsPool = Math.max(0, Number(lotteryPoolState.coinsPool || 0)) + Math.max(0, Math.round(addCoins));
+  if (uid && !lotteryPoolState.ticketHolders.some((h) => h.uid === uid)) {
+    lotteryPoolState.ticketHolders.push({ uid, codename: codename || "特勤" });
+  }
+  saveLocalExchangeState();
+
+  const db = deps?.getDb?.();
+  const fb = deps?.getFb?.();
+  if (db && fb?.doc && fb?.setDoc) {
+    try {
+      await fb.setDoc(fb.doc(db, "lottery_pool", monthKey), {
+        month: monthKey,
+        coinsPool: lotteryPoolState.coinsPool,
+        ticketHolders: lotteryPoolState.ticketHolders.slice(0, 500),
+        updatedAt: nowMs(),
+      }, { merge: true });
+    } catch (_) {}
+  }
+}
+
+export function attachExchangeListeners(db, fb) {
+  detachExchangeListeners();
+  loadLocalExchangeState();
+  if (!db || !fb?.collection || !fb?.onSnapshot) return;
+  try {
+    unsubExchange = fb.onSnapshot(fb.collection(db, "exchange_listings"), (snap) => {
+      const list = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d && d.status === "open") list.push({ id: docSnap.id, ...d });
+      });
+      list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      exchangeListings = list;
+      if (currentTab === "exchange") renderExchangePanel();
+    }, () => {});
+
+    const mKey = getMonthKey();
+    unsubLottery = fb.onSnapshot(fb.doc(db, "lottery_pool", mKey), (snap) => {
+      if (snap.exists()) {
+        const d = snap.data() || {};
+        lotteryPoolState = {
+          month: mKey,
+          coinsPool: Number(d.coinsPool || 0),
+          ticketHolders: Array.isArray(d.ticketHolders) ? d.ticketHolders : [],
+          winners: Array.isArray(d.winners) ? d.winners : [],
+        };
+        if (currentTab === "exchange" || currentTab === "coins") renderShopModal();
+      }
+    }, () => {});
+  } catch (_) {}
+}
+
+export function detachExchangeListeners() {
+  if (unsubExchange) { try { unsubExchange(); } catch (_) {} unsubExchange = null; }
+  if (unsubLottery) { try { unsubLottery(); } catch (_) {} unsubLottery = null; }
+}
+
+function getSellableItemsForExchange(st) {
+  const out = [];
+  // 1) T1~T5 細項零件
+  const cp = st.craftParts || {};
+  const allParts = (typeof window !== "undefined" && Array.isArray(window.CRAFT_PARTS_DATA)) ? window.CRAFT_PARTS_DATA : [];
+  allParts.forEach((pt) => {
+    const cnt = Math.max(0, Number(cp[pt.id] || 0));
+    if (cnt > 0) {
+      out.push({
+        key: `cp:${pt.id}`,
+        itemKind: "craftPart",
+        itemId: pt.id,
+        tier: pt.tier,
+        icon: pt.icon,
+        name: pt.name?.zh || pt.id,
+        count: cnt,
+        baseCoins: pt.baseCoins,
+        allowHonor: Boolean(pt.honorTrade || pt.tier >= 4),
+      });
+    }
+  });
+  // 2) T1~T5 藍圖
+  const tb = st.tierBlueprints || {};
+  ["t1", "t2", "t3", "t4", "t5"].forEach((k, idx) => {
+    const cnt = Math.max(0, Number(tb[k] || 0));
+    if (cnt > 0) {
+      const tier = idx + 1;
+      out.push({
+        key: `bp:${k}`,
+        itemKind: "blueprint",
+        itemId: k,
+        tier,
+        icon: "📜",
+        name: `T${tier} 武器藍圖`,
+        count: cnt,
+        baseCoins: BP_BASE_COINS[k] || 100,
+        allowHonor: tier >= 4,
+      });
+    }
+  });
+  // 3) 背包戰利品
+  (st.lootBag || []).forEach((lt, idx) => {
+    out.push({
+      key: `loot:${idx}`,
+      itemKind: "loot",
+      itemId: String(idx),
+      tier: Number(lt.tier || 1),
+      icon: "📦",
+      name: lt.name || "戰利品",
+      count: 1,
+      baseCoins: Math.max(20, Number(lt.sellCoins || 25)),
+      allowHonor: Number(lt.tier || 1) >= 4,
+      raw: lt,
+    });
+  });
+  return out;
+}
+
+async function listItemOnExchange(selItem, currency, rawPrice) {
+  const st = deps.getState();
+  if (!selItem) return;
+  const isHonor = currency === "honor" && selItem.allowHonor;
+  const baseVal = isHonor
+    ? Math.max(1, Math.round(selItem.baseCoins / HONOR_TO_COINS_RATE))
+    : Math.max(5, Math.round(selItem.baseCoins));
+  const minP = Math.max(1, Math.round(baseVal * 0.8));
+  const maxP = Math.max(minP, Math.round(baseVal * 1.2));
+  const price = Math.round(Number(rawPrice) || baseVal);
+
+  if (price < minP || price > maxP) {
+    deps.showToast(`⚠️ 定價須介於基準價 ±20%（${minP} ~ ${maxP} ${isHonor ? "榮譽幣" : "戰爭信用"}）`, 2200);
+    return;
+  }
+
+  // 扣除玩家身上物品
+  if (selItem.itemKind === "craftPart") {
+    if ((st.craftParts?.[selItem.itemId] || 0) <= 0) return;
+    st.craftParts[selItem.itemId] -= 1;
+  } else if (selItem.itemKind === "blueprint") {
+    if ((st.tierBlueprints?.[selItem.itemId] || 0) <= 0) return;
+    st.tierBlueprints[selItem.itemId] -= 1;
+  } else if (selItem.itemKind === "loot") {
+    const idx = Number(selItem.itemId);
+    if (!st.lootBag?.[idx]) return;
+    st.lootBag.splice(idx, 1);
+  }
+
+  const listing = {
+    id: `ex_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    sellerUid: st.uid,
+    sellerName: st.codename || "特勤",
+    itemKind: selItem.itemKind,
+    itemId: selItem.itemId,
+    tier: selItem.tier,
+    icon: selItem.icon,
+    name: selItem.name,
+    raw: selItem.raw || null,
+    currency: isHonor ? "honor" : "coins",
+    price,
+    status: "open",
+    createdAt: nowMs(),
+  };
+
+  const db = deps?.getDb?.();
+  const fb = deps?.getFb?.();
+  if (db && fb?.doc && fb?.setDoc) {
+    try {
+      await fb.setDoc(fb.doc(db, "exchange_listings", listing.id), listing);
+    } catch (_) {
+      exchangeListings.unshift(listing);
+      saveLocalExchangeState();
+    }
+  } else {
+    exchangeListings.unshift(listing);
+    saveLocalExchangeState();
+  }
+
+  deps.playTone?.("hit");
+  deps.showToast(`⚖️ 已上架【${listing.name}】售價 ${price} ${isHonor ? "榮譽幣" : "戰爭信用"}（成交實得 90%）`, 2200);
+  renderExchangePanel();
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
+}
+
+async function buyExchangeListing(listing) {
+  const st = deps.getState();
+  if (!listing || listing.status !== "open") return;
+  const isHonor = listing.currency === "honor";
+
+  if (listing.sellerUid === st.uid) {
+    // 賣家自行下架取回
+    await cancelExchangeListing(listing);
+    return;
+  }
+
+  if (isHonor) {
+    if ((st.points || 0) < listing.price) {
+      deps.showToast(`🏆 榮譽幣不足（需要 ${listing.price} 榮譽幣）`, 1600);
+      return;
+    }
+    st.points -= listing.price;
+  } else {
+    if ((st.coins || 0) < listing.price) {
+      deps.showToast(`🪙 戰爭信用不足（需要 ${listing.price} 幣）`, 1600);
+      return;
+    }
+    st.coins -= listing.price;
+  }
+
+  // 發放物品給買家
+  if (listing.itemKind === "craftPart") {
+    st.craftParts = st.craftParts || {};
+    st.craftParts[listing.itemId] = (st.craftParts[listing.itemId] || 0) + 1;
+  } else if (listing.itemKind === "blueprint") {
+    st.tierBlueprints = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+    st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
+  } else if (listing.itemKind === "loot") {
+    st.lootBag = st.lootBag || [];
+    st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3 });
+  }
+
+  // 賣家實得 90%，10% 抽成匯入當月續獎池（榮譽幣依 1:10 折算入獎池）
+  const sellerNet = Math.max(1, Math.floor(listing.price * (1 - EXCHANGE_TAX_RATE)));
+  const taxRaw = Math.max(1, listing.price - sellerNet);
+  const taxToPoolCoins = isHonor ? taxRaw * HONOR_TO_COINS_RATE : taxRaw;
+  await addLotteryPoolTicketAndCoins(getMonthKey(), null, null, taxToPoolCoins);
+
+  const db = deps?.getDb?.();
+  const fb = deps?.getFb?.();
+  if (db && fb?.doc && fb?.setDoc) {
+    try {
+      await fb.setDoc(fb.doc(db, "exchange_listings", listing.id), {
+        status: "sold",
+        buyerUid: st.uid,
+        soldAt: nowMs(),
+      }, { merge: true });
+      if (fb.increment && listing.sellerUid) {
+        const payField = isHonor ? { points: fb.increment(sellerNet) } : { coins: fb.increment(sellerNet) };
+        await fb.setDoc(fb.doc(db, "players", listing.sellerUid), payField, { merge: true });
+      }
+    } catch (_) {}
+  } else {
+    exchangeListings = exchangeListings.filter((x) => x.id !== listing.id);
+    saveLocalExchangeState();
+  }
+
+  deps.playTone?.("loot");
+  deps.showToast(`✅ 交易成功！獲得【${listing.name}】（10% 抽成 ＋${taxToPoolCoins} 幣已匯入月度續獎池）`, 2400);
+  renderExchangePanel();
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
+}
+
+async function cancelExchangeListing(listing) {
+  const st = deps.getState();
+  if (!listing || listing.sellerUid !== st.uid) return;
+
+  if (listing.itemKind === "craftPart") {
+    st.craftParts = st.craftParts || {};
+    st.craftParts[listing.itemId] = (st.craftParts[listing.itemId] || 0) + 1;
+  } else if (listing.itemKind === "blueprint") {
+    st.tierBlueprints = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+    st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
+  } else if (listing.itemKind === "loot") {
+    st.lootBag = st.lootBag || [];
+    st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3 });
+  }
+
+  const db = deps?.getDb?.();
+  const fb = deps?.getFb?.();
+  if (db && fb?.doc && fb?.setDoc) {
+    try {
+      await fb.setDoc(fb.doc(db, "exchange_listings", listing.id), { status: "cancelled" }, { merge: true });
+    } catch (_) {}
+  } else {
+    exchangeListings = exchangeListings.filter((x) => x.id !== listing.id);
+    saveLocalExchangeState();
+  }
+
+  deps.playTone?.("hit");
+  deps.showToast(`↩️ 已下架並取回【${listing.name}】`, 1500);
+  renderExchangePanel();
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
+}
+
+function ensureExchangeTabDom() {
+  const modal = $("modal-shop");
+  if (!modal) return;
+  const tabsWrap = modal.querySelector(".shop-tabs");
+  const bodyWrap = modal.querySelector(".modal-body");
+  if (tabsWrap && !$("tab-shop-exchange")) {
+    const btn = document.createElement("button");
+    btn.id = "tab-shop-exchange";
+    btn.type = "button";
+    btn.className = "shop-tab";
+    btn.textContent = "⚖️ 交易所";
+    btn.addEventListener("click", () => switchShopTab("exchange"));
+    tabsWrap.appendChild(btn);
+  }
+  if (bodyWrap && !$("shop-panel-exchange")) {
+    const panel = document.createElement("div");
+    panel.id = "shop-panel-exchange";
+    panel.className = "shop-panel hidden";
+    bodyWrap.appendChild(panel);
+  }
+}
+
+function renderExchangePanel() {
+  ensureExchangeTabDom();
+  const panel = $("shop-panel-exchange");
+  if (!panel || !deps) return;
+  const st = deps.getState();
+  const monthKey = getMonthKey();
+  const poolCoins = Number(lotteryPoolState.coinsPool || 0);
+  const holderCnt = (lotteryPoolState.ticketHolders || []).length;
+  const hasTicket = st.lotteryTicketMonth === monthKey;
+  const sellables = getSellableItemsForExchange(st);
+
+  panel.innerHTML = `
+    <div class="coin-banner" style="margin-bottom:8px;">
+      <div>
+        <div class="muted">🎰 ${monthKey} 月度續獎池（月底抽 3 名平分）</div>
+        <div class="coin-balance">🪙 <b>${poolCoins}</b> 信用 <span class="muted" style="font-size:11px;">(${holderCnt} 人參與)</span></div>
+      </div>
+      <span class="party-count-chip">${hasTicket ? "🎟️ 本月已購票" : "未購彩券"}</span>
+    </div>
+    <div class="muted center-note" style="margin-bottom:8px;">
+      定價限基準價 <b>±20%</b> · 賣家實得 <b>90%</b>（10% 入續獎池）· <b>1 榮譽幣 = ${HONOR_TO_COINS_RATE} 戰爭信用</b>
+    </div>
+    <div id="ex-sell-box" class="stats-box" style="margin:0 0 10px 0;"></div>
+    <div style="font-weight:800;font-size:12.5px;margin-bottom:6px;color:#7dd3fc;">📋 交易所上架清單 (${exchangeListings.length})</div>
+    <div id="ex-list-wrap" class="shop-list"></div>`;
+
+  // 1) 上架表單區
+  const sellBox = panel.querySelector("#ex-sell-box");
+  if (sellBox) {
+    if (sellables.length === 0) {
+      sellBox.innerHTML = `<div class="muted">背包內尚無可上架的 T1~T5 細項零件、藍圖或戰利品。</div>`;
+    } else {
+      sellBox.innerHTML = `
+        <div style="font-weight:800;margin-bottom:6px;color:#fde68a;">📤 上架背包物品</div>
+        <select id="ex-sel-item" class="mini-select" style="width:100%;max-width:100%;margin-bottom:6px;">
+          ${sellables.map((it, i) => `<option value="${i}">${it.icon} [T${it.tier}] ${escHtml(it.name)} (x${it.count} · 基準 ${it.baseCoins}幣)</option>`).join("")}
+        </select>
+        <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
+          <select id="ex-sel-cur" class="mini-select" style="width:110px;">
+            <option value="coins">🪙 戰爭信用</option>
+            <option value="honor">🏆 榮譽幣</option>
+          </select>
+          <input id="ex-inp-price" type="number" class="text-input compact-input" style="flex:1;" />
+          <button id="ex-btn-post" type="button" class="btn-mini gold">上架</button>
+        </div>
+        <div id="ex-price-hint" class="muted"></div>`;
+
+      const selItemEl = sellBox.querySelector("#ex-sel-item");
+      const selCurEl = sellBox.querySelector("#ex-sel-cur");
+      const inpPriceEl = sellBox.querySelector("#ex-inp-price");
+      const hintEl = sellBox.querySelector("#ex-price-hint");
+
+      const syncPriceBounds = () => {
+        const it = sellables[Number(selItemEl.value) || 0];
+        if (!it) return;
+        const honorOpt = selCurEl.querySelector("option[value='honor']");
+        if (honorOpt) honorOpt.disabled = !it.allowHonor;
+        if (!it.allowHonor) selCurEl.value = "coins";
+        const isHonor = selCurEl.value === "honor" && it.allowHonor;
+        const baseV = isHonor ? Math.max(1, Math.round(it.baseCoins / HONOR_TO_COINS_RATE)) : it.baseCoins;
+        const minV = Math.max(1, Math.round(baseV * 0.8));
+        const maxV = Math.max(minV, Math.round(baseV * 1.2));
+        inpPriceEl.min = String(minV);
+        inpPriceEl.max = String(maxV);
+        inpPriceEl.value = String(baseV);
+        hintEl.textContent = `允許範圍：${minV} ~ ${maxV} ${isHonor ? "榮譽幣" : "戰爭信用"}（成交賣家實得 90%）`;
+      };
+      selItemEl.addEventListener("change", syncPriceBounds);
+      selCurEl.addEventListener("change", syncPriceBounds);
+      syncPriceBounds();
+
+      sellBox.querySelector("#ex-btn-post")?.addEventListener("click", () => {
+        const it = sellables[Number(selItemEl.value) || 0];
+        listItemOnExchange(it, selCurEl.value, inpPriceEl.value);
+      });
+    }
+  }
+
+  // 2) 市集清單
+  const listWrap = panel.querySelector("#ex-list-wrap");
+  if (listWrap) {
+    if (exchangeListings.length === 0) {
+      listWrap.innerHTML = `<div class="muted center-note">目前交易所尚無上架物品，快來當第一位賣家！</div>`;
+    } else {
+      exchangeListings.forEach((ls) => {
+        const isMine = ls.sellerUid === st.uid;
+        const isHonor = ls.currency === "honor";
+        const ts = LOOT_TIER_STYLE[ls.tier] || LOOT_TIER_STYLE[1];
+        const row = document.createElement("div");
+        row.className = "shop-item";
+        row.innerHTML = `
+          <div class="shop-item-info">
+            <b style="color:${ts.color};">${ls.icon || "📦"} [T${ls.tier || 1}] ${escHtml(ls.name)}</b>
+            <div class="muted">賣家：${escHtml(ls.sellerName || "特勤")} · 售價：<b>${ls.price} ${isHonor ? "🏆榮譽幣" : "🪙信用"}</b></div>
+          </div>
+          <button type="button" class="btn-mini ${isMine ? "" : (isHonor ? "accent" : "gold")} js-ex-act">
+            ${isMine ? "↩️ 下架" : "購買"}
+          </button>`;
+        row.querySelector(".js-ex-act")?.addEventListener("click", () => buyExchangeListing(ls));
+        listWrap.appendChild(row);
+      });
+    }
+  }
 }
 
 export function claimStarterCoins(state, isGoogle, cloudClaimed) {
@@ -325,6 +809,8 @@ export function claimStarterCoins(state, isGoogle, cloudClaimed) {
 
 export function initShopUi(options) {
   deps = options;
+  loadLocalExchangeState();
+  ensureExchangeTabDom();
   $("tab-shop-pts")?.addEventListener("click", () => switchShopTab("pts"));
   $("tab-shop-coins")?.addEventListener("click", () => switchShopTab("coins"));
 
@@ -335,7 +821,7 @@ export function initShopUi(options) {
     daily.signedIn = true;
     st.coins += DAILY_SIGNIN_COIN;
     deps.playTone?.("hit");
-    deps.showToast(`📅 簽到成功！獲得 +${DAILY_SIGNIN_COIN} 遊戲幣`, 2000);
+    deps.showToast(`📅 簽到成功！獲得 +${DAILY_SIGNIN_COIN} 戰爭信用`, 2000);
     renderShopModal();
     deps.syncSelf?.(true);
   });
@@ -359,11 +845,14 @@ function updateSupplyDockVisibility(st) {
 }
 
 export function switchShopTab(tab) {
-  currentTab = tab === "pts" ? "pts" : "coins";
+  ensureExchangeTabDom();
+  currentTab = tab === "pts" ? "pts" : (tab === "exchange" ? "exchange" : "coins");
   $("tab-shop-pts")?.classList.toggle("active", currentTab === "pts");
   $("tab-shop-coins")?.classList.toggle("active", currentTab === "coins");
+  $("tab-shop-exchange")?.classList.toggle("active", currentTab === "exchange");
   $("shop-panel-pts")?.classList.toggle("hidden", currentTab !== "pts");
   $("shop-panel-coins")?.classList.toggle("hidden", currentTab !== "coins");
+  $("shop-panel-exchange")?.classList.toggle("hidden", currentTab !== "exchange");
   renderShopModal();
 }
 
@@ -375,14 +864,20 @@ export function openShopModal(defaultTab) {
 
 export function renderShopModal() {
   if (!deps) return;
+  ensureExchangeTabDom();
   const st = deps.getState();
   const daily = ensureDailyReset(st);
+
+  if (currentTab === "exchange") {
+    renderExchangePanel();
+    return;
+  }
 
   if ($("shop-pts")) $("shop-pts").textContent = st.points;
   if ($("shop-revives")) $("shop-revives").textContent = st.revives;
   if ($("shop-coins")) $("shop-coins").textContent = st.coins;
   if ($("daily-med-info")) {
-    $("daily-med-info").textContent = `今日醫療包賺幣：${daily.medCoinCount}/${MEDKIT_COIN_DAILY_MAX} 次（每次 +${MEDKIT_COIN_REWARD}）`;
+    $("daily-med-info").textContent = `今日醫療包賺幣：${daily.medCoinCount}/${MEDKIT_COIN_DAILY_MAX} 次（每次 +${MEDKIT_COIN_REWARD}）· 匯率 1 榮譽幣 = ${HONOR_TO_COINS_RATE} 信用`;
   }
   const signBtn = $("btn-daily-signin");
   if (signBtn) {
@@ -390,7 +885,7 @@ export function renderShopModal() {
     signBtn.textContent = daily.signedIn ? "✅ 今日已簽到" : `📅 每日簽到 +${DAILY_SIGNIN_COIN}`;
   }
 
-  // 積分商店：技術祕石與永久防彈盾牌
+  // 積分／榮譽幣商店
   const ptsPanel = $("shop-panel-pts");
   if (ptsPanel && !$("pts-dynamic-extras")) {
     const extraWrap = document.createElement("div");
@@ -399,7 +894,7 @@ export function renderShopModal() {
       <div class="shop-item">
         <div class="shop-item-info">
           <b>💎 技術祕石</b>（持有：<span id="shop-tech-stones">0</span>）
-          <div class="muted">合成槍械可投入 0～5 顆：每顆 +12% 成功率，失敗時提高零件退回比例（30%～95%）；地獄副本與高級寶箱亦有機率掉落</div>
+          <div class="muted">合成槍械可於該槍下方投入 0～5 顆：每顆 +12% 成功率，失敗時提高零件退回比例（30%～95%）</div>
         </div>
         <button id="btn-buy-tech-stone" type="button" class="btn-mini accent">${TECH_STONE_PTS_COST} 分</button>
       </div>
@@ -415,7 +910,7 @@ export function renderShopModal() {
     $("btn-buy-tech-stone")?.addEventListener("click", () => {
       const s = deps.getState();
       if ((s.points || 0) < TECH_STONE_PTS_COST) {
-        deps.showToast(`🏆 積分不足（需要 ${TECH_STONE_PTS_COST} 分）`, 1400);
+        deps.showToast(`🏆 榮譽幣不足（需要 ${TECH_STONE_PTS_COST} 分）`, 1400);
         return;
       }
       s.points -= TECH_STONE_PTS_COST;
@@ -434,7 +929,7 @@ export function renderShopModal() {
         return;
       }
       if ((s.points || 0) < RIOT_SHIELD_PTS_COST) {
-        deps.showToast(`🏆 積分不足（需要 ${RIOT_SHIELD_PTS_COST} 分）`, 1400);
+        deps.showToast(`🏆 榮譽幣不足（需要 ${RIOT_SHIELD_PTS_COST} 分）`, 1400);
         return;
       }
       s.points -= RIOT_SHIELD_PTS_COST;
@@ -465,12 +960,12 @@ export function renderShopModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // 1) 戰術背包狀態、零件／藍圖存量與戰利品變現卡
+  // 1) 戰術背包狀態、T1~T5 細項零件總數與戰利品變現卡
   const lootSum = getLootBagSummary(st);
   const bag = st.lootBag || [];
   const nextBag = BAG_TIERS.find((b) => b.tier === lootSum.tier + 1) || null;
-  const p = st.parts || { t1: 0, t2: 0, t3: 0, t4: 0 };
   const tb = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+  const totalPartsCount = Object.values(st.craftParts || {}).reduce((s, v) => s + Math.max(0, Number(v || 0)), 0);
   const previewChips = lootSum.count > 0
     ? bag.slice(0, 6).map((it) => {
         const ts = LOOT_TIER_STYLE[it.tier] || LOOT_TIER_STYLE[1];
@@ -484,7 +979,7 @@ export function renderShopModal() {
   bagCard.innerHTML = `
     <div class="shop-item-info">
       <b>🎒 ${escHtml(lootSum.bagName)}</b>（${lootSum.usedSlots}/${lootSum.maxSlots} 格 · <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · 衣甲 <b>${Math.round(st.armorHp ?? 200)}/200</b>）
-      <div class="muted">🔩 零件 低:${p.t1 || 0} 中:${p.t2 || 0} 高:${p.t3 || 0} 軍:${p.t4 || 0} · 📜 藍圖 T1:${tb.t1 || 0} T2:${tb.t2 || 0} T3:${tb.t3 || 0} T4:${tb.t4 || 0} T5:${tb.t5 || 0} · 🧩 破碎:${st.brokenBlueprints || 0}</div>
+      <div class="muted">🔩 五級細項零件共 <b>${totalPartsCount}</b> 件 · 📜 藍圖 T1:${tb.t1 || 0} T2:${tb.t2 || 0} T3:${tb.t3 || 0} T4:${tb.t4 || 0} T5:${tb.t5 || 0} · 🧩 破碎:${st.brokenBlueprints || 0}</div>
       <div class="muted">${previewChips}</div>
     </div>
     ${lootSum.count > 0
@@ -493,7 +988,24 @@ export function renderShopModal() {
   bagCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
   list.appendChild(bagCard);
 
-  // 2) 下一階戰術背包升級卡
+  // 2) 月度續獎池彩券（每人每月限購 1 張、佔 1 格、0 kg）
+  const curMonth = getMonthKey();
+  const hasMonthlyTicket = st.lotteryTicketMonth === curMonth;
+  const lotCard = document.createElement("div");
+  lotCard.className = "shop-item";
+  lotCard.style.borderColor = "rgba(192, 132, 252, 0.65)";
+  lotCard.innerHTML = `
+    <div class="shop-item-info">
+      <b>🎟️ ${curMonth} 月度續獎池彩券</b>（目前獎池：🪙 <span class="coin-num">${lotteryPoolState.coinsPool || 0}</span>）
+      <div class="muted">每人每月限購 1 張（佔 1 格、0 kg）；交易所 10% 抽成全數匯入，月底抽 3 名幸運兒平分！</div>
+    </div>
+    <button type="button" class="btn-mini gold js-buy-lottery" ${hasMonthlyTicket ? "disabled" : ""}>${hasMonthlyTicket ? "✅ 本月已購" : `${LOTTERY_TICKET_PRICE} 幣`}</button>`;
+  const lotBtn = lotCard.querySelector(".js-buy-lottery");
+  if (!hasMonthlyTicket && (st.coins || 0) < LOTTERY_TICKET_PRICE) lotBtn?.classList.add("cant-afford");
+  lotBtn?.addEventListener("click", buyMonthlyLotteryTicket);
+  list.appendChild(lotCard);
+
+  // 3) 下一階戰術背包升級卡
   const upgCard = document.createElement("div");
   upgCard.className = "shop-item";
   upgCard.style.borderColor = "rgba(251, 191, 36, 0.48)";
@@ -517,7 +1029,7 @@ export function renderShopModal() {
   }
   list.appendChild(upgCard);
 
-  // 3) V9.6 戰術投擲道具（0 冷卻・可堆疊 10 顆/格・快捷欄限配 6 顆）
+  // 4) 戰術投擲道具（0 冷卻・可堆疊 10 顆/格・快捷欄限配 6 顆）
   THROWABLE_SHOP_ITEMS.forEach((tItem) => {
     const bagCnt = Number(st.inv?.[tItem.id] || 0);
     const eqCnt = Number(st.quickThrowables?.[tItem.id] || 0);
@@ -536,7 +1048,7 @@ export function renderShopModal() {
     list.appendChild(row);
   });
 
-  // 4) 戰術消耗品與副本鑰匙清單
+  // 5) 戰術消耗品與副本鑰匙清單
   SHOP_ITEMS.forEach((item) => {
     const owned = st.inv[item.id] || 0;
     const hasLimit = Boolean(item.dailyLimit && item.dailyKey);
@@ -562,7 +1074,7 @@ export function renderShopModal() {
     list.appendChild(row);
   });
 
-  // 5) 7 大彈藥包販賣區（含分開販售的 40mm 榴彈與反裝甲火箭）
+  // 6) 7 大彈藥包販賣區（含分開販售的 40mm 榴彈與反裝甲火箭）
   AMMO_SHOP_ITEMS.forEach((ammoItem) => {
     const curCount = ammoItem.id === "rocket"
       ? (st.rockets || 0)
@@ -594,7 +1106,7 @@ function buyCoinItem(item) {
     }
   }
   if (st.coins < item.price) {
-    deps.showToast(`🪙 遊戲幣不足（需要 ${item.price} 幣）`, 1400);
+    deps.showToast(`🪙 戰爭信用不足（需要 ${item.price} 幣）`, 1400);
     return;
   }
 
