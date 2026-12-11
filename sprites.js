@@ -1,9 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.5 - Unturned 純無框 8 方向方塊角色、外觀自訂紙娃娃、雙層 8 面載具與 NPC 模組 (sprites.js)
-// 基於 v9.0 純增量更新：
-// 1. 新增角色外觀自訂系統（膚色/髮型/衣服/褲子/鞋子）與 Minecraft 風格背包紙娃娃預覽
-// 2. 隨機 NPC、道路 NPC、真人玩家與人類敵軍全面套用多樣化外觀建模
-// 3. 升級全單位 8 方向視角（含 45° 斜角），裝甲車／主戰坦克嚴格分車身下層＋砲塔上層獨立 8 面渲染
+// GLOBAL AR HUNT v9.6 - Unturned 純無框 8 方向方塊角色、外觀自訂紙娃娃、雙層 8 面載具與 NPC 模組 (sprites.js)
+// 增量修正：
+// 1. 修復 generateAppearanceFromSeed 使用有號右移 (>>) 產生負數索引，導致 50% 敵軍／Boss 受擊時拋錯變紅方塊的 Bug
+// 2. resolveAppearancePalette 加入正整數安全取餘防護，杜絕 undefined 屬性崩潰
 // ==========================================================
 import { normDeg, diffDeg, bearingDeg } from "./utils.js?v=9.0";
 
@@ -19,7 +18,7 @@ const RARITY_COLORS = {
 };
 
 // ==========================================================
-// 0. V9.5 角色外觀自訂庫（玩家自訂 + NPC／敵人多樣化共用）
+// 0. 角色外觀自訂庫（玩家自訂 + NPC／敵人多樣化共用）
 // ==========================================================
 export const APPEARANCE_OPTIONS = {
   skin: [
@@ -78,24 +77,29 @@ function hashStr(str) {
   return h >>> 0;
 }
 
+function safeIdx(val, len) {
+  const n = Math.floor(Number(val) || 0);
+  return ((n % len) + len) % len;
+}
+
 export function generateAppearanceFromSeed(seedStr) {
   const h = hashStr(seedStr || "npc");
   return {
     skin: h % APPEARANCE_OPTIONS.skin.length,
-    hair: (h >> 4) % APPEARANCE_OPTIONS.hair.length,
-    shirt: (h >> 8) % APPEARANCE_OPTIONS.shirt.length,
-    pants: (h >> 12) % APPEARANCE_OPTIONS.pants.length,
-    shoes: (h >> 16) % APPEARANCE_OPTIONS.shoes.length,
+    hair: (h >>> 4) % APPEARANCE_OPTIONS.hair.length,
+    shirt: (h >>> 8) % APPEARANCE_OPTIONS.shirt.length,
+    pants: (h >>> 12) % APPEARANCE_OPTIONS.pants.length,
+    shoes: (h >>> 16) % APPEARANCE_OPTIONS.shoes.length,
   };
 }
 
 function resolveAppearancePalette(app, hit = false) {
   const src = app && typeof app === "object" ? app : DEFAULT_APPEARANCE;
-  const skin = APPEARANCE_OPTIONS.skin[(Number(src.skin) || 0) % APPEARANCE_OPTIONS.skin.length];
-  const hair = APPEARANCE_OPTIONS.hair[(Number(src.hair) || 0) % APPEARANCE_OPTIONS.hair.length];
-  const shirt = APPEARANCE_OPTIONS.shirt[(Number(src.shirt) || 0) % APPEARANCE_OPTIONS.shirt.length];
-  const pants = APPEARANCE_OPTIONS.pants[(Number(src.pants) || 0) % APPEARANCE_OPTIONS.pants.length];
-  const shoes = APPEARANCE_OPTIONS.shoes[(Number(src.shoes) || 0) % APPEARANCE_OPTIONS.shoes.length];
+  const skin = APPEARANCE_OPTIONS.skin[safeIdx(src.skin, APPEARANCE_OPTIONS.skin.length)];
+  const hair = APPEARANCE_OPTIONS.hair[safeIdx(src.hair, APPEARANCE_OPTIONS.hair.length)];
+  const shirt = APPEARANCE_OPTIONS.shirt[safeIdx(src.shirt, APPEARANCE_OPTIONS.shirt.length)];
+  const pants = APPEARANCE_OPTIONS.pants[safeIdx(src.pants, APPEARANCE_OPTIONS.pants.length)];
+  const shoes = APPEARANCE_OPTIONS.shoes[safeIdx(src.shoes, APPEARANCE_OPTIONS.shoes.length)];
 
   if (hit) {
     const w = { f: "#ffffff", t: "#ffffff", s: "#e2e8f0" };
@@ -219,7 +223,7 @@ function drawBlock(ctx, x, y, w, h, cFront, cTop, cSide, depth = 5) {
   ctx.fillRect(x, y, w, h);
 }
 
-// V9.5：將世界方位角精準換算為 8 方位視角
+// 將世界方位角精準換算為 8 方位視角
 export function resolveViewDir8(worldDeg, vLat, vLng, playerLat, playerLng) {
   if (typeof worldDeg !== "number" || Number.isNaN(worldDeg)) return "front";
   if (typeof playerLat !== "number" || typeof playerLng !== "number") return "front";
@@ -735,7 +739,6 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir, pal) {
     ctx.fill();
   }
 }
-
 // 6. 人類霰彈破門手 (shotgun / commando)
 function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, dir) {
   const isAiming = !isStunned && aimProg > 0.15;
@@ -1112,7 +1115,7 @@ function drawZombieBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, b
 }
 
 // ==========================================================
-// 三、V9.5 雙層 8 方向裝甲車／主戰坦克、8 面多樣化 NPC、真人玩家與紙娃娃預覽
+// 三、雙層 8 方向裝甲車／主戰坦克、8 面多樣化 NPC、真人玩家與紙娃娃預覽
 // ==========================================================
 export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, playerLng) {
   if (!vehicle) return;
@@ -1157,7 +1160,6 @@ export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, pla
   ctx.translate(ox, oy);
   ctx.scale(scale, scale);
 
-  // 接地陰影
   ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
   ctx.beginPath();
   ctx.ellipse(64, 84, 54, 8.5, 0, 0, Math.PI * 2);
@@ -1176,7 +1178,6 @@ export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, pla
     for (let i = 0; i < 5; i++) ctx.fillRect(20 + i * 19 + treadStep, 60 + bob, 8, 8);
     drawBlock(ctx, 16, 40 + bob, 96, 18, bodyF, bodyT, bodyS, 8);
   } else if (hull.base === "front_right") {
-    // 45° 右前斜角車身：同時可見前裝甲車燈與右側履帶
     drawBlock(ctx, 14, 56 + bob, 20, 18, trackF, trackT, trackS, 8);
     drawBlock(ctx, 36, 58 + bob, 76, 17, trackF, trackT, trackS, 7);
     ctx.fillStyle = "#94a3b8";
@@ -1186,7 +1187,6 @@ export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, pla
     ctx.fillRect(26, 51 + bob, 9, 5);
     ctx.fillRect(46, 51 + bob, 9, 5);
   } else if (hull.base === "back_right") {
-    // 45° 右後斜角車身：同時可見車尾散熱柵與右側履帶
     drawBlock(ctx, 18, 57 + bob, 74, 17, trackF, trackT, trackS, 7);
     drawBlock(ctx, 94, 55 + bob, 18, 18, trackF, trackT, trackS, 6);
     drawBlock(ctx, 20, 41 + bob, 86, 20, bodyF, bodyT, bodyS, 11);
@@ -1226,7 +1226,6 @@ export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, pla
     drawBlock(ctx, 88 - recoilOffset, 27 + bob, barrelLen, barrelH, "#475569", "#94a3b8", "#1e293b", 3);
   } else if (turret.base === "front_right") {
     drawBlock(ctx, 36, 22 + bob, 52, 19, bodyF, bodyT, bodyS, 9);
-    // 45° 斜向前右砲管
     ctx.save();
     ctx.translate(76 - recoilOffset * 0.6, 33 + bob);
     ctx.rotate(0.45);
@@ -1256,7 +1255,7 @@ export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, pla
   ctx.restore();
 }
 
-// V9.5 戰場／道路 NPC（8 面視角＋套用多樣化人物自訂外觀）
+// 戰場／道路 NPC（8 面視角＋套用多樣化人物自訂外觀）
 export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   if (!npc) return;
   const role = npc.role || "merchant";
@@ -1285,7 +1284,6 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   ctx.translate(ox, oy);
   ctx.scale(scale, scale);
 
-  // 可互動光圈
   ctx.strokeStyle = meta.accent;
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -1326,7 +1324,6 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   }
   ctx.restore();
 
-  // 頭頂角色徽章
   ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
   ctx.fillRect(24, -4 + bob, 44, 14);
   ctx.strokeStyle = meta.accent;
@@ -1340,7 +1337,7 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   ctx.restore();
 }
 
-// V9.5 真人玩家／隊友 8 面立體人物模型（套用玩家自訂外觀＋裝備）
+// 真人玩家／隊友 8 面立體人物模型（套用玩家自訂外觀＋裝備）
 export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front", isAlly = false) {
   if (!player) return;
   const app = player.appearance || generateAppearanceFromSeed(player.uid || player.codename || "p");
@@ -1404,7 +1401,7 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
   ctx.restore();
 }
 
-// V9.5 Minecraft 風格背包紙娃娃預覽繪製（顯示膚色/髮型/衣褲鞋 + 頭盔/防彈背心/包包插槽）
+// Minecraft 風格背包紙娃娃預覽繪製（顯示膚色/髮型/衣褲鞋 + 頭盔/防彈背心/包包插槽）
 export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
@@ -1422,39 +1419,33 @@ export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   ctx.translate(ox, oy);
   ctx.scale(scale, scale);
 
-  // 腳底陰影
   ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
   ctx.beginPath();
   ctx.ellipse(48, 108, 24, 5.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // 背後戰術包包（若有裝備 T2+ 背包）
   if ((equip.bagTier || 1) >= 2) {
     const bagC = equip.bagTier >= 4 ? ["#b45309", "#d97706", "#78350f"] : (equip.bagTier === 3 ? ["#365314", "#4d7c0f", "#1a2e05"] : ["#334155", "#475569", "#1e293b"]);
     drawBlock(ctx, 24, 42, 46, 32, bagC[0], bagC[1], bagC[2], 7);
   }
 
-  // 雙腿與鞋子
   drawBlock(ctx, 33, 76, 12, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
   drawBlock(ctx, 33, 98, 12, 7, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
   drawBlock(ctx, 49, 76, 12, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
   drawBlock(ctx, 49, 98, 12, 7, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
 
-  // 上衣與雙手
   drawBlock(ctx, 31, 41, 32, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, 6);
   drawBlock(ctx, 20, 42, 10, 26, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
   drawBlock(ctx, 20, 68, 10, 6, pal.skin.f, pal.skin.t, pal.skin.s, 4);
   drawBlock(ctx, 64, 42, 10, 26, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
   drawBlock(ctx, 64, 68, 10, 6, pal.skin.f, pal.skin.t, pal.skin.s, 4);
 
-  // 防彈背心（Armor > 0）
   if ((equip.armorHp ?? 200) > 0) {
     drawBlock(ctx, 33, 44, 28, 25, "#334155", "#475569", "#1e293b", 6.5);
     ctx.fillStyle = "#38bdf8";
     ctx.fillRect(38, 52, 18, 4);
   }
 
-  // 頭部、髮型與副本頭盔
   drawBlock(ctx, 35, 16, 24, 24, pal.skin.f, pal.skin.t, pal.skin.s, 6);
   drawHairBlock(ctx, pal.hair, 35, 16, 24, "front");
   if ((equip.helmetTier || 0) > 0) {
