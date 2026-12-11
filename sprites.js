@@ -1,8 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.6 - Unturned 純無框 8 方向方塊角色、外觀自訂紙娃娃、雙層 8 面載具與 NPC 模組 (sprites.js)
-// 增量修正：
-// 1. 修復 generateAppearanceFromSeed 使用有號右移 (>>) 產生負數索引，導致 50% 敵軍／Boss 受擊時拋錯變紅方塊的 Bug
-// 2. resolveAppearancePalette 加入正整數安全取餘防護，杜絕 undefined 屬性崩潰
+// GLOBAL AR HUNT v9.6 - Unturned 純無框 8 方向方塊角色、男女外觀紙娃娃、雙層 8 面載具與 NPC 模組 (sprites.js)
+// 增量更新：
+// 1. 新增男性／女性體型區分（肩寬、手臂、五官細節）與高馬尾、鮑伯頭等髮型
+// 2. 玩家自訂、一般戰場／道路 NPC、真人玩家與人類敵軍全面套用男女多樣化外觀（女性 NPC 自動避開光頭）
+// 3. 保留無號右移 (>>>) 與正整數安全取餘防護，杜絕 undefined 屬性崩潰
 // ==========================================================
 import { normDeg, diffDeg, bearingDeg } from "./utils.js?v=9.0";
 
@@ -21,6 +22,10 @@ const RARITY_COLORS = {
 // 0. 角色外觀自訂庫（玩家自訂 + NPC／敵人多樣化共用）
 // ==========================================================
 export const APPEARANCE_OPTIONS = {
+  gender: [
+    { id: "male",   label: "男性" },
+    { id: "female", label: "女性" },
+  ],
   skin: [
     { id: "fair",   label: "白皙", f: "#f3cdb0", t: "#fce0c8", s: "#d8a886" },
     { id: "light",  label: "自然", f: "#eab38f", t: "#f5c6a5", s: "#c68b63" },
@@ -29,12 +34,14 @@ export const APPEARANCE_OPTIONS = {
     { id: "deep",   label: "深棕", f: "#75472d", t: "#8c593c", s: "#522f1c" },
   ],
   hair: [
-    { id: "crew",   label: "短平頭", f: "#1e293b", t: "#334155", s: "#0f172a", style: "crew" },
-    { id: "side",   label: "側分褐", f: "#5c3a21", t: "#784c2b", s: "#3d2514", style: "side" },
-    { id: "punk",   label: "龐克金", f: "#ca8a04", t: "#eab308", s: "#854d0e", style: "punk" },
-    { id: "long",   label: "長髮黑", f: "#18181b", t: "#27272a", s: "#09090b", style: "long" },
-    { id: "silver", label: "銀白髮", f: "#cbd5e1", t: "#e2e8f0", s: "#94a3b8", style: "side" },
-    { id: "bald",   label: "光頭",   f: "none",    t: "none",    s: "none",    style: "bald" },
+    { id: "crew",     label: "短平頭", f: "#1e293b", t: "#334155", s: "#0f172a", style: "crew" },
+    { id: "side",     label: "側分褐", f: "#5c3a21", t: "#784c2b", s: "#3d2514", style: "side" },
+    { id: "punk",     label: "龐克金", f: "#ca8a04", t: "#eab308", s: "#854d0e", style: "punk" },
+    { id: "long",     label: "長髮黑", f: "#18181b", t: "#27272a", s: "#09090b", style: "long" },
+    { id: "silver",   label: "銀白髮", f: "#cbd5e1", t: "#e2e8f0", s: "#94a3b8", style: "side" },
+    { id: "bald",     label: "光頭",   f: "none",    t: "none",    s: "none",    style: "bald" },
+    { id: "ponytail", label: "高馬尾", f: "#27272a", t: "#3f3f46", s: "#18181b", style: "ponytail" },
+    { id: "bob",      label: "鮑伯棕", f: "#78350f", t: "#92400e", s: "#451a03", style: "bob" },
   ],
   shirt: [
     { id: "olive",  label: "軍綠",   f: "#4d7c0f", t: "#65a30d", s: "#365314" },
@@ -60,12 +67,16 @@ export const APPEARANCE_OPTIONS = {
 };
 
 export const DEFAULT_APPEARANCE = {
+  gender: 0,
   skin: 1,
   hair: 0,
   shirt: 0,
   pants: 0,
   shoes: 0,
 };
+
+const MALE_HAIR_POOL = [0, 1, 2, 3, 4, 5];
+const FEMALE_HAIR_POOL = [1, 3, 4, 6, 7];
 
 function hashStr(str) {
   let h = 2166136261;
@@ -84,9 +95,12 @@ function safeIdx(val, len) {
 
 export function generateAppearanceFromSeed(seedStr) {
   const h = hashStr(seedStr || "npc");
+  const gender = (h >>> 20) % 2;
+  const hairPool = gender === 1 ? FEMALE_HAIR_POOL : MALE_HAIR_POOL;
   return {
+    gender,
     skin: h % APPEARANCE_OPTIONS.skin.length,
-    hair: (h >>> 4) % APPEARANCE_OPTIONS.hair.length,
+    hair: hairPool[(h >>> 4) % hairPool.length],
     shirt: (h >>> 8) % APPEARANCE_OPTIONS.shirt.length,
     pants: (h >>> 12) % APPEARANCE_OPTIONS.pants.length,
     shoes: (h >>> 16) % APPEARANCE_OPTIONS.shoes.length,
@@ -95,23 +109,65 @@ export function generateAppearanceFromSeed(seedStr) {
 
 function resolveAppearancePalette(app, hit = false) {
   const src = app && typeof app === "object" ? app : DEFAULT_APPEARANCE;
+  const gender = APPEARANCE_OPTIONS.gender[safeIdx(src.gender, APPEARANCE_OPTIONS.gender.length)];
   const skin = APPEARANCE_OPTIONS.skin[safeIdx(src.skin, APPEARANCE_OPTIONS.skin.length)];
   const hair = APPEARANCE_OPTIONS.hair[safeIdx(src.hair, APPEARANCE_OPTIONS.hair.length)];
   const shirt = APPEARANCE_OPTIONS.shirt[safeIdx(src.shirt, APPEARANCE_OPTIONS.shirt.length)];
   const pants = APPEARANCE_OPTIONS.pants[safeIdx(src.pants, APPEARANCE_OPTIONS.pants.length)];
   const shoes = APPEARANCE_OPTIONS.shoes[safeIdx(src.shoes, APPEARANCE_OPTIONS.shoes.length)];
+  const isFemale = gender.id === "female";
 
   if (hit) {
     const w = { f: "#ffffff", t: "#ffffff", s: "#e2e8f0" };
-    return { skin: w, hair: { ...w, style: hair.style }, shirt: w, pants: w, shoes: w };
+    return { gender, isFemale, skin: w, hair: { ...w, style: hair.style }, shirt: w, pants: w, shoes: w };
   }
-  return { skin, hair, shirt, pants, shoes };
+  return { gender, isFemale, skin, hair, shirt, pants, shoes };
+}
+
+function drawFemaleFaceDetail(ctx, x1, x2, eyeY, dir) {
+  if (dir === "back" || dir === "back_right") return;
+  ctx.fillStyle = "#0f172a";
+  if (dir === "right") {
+    ctx.fillRect(x1 - 1.5, eyeY - 1.2, 2.5, 1.3);
+    ctx.fillStyle = "rgba(244, 114, 182, 0.55)";
+    ctx.fillRect(x1 + 1, eyeY + 5.5, 3, 1.5);
+    return;
+  }
+  ctx.fillRect(x1 - 1.5, eyeY - 1.2, 2.2, 1.3);
+  ctx.fillRect(x2 + 4.3, eyeY - 1.2, 2.2, 1.3);
+  ctx.fillStyle = "rgba(244, 114, 182, 0.55)";
+  ctx.fillRect((x1 + x2) * 0.5 + 0.5, eyeY + 6.5, 4.5, 1.6);
 }
 
 function drawHairBlock(ctx, hair, x, y, w, dir) {
   if (!hair || hair.style === "bald" || hair.f === "none") return;
   if (hair.style === "punk") {
     drawBlock(ctx, x + w * 0.32, y - 6, w * 0.36, 9, hair.f, hair.t, hair.s, 4);
+  } else if (hair.style === "ponytail") {
+    drawBlock(ctx, x - 1, y - 2, w + 2, 7, hair.f, hair.t, hair.s, 5.5);
+    if (dir === "back" || dir === "back_right") {
+      drawBlock(ctx, x + w * 0.32, y + 3, w * 0.36, 19, hair.f, hair.t, hair.s, 4);
+      ctx.fillStyle = "#f43f5e";
+      ctx.fillRect(x + w * 0.3, y + 3, w * 0.4, 2.6);
+    } else if (dir === "right") {
+      drawBlock(ctx, x - 7, y + 2, 8, 17, hair.f, hair.t, hair.s, 4);
+      ctx.fillStyle = "#f43f5e";
+      ctx.fillRect(x - 2, y + 3, 2.6, 4);
+    } else {
+      drawBlock(ctx, x + w - 3, y + 2, 6, 14, hair.s, hair.f, hair.s, 3);
+      drawBlock(ctx, x - 1, y + 4, 4, 9, hair.f, hair.t, hair.s, 3);
+      drawBlock(ctx, x + w - 3, y + 4, 4, 9, hair.f, hair.t, hair.s, 3);
+    }
+  } else if (hair.style === "bob") {
+    drawBlock(ctx, x - 1.5, y - 2, w + 3, 8, hair.f, hair.t, hair.s, 5.5);
+    if (dir === "back" || dir === "back_right") {
+      drawBlock(ctx, x - 1.5, y + 4, w + 3, 14, hair.f, hair.t, hair.s, 5);
+    } else if (dir === "right") {
+      drawBlock(ctx, x - 2.5, y + 4, 10, 14, hair.f, hair.t, hair.s, 4);
+    } else {
+      drawBlock(ctx, x - 2, y + 5, 4.5, 12, hair.f, hair.t, hair.s, 3);
+      drawBlock(ctx, x + w - 2.5, y + 5, 4.5, 12, hair.f, hair.t, hair.s, 3);
+    }
   } else if (hair.style === "long") {
     drawBlock(ctx, x - 1, y - 2, w + 2, 8, hair.f, hair.t, hair.s, 5.5);
     if (dir === "back" || dir === "back_right") {
@@ -256,13 +312,14 @@ function normalizeDir8(viewDir) {
 }
 
 // ==========================================================
-// 一、人類戰術敵軍 8 方向模型（套用多樣化外觀 pal，45° 斜角具立體偏轉）
+// 一、人類戰術敵軍 8 方向模型（套用男女多樣化外觀 pal，45° 斜角具立體偏轉）
 // ==========================================================
 
 // 1. 人類近戰突擊兵 (rusher / flanker)
 function drawHumanRusher(ctx, t, hit, isStunned, dir, pal) {
   const swing = isStunned ? 0 : Math.sin(t * 11) * 7;
   const bob = isStunned ? 3 : Math.abs(Math.cos(t * 11)) * 3.5;
+  const fm = pal.isFemale ? 1 : 0;
 
   const skinF = pal.skin.f, skinT = pal.skin.t, skinS = pal.skin.s;
   const shirtF = pal.shirt.f, shirtT = pal.shirt.t, shirtS = pal.shirt.s;
@@ -273,20 +330,21 @@ function drawHumanRusher(ctx, t, hit, isStunned, dir, pal) {
   const shoeF = pal.shoes.f, shoeT = pal.shoes.t, shoeS = pal.shoes.s;
 
   if (dir === "right") {
-    drawBlock(ctx, 41 - swing * 0.9, 76, 11, 22, pantS, pantT, pantF, 4);
-    drawBlock(ctx, 41 - swing * 0.9, 98, 12, 6, shoeF, shoeT, shoeS, 4);
-    drawBlock(ctx, 45 + swing * 0.9, 76, 11, 22, pantF, pantT, pantS, 4);
-    drawBlock(ctx, 45 + swing * 0.9, 98, 12, 6, shoeF, shoeT, shoeS, 4);
-    drawBlock(ctx, 37, 42 + bob, 22, 35, shirtF, shirtT, shirtS, 5.5);
-    drawBlock(ctx, 38, 44 + bob, 20, 24, vestF, vestT, vestS, 6);
+    drawBlock(ctx, 41 - swing * 0.9, 76, 11 - fm, 22, pantS, pantT, pantF, 4);
+    drawBlock(ctx, 41 - swing * 0.9, 98, 12 - fm, 6, shoeF, shoeT, shoeS, 4);
+    drawBlock(ctx, 45 + swing * 0.9, 76, 11 - fm, 22, pantF, pantT, pantS, 4);
+    drawBlock(ctx, 45 + swing * 0.9, 98, 12 - fm, 6, shoeF, shoeT, shoeS, 4);
+    drawBlock(ctx, 37 + fm, 42 + bob, 22 - fm * 2, 35, shirtF, shirtT, shirtS, 5.5);
+    drawBlock(ctx, 38 + fm, 44 + bob, 20 - fm * 2, 24, vestF, vestT, vestS, 6);
     const headY = 17 + bob + (isStunned ? 3 : 0);
     drawBlock(ctx, 38, headY, 22, 23, skinF, skinT, skinS, 5.5);
     drawHairBlock(ctx, pal.hair, 38, headY, 22, "right");
     drawBlock(ctx, 56, headY + 4, 11, 3.5, "#0f172a", "#1e293b", "#090d16", 4);
     ctx.fillStyle = isStunned ? "#60a5fa" : "#f59e0b";
     ctx.fillRect(54, headY + 9, 6, 5);
-    drawBlock(ctx, 45 + swing * 0.6, 46 + bob, 11, 18, shirtF, shirtT, shirtS, 4);
-    drawBlock(ctx, 54 + swing * 0.6, 54 + bob, 11, 7, skinF, skinT, skinS, 3);
+    if (fm) drawFemaleFaceDetail(ctx, 54, 54, headY + 9, "right");
+    drawBlock(ctx, 45 + swing * 0.6, 46 + bob, 11 - fm * 2, 18, shirtF, shirtT, shirtS, 4);
+    drawBlock(ctx, 54 + swing * 0.6, 54 + bob, 11, 7 - fm, skinF, skinT, skinS, 3);
     drawBlock(ctx, 64 + swing * 0.6, 55 + bob, 17, 4.5, "#cbd5e1", "#f8fafc", "#64748b", 2.5);
     return;
   }
@@ -294,18 +352,19 @@ function drawHumanRusher(ctx, t, hit, isStunned, dir, pal) {
   const isDiag = dir === "front_right" || dir === "back_right";
   const depth = isDiag ? 8.5 : 6;
   const shift = dir === "front_right" ? 3 : (dir === "back_right" ? -3 : 0);
+  const armW = fm ? 8 : 10;
 
-  drawBlock(ctx, 35, 76 + swing * 0.45, 11, 22 - swing * 0.2, pantF, pantT, pantS, 4);
-  drawBlock(ctx, 35, 98 + swing * 0.25, 11, 6, shoeF, shoeT, shoeS, 4);
-  drawBlock(ctx, 51, 76 - swing * 0.45, 11, 22 + swing * 0.2, pantF, pantT, pantS, 4);
-  drawBlock(ctx, 51, 98 - swing * 0.25, 11, 6, shoeF, shoeT, shoeS, 4);
-  drawBlock(ctx, 33, 42 + bob, 31, 35, shirtF, shirtT, shirtS, depth);
-  drawBlock(ctx, 35, 44 + bob, 27, 25, vestF, vestT, vestS, depth + 0.5);
+  drawBlock(ctx, 35 + fm, 76 + swing * 0.45, 11 - fm, 22 - swing * 0.2, pantF, pantT, pantS, 4);
+  drawBlock(ctx, 35 + fm, 98 + swing * 0.25, 11 - fm, 6, shoeF, shoeT, shoeS, 4);
+  drawBlock(ctx, 51, 76 - swing * 0.45, 11 - fm, 22 + swing * 0.2, pantF, pantT, pantS, 4);
+  drawBlock(ctx, 51, 98 - swing * 0.25, 11 - fm, 6, shoeF, shoeT, shoeS, 4);
+  drawBlock(ctx, 33 + fm * 2, 42 + bob, 31 - fm * 4, 35, shirtF, shirtT, shirtS, depth);
+  drawBlock(ctx, 35 + fm * 2, 44 + bob, 27 - fm * 4, 25, vestF, vestT, vestS, depth + 0.5);
 
   if (dir === "back" || dir === "back_right") {
     drawBlock(ctx, 39 + shift, 47 + bob, 19, 17, "#1e293b", "#334155", "#0f172a", 4);
-    drawBlock(ctx, 21, 45 + bob - swing * 0.5, 10, 24, shirtF, shirtT, shirtS, 4);
-    drawBlock(ctx, 66, 44 + bob + swing * 0.5, 10, 24, shirtF, shirtT, shirtS, 4);
+    drawBlock(ctx, 21 + fm * 3, 45 + bob - swing * 0.5, armW, 24, shirtF, shirtT, shirtS, 4);
+    drawBlock(ctx, 66 - fm, 44 + bob + swing * 0.5, armW, 24, shirtF, shirtT, shirtS, 4);
     const headY = 17 + bob + (isStunned ? 3 : 0);
     drawBlock(ctx, 36, headY, 25, 23, skinS, skinF, skinS, depth);
     drawHairBlock(ctx, pal.hair, 36, headY, 25, dir);
@@ -317,14 +376,14 @@ function drawHumanRusher(ctx, t, hit, isStunned, dir, pal) {
   ctx.fillRect(46 + shift, 56 + bob, 6, 9);
   ctx.fillRect(54 + shift, 56 + bob, 6, 9);
 
-  drawBlock(ctx, 21, 45 + bob - swing * 0.5, 10, 11, shirtF, shirtT, shirtS, 4);
-  drawBlock(ctx, 21, 56 + bob - swing * 0.5, 10, 11, skinF, skinT, skinS, 4);
-  drawBlock(ctx, 21, 67 + bob - swing * 0.5, 10, 5, vestF, vestT, vestS, 4);
+  drawBlock(ctx, 21 + fm * 3, 45 + bob - swing * 0.5, armW, 11, shirtF, shirtT, shirtS, 4);
+  drawBlock(ctx, 21 + fm * 3, 56 + bob - swing * 0.5, armW, 11, skinF, skinT, skinS, 4);
+  drawBlock(ctx, 21 + fm * 3, 67 + bob - swing * 0.5, armW, 5, vestF, vestT, vestS, 4);
 
-  drawBlock(ctx, 66, 44 + bob + swing * 0.5, 10, 11, shirtF, shirtT, shirtS, 4);
-  drawBlock(ctx, 66, 55 + bob + swing * 0.5, 10, 10, skinF, skinT, skinS, 4);
-  drawBlock(ctx, 66, 65 + bob + swing * 0.5, 10, 5, vestF, vestT, vestS, 4);
-  drawBlock(ctx, 69 + shift, 69 + bob + swing * 0.5, 5, 16, "#cbd5e1", "#f8fafc", "#64748b", 3);
+  drawBlock(ctx, 66 - fm, 44 + bob + swing * 0.5, armW, 11, shirtF, shirtT, shirtS, 4);
+  drawBlock(ctx, 66 - fm, 55 + bob + swing * 0.5, armW, 10, skinF, skinT, skinS, 4);
+  drawBlock(ctx, 66 - fm, 65 + bob + swing * 0.5, armW, 5, vestF, vestT, vestS, 4);
+  drawBlock(ctx, 69 - fm + shift, 69 + bob + swing * 0.5, 5, 16, "#cbd5e1", "#f8fafc", "#64748b", 3);
 
   const headY = 17 + bob + (isStunned ? 3 : 0);
   drawBlock(ctx, 36, headY, 25, 23, skinF, skinT, skinS, depth);
@@ -334,6 +393,7 @@ function drawHumanRusher(ctx, t, hit, isStunned, dir, pal) {
   ctx.fillRect(50 + shift, headY + 9, 8, 5);
   ctx.fillStyle = "#1e293b";
   ctx.fillRect(47 + shift, headY + 10, 3, 3);
+  if (fm) drawFemaleFaceDetail(ctx, 39 + shift, 52 + shift, headY + 9, dir);
 }
 
 // 2. 人類遠程步槍兵 (shooter / grunt)
@@ -342,6 +402,7 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
   const isAiming = crouch > 0.25;
   const swing = (isStunned || crouch > 0.1) ? 0 : Math.sin(t * 6.5) * 4;
   const bob = isStunned ? 2 : (crouch > 0 ? crouch * 11 : Math.abs(Math.cos(t * 6.5)) * 2);
+  const fm = pal.isFemale ? 1 : 0;
 
   const skinF = pal.skin.f, skinT = pal.skin.t, skinS = pal.skin.s;
   const uniF = pal.shirt.f, uniT = pal.shirt.t, uniS = pal.shirt.s;
@@ -352,15 +413,16 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
       drawBlock(ctx, 33, 88, 16, 15, gearS, gearT, gearF, 4);
       drawBlock(ctx, 48, 84, 13, 20, gearF, gearT, gearS, 4);
     } else {
-      drawBlock(ctx, 40 - swing * 0.7, 76, 11, 28, gearS, gearT, gearF, 4);
-      drawBlock(ctx, 46 + swing * 0.7, 76, 11, 28, gearF, gearT, gearS, 4);
+      drawBlock(ctx, 40 - swing * 0.7, 76, 11 - fm, 28, gearS, gearT, gearF, 4);
+      drawBlock(ctx, 46 + swing * 0.7, 76, 11 - fm, 28, gearF, gearT, gearS, 4);
     }
     drawBlock(ctx, 30, 46 + bob, 9, 20, gearS, gearT, gearF, 4);
-    drawBlock(ctx, 37, 42 + bob, 22, 35 - crouch * 3, uniF, uniT, uniS, 5.5);
-    drawBlock(ctx, 40, 46 + bob, 19, 21 - crouch * 2, "#334155", "#475569", "#1e293b", 6);
+    drawBlock(ctx, 37 + fm, 42 + bob, 22 - fm * 2, 35 - crouch * 3, uniF, uniT, uniS, 5.5);
+    drawBlock(ctx, 40 + fm, 46 + bob, 19 - fm * 2, 21 - crouch * 2, "#334155", "#475569", "#1e293b", 6);
 
     const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
     drawBlock(ctx, 38, headY, 22, 23, skinF, skinT, skinS, 5.5);
+    if (fm) drawHairBlock(ctx, pal.hair, 38, headY, 22, "right");
     drawBlock(ctx, 36, headY - 2, 26, 11, uniF, uniT, uniS, 6);
     ctx.fillStyle = "#0f172a";
     ctx.fillRect(52, headY + 9, 9, 6);
@@ -368,7 +430,7 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
     ctx.fillRect(54, headY + 10.5, 6, 3);
 
     const gunY = 48 + bob - crouch * 3;
-    drawBlock(ctx, 45, gunY + 2, 14, 10, uniF, uniT, uniS, 3.5);
+    drawBlock(ctx, 45, gunY + 2, 14, 10 - fm, uniF, uniT, uniS, 3.5);
     drawBlock(ctx, 42, gunY, 42, 7, "#475569", "#64748b", "#1e293b", 3);
     drawBlock(ctx, 54, gunY - 5, 14, 5, "#1e293b", "#334155", "#0f172a", 2.5);
     drawBlock(ctx, 84, gunY + 1.5, 12, 4, "#334155", "#475569", "#0f172a", 2);
@@ -385,25 +447,27 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
   const isDiag = dir === "front_right" || dir === "back_right";
   const depth = isDiag ? 8.5 : 6;
   const shift = dir === "front_right" ? 3 : (dir === "back_right" ? -3 : 0);
+  const armW = fm ? 8 : 10;
 
   if (isAiming) {
     drawBlock(ctx, 32, 84, 13, 20, gearF, gearT, gearS, 4);
     drawBlock(ctx, 52, 88, 14, 16, gearF, gearT, gearS, 4);
     drawBlock(ctx, 45, 95, 12, 9, "#1e293b", "#334155", "#0f172a", 3);
   } else {
-    drawBlock(ctx, 36, 76 + swing * 0.35, 11, 28, gearF, gearT, gearS, 4);
-    drawBlock(ctx, 51, 76 - swing * 0.35, 11, 28, gearF, gearT, gearS, 4);
+    drawBlock(ctx, 36 + fm, 76 + swing * 0.35, 11 - fm, 28, gearF, gearT, gearS, 4);
+    drawBlock(ctx, 51, 76 - swing * 0.35, 11 - fm, 28, gearF, gearT, gearS, 4);
   }
 
-  drawBlock(ctx, 34, 42 + bob, 30, 35 - crouch * 3, uniF, uniT, uniS, depth);
-  drawBlock(ctx, 36, 46 + bob, 26, 22 - crouch * 2, "#334155", "#475569", "#1e293b", depth + 0.5);
+  drawBlock(ctx, 34 + fm * 2, 42 + bob, 30 - fm * 4, 35 - crouch * 3, uniF, uniT, uniS, depth);
+  drawBlock(ctx, 36 + fm * 2, 46 + bob, 26 - fm * 4, 22 - crouch * 2, "#334155", "#475569", "#1e293b", depth + 0.5);
 
   const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
   if (dir === "back" || dir === "back_right") {
     drawBlock(ctx, 38 + shift, 47 + bob, 22, 19 - crouch * 2, "#1e293b", "#334155", "#0f172a", 4.5);
-    drawBlock(ctx, 24, 46 + bob - crouch * 2, 10, 20, uniF, uniT, uniS, 4);
-    drawBlock(ctx, 64, 46 + bob - crouch * 2, 10, 20, uniF, uniT, uniS, 4);
+    drawBlock(ctx, 24 + fm * 3, 46 + bob - crouch * 2, armW, 20, uniF, uniT, uniS, 4);
+    drawBlock(ctx, 64 - fm, 46 + bob - crouch * 2, armW, 20, uniF, uniT, uniS, 4);
     drawBlock(ctx, 37, headY, 24, 24, skinS, skinF, skinS, depth);
+    if (fm) drawHairBlock(ctx, pal.hair, 37, headY, 24, dir);
     drawBlock(ctx, 35, headY - 2, 28, 16, uniF, uniT, uniS, depth + 0.5);
     return;
   }
@@ -411,6 +475,7 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
   drawBlock(ctx, 38 + shift, 56 + bob, 7, 9, "#1e293b", "#334155", "#0f172a", 2);
   drawBlock(ctx, 47 + shift, 56 + bob, 7, 9, "#1e293b", "#334155", "#0f172a", 2);
   drawBlock(ctx, 37, headY, 24, 24, skinF, skinT, skinS, depth);
+  if (fm) drawHairBlock(ctx, pal.hair, 37, headY, 24, dir);
   drawBlock(ctx, 35, headY - 2, 28, 10, uniF, uniT, uniS, depth + 0.5);
   ctx.fillStyle = "#0f172a";
   ctx.fillRect(39 + shift, headY + 9, 20, 6);
@@ -420,8 +485,8 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
 
   if (isAiming) {
     const gunY = 46 + bob;
-    drawBlock(ctx, 26, 46 + bob, 11, 18, uniF, uniT, uniS, 4);
-    drawBlock(ctx, 61, 46 + bob, 11, 18, uniF, uniT, uniS, 4);
+    drawBlock(ctx, 26 + fm * 2, 46 + bob, armW + 1, 18, uniF, uniT, uniS, 4);
+    drawBlock(ctx, 61 - fm, 46 + bob, armW + 1, 18, uniF, uniT, uniS, 4);
     drawBlock(ctx, 35, gunY + 4, 9, 8, gearF, gearT, gearS, 3);
     drawBlock(ctx, 54, gunY + 4, 9, 8, gearF, gearT, gearS, 3);
     drawBlock(ctx, 47 + shift, gunY + 11, 6, 11, "#1e293b", "#334155", "#0f172a", 2.5);
@@ -440,8 +505,8 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
     ctx.fillStyle = "#fef08a";
     ctx.fillRect(48.5 + shift, gunY + 4.5, 3, 3);
   } else {
-    drawBlock(ctx, 24, 46 + bob, 10, 22, uniF, uniT, uniS, 4);
-    drawBlock(ctx, 64, 46 + bob, 10, 22, uniF, uniT, uniS, 4);
+    drawBlock(ctx, 24 + fm * 3, 46 + bob, armW, 22, uniF, uniT, uniS, 4);
+    drawBlock(ctx, 64 - fm, 46 + bob, armW, 22, uniF, uniT, uniS, 4);
     const gunY = 51 + bob;
     drawBlock(ctx, 46 + shift, gunY, 38, 7, "#475569", "#64748b", "#1e293b", 3);
     drawBlock(ctx, 56 + shift, gunY - 5, 14, 5, "#1e293b", "#334155", "#0f172a", 2.5);
@@ -454,6 +519,7 @@ function drawHumanShooter(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
 function drawHumanShield(ctx, t, hit, isStunned, hasArmor, dir, pal) {
   const swing = isStunned ? 0 : Math.sin(t * 5.2) * 3.5;
   const bob = isStunned ? 2 : Math.abs(Math.cos(t * 5.2)) * 2;
+  const fm = pal.isFemale ? 1 : 0;
 
   const skinF = pal.skin.f, skinT = pal.skin.t, skinS = pal.skin.s;
   const swatF = hit ? "#ffffff" : "#1e3a8a";
@@ -467,16 +533,17 @@ function drawHumanShield(ctx, t, hit, isStunned, hasArmor, dir, pal) {
   const shS = hit ? "#e2e8f0" : (hasArmor ? "#0369a1" : "#27272a");
 
   if (dir === "right") {
-    drawBlock(ctx, 39 - swing * 0.5, 76, 12, 28, "#0f172a", "#334155", "#1e293b", 4.5);
-    drawBlock(ctx, 47 + swing * 0.5, 76, 12, 28, "#1e293b", "#334155", "#0f172a", 4.5);
-    drawBlock(ctx, 36, 40 + bob, 24, 37, swatF, swatT, swatS, 6);
-    drawBlock(ctx, 38, 43 + bob, 21, 25, armF, armT, armS, 6.5);
+    drawBlock(ctx, 39 - swing * 0.5, 76, 12 - fm, 28, "#0f172a", "#334155", "#1e293b", 4.5);
+    drawBlock(ctx, 47 + swing * 0.5, 76, 12 - fm, 28, "#1e293b", "#334155", "#0f172a", 4.5);
+    drawBlock(ctx, 36 + fm, 40 + bob, 24 - fm * 2, 37, swatF, swatT, swatS, 6);
+    drawBlock(ctx, 38 + fm, 43 + bob, 21 - fm * 2, 25, armF, armT, armS, 6.5);
     const headY = 16 + bob + (isStunned ? 3 : 0);
     drawBlock(ctx, 38, headY, 22, 22, skinF, skinT, skinS, 5.5);
+    if (fm) drawHairBlock(ctx, pal.hair, 38, headY, 22, "right");
     drawBlock(ctx, 36, headY - 3, 26, 11, swatF, swatT, swatS, 6);
     ctx.fillStyle = isStunned ? "rgba(96, 165, 250, 0.5)" : "rgba(186, 230, 253, 0.45)";
     ctx.fillRect(54, headY + 7, 8, 12);
-    drawBlock(ctx, 50, 48 + bob, 14, 10, swatF, swatT, swatS, 4);
+    drawBlock(ctx, 50, 48 + bob, 14, 10 - fm, swatF, swatT, swatS, 4);
     drawBlock(ctx, 64, 30 + bob, 11, 54, shF, shT, shS, 5);
     ctx.fillStyle = hasArmor ? "#e0f2fe" : "#18181b";
     ctx.fillRect(70, 38 + bob, 5, 9);
@@ -487,33 +554,36 @@ function drawHumanShield(ctx, t, hit, isStunned, hasArmor, dir, pal) {
   const depth = isDiag ? 9 : 7;
   const shift = dir === "front_right" ? 3 : (dir === "back_right" ? -3 : 0);
 
-  drawBlock(ctx, 38, 76 + swing * 0.3, 12, 28, "#1e293b", "#334155", "#0f172a", 5);
-  drawBlock(ctx, 54, 76 - swing * 0.3, 12, 28, "#1e293b", "#334155", "#0f172a", 5);
+  drawBlock(ctx, 38 + fm, 76 + swing * 0.3, 12 - fm, 28, "#1e293b", "#334155", "#0f172a", 5);
+  drawBlock(ctx, 54, 76 - swing * 0.3, 12 - fm, 28, "#1e293b", "#334155", "#0f172a", 5);
 
   if (dir === "back" || dir === "back_right") {
     drawBlock(ctx, 13, 30 + bob, 14, 54, shS, shF, shS, 4);
-    drawBlock(ctx, 36, 40 + bob, 32, 37, swatF, swatT, swatS, depth);
-    drawBlock(ctx, 39 + shift, 44 + bob, 26, 24, armF, armT, armS, 5);
-    drawBlock(ctx, 69, 44 + bob - swing * 0.3, 10, 24, swatF, swatT, swatS, 4);
+    drawBlock(ctx, 36 + fm * 2, 40 + bob, 32 - fm * 4, 37, swatF, swatT, swatS, depth);
+    drawBlock(ctx, 39 + shift, 44 + bob, 26 - fm * 2, 24, armF, armT, armS, 5);
+    drawBlock(ctx, 69 - fm, 44 + bob - swing * 0.3, 10 - fm, 24, swatF, swatT, swatS, 4);
     const headY = 16 + bob + (isStunned ? 3 : 0);
     drawBlock(ctx, 40, headY, 24, 22, skinS, skinF, skinS, depth - 1);
+    if (fm) drawHairBlock(ctx, pal.hair, 40, headY, 24, dir);
     drawBlock(ctx, 38, headY - 3, 28, 16, swatF, swatT, swatS, depth);
     return;
   }
 
-  drawBlock(ctx, 36, 40 + bob, 32, 37, swatF, swatT, swatS, depth);
-  drawBlock(ctx, 38, 43 + bob, 28, 25, armF, armT, armS, depth + 0.5);
+  drawBlock(ctx, 36 + fm * 2, 40 + bob, 32 - fm * 4, 37, swatF, swatT, swatS, depth);
+  drawBlock(ctx, 38 + fm * 2, 43 + bob, 28 - fm * 4, 25, armF, armT, armS, depth + 0.5);
   const headY = 16 + bob + (isStunned ? 3 : 0);
   drawBlock(ctx, 40, headY, 24, 22, skinF, skinT, skinS, depth - 1);
+  if (fm) drawHairBlock(ctx, pal.hair, 40, headY, 24, dir);
   drawBlock(ctx, 38, headY - 3, 28, 10, swatF, swatT, swatS, depth);
   ctx.fillStyle = "#1e293b";
   ctx.fillRect(44 + shift, headY + 10, 5, 3);
   ctx.fillRect(54 + shift, headY + 10, 5, 3);
+  if (fm) drawFemaleFaceDetail(ctx, 44 + shift, 54 + shift, headY + 10, dir);
   ctx.fillStyle = isStunned ? "rgba(96, 165, 250, 0.45)" : "rgba(186, 230, 253, 0.32)";
   ctx.fillRect(40 + shift * 0.5, headY + 7, 24, 13);
 
-  drawBlock(ctx, 69, 44 + bob - swing * 0.3, 10, 24, swatF, swatT, swatS, 4);
-  drawBlock(ctx, 73, 62 + bob - swing * 0.3, 6, 17, "#1e293b", "#475569", "#090d16", 3);
+  drawBlock(ctx, 69 - fm, 44 + bob - swing * 0.3, 10 - fm, 24, swatF, swatT, swatS, 4);
+  drawBlock(ctx, 73 - fm, 62 + bob - swing * 0.3, 6, 17, "#1e293b", "#475569", "#090d16", 3);
 
   drawBlock(ctx, 13 + shift, 30 + bob, 26, 54, shF, shT, shS, 6);
   ctx.fillStyle = hasArmor ? "#e0f2fe" : "#18181b";
@@ -528,6 +598,7 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
   const isAiming = crouch > 0.25;
   const swing = (isStunned || crouch > 0.1) ? 0 : Math.sin(t * 5.8) * 3.5;
   const bob = isStunned ? 2 : (crouch > 0 ? crouch * 13.5 : Math.abs(Math.cos(t * 5.8)) * 2);
+  const fm = pal.isFemale ? 1 : 0;
 
   const tanF = pal.shirt.f, tanT = pal.shirt.t, tanS = pal.shirt.s;
   const cloakF = hit ? "#ffffff" : "#78716c";
@@ -540,14 +611,15 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
       drawBlock(ctx, 31, 89, 17, 14, cloakS, cloakT, cloakF, 4);
       drawBlock(ctx, 48, 86, 14, 18, cloakF, cloakT, cloakS, 4);
     } else {
-      drawBlock(ctx, 40 - swing * 0.6, 76, 11, 28, cloakS, cloakT, cloakF, 4);
-      drawBlock(ctx, 46 + swing * 0.6, 76, 11, 28, cloakF, cloakT, cloakS, 4);
+      drawBlock(ctx, 40 - swing * 0.6, 76, 11 - fm, 28, cloakS, cloakT, cloakF, 4);
+      drawBlock(ctx, 46 + swing * 0.6, 76, 11 - fm, 28, cloakF, cloakT, cloakS, 4);
     }
-    drawBlock(ctx, 35, 42 + bob, 24, 35 - crouch * 4, tanF, tanT, tanS, 5.5);
-    drawBlock(ctx, 32, 41 + bob, 28, 16, cloakF, cloakT, cloakS, 6);
+    drawBlock(ctx, 35 + fm, 42 + bob, 24 - fm * 2, 35 - crouch * 4, tanF, tanT, tanS, 5.5);
+    drawBlock(ctx, 32 + fm, 41 + bob, 28 - fm * 2, 16, cloakF, cloakT, cloakS, 6);
 
     const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
     drawBlock(ctx, 37, headY, 24, 23, cloakF, cloakT, cloakS, 6);
+    if (fm) drawHairBlock(ctx, pal.hair, 37, headY, 24, "right");
     ctx.fillStyle = isStunned ? "#60a5fa" : (isAiming ? "#ef4444" : "#38bdf8");
     ctx.fillRect(54, headY + 8, 6, 4);
 
@@ -573,17 +645,18 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
     drawBlock(ctx, 30, 86, 14, 18, cloakF, cloakT, cloakS, 4);
     drawBlock(ctx, 51, 90, 16, 14, cloakF, cloakT, cloakS, 4);
   } else {
-    drawBlock(ctx, 36, 76 + swing * 0.3, 11, 28, cloakF, cloakT, cloakS, 4);
-    drawBlock(ctx, 51, 76 - swing * 0.3, 11, 28, cloakF, cloakT, cloakS, 4);
+    drawBlock(ctx, 36 + fm, 76 + swing * 0.3, 11 - fm, 28, cloakF, cloakT, cloakS, 4);
+    drawBlock(ctx, 51, 76 - swing * 0.3, 11 - fm, 28, cloakF, cloakT, cloakS, 4);
   }
 
-  drawBlock(ctx, 33, 42 + bob, 32, 35 - crouch * 4, tanF, tanT, tanS, depth);
-  drawBlock(ctx, 31, 41 + bob, 36, 14, cloakF, cloakT, cloakS, depth + 0.5);
+  drawBlock(ctx, 33 + fm * 2, 42 + bob, 32 - fm * 4, 35 - crouch * 4, tanF, tanT, tanS, depth);
+  drawBlock(ctx, 31 + fm * 2, 41 + bob, 36 - fm * 4, 14, cloakF, cloakT, cloakS, depth + 0.5);
   const headY = 16 + bob + (isStunned ? 3 : 0) + crouch * 2;
 
   if (dir === "back" || dir === "back_right") {
-    drawBlock(ctx, 31, 41 + bob, 36, 28 - crouch * 3, cloakF, cloakT, cloakS, depth + 0.5);
+    drawBlock(ctx, 31 + fm * 2, 41 + bob, 36 - fm * 4, 28 - crouch * 3, cloakF, cloakT, cloakS, depth + 0.5);
     drawBlock(ctx, 36, headY, 26, 23, cloakF, cloakT, cloakS, depth + 0.5);
+    if (fm) drawHairBlock(ctx, pal.hair, 36, headY, 26, dir);
     return;
   }
 
@@ -597,8 +670,8 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
 
   if (isAiming) {
     const gunY = 45 + bob;
-    drawBlock(ctx, 25, 45 + bob, 11, 17, tanF, tanT, tanS, 4);
-    drawBlock(ctx, 62, 45 + bob, 11, 17, tanF, tanT, tanS, 4);
+    drawBlock(ctx, 25 + fm * 2, 45 + bob, 11 - fm * 2, 17, tanF, tanT, tanS, 4);
+    drawBlock(ctx, 62 - fm, 45 + bob, 11 - fm * 2, 17, tanF, tanT, tanS, 4);
     drawBlock(ctx, 37, gunY + 10, 4, 15, "#1e293b", "#334155", "#0f172a", 2);
     drawBlock(ctx, 59, gunY + 10, 4, 15, "#1e293b", "#334155", "#0f172a", 2);
     drawBlock(ctx, 42 + shift, gunY, 16, 11, "#b45309", "#d97706", "#78350f", 4.5);
@@ -618,8 +691,8 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(gx - 3.5, gy - 3.5, 7, 7);
   } else {
-    drawBlock(ctx, 23, 47 + bob, 10, 18, tanF, tanT, tanS, 4);
-    drawBlock(ctx, 64, 46 + bob, 10, 18, tanF, tanT, tanS, 4);
+    drawBlock(ctx, 23 + fm * 2, 47 + bob, 10 - fm * 2, 18, tanF, tanT, tanS, 4);
+    drawBlock(ctx, 64 - fm, 46 + bob, 10 - fm * 2, 18, tanF, tanT, tanS, 4);
     const gunY = 50 + bob;
     drawBlock(ctx, 38 + shift, gunY, 44, 6.5, "#78350f", "#b45309", "#451a03", 3);
     drawBlock(ctx, 82 + shift, gunY + 1, 18, 3.8, "#334155", "#64748b", "#0f172a", 2);
@@ -631,6 +704,7 @@ function drawHumanSniper(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
 function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir, pal) {
   const swing = isStunned ? 0 : Math.sin(t * 7.2) * 4.5;
   const bob = isStunned ? 2 : Math.abs(Math.cos(t * 7.2)) * 2.5;
+  const fm = pal.isFemale ? 1 : 0;
 
   const skinF = pal.skin.f, skinT = pal.skin.t, skinS = pal.skin.s;
   const suitF = hit ? "#ffffff" : "#0f766e";
@@ -646,24 +720,25 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir, pal) {
     ctx.fillRect(28, 50 + bob, 3.5, 10);
     ctx.fillRect(25, 53 + bob, 9.5, 3.5);
 
-    drawBlock(ctx, 40 - swing * 0.6, 76, 11, 28, pal.pants.s, pal.pants.t, pal.pants.f, 4);
-    drawBlock(ctx, 46 + swing * 0.6, 76, 11, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 38, 42 + bob, 21, 35, suitF, suitT, suitS, 5.5);
+    drawBlock(ctx, 40 - swing * 0.6, 76, 11 - fm, 28, pal.pants.s, pal.pants.t, pal.pants.f, 4);
+    drawBlock(ctx, 46 + swing * 0.6, 76, 11 - fm, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 38 + fm, 42 + bob, 21 - fm * 2, 35, suitF, suitT, suitS, 5.5);
 
     const headY = 16 + bob + (isStunned ? 3 : 0);
     drawBlock(ctx, 38, headY, 22, 24, skinF, skinT, skinS, 5.5);
+    if (fm) drawHairBlock(ctx, pal.hair, 38, headY, 22, "right");
     drawBlock(ctx, 36, headY - 3, 26, 11, whiteF, whiteT, whiteS, 6);
     ctx.fillStyle = "#ef4444";
     ctx.fillRect(54, headY - 1, 3.5, 6);
 
     if (isHealing) {
-      drawBlock(ctx, 48, 32 + bob, 10, 18, suitF, suitT, suitS, 4);
+      drawBlock(ctx, 48, 32 + bob, 10 - fm, 18, suitF, suitT, suitS, 4);
       drawBlock(ctx, 48, 22 + bob, 16, 12, whiteF, whiteT, whiteS, 4);
       ctx.fillStyle = "#22c55e";
       ctx.fillRect(54, 24 + bob, 4, 8);
       ctx.fillRect(52, 26 + bob, 8, 4);
     } else {
-      drawBlock(ctx, 46, 48 + bob, 12, 16, suitF, suitT, suitS, 4);
+      drawBlock(ctx, 46, 48 + bob, 12 - fm, 16, suitF, suitT, suitS, 4);
       drawBlock(ctx, 54, 54 + bob, 22, 6, "#475569", "#64748b", "#1e293b", 3);
     }
     if (isHealing && !isStunned) {
@@ -678,20 +753,22 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir, pal) {
   const isDiag = dir === "front_right" || dir === "back_right";
   const depth = isDiag ? 8.5 : 6;
   const shift = dir === "front_right" ? 3 : (dir === "back_right" ? -3 : 0);
+  const armW = fm ? 8 : 10;
 
-  drawBlock(ctx, 36, 76 + swing * 0.35, 11, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-  drawBlock(ctx, 51, 76 - swing * 0.35, 11, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+  drawBlock(ctx, 36 + fm, 76 + swing * 0.35, 11 - fm, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+  drawBlock(ctx, 51, 76 - swing * 0.35, 11 - fm, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
 
   if (dir === "back" || dir === "back_right") {
-    drawBlock(ctx, 34, 42 + bob, 30, 35, suitF, suitT, suitS, depth);
-    drawBlock(ctx, 22, 46 + bob - swing * 0.35, 10, 22, suitF, suitT, suitS, 4);
-    drawBlock(ctx, 65, 46 + bob + swing * 0.35, 10, 22, suitF, suitT, suitS, 4);
+    drawBlock(ctx, 34 + fm * 2, 42 + bob, 30 - fm * 4, 35, suitF, suitT, suitS, depth);
+    drawBlock(ctx, 22 + fm * 3, 46 + bob - swing * 0.35, armW, 22, suitF, suitT, suitS, 4);
+    drawBlock(ctx, 65 - fm, 46 + bob + swing * 0.35, armW, 22, suitF, suitT, suitS, 4);
     drawBlock(ctx, 31 + shift, 42 + bob, 36, 30, whiteF, whiteT, whiteS, depth);
     ctx.fillStyle = "#ef4444";
     ctx.fillRect(46 + shift, 49 + bob, 6, 16);
     ctx.fillRect(41 + shift, 54 + bob, 16, 6);
     const headY = 16 + bob + (isStunned ? 3 : 0);
     drawBlock(ctx, 37, headY, 24, 24, skinS, skinF, skinS, depth);
+    if (fm) drawHairBlock(ctx, pal.hair, 37, headY, 24, dir);
     drawBlock(ctx, 35, headY - 3, 28, 16, whiteF, whiteT, whiteS, depth + 0.5);
     if (isHealing && !isStunned) {
       ctx.fillStyle = "rgba(34, 197, 94, 0.2)";
@@ -703,7 +780,7 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir, pal) {
   }
 
   drawBlock(ctx, 27, 41 + bob, 44, 30, whiteF, whiteT, whiteS, 8);
-  drawBlock(ctx, 34, 42 + bob, 30, 35, suitF, suitT, suitS, depth);
+  drawBlock(ctx, 34 + fm * 2, 42 + bob, 30 - fm * 4, 35, suitF, suitT, suitS, depth);
   ctx.fillStyle = "#f8fafc";
   ctx.fillRect(42 + shift, 48 + bob, 14, 14);
   ctx.fillStyle = "#ef4444";
@@ -711,19 +788,20 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir, pal) {
   ctx.fillRect(44 + shift, 53 + bob, 10, 4);
 
   const leftY = isHealing ? 34 + bob : 46 + bob - swing * 0.35;
-  drawBlock(ctx, 22, leftY, 10, 22, suitF, suitT, suitS, 4);
+  drawBlock(ctx, 22 + fm * 3, leftY, armW, 22, suitF, suitT, suitS, 4);
   if (isHealing) {
-    drawBlock(ctx, 17, leftY - 10, 16, 12, whiteF, whiteT, whiteS, 4);
+    drawBlock(ctx, 17 + fm * 2, leftY - 10, 16, 12, whiteF, whiteT, whiteS, 4);
     ctx.fillStyle = "#22c55e";
-    ctx.fillRect(23, leftY - 8, 4, 8);
-    ctx.fillRect(21, leftY - 6, 8, 4);
+    ctx.fillRect(23 + fm * 2, leftY - 8, 4, 8);
+    ctx.fillRect(21 + fm * 2, leftY - 6, 8, 4);
   }
 
-  drawBlock(ctx, 65, 46 + bob + swing * 0.35, 10, 22, suitF, suitT, suitS, 4);
+  drawBlock(ctx, 65 - fm, 46 + bob + swing * 0.35, armW, 22, suitF, suitT, suitS, 4);
   drawBlock(ctx, 60, 56 + bob, 22, 6, "#475569", "#64748b", "#1e293b", 3);
 
   const headY = 16 + bob + (isStunned ? 3 : 0);
   drawBlock(ctx, 37, headY, 24, 24, skinF, skinT, skinS, depth);
+  if (fm) drawHairBlock(ctx, pal.hair, 37, headY, 24, dir);
   drawBlock(ctx, 35, headY - 3, 28, 11, whiteF, whiteT, whiteS, depth + 0.5);
   ctx.fillStyle = "#ef4444";
   ctx.fillRect(47 + shift, headY - 1, 4, 7);
@@ -731,6 +809,7 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir, pal) {
   ctx.fillStyle = isStunned ? "#60a5fa" : "#1e293b";
   ctx.fillRect(42 + shift, headY + 11, 5, 3.5);
   ctx.fillRect(52 + shift, headY + 11, 5, 3.5);
+  if (fm) drawFemaleFaceDetail(ctx, 42 + shift, 52 + shift, headY + 11, dir);
 
   if (isHealing && !isStunned) {
     ctx.fillStyle = "rgba(34, 197, 94, 0.2)";
@@ -739,11 +818,13 @@ function drawHumanMedic(ctx, t, hit, isStunned, isHealing, dir, pal) {
     ctx.fill();
   }
 }
+
 // 6. 人類霰彈破門手 (shotgun / commando)
-function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, dir) {
+function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, dir, pal) {
   const isAiming = !isStunned && aimProg > 0.15;
   const swing = isStunned ? 0 : Math.sin(t * 9.5) * (isAiming ? 3 : 6);
   const bob = isStunned ? 3 : Math.abs(Math.cos(t * 9.5)) * 3;
+  const fm = pal?.isFemale ? 1 : 0;
 
   const armF = hit ? "#ffffff" : "#27272a";
   const armT = hit ? "#ffffff" : "#3f3f46";
@@ -753,12 +834,13 @@ function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, dir) {
   const redS = hit ? "#e2e8f0" : "#7f1d1d";
 
   if (dir === "right") {
-    drawBlock(ctx, 39 - swing * 0.7, 76, 12, 28, armS, armT, armF, 4);
-    drawBlock(ctx, 47 + swing * 0.7, 76, 12, 28, armF, armT, armS, 4);
-    drawBlock(ctx, 36, 41 + bob, 24, 36, armF, armT, armS, 6);
-    drawBlock(ctx, 41, 41 + bob, 14, 13, redF, redT, redS, 5);
+    drawBlock(ctx, 39 - swing * 0.7, 76, 12 - fm, 28, armS, armT, armF, 4);
+    drawBlock(ctx, 47 + swing * 0.7, 76, 12 - fm, 28, armF, armT, armS, 4);
+    drawBlock(ctx, 36 + fm, 41 + bob, 24 - fm * 2, 36, armF, armT, armS, 6);
+    drawBlock(ctx, 41 + fm, 41 + bob, 14 - fm * 2, 13, redF, redT, redS, 5);
     const headY = 16 + bob + (isStunned ? 3 : 0);
     drawBlock(ctx, 37, headY, 24, 23, armF, armT, armS, 6);
+    if (fm && pal?.hair) drawHairBlock(ctx, pal.hair, 37, headY, 24, "right");
     drawBlock(ctx, 56, headY + 12, 8, 8, "#475569", "#64748b", "#1e293b", 3);
     ctx.fillStyle = isStunned ? "#60a5fa" : "#ef4444";
     ctx.fillRect(54, headY + 8, 6, 5);
@@ -775,18 +857,19 @@ function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, dir) {
   const depth = isDiag ? 9 : 7;
   const shift = dir === "front_right" ? 3 : (dir === "back_right" ? -3 : 0);
 
-  drawBlock(ctx, 35, 76 + swing * 0.4, 12, 28, armF, armT, armS, 4.5);
-  drawBlock(ctx, 51, 76 - swing * 0.4, 12, 28, armF, armT, armS, 4.5);
-  drawBlock(ctx, 32, 41 + bob, 34, 36, armF, armT, armS, depth);
-  drawBlock(ctx, 21, 41 + bob, 12, 13, redF, redT, redS, 5);
-  drawBlock(ctx, 65, 41 + bob, 12, 13, redF, redT, redS, 5);
-  drawBlock(ctx, 22, 54 + bob, 10, 14, armF, armT, armS, 4);
-  drawBlock(ctx, 66, 54 + bob, 10, 14, armF, armT, armS, 4);
+  drawBlock(ctx, 35 + fm, 76 + swing * 0.4, 12 - fm, 28, armF, armT, armS, 4.5);
+  drawBlock(ctx, 51, 76 - swing * 0.4, 12 - fm, 28, armF, armT, armS, 4.5);
+  drawBlock(ctx, 32 + fm * 2, 41 + bob, 34 - fm * 4, 36, armF, armT, armS, depth);
+  drawBlock(ctx, 21 + fm * 2, 41 + bob, 12 - fm, 13, redF, redT, redS, 5);
+  drawBlock(ctx, 65 - fm, 41 + bob, 12 - fm, 13, redF, redT, redS, 5);
+  drawBlock(ctx, 22 + fm * 2, 54 + bob, 10 - fm, 14, armF, armT, armS, 4);
+  drawBlock(ctx, 66 - fm, 54 + bob, 10 - fm, 14, armF, armT, armS, 4);
   const headY = 16 + bob + (isStunned ? 3 : 0);
 
   if (dir === "back" || dir === "back_right") {
     drawBlock(ctx, 38 + shift, 46 + bob, 22, 22, "#18181b", "#3f3f46", "#09090b", 4);
     drawBlock(ctx, 36, headY, 26, 23, armF, armT, armS, depth - 1);
+    if (fm && pal?.hair) drawHairBlock(ctx, pal.hair, 36, headY, 26, dir);
     return;
   }
 
@@ -797,6 +880,7 @@ function drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, dir) {
     ctx.fillRect(36 + shift + i * 6.5, 59 + bob, 4.5, 2.5);
   }
   drawBlock(ctx, 36, headY, 26, 23, armF, armT, armS, depth - 1);
+  if (fm && pal?.hair) drawHairBlock(ctx, pal.hair, 36, headY, 26, dir);
   drawBlock(ctx, 31, headY + 12, 6, 8, "#475569", "#64748b", "#1e293b", 3);
   drawBlock(ctx, 61, headY + 12, 6, 8, "#475569", "#64748b", "#1e293b", 3);
   ctx.fillStyle = isStunned ? "#60a5fa" : "#ef4444";
@@ -826,6 +910,7 @@ function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, dir, pal) 
   const throwing = !isStunned && throwProg > 0;
   const swing = (isStunned || throwing) ? 0 : Math.sin(t * 6.2) * 4;
   const bob = isStunned ? 2 : (throwing ? 2 : Math.abs(Math.cos(t * 6.2)) * 2);
+  const fm = pal.isFemale ? 1 : 0;
 
   const skinF = pal.skin.f, skinT = pal.skin.t, skinS = pal.skin.s;
   const suitF = pal.shirt.f, suitT = pal.shirt.t, suitS = pal.shirt.s;
@@ -835,13 +920,14 @@ function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, dir, pal) 
 
   if (dir === "right") {
     const stance = throwing ? 5 : 0;
-    drawBlock(ctx, 38 - stance - swing * 0.5, 76, 11, 28, pal.pants.s, pal.pants.t, pal.pants.f, 4);
-    drawBlock(ctx, 48 + stance + swing * 0.5, 76, 11, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 36, 42 + bob, 24, 35, suitF, suitT, suitS, 5.5);
-    drawBlock(ctx, 38, 45 + bob, 22, 24, vestF, vestT, vestS, 6);
+    drawBlock(ctx, 38 - stance - swing * 0.5, 76, 11 - fm, 28, pal.pants.s, pal.pants.t, pal.pants.f, 4);
+    drawBlock(ctx, 48 + stance + swing * 0.5, 76, 11 - fm, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 36 + fm, 42 + bob, 24 - fm * 2, 35, suitF, suitT, suitS, 5.5);
+    drawBlock(ctx, 38 + fm, 45 + bob, 22 - fm * 2, 24, vestF, vestT, vestS, 6);
 
     const headY = 16 + bob + (isStunned ? 3 : 0);
     drawBlock(ctx, 38, headY, 22, 23, skinF, skinT, skinS, 5.5);
+    if (fm) drawHairBlock(ctx, pal.hair, 38, headY, 22, "right");
     drawBlock(ctx, 35, headY - 3, 27, 11, vestF, vestT, vestS, 6);
     ctx.fillStyle = isStunned ? "#60a5fa" : (throwing ? "#fde047" : "#fb923c");
     ctx.fillRect(54, headY + 9, 6, 4);
@@ -851,15 +937,15 @@ function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, dir, pal) 
         const pull = Math.min(1, throwProg / 0.35);
         const ax = 36 - pull * 16;
         const ay = 36 - pull * 14;
-        drawBlock(ctx, ax, ay, 14, 10, suitF, suitT, suitS, 4);
+        drawBlock(ctx, ax, ay, 14, 10 - fm, suitF, suitT, suitS, 4);
         drawBlock(ctx, ax - 6, ay - 6, 10, 10, blink ? "#ef4444" : "#facc15", "#fef08a", "#b45309", 3);
       } else {
         const whip = (throwProg - 0.68) / 0.32;
-        drawBlock(ctx, 52 + whip * 12, 42 + whip * 6, 18, 10, suitF, suitT, suitS, 4);
+        drawBlock(ctx, 52 + whip * 12, 42 + whip * 6, 18, 10 - fm, suitF, suitT, suitS, 4);
         drawBlock(ctx, 72 + whip * 18, 34 - whip * 16, 8, 8, "#facc15", "#fef08a", "#b45309", 3);
       }
     } else {
-      drawBlock(ctx, 45, 46 + bob + swing * 0.4, 11, 22, suitF, suitT, suitS, 4);
+      drawBlock(ctx, 45, 46 + bob + swing * 0.4, 11 - fm * 2, 22, suitF, suitT, suitS, 4);
     }
     return;
   }
@@ -867,25 +953,28 @@ function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, dir, pal) 
   const isDiag = dir === "front_right" || dir === "back_right";
   const depth = isDiag ? 8.5 : 6;
   const shift = dir === "front_right" ? 3 : (dir === "back_right" ? -3 : 0);
+  const armW = fm ? 8 : 10;
 
   const stance = throwing ? 3 : 0;
-  drawBlock(ctx, 35 - stance, 76 + swing * 0.3, 11, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-  drawBlock(ctx, 51 + stance, 76 - swing * 0.3, 11, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-  drawBlock(ctx, 33, 42 + bob, 32, 35, suitF, suitT, suitS, depth);
-  drawBlock(ctx, 35, 45 + bob, 28, 24, vestF, vestT, vestS, depth + 0.5);
+  drawBlock(ctx, 35 - stance + fm, 76 + swing * 0.3, 11 - fm, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+  drawBlock(ctx, 51 + stance, 76 - swing * 0.3, 11 - fm, 28, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+  drawBlock(ctx, 33 + fm * 2, 42 + bob, 32 - fm * 4, 35, suitF, suitT, suitS, depth);
+  drawBlock(ctx, 35 + fm * 2, 45 + bob, 28 - fm * 4, 24, vestF, vestT, vestS, depth + 0.5);
   const leftArmY = throwing ? 42 + bob : 46 + bob - swing * 0.4;
-  drawBlock(ctx, throwing ? 18 : 22, leftArmY, 11, throwing ? 14 : 22, suitF, suitT, suitS, 4);
+  drawBlock(ctx, (throwing ? 18 : 22) + fm * 3, leftArmY, armW + (throwing ? 1 : 0), throwing ? 14 : 22, suitF, suitT, suitS, 4);
 
   const headY = 16 + bob + (isStunned ? 3 : 0);
   if (dir === "back" || dir === "back_right") {
     drawBlock(ctx, 39 + shift, 48 + bob, 20, 18, "#78350f", "#b45309", "#451a03", 4);
     drawBlock(ctx, 37, headY, 24, 23, skinS, skinF, skinS, depth);
+    if (fm) drawHairBlock(ctx, pal.hair, 37, headY, 24, dir);
     drawBlock(ctx, 34, headY - 3, 30, 16, vestF, vestT, vestS, depth + 0.5);
   } else {
     for (let i = 0; i < 3; i++) {
       drawBlock(ctx, 37 + shift + i * 8.5, 51 + bob, 6, 8, "#4d7c0f", "#84cc16", "#365314", 2);
     }
     drawBlock(ctx, 37, headY, 24, 23, skinF, skinT, skinS, depth);
+    if (fm) drawHairBlock(ctx, pal.hair, 37, headY, 24, dir);
     drawBlock(ctx, 34, headY - 3, 30, 11, vestF, vestT, vestS, depth + 0.5);
     ctx.fillStyle = "#0f172a";
     ctx.fillRect(39 + shift, headY + 8, 20, 6);
@@ -897,21 +986,21 @@ function drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, dir, pal) 
     if (throwProg < 0.68) {
       const lift = Math.min(1, throwProg / 0.35);
       const armY = 44 - lift * 30;
-      drawBlock(ctx, 66, armY, 10, 24, suitF, suitT, suitS, 4);
+      drawBlock(ctx, 66 - fm, armY, armW, 24, suitF, suitT, suitS, 4);
       const gColF = blink ? "#ef4444" : "#facc15";
       const gColT = blink ? "#fca5a5" : "#fef08a";
-      drawBlock(ctx, 66, armY - 10, 11, 11, gColF, gColT, "#b45309", 3.5);
+      drawBlock(ctx, 66 - fm, armY - 10, 11, 11, gColF, gColT, "#b45309", 3.5);
       ctx.fillStyle = "rgba(250, 204, 21, 0.32)";
       ctx.beginPath();
-      ctx.arc(71.5, armY - 4.5, 11 + lift * 4, 0, Math.PI * 2);
+      ctx.arc(71.5 - fm, armY - 4.5, 11 + lift * 4, 0, Math.PI * 2);
       ctx.fill();
     } else {
       const whip = (throwProg - 0.68) / 0.32;
-      drawBlock(ctx, 66 + whip * 8, 42 + whip * 12, 16, 10, suitF, suitT, suitS, 4);
+      drawBlock(ctx, 66 + whip * 8, 42 + whip * 12, 16, 10 - fm, suitF, suitT, suitS, 4);
       drawBlock(ctx, 82 + whip * 12, 34 - whip * 18, 8, 8, "#facc15", "#fef08a", "#b45309", 3);
     }
   } else {
-    drawBlock(ctx, 66, 46 + bob + swing * 0.4, 10, 22, suitF, suitT, suitS, 4);
+    drawBlock(ctx, 66 - fm, 46 + bob + swing * 0.4, armW, 22, suitF, suitT, suitS, 4);
   }
 }
 
@@ -1115,7 +1204,7 @@ function drawZombieBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, b
 }
 
 // ==========================================================
-// 三、雙層 8 方向裝甲車／主戰坦克、8 面多樣化 NPC、真人玩家與紙娃娃預覽
+// 三、雙層 8 方向裝甲車／主戰坦克、8 面男女 NPC、真人玩家與紙娃娃預覽
 // ==========================================================
 export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, playerLng) {
   if (!vehicle) return;
@@ -1255,7 +1344,7 @@ export function drawArmoredVehicle(ctx, vehicle, x, y, w, h, now, playerLat, pla
   ctx.restore();
 }
 
-// 戰場／道路 NPC（8 面視角＋套用多樣化人物自訂外觀）
+// 戰場／道路 NPC（8 面視角＋套用男女多樣化人物自訂外觀）
 export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   if (!npc) return;
   const role = npc.role || "merchant";
@@ -1268,6 +1357,7 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
 
   const app = npc.appearance || generateAppearanceFromSeed(npc.id || npc.name || role);
   const pal = resolveAppearancePalette(app, false);
+  const fm = pal.isFemale ? 1 : 0;
 
   const roleAccent = {
     merchant:      { accent: "#facc15", badge: "黑市" },
@@ -1297,22 +1387,23 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   }
 
   if (norm.base === "right") {
-    drawBlock(ctx, 41, 74, 11, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 41, 96, 12, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-    drawBlock(ctx, 36, 40 + bob, 22, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, 5.5);
+    drawBlock(ctx, 41, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 41, 96, 12 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+    drawBlock(ctx, 36 + fm, 40 + bob, 22 - fm * 2, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, 5.5);
     drawBlock(ctx, 36, 15 + bob, 22, 23, pal.skin.f, pal.skin.t, pal.skin.s, 5.5);
     drawHairBlock(ctx, pal.hair, 36, 15 + bob, 22, "right");
     ctx.fillStyle = meta.accent;
     ctx.fillRect(52, 24 + bob, 5, 4);
+    if (fm) drawFemaleFaceDetail(ctx, 52, 52, 24 + bob, "right");
   } else {
     const depth = (norm.base === "front_right" || norm.base === "back_right") ? 8 : 6;
-    drawBlock(ctx, 33, 74, 11, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 33, 96, 11, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-    drawBlock(ctx, 50, 74, 11, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 50, 96, 11, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-    drawBlock(ctx, 31, 40 + bob, 32, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, depth);
-    drawBlock(ctx, 21, 43 + bob, 9, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
-    drawBlock(ctx, 64, 43 + bob, 9, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+    drawBlock(ctx, 33 + fm, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 33 + fm, 96, 11 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+    drawBlock(ctx, 50, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 50, 96, 11 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+    drawBlock(ctx, 31 + fm * 2, 40 + bob, 32 - fm * 4, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, depth);
+    drawBlock(ctx, 21 + fm * 3, 43 + bob, 9 - fm * 1.5, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+    drawBlock(ctx, 64 - fm * 1.5, 43 + bob, 9 - fm * 1.5, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
     drawBlock(ctx, 34, 15 + bob, 24, 23, norm.base.startsWith("back") ? pal.skin.s : pal.skin.f, pal.skin.t, pal.skin.s, depth);
     drawHairBlock(ctx, pal.hair, 34, 15 + bob, 24, norm.base);
 
@@ -1320,6 +1411,7 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
       ctx.fillStyle = meta.accent;
       ctx.fillRect(38 + shift, 24 + bob, 6, 4);
       ctx.fillRect(49 + shift, 24 + bob, 6, 4);
+      if (fm) drawFemaleFaceDetail(ctx, 38 + shift, 49 + shift, 24 + bob, norm.base);
     }
   }
   ctx.restore();
@@ -1337,11 +1429,12 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   ctx.restore();
 }
 
-// 真人玩家／隊友 8 面立體人物模型（套用玩家自訂外觀＋裝備）
+// 真人玩家／隊友 8 面立體人物模型（套用玩家男女自訂外觀＋裝備）
 export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front", isAlly = false) {
   if (!player) return;
   const app = player.appearance || generateAppearanceFromSeed(player.uid || player.codename || "p");
   const pal = resolveAppearancePalette(app, false);
+  const fm = pal.isFemale ? 1 : 0;
   const bob = Math.sin(now * 0.005) * 1.8;
   const norm = normalizeDir8(viewDir);
   const shift = norm.base === "front_right" ? 3 : (norm.base === "back_right" ? -3 : 0);
@@ -1369,24 +1462,25 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
 
   const vestCol = isAlly ? ["#1d4ed8", "#3b82f6", "#1e3a8a"] : ["#334155", "#475569", "#1e293b"];
   if (norm.base === "right") {
-    drawBlock(ctx, 41, 74, 11, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 41, 96, 12, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-    drawBlock(ctx, 36, 40 + bob, 22, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, 5.5);
-    if ((player.armorHp ?? 100) > 0) drawBlock(ctx, 37, 43 + bob, 20, 23, vestCol[0], vestCol[1], vestCol[2], 6);
+    drawBlock(ctx, 41, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 41, 96, 12 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+    drawBlock(ctx, 36 + fm, 40 + bob, 22 - fm * 2, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, 5.5);
+    if ((player.armorHp ?? 100) > 0) drawBlock(ctx, 37 + fm, 43 + bob, 20 - fm * 2, 23, vestCol[0], vestCol[1], vestCol[2], 6);
     drawBlock(ctx, 36, 15 + bob, 22, 23, pal.skin.f, pal.skin.t, pal.skin.s, 5.5);
     drawHairBlock(ctx, pal.hair, 36, 15 + bob, 22, "right");
     if ((player.helmetTier || 0) > 0) drawBlock(ctx, 35, 13 + bob, 24, 9, "#334155", "#64748b", "#0f172a", 6);
+    if (fm) drawFemaleFaceDetail(ctx, 52, 52, 24 + bob, "right");
     if (player.riotActive) drawBlock(ctx, 60, 30 + bob, 10, 50, "#0284c7", "#38bdf8", "#0369a1", 4);
   } else {
     const depth = (norm.base === "front_right" || norm.base === "back_right") ? 8 : 6;
-    drawBlock(ctx, 33, 74, 11, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 33, 96, 11, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-    drawBlock(ctx, 50, 74, 11, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-    drawBlock(ctx, 50, 96, 11, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-    drawBlock(ctx, 31, 40 + bob, 32, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, depth);
-    if ((player.armorHp ?? 100) > 0) drawBlock(ctx, 33, 43 + bob, 28, 23, vestCol[0], vestCol[1], vestCol[2], depth + 0.5);
-    drawBlock(ctx, 21, 43 + bob, 9, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
-    drawBlock(ctx, 64, 43 + bob, 9, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+    drawBlock(ctx, 33 + fm, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 33 + fm, 96, 11 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+    drawBlock(ctx, 50, 74, 11 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+    drawBlock(ctx, 50, 96, 11 - fm, 6, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+    drawBlock(ctx, 31 + fm * 2, 40 + bob, 32 - fm * 4, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, depth);
+    if ((player.armorHp ?? 100) > 0) drawBlock(ctx, 33 + fm * 2, 43 + bob, 28 - fm * 4, 23, vestCol[0], vestCol[1], vestCol[2], depth + 0.5);
+    drawBlock(ctx, 21 + fm * 3, 43 + bob, 9 - fm * 1.5, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+    drawBlock(ctx, 64 - fm * 1.5, 43 + bob, 9 - fm * 1.5, 23, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
     drawBlock(ctx, 34, 15 + bob, 24, 23, norm.base.startsWith("back") ? pal.skin.s : pal.skin.f, pal.skin.t, pal.skin.s, depth);
     drawHairBlock(ctx, pal.hair, 34, 15 + bob, 24, norm.base);
     if ((player.helmetTier || 0) > 0) drawBlock(ctx, 33, 13 + bob, 26, 9, "#334155", "#64748b", "#0f172a", depth);
@@ -1394,6 +1488,7 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
       ctx.fillStyle = isAlly ? "#38bdf8" : "#ef4444";
       ctx.fillRect(38 + shift, 24 + bob, 6, 3.5);
       ctx.fillRect(49 + shift, 24 + bob, 6, 3.5);
+      if (fm) drawFemaleFaceDetail(ctx, 38 + shift, 49 + shift, 24 + bob, norm.base);
       if (player.riotActive) drawBlock(ctx, 14 + shift, 30 + bob, 24, 50, "#0284c7", "#38bdf8", "#0369a1", 5);
     }
   }
@@ -1401,7 +1496,7 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
   ctx.restore();
 }
 
-// Minecraft 風格背包紙娃娃預覽繪製（顯示膚色/髮型/衣褲鞋 + 頭盔/防彈背心/包包插槽）
+// Minecraft 風格背包紙娃娃預覽繪製（顯示性別/膚色/髮型/衣褲鞋 + 頭盔/防彈背心/包包插槽）
 export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
@@ -1411,6 +1506,7 @@ export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   ctx.clearRect(0, 0, cw, ch);
 
   const pal = resolveAppearancePalette(appearance || DEFAULT_APPEARANCE, false);
+  const fm = pal.isFemale ? 1 : 0;
   const scale = Math.min(cw / 96, ch / 120);
   const ox = (cw - 96 * scale) / 2;
   const oy = (ch - 120 * scale) / 2 + 4;
@@ -1429,21 +1525,21 @@ export function drawPaperdollPreview(canvas, appearance, equip = {}) {
     drawBlock(ctx, 24, 42, 46, 32, bagC[0], bagC[1], bagC[2], 7);
   }
 
-  drawBlock(ctx, 33, 76, 12, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-  drawBlock(ctx, 33, 98, 12, 7, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
-  drawBlock(ctx, 49, 76, 12, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
-  drawBlock(ctx, 49, 98, 12, 7, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+  drawBlock(ctx, 33 + fm, 76, 12 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+  drawBlock(ctx, 33 + fm, 98, 12 - fm, 7, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
+  drawBlock(ctx, 49, 76, 12 - fm, 22, pal.pants.f, pal.pants.t, pal.pants.s, 4);
+  drawBlock(ctx, 49, 98, 12 - fm, 7, pal.shoes.f, pal.shoes.t, pal.shoes.s, 4);
 
-  drawBlock(ctx, 31, 41, 32, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, 6);
-  drawBlock(ctx, 20, 42, 10, 26, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
-  drawBlock(ctx, 20, 68, 10, 6, pal.skin.f, pal.skin.t, pal.skin.s, 4);
-  drawBlock(ctx, 64, 42, 10, 26, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
-  drawBlock(ctx, 64, 68, 10, 6, pal.skin.f, pal.skin.t, pal.skin.s, 4);
+  drawBlock(ctx, 31 + fm * 2, 41, 32 - fm * 4, 35, pal.shirt.f, pal.shirt.t, pal.shirt.s, 6);
+  drawBlock(ctx, 20 + fm * 3, 42, 10 - fm * 2, 26, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+  drawBlock(ctx, 20 + fm * 3, 68, 10 - fm * 2, 6, pal.skin.f, pal.skin.t, pal.skin.s, 4);
+  drawBlock(ctx, 64 - fm, 42, 10 - fm * 2, 26, pal.shirt.f, pal.shirt.t, pal.shirt.s, 4);
+  drawBlock(ctx, 64 - fm, 68, 10 - fm * 2, 6, pal.skin.f, pal.skin.t, pal.skin.s, 4);
 
   if ((equip.armorHp ?? 200) > 0) {
-    drawBlock(ctx, 33, 44, 28, 25, "#334155", "#475569", "#1e293b", 6.5);
+    drawBlock(ctx, 33 + fm * 2, 44, 28 - fm * 4, 25, "#334155", "#475569", "#1e293b", 6.5);
     ctx.fillStyle = "#38bdf8";
-    ctx.fillRect(38, 52, 18, 4);
+    ctx.fillRect(38 + fm, 52, 18 - fm * 2, 4);
   }
 
   drawBlock(ctx, 35, 16, 24, 24, pal.skin.f, pal.skin.t, pal.skin.s, 6);
@@ -1455,6 +1551,7 @@ export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   ctx.fillStyle = "#0f172a";
   ctx.fillRect(40, 26, 4.5, 4);
   ctx.fillRect(50, 26, 4.5, 4);
+  if (fm) drawFemaleFaceDetail(ctx, 40, 50, 26, "front");
 
   ctx.restore();
 }
@@ -1493,7 +1590,7 @@ export function drawLootCrate(ctx, crate, x, y, w, h, now) {
 }
 
 // ==========================================================
-// 四、統一渲染入口（完整支援 8 方位 viewDir + 自動多樣化外觀）
+// 四、統一渲染入口（完整支援 8 方位 viewDir + 男女多樣化外觀）
 // ==========================================================
 export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
   const kind = mob.isBoss ? "boss" : (mob.kind || "rusher");
@@ -1576,7 +1673,7 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
   } else if (kind === "medic") {
     drawHumanMedic(ctx, t, hit, isStunned, isHealing, renderDir, pal);
   } else if (kind === "shotgun" || kind === "commando") {
-    drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, renderDir);
+    drawHumanShotgun(ctx, t, hit, isStunned, aimProg, blink, renderDir, pal);
   } else if (kind === "grenadier") {
     drawHumanGrenadier(ctx, t, hit, isStunned, throwProg, blink, renderDir, pal);
   } else if (kind === "drone") {
