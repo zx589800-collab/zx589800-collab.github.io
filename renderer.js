@@ -1,8 +1,9 @@
 // ==========================================================
-// renderer.js v9.6 (增量更新版)
-// 1. 寶箱與 NPC 規則統一：10m 內才於 AR 畫面顯示，超出 10m 僅於雷達顯示標點；靠近 3m 內顯示開啟／對話互動鈕
-// 2. 大型公園「突圍」改為偵測距離公園入口 3m 內顯示開啟按鈕；中小型公園維持 5m 開啟
-// 3. 完整保留殘血準心抖動、移動散佈擴散、步槍縮散、測試副本 AI 繪製保護與室內作戰磁吸框
+// renderer.js v9.6 (完整更新版)
+// 1. 隱藏 AR 畫面 0° 地平線虛線與仰角字樣
+// 2. 傳遞換槍抬槍 (equipUntil/equipMs) 與第一人稱補抗彈板／打針動作 (actionFx) 至 weapons_fx.js
+// 3. 統一支援煙霧彈／閃光彈／破片手榴彈手持渲染、鏡頭仰俯角控距 (2m~30m) 與動態地面落點拋物線
+// 4. 寶箱與 NPC 10m 內於 AR 畫面顯示、3m 內互動；大型公園突圍 3m 入口開啟、中小型 5m 開啟
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -18,7 +19,7 @@ import {
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=9.0";
 
-export const RADAR_RANGE_M = 300;          // 內圈戰術距離與重武滾輪基準
+export const RADAR_RANGE_M = 300;          // 內圈戰術距離與重武滑軌基準
 export const RADAR_PLAYER_RANGE_M = 1200;  // 圓形雷達最遠探測玩家敵人距離
 export const AR_MAX_RANGE_M = 1000;        // AR 射擊畫面顯示距離
 export const NPC_AR_VISIBLE_M = 10;        // 隨機 NPC 走近 10m 內才於 AR 畫面顯示人物
@@ -27,6 +28,7 @@ export const SITE_OPEN_M = 5;              // 中小型公園副本靠近 5m 內
 export const FOV_H_DEG = 58;
 export const FOV_V_DEG = 46;
 const FRAG_BLAST_M = 10;
+const GROUND_FLOOR_OFFSET = -0.5;          // 眼高約 1.6m，換算樓層單位約 -0.5
 
 const SITE_COLORS = {
   airdropNormal: "#f59e0b",
@@ -43,6 +45,19 @@ const CRATE_RADAR_COLORS = {
   4: "#c084fc",
   5: "#fbbf24",
 };
+
+const THROW_META = {
+  frag:  { icon: "💣", name: "破片手榴彈", color: "#fb923c", blastM: FRAG_BLAST_M },
+  smoke: { icon: "💨", name: "煙霧彈",     color: "#cbd5e1", blastM: 8 },
+  flash: { icon: "⚡", name: "閃光彈",     color: "#fde047", blastM: 8 },
+};
+
+// ── V9.6 鏡頭仰俯角即時換算投擲距離（低頭 -45°→2m、平視 0°→17m、抬頭 +35°→30m） ──
+export function calcPitchThrowDist(pitchDeg) {
+  const p = clamp(Number(pitchDeg) || 0, -45, 35);
+  if (p <= 0) return Math.round(clamp(17 + (p / 45) * 15, 2, 17));
+  return Math.round(clamp(17 + (p / 35) * 13, 17, 30));
+}
 
 // ── V9.6 殘血準心抖動中心點（供 renderer.js 與 game.js 共用，確保準心與彈著完全一致） ──
 export function getCrosshairCenter(state, cw, ch, now) {
@@ -114,32 +129,6 @@ function getEntityViewDir8(state, ent) {
   const lat = ent.dispLat ?? ent.lat;
   const lng = ent.dispLng ?? ent.lng;
   return resolveViewDir8(facing, lat, lng, state.lat, state.lng);
-}
-
-function drawHorizonLine(ctx, state, cw, ch, zoom) {
-  const fovV = FOV_V_DEG / zoom;
-  const horY = ch / 2 + (state.pitch / fovV) * ch;
-  if (horY < -24 || horY > ch + 24) return;
-
-  ctx.save();
-  ctx.strokeStyle = "rgba(46, 242, 184, 0.28)";
-  ctx.lineWidth = 1;
-  ctx.setLineDash([6, 6]);
-  ctx.beginPath();
-  ctx.moveTo(18, horY);
-  ctx.lineTo(cw * 0.36, horY);
-  ctx.moveTo(cw * 0.64, horY);
-  ctx.lineTo(cw - 18, horY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.fillStyle = "rgba(46, 242, 184, 0.55)";
-  ctx.font = "bold 9px ui-monospace, SFMono-Regular, monospace";
-  ctx.textAlign = "left";
-  ctx.fillText("0° 地平線", 20, horY - 4);
-  ctx.textAlign = "right";
-  ctx.fillText(`${state.pitch >= 0 ? "+" : ""}${Math.round(state.pitch)}°`, cw - 20, horY - 4);
-  ctx.restore();
 }
 
 export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom) {
@@ -323,16 +312,21 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
     ctx.restore();
   }
 
-  const isFragAim = Boolean(state.fragEquipped);
-  if (state.rocketEquipped || isFragAim) {
-    const aimDist = isFragAim ? clamp(state.fragDist ?? 18, 0, 30) : clamp(state.rocketDist, 0, RADAR_RANGE_M);
-    const aimBlast = isFragAim ? FRAG_BLAST_M : rocketBlastM;
+  const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
+  if (state.rocketEquipped || heldThrow) {
+    const meta = heldThrow ? (THROW_META[heldThrow] || THROW_META.frag) : null;
+    const aimDist = heldThrow
+      ? clamp(state.throwPreviewDist ?? calcPitchThrowDist(state.pitch), 2, 30)
+      : clamp(state.rocketDist, 0, RADAR_RANGE_M);
+    const aimBlast = heldThrow ? meta.blastM : rocketBlastM;
     const ry = cy - mapRadarRadius(aimDist, R);
     const blastR = Math.max(4, (aimBlast / RADAR_RANGE_M) * (R * 0.66));
-    const danger = aimDist <= aimBlast;
+    const danger = (!heldThrow || heldThrow === "frag") && aimDist <= aimBlast;
     ctx.save();
-    ctx.strokeStyle = danger ? "#ff4d5e" : "#fb923c";
-    ctx.fillStyle = danger ? "rgba(255,77,94,0.28)" : "rgba(251,146,60,0.22)";
+    ctx.strokeStyle = danger ? "#ff4d5e" : (meta ? meta.color : "#fb923c");
+    ctx.fillStyle = danger
+      ? "rgba(255,77,94,0.28)"
+      : (heldThrow === "smoke" ? "rgba(203,213,225,0.24)" : (heldThrow === "flash" ? "rgba(253,224,71,0.24)" : "rgba(251,146,60,0.22)"));
     ctx.setLineDash([2, 2]);
     ctx.beginPath();
     ctx.arc(cx, ry, blastR, 0, Math.PI * 2);
@@ -457,8 +451,6 @@ export function renderArFrame({
   ctx.globalAlpha = 1;
   ctx.clearRect(0, 0, cw, ch);
 
-  drawHorizonLine(ctx, state, cw, ch, zoom);
-
   if (state.aiEnabled && state.aiBoxes?.length) {
     ctx.save();
     ctx.strokeStyle = "rgba(46, 242, 184, 0.35)";
@@ -538,7 +530,6 @@ export function renderArFrame({
         if (p.dist <= INTERACT_RANGE_CRATE_M && (!nearestContext || p.dist < nearestContext.dist)) {
           nearestContext = { type: "crate", target: c, dist: p.dist, label: `📦 開啟戰利品箱 (T${c.tier || 1} · ${p.dist.toFixed(1)}m)` };
         }
-        // V9.6：寶箱與 NPC 一樣，超出 10m 不顯示在遊戲畫面中（僅於雷達與地圖顯示）
         if (!p.visible || p.dist > CRATE_AR_VISIBLE_M) return;
         const sc = clamp(12 / Math.max(p.dist, 1.5), 0.25, 1.1) * Math.min(zoom, 2);
         const cwCrate = clamp(68 * sc, 24, 96);
@@ -552,7 +543,6 @@ export function renderArFrame({
       });
     }
 
-    // 隨機 NPC 走近 10m 內才於 AR 畫面顯示人物，3m 內出現對話鈕
     (v9.npcs || []).forEach((npc) => {
       if (!npc) return;
       const p = projectGeo(state, npc.lat, npc.lng, 0, cw, ch, zoom);
@@ -827,13 +817,27 @@ export function renderArFrame({
     }
   });
 
-  // ── 4) 投擲物、火箭、爆炸、煙霧與彈道繪製 ──
+  // ── 4) 投擲物（依鏡頭仰俯角動態弧線與地面落點）、火箭、爆炸、煙霧與彈道繪製 ──
   ctx.save();
   try {
     state.flyingGrenades.forEach((g) => {
       const prog = clamp((now - g.startMs) / Math.max(1, g.detonateAt - g.startMs), 0, 1);
-      const pCur = projectGeo(state, g.fromLat + (g.lat - g.fromLat) * prog, g.fromLng + (g.lng - g.fromLng) * prog, Math.sin(prog * Math.PI) * 1.6, cw, ch, zoom);
-      const pEnd = projectGeo(state, g.lat, g.lng, 0, cw, ch, zoom);
+      const startZ = -0.12;
+      const endZ = GROUND_FLOOR_OFFSET;
+      const throwPitch = typeof g.pitch === "number" ? g.pitch : 0;
+      const arcPeak = clamp(0.55 + (throwPitch / 35) * 0.95, 0.14, 1.85);
+      const curZ = startZ + (endZ - startZ) * prog + Math.sin(prog * Math.PI) * arcPeak;
+
+      const pCur = projectGeo(
+        state,
+        g.fromLat + (g.lat - g.fromLat) * prog,
+        g.fromLng + (g.lng - g.fromLng) * prog,
+        curZ,
+        cw,
+        ch,
+        zoom
+      );
+      const pEnd = projectGeo(state, g.lat, g.lng, endZ, cw, ch, zoom);
       const gCol = g.type === "flash" ? PARTY_COLORS.flash : (g.type === "frag" ? "#ef4444" : "#cbd5e1");
       const gIcon = g.type === "flash" ? "⚡" : (g.type === "frag" ? "💣" : "💨");
       if (pEnd.visible) {
@@ -852,7 +856,7 @@ export function renderArFrame({
       if (pCur.visible) {
         ctx.fillStyle = gCol;
         ctx.beginPath();
-        ctx.arc(pCur.sx, pCur.sy, 5, 0, Math.PI * 2);
+        ctx.arc(pCur.sx, pCur.sy, 5.5, 0, Math.PI * 2);
         ctx.fill();
       }
     });
@@ -880,7 +884,7 @@ export function renderArFrame({
 
     state.explosions.forEach((ex) => {
       const prog = clamp((now - ex.startMs) / Math.max(1, ex.endMs - ex.startMs), 0, 1);
-      const p = projectGeo(state, ex.lat, ex.lng, 0, cw, ch, zoom);
+      const p = projectGeo(state, ex.lat, ex.lng, GROUND_FLOOR_OFFSET * 0.6, cw, ch, zoom);
       if (!p.visible && p.dist > rocketBlastM) return;
       const cxEx = p.dist < 2 ? cw / 2 : p.sx;
       const cyEx = p.dist < 2 ? ch / 2 : p.sy;
@@ -898,7 +902,7 @@ export function renderArFrame({
     });
 
     state.smokes.forEach((s) => {
-      const p = projectGeo(state, s.lat, s.lng, 0, cw, ch, zoom);
+      const p = projectGeo(state, s.lat, s.lng, GROUND_FLOOR_OFFSET * 0.5, cw, ch, zoom);
       if (!p.visible || p.dist > 80) return;
       const rad = clamp((14 / Math.max(p.dist, 2)) * 90, 24, 150);
       ctx.fillStyle = "rgba(180, 192, 198, 0.88)";
@@ -929,25 +933,28 @@ export function renderArFrame({
     ctx.restore();
   }
 
-  // ── 5) 強制重設畫布狀態後再繪製第一人稱槍身與準心（含殘血準心抖動） ──
+  // ── 5) 強制重設畫布狀態後再繪製第一人稱武器／動作特效與準心 ──
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
 
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
-  const isFragMode = Boolean(state.fragEquipped);
-  const isLauncherMode = Boolean(state.rocketEquipped || weapon?.cat === "launcher");
-  const curMods = (!isFragMode && !state.rocketEquipped && weapon?.id) ? (state.equippedMods?.[weapon.id] || null) : null;
+  const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
+  const isLauncherMode = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher");
+  const curMods = (!heldThrow && !state.rocketEquipped && weapon?.id) ? (state.equippedMods?.[weapon.id] || null) : null;
 
   try {
     stepAndDrawWeaponFx({
       ctx, cw, ch, dt, now,
-      weaponId: isFragMode ? "frag" : (state.rocketEquipped ? "rocket" : wModelId),
-      rawWeaponId: isFragMode ? "frag" : (state.rocketEquipped ? "rocket" : (weapon?.id || wModelId)),
+      weaponId: heldThrow || (state.rocketEquipped ? "rocket" : wModelId),
+      rawWeaponId: heldThrow || (state.rocketEquipped ? "rocket" : (weapon?.id || wModelId)),
       equippedMods: curMods,
       zoom,
-      reloadingUntil: state.reloadingUntil,
+      reloadingUntil: state.reloadingUntil || 0,
       reloadMs: weapon?.reloadMs || 1500,
+      equipUntil: state.equipUntil || 0,
+      equipMs: state.equipMs || 600,
+      actionFx: state.actionFx || null,
       riotActive: state.riotActive,
       hidden: now < state.deadUntil || isSpectating,
       swayMult: state.swayMult || 1,
@@ -959,9 +966,46 @@ export function renderArFrame({
 
   ctx.save();
   try {
-    if (isFragMode || isLauncherMode) {
-      const aimDist = isFragMode ? clamp(state.fragDist ?? 18, 0, 30) : state.rocketDist;
-      const blastM = isFragMode ? FRAG_BLAST_M : rocketBlastM;
+    if (heldThrow) {
+      const meta = THROW_META[heldThrow] || THROW_META.frag;
+      const aimDist = clamp(state.throwPreviewDist ?? calcPitchThrowDist(state.pitch), 2, 30);
+      const lockedLabel = state.throwLockedName || "";
+      const danger = heldThrow === "frag" && aimDist <= FRAG_BLAST_M;
+      const col = danger ? "#ff4d5e" : meta.color;
+      const ringR = clamp((meta.blastM / Math.max(aimDist, 6)) * 78, 16, 74);
+
+      ctx.strokeStyle = col;
+      ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : "rgba(56,189,248,0.10)";
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.moveTo(chPos.x - 11, chPos.y); ctx.lineTo(chPos.x - 3, chPos.y);
+      ctx.moveTo(chPos.x + 3, chPos.y); ctx.lineTo(chPos.x + 11, chPos.y);
+      ctx.moveTo(chPos.x, chPos.y - 11); ctx.lineTo(chPos.x, chPos.y - 3);
+      ctx.moveTo(chPos.x, chPos.y + 3); ctx.lineTo(chPos.x, chPos.y + 11);
+      ctx.stroke();
+
+      ctx.font = "bold 11.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.shadowColor = "rgba(0,0,0,0.9)";
+      ctx.shadowBlur = 4;
+      ctx.fillStyle = col;
+      const estSelfDmg = danger ? calcRocketDamage(aimDist, FRAG_BLAST_M, 95, 35) : 0;
+      const subTxt = danger
+        ? `⚠️ 過近 ${aimDist}m · 預估自傷 -${estSelfDmg} HP`
+        : (lockedLabel
+          ? `🎯 鎖定 ${lockedLabel} · ${aimDist}m（${heldThrow === "flash" ? "前方2m" : "方圓1m"}）`
+          : `${meta.icon} ${meta.name} · 仰角預估 ${aimDist}m（按射擊投出）`);
+      ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
+    } else if (isLauncherMode) {
+      const aimDist = state.rocketDist;
+      const blastM = rocketBlastM;
       const danger = aimDist <= blastM;
       const col = danger ? "#ff4d5e" : "#fb923c";
       const ringR = clamp((blastM / Math.max(aimDist, 6)) * 95, 18, 92);
@@ -983,13 +1027,11 @@ export function renderArFrame({
       ctx.font = "bold 12px sans-serif";
       ctx.textAlign = "center";
       ctx.fillStyle = col;
-      const estSelfDmg = isFragMode
-        ? calcRocketDamage(aimDist, FRAG_BLAST_M, 95, 35)
-        : calcRocketDamage(aimDist, rocketBlastM, 90, 35);
+      const estSelfDmg = calcRocketDamage(aimDist, rocketBlastM, 90, 35);
       ctx.fillText(
         danger
           ? `⚠️ 過近 ${aimDist}m · 預估誤傷自己 -${estSelfDmg} HP`
-          : `${isFragMode ? "💣 手榴彈" : "🚀 重武"}鎖定距離 ${aimDist}m（爆傷半徑 ${blastM}m）`,
+          : `🚀 重武鎖定距離 ${aimDist}m（爆傷半徑 ${blastM}m）`,
         chPos.x,
         chPos.y + ringR + 18
       );
@@ -1026,11 +1068,29 @@ export function renderArFrame({
       const reserveAmmo = state.devTestMode
         ? "∞"
         : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
-      const isReloading = state.reloadingUntil > now;
-      const ammoText = isReloading
-        ? `${((state.reloadingUntil - now) / 1000).toFixed(1)}s`
-        : (reserveAmmo !== null ? `${curAmmo}/${reserveAmmo}` : String(curAmmo));
-      ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 18px ui-monospace, SFMono-Regular, monospace";
+      const isReloading = (state.reloadingUntil || 0) > now;
+      const isEquipping = (state.equipUntil || 0) > now;
+      const isActioning = (state.actionFx?.endAt || 0) > now;
+
+      let ammoText = reserveAmmo !== null ? `${curAmmo}/${reserveAmmo}` : String(curAmmo);
+      let ammoCol = curAmmo === 0 ? "#ff4d5e" : "#e8f5f2";
+      let smallFont = false;
+
+      if (isActioning) {
+        ammoText = state.actionFx.type === "plate" ? "🛡️ 換板中" : "💉 注射中";
+        ammoCol = "#38bdf8";
+        smallFont = true;
+      } else if (isEquipping) {
+        ammoText = `切槍 ${((state.equipUntil - now) / 1000).toFixed(1)}s`;
+        ammoCol = "#7dd3fc";
+        smallFont = true;
+      } else if (isReloading) {
+        ammoText = `換彈 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`;
+        ammoCol = "#facc15";
+        smallFont = true;
+      }
+
+      ctx.font = smallFont ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 18px ui-monospace, SFMono-Regular, monospace";
       ctx.textAlign = "right";
       ctx.textBaseline = "top";
       ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
@@ -1038,7 +1098,7 @@ export function renderArFrame({
       ctx.lineWidth = 3;
       ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
       ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
-      ctx.fillStyle = isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#e8f5f2");
+      ctx.fillStyle = ammoCol;
       ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
     }
   } catch (_) {} finally {
