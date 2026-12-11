@@ -1,14 +1,10 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.6 - 全副本、大型公園突圍(真實邊界)、公園面積分級、T1~T3隨機箱與NPC脫戰檢查 (dungeon.js)
+// GLOBAL AR HUNT v9.6 - 雙半徑兩段式公園掃描、大型公園真實邊界突圍、T1~T3隨機箱與NPC脫戰檢查 (dungeon.js)
 // 增量更新：
-// 1. 路上隨機寶箱改為僅生成 T1~T3（不隨機生 T4/T5）；寶箱與 NPC 互動距離統一改為 3m
-// 2. NPC 對話加入脫離戰鬥檢查（PvP/PvE 自動保護冷卻期間不可對話），並匯出 isNpcSafeModeActive 供對話/解任務免 PvP 互射
-// 3. 移除球場/遊樂場零碎據點，OSM 抓取公園多邊形計算真實公頃面積並去重防集中：
-//    - < 7 公頃：1 個副本（圓形邊界依公園實際大小）
-//    - 7 ~ 15 公頃：公園內 2 個不相鄰副本（圓形邊界依公園大小）
-//    - >= 15 公頃：大型公園「突圍」（24 小時開放、真實多邊形邊界、離入口 3m 開啟、不參與輪替與鎖定）
-// 4. 中小型公園每 4 小時輪替地點與難度（普60% > 困30% > 地獄10%），進出無論成敗一律鎖定 4 小時
-// 5. 測試裝甲車/主戰坦克擊毀與清除回呼，支援結束後 100% 回復測試前狀態
+// 1. 改採兩段式輕量掃描：第 1 段 out center bb 掃 10km 大型公園(>=15公頃) + 3km 中小型公園/活動中心(排除球場)，第 2 段僅對大型公園抓真實多邊形
+// 2. 內建大型突圍公園(知卡宣/美崙山/太平洋公園等)改採合併去重，不再被單一小據點覆蓋消失
+// 3. 中小型據點間距 >= 180m 防集中，每 4 小時輪替並保底開放至少 4 處（普60% > 困30% > 地獄10%），進出鎖 4 小時
+// 4. 路上隨機寶箱僅生 T1~T3、寶箱/NPC 3m 互動、NPC 脫戰檢查、測試載具擊毀雙重回呼與醫護兵對 Boss 補血上限
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=9.0";
@@ -48,6 +44,9 @@ const FIELD_CRATE_INTERVAL_MS = 4 * 60 * 1000;
 
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
+const SMALL_PARK_SCAN_M = 3000;
+const LARGE_PARK_SCAN_M = 10000;
+const SMALL_DEDUP_M = 180;
 const MILITARY_EXCLUSION_M = 280;
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
@@ -249,6 +248,17 @@ function makeApproxPoly(lat, lng, rxM, ryM) {
   return pts;
 }
 
+function makeBoundsPoly(bounds) {
+  if (!bounds) return [];
+  const { minlat, maxlat, minlon, maxlon } = bounds;
+  return [
+    [Number(minlat.toFixed(6)), Number(minlon.toFixed(6))],
+    [Number(minlat.toFixed(6)), Number(maxlon.toFixed(6))],
+    [Number(maxlat.toFixed(6)), Number(maxlon.toFixed(6))],
+    [Number(maxlat.toFixed(6)), Number(minlon.toFixed(6))],
+  ];
+}
+
 function calcPolygonAreaM2(ring) {
   if (!Array.isArray(ring) || ring.length < 3) return 0;
   const lat0 = ring[0][0];
@@ -301,18 +311,27 @@ function extractElementPolygon(el) {
   return simplifyRing(raw, 44);
 }
 
+function pickSouthEntrance(poly, fallbackLat, fallbackLng) {
+  if (!Array.isArray(poly) || poly.length < 3) return { lat: fallbackLat, lng: fallbackLng };
+  let ent = poly[0];
+  for (const pt of poly) {
+    if (pt[0] < ent[0]) ent = pt;
+  }
+  return { lat: ent[0], lng: ent[1] };
+}
+
 const FALLBACK_PARKS = [
-  { id: "fb_park_1", name: "美崙山生態公園", category: "大型公園(≥15公頃)", lat: 23.9960, lng: 121.6135, centerLat: 23.9985, centerLng: 121.6135, entrance: { lat: 23.9960, lng: 121.6135 }, isLargePark: true, areaHa: 50, polygon: makeApproxPoly(23.9985, 121.6135, 360, 420), radiusM: 380 },
-  { id: "fb_park_2", name: "太平洋公園南濱段", category: "大型公園(≥15公頃)", lat: 23.9670, lng: 121.6105, centerLat: 23.9685, centerLng: 121.6112, entrance: { lat: 23.9670, lng: 121.6105 }, isLargePark: true, areaHa: 21, polygon: makeApproxPoly(23.9685, 121.6112, 240, 280), radiusM: 260 },
-  { id: "fb_park_3", name: "知卡宣綠森林親水公園", category: "大型公園(≥15公頃)", lat: 23.9508, lng: 121.5841, centerLat: 23.9522, centerLng: 121.5841, entrance: { lat: 23.9508, lng: 121.5841 }, isLargePark: true, areaHa: 18, polygon: makeApproxPoly(23.9522, 121.5841, 220, 260), radiusM: 240 },
-  { id: "fb_park_4", name: "大安森林公園", category: "大型公園(≥15公頃)", lat: 25.0305, lng: 121.5354, centerLat: 25.0330, centerLng: 121.5354, entrance: { lat: 25.0305, lng: 121.5354 }, isLargePark: true, areaHa: 26, polygon: makeApproxPoly(25.0330, 121.5354, 280, 300), radiusM: 290 },
-  { id: "fb_park_5", name: "中央公園", category: "大型公園(≥15公頃)", lat: 22.6105, lng: 120.3016, centerLat: 22.6125, centerLng: 120.3016, entrance: { lat: 22.6105, lng: 120.3016 }, isLargePark: true, areaHa: 16, polygon: makeApproxPoly(22.6125, 120.3016, 220, 230), radiusM: 225 },
+  { id: "fb_park_1", name: "美崙山生態公園", category: "大型公園(≥15公頃·突圍)", lat: 23.9960, lng: 121.6135, centerLat: 23.9985, centerLng: 121.6135, entrance: { lat: 23.9960, lng: 121.6135 }, isLargePark: true, areaHa: 50, polygon: makeApproxPoly(23.9985, 121.6135, 360, 420), radiusM: 380 },
+  { id: "fb_park_2", name: "太平洋公園南濱段", category: "大型公園(≥15公頃·突圍)", lat: 23.9670, lng: 121.6105, centerLat: 23.9685, centerLng: 121.6112, entrance: { lat: 23.9670, lng: 121.6105 }, isLargePark: true, areaHa: 21, polygon: makeApproxPoly(23.9685, 121.6112, 240, 280), radiusM: 260 },
+  { id: "fb_park_3", name: "知卡宣綠森林親水公園", category: "大型公園(≥15公頃·突圍)", lat: 23.9508, lng: 121.5841, centerLat: 23.9522, centerLng: 121.5841, entrance: { lat: 23.9508, lng: 121.5841 }, isLargePark: true, areaHa: 18, polygon: makeApproxPoly(23.9522, 121.5841, 220, 260), radiusM: 240 },
+  { id: "fb_park_4", name: "大安森林公園", category: "大型公園(≥15公頃·突圍)", lat: 25.0305, lng: 121.5354, centerLat: 25.0330, centerLng: 121.5354, entrance: { lat: 25.0305, lng: 121.5354 }, isLargePark: true, areaHa: 26, polygon: makeApproxPoly(25.0330, 121.5354, 280, 300), radiusM: 290 },
+  { id: "fb_park_5", name: "中央公園", category: "大型公園(≥15公頃·突圍)", lat: 22.6105, lng: 120.3016, centerLat: 22.6125, centerLng: 120.3016, entrance: { lat: 22.6105, lng: 120.3016 }, isLargePark: true, areaHa: 16, polygon: makeApproxPoly(22.6125, 120.3016, 220, 230), radiusM: 225 },
 ];
 
 const TEST_SITE_ID = "__test_site_local__";
 const TEST_COOLDOWN_KEY = "ar_test_site_cd_v1";
 const TEST_VARIANT_KEY = "ar_test_site_variant_v1";
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v6";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v7";
 
 let ctx = {
   getState: () => null, now: () => Date.now(), distMeters, offsetLatLng,
@@ -320,7 +339,7 @@ let ctx = {
   onSitesUpdated: () => {}, onSlotUpdated: () => {},
   playTone: null, updateHudDom: null, syncSelf: null, renderSupplyStrip: null,
   onPlayerHit: null, onLootPickup: null, onSellAllLoot: null, onRepairGear: null,
-  onTestVehicleFinished: null,
+  onTestVehicleFinished: null, onTestVehicleCleared: null,
 };
 
 let osmSites = [], militaryZones = [];
@@ -463,7 +482,8 @@ function loadOsmCache() {
     osmSites = parsed.sites;
     militaryZones = Array.isArray(parsed.militaryZones) ? parsed.militaryZones : [];
     lastOsmFetchMs = parsed.ts; lastOsmLat = parsed.lat; lastOsmLng = parsed.lng;
-    osmStatus = `已快取 ${osmSites.length} 處公園/活動中心（禁生軍事區 ${militaryZones.length}）`;
+    const lgCnt = osmSites.filter((s) => s.isLargePark).length;
+    osmStatus = `已快取 ${lgCnt} 大型突圍 / ${osmSites.length - lgCnt} 中小型據點`;
   } catch (_) {}
 }
 
@@ -476,24 +496,11 @@ function isNearMilitaryZone(lat, lng) {
   return militaryZones.some((mz) => distMeters(lat, lng, mz.lat, mz.lng) <= MILITARY_EXCLUSION_M);
 }
 
-// ── V9.6：只掃描真實公園多邊形與獨立活動中心（移除零碎籃球/排球場），依實際公頃面積分級與去重 ──
-export async function refreshNearbyParkSites(lat, lng, force = false) {
-  if (typeof lat !== "number" || typeof lng !== "number") return getAllDungeonSites();
-
-  const now = Date.now();
-  if (!force && osmFetching) return osmSites;
-  if (!force && lastOsmLat != null && lastOsmLng != null) {
-    if (distMeters(lastOsmLat, lastOsmLng, lat, lng) < OSM_RESCAN_MOVE_M && now - lastOsmFetchMs < OSM_CACHE_TTL_MS) return osmSites;
-  }
-  osmFetching = true; osmStatus = "掃描公園真實面積、多邊形邊界與活動中心…";
-
-  const query = `[out:json][timeout:14];(way["leisure"="park"](around:2500,${lat},${lng});relation["leisure"="park"](around:2500,${lat},${lng});way["tourism"="theme_park"](around:2500,${lat},${lng});nwr["amenity"~"community_centre|townhall"](around:2000,${lat},${lng});nwr["landuse"="military"](around:2500,${lat},${lng});nwr["military"](around:2500,${lat},${lng}););out center geom 55;`;
-
-  let fetchedOk = false;
+async function fetchOverpassJson(query, timeoutMs = 11000) {
   for (const url of OVERPASS_ENDPOINTS) {
     try {
       const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 14000);
+      const tid = setTimeout(() => ctrl.abort(), timeoutMs);
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
@@ -503,174 +510,261 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
       clearTimeout(tid);
       if (!resp.ok) continue;
       const data = await resp.json();
-      const rawParks = [], rawHalls = [], milList = [];
-
-      for (const el of (data.elements || [])) {
-        const tags = el.tags || {};
-        const cLat = el.lat ?? el.center?.lat, cLng = el.lon ?? el.center?.lon;
-        if (typeof cLat !== "number" || typeof cLng !== "number") continue;
-        const rawName = (tags.name || tags["name:zh"] || "").trim();
-
-        if (tags.landuse === "military" || tags.military || MILITARY_RE.test(rawName)) {
-          milList.push({ lat: cLat, lng: cLng, name: rawName || "軍事管制區" });
-          continue;
-        }
-        if (tags.boundary === "national_park" || tags.protect_class === "2" || MOUNTAIN_PARK_RE.test(rawName)) {
-          continue;
-        }
-
-        const amenity = tags.amenity || "";
-        const isHall = ["community_centre", "townhall"].includes(amenity) || COMMUNITY_HALL_RE.test(rawName);
-        const poly = extractElementPolygon(el);
-        let areaM2 = calcPolygonAreaM2(poly);
-        if (areaM2 <= 0 && el.bounds) {
-          const hM = distMeters(el.bounds.minlat, cLng, el.bounds.maxlat, cLng);
-          const wM = distMeters(cLat, el.bounds.minlon, cLat, el.bounds.maxlon);
-          areaM2 = hM * wM * 0.72;
-        }
-        const areaHa = Number((areaM2 / 10000).toFixed(2));
-
-        if (isHall) {
-          rawHalls.push({ id: `osm_${el.type}_${el.id}`, name: rawName || "社區活動中心", lat: cLat, lng: cLng, areaM2: Math.max(areaM2, 2500), areaHa: Math.max(areaHa, 0.25) });
-        } else if (tags.leisure === "park" || tags.tourism === "theme_park") {
-          if (!rawName && areaM2 < 1800) continue;
-          rawParks.push({
-            id: `osm_${el.type}_${el.id}`,
-            name: rawName || "鄰里公園",
-            lat: cLat,
-            lng: cLng,
-            polygon: poly,
-            bounds: el.bounds || null,
-            areaM2: Math.max(areaM2, 3000),
-            areaHa,
-          });
-        }
-      }
-
-      rawParks.sort((a, b) => b.areaM2 - a.areaM2);
-      const acceptedParks = [];
-      const finalSites = [];
-
-      for (const pk of rawParks) {
-        const dup = acceptedParks.some((ap) =>
-          (ap.polygon.length >= 3 && isPointInPolygon(pk.lat, pk.lng, ap.polygon))
-          || distMeters(pk.lat, pk.lng, ap.lat, ap.lng) < 120
-        );
-        if (dup) continue;
-        acceptedParks.push(pk);
-
-        if (pk.areaHa >= 15) {
-          // ≥ 15 公頃：大型公園「突圍」副本（真實多邊形邊界、24h 開放、南緣道路側作入口）
-          const poly = pk.polygon.length >= 3 ? pk.polygon : makeApproxPoly(pk.lat, pk.lng, Math.sqrt(pk.areaM2 / Math.PI), Math.sqrt(pk.areaM2 / Math.PI));
-          let entPt = poly[0];
-          for (const pt of poly) {
-            if (pt[0] < entPt[0]) entPt = pt;
-          }
-          finalSites.push({
-            id: pk.id,
-            name: pk.name,
-            category: `大型公園 (${pk.areaHa}公頃·突圍)`,
-            lat: entPt[0],
-            lng: entPt[1],
-            centerLat: pk.lat,
-            centerLng: pk.lng,
-            entrance: { lat: entPt[0], lng: entPt[1] },
-            polygon: poly,
-            areaHa: pk.areaHa,
-            isLargePark: true,
-            radiusM: Math.round(Math.sqrt(pk.areaM2 / Math.PI)),
-          });
-        } else if (pk.areaHa >= 7) {
-          // 7 ~ 15 公頃：中型公園生成 2 個不相鄰副本（皆位於公園內）
-          const subR = clamp(Math.round(Math.sqrt((pk.areaM2 * 0.42) / Math.PI)), 45, 115);
-          const spanM = clamp(Math.round(Math.sqrt(pk.areaM2) * 0.28), 65, 130);
-          const bearBase = (hashSiteSeed(pk.id, 7) % 180);
-          let pA = offsetLatLng(pk.lat, pk.lng, spanM, bearBase);
-          let pB = offsetLatLng(pk.lat, pk.lng, spanM, normDeg(bearBase + 180));
-          if (pk.polygon.length >= 3) {
-            if (!isPointInPolygon(pA.lat, pA.lng, pk.polygon)) pA = offsetLatLng(pk.lat, pk.lng, spanM * 0.55, bearBase);
-            if (!isPointInPolygon(pB.lat, pB.lng, pk.polygon)) pB = offsetLatLng(pk.lat, pk.lng, spanM * 0.55, normDeg(bearBase + 180));
-          }
-          finalSites.push({
-            id: `${pk.id}_A`,
-            name: `${pk.name}·北區`,
-            category: `中型公園 (${pk.areaHa}公頃)`,
-            lat: pA.lat,
-            lng: pA.lng,
-            areaHa: pk.areaHa,
-            isLargePark: false,
-            isSmall: true,
-            radiusM: subR,
-          });
-          finalSites.push({
-            id: `${pk.id}_B`,
-            name: `${pk.name}·南區`,
-            category: `中型公園 (${pk.areaHa}公頃)`,
-            lat: pB.lat,
-            lng: pB.lng,
-            areaHa: pk.areaHa,
-            isLargePark: false,
-            isSmall: true,
-            radiusM: subR,
-          });
-        } else {
-          // < 7 公頃：小型公園生成 1 個副本（圓形邊界 = 公園實際半徑）
-          const parkR = clamp(Math.round(Math.sqrt(pk.areaM2 / Math.PI)), 35, 145);
-          finalSites.push({
-            id: pk.id,
-            name: pk.name,
-            category: `小型公園 (${pk.areaHa}公頃)`,
-            lat: pk.lat,
-            lng: pk.lng,
-            areaHa: pk.areaHa,
-            isLargePark: false,
-            isSmall: true,
-            radiusM: parkR,
-          });
-        }
-      }
-
-      // 活動中心／聚會所：若位在已收錄公園內或 140m 內，不重複生成副本
-      for (const h of rawHalls) {
-        const insidePark = acceptedParks.some((ap) =>
-          (ap.polygon.length >= 3 && isPointInPolygon(h.lat, h.lng, ap.polygon))
-          || distMeters(h.lat, h.lng, ap.lat, ap.lng) < 140
-        );
-        const tooClose = finalSites.some((fs) => distMeters(h.lat, h.lng, fs.lat, fs.lng) < 140);
-        if (insidePark || tooClose) continue;
-        finalSites.push({
-          id: h.id,
-          name: h.name,
-          category: "活動中心/聚會所",
-          lat: h.lat,
-          lng: h.lng,
-          areaHa: h.areaHa,
-          isLargePark: false,
-          isSmall: true,
-          radiusM: 55,
-        });
-      }
-
-      militaryZones = milList;
-      if (finalSites.length > 0) {
-        osmSites = finalSites.slice(0, 26);
-        lastOsmFetchMs = Date.now();
-        lastOsmLat = lat;
-        lastOsmLng = lng;
-        const lgCnt = osmSites.filter((s) => s.isLargePark).length;
-        const smCnt = osmSites.length - lgCnt;
-        osmStatus = `已載入 ${lgCnt} 大型公園突圍 / ${smCnt} 中小型據點`;
-        saveOsmCache(lat, lng, osmSites, militaryZones);
-        fetchedOk = true;
-        break;
-      }
+      if (data && Array.isArray(data.elements)) return data;
     } catch (_) {}
   }
+  return null;
+}
 
-  if (!fetchedOk && osmSites.length === 0) {
-    osmSites = FALLBACK_PARKS.slice();
-    osmStatus = `預設大型公園突圍 (${osmSites.length})·請稍後重試掃描`;
+// ── 第 2 段：僅針對確認 >= 15 公頃的大型公園單獨抓取真實多邊形邊界（輕量不逾時） ──
+async function hydrateLargeParkPolygons(largeSites) {
+  const targets = (largeSites || []).filter((s) => s.osmType && s.osmId).slice(0, 6);
+  if (targets.length === 0) return;
+  const wayIds = targets.filter((s) => s.osmType === "way").map((s) => s.osmId);
+  const relIds = targets.filter((s) => s.osmType === "relation").map((s) => s.osmId);
+  const clauses = [];
+  if (wayIds.length) clauses.push(`way(id:${wayIds.join(",")});`);
+  if (relIds.length) clauses.push(`relation(id:${relIds.join(",")});`);
+  if (!clauses.length) return;
+
+  const q = `[out:json][timeout:10];(${clauses.join("")});out geom;`;
+  const data = await fetchOverpassJson(q, 10500);
+  if (!data?.elements?.length) return;
+
+  const byKey = new Map();
+  data.elements.forEach((el) => byKey.set(`${el.type}_${el.id}`, el));
+
+  for (const site of targets) {
+    const el = byKey.get(`${site.osmType}_${site.osmId}`);
+    if (!el) continue;
+    const poly = extractElementPolygon(el);
+    if (poly.length >= 3) {
+      const exactM2 = calcPolygonAreaM2(poly);
+      const exactHa = exactM2 > 0 ? Number((exactM2 / 10000).toFixed(1)) : site.areaHa;
+      const ent = pickSouthEntrance(poly, site.lat, site.lng);
+      site.polygon = poly;
+      site.entrance = ent;
+      site.lat = ent.lat;
+      site.lng = ent.lng;
+      site.areaHa = Math.max(15, exactHa);
+      site.category = `大型公園 (${site.areaHa}公頃·突圍)`;
+    }
   }
+}
+
+// ── V9.6 雙半徑兩段式掃描：10km 大型公園突圍 + 3km 中小型公園/活動中心（徹底排除單一球場，保留大型保底公園） ──
+export async function refreshNearbyParkSites(lat, lng, force = false) {
+  if (typeof lat !== "number" || typeof lng !== "number") return getAllDungeonSites();
+
+  const now = Date.now();
+  if (!force && osmFetching) return osmSites;
+  if (!force && lastOsmLat != null && lastOsmLng != null) {
+    if (distMeters(lastOsmLat, lastOsmLng, lat, lng) < OSM_RESCAN_MOVE_M && now - lastOsmFetchMs < OSM_CACHE_TTL_MS) return osmSites;
+  }
+  osmFetching = true; osmStatus = "掃描 10km 大型公園與 3km 中小型據點…";
+
+  const query = `[out:json][timeout:12];(nwr["leisure"~"park|garden"](around:${SMALL_PARK_SCAN_M},${lat},${lng});nwr["landuse"="recreation_ground"](around:${SMALL_PARK_SCAN_M},${lat},${lng});nwr["amenity"~"community_centre|townhall"](around:2500,${lat},${lng});way["leisure"~"park|garden"](around:${LARGE_PARK_SCAN_M},${lat},${lng});relation["leisure"~"park|garden"](around:${LARGE_PARK_SCAN_M},${lat},${lng});way["landuse"="recreation_ground"](around:${LARGE_PARK_SCAN_M},${lat},${lng});relation["landuse"="recreation_ground"](around:${LARGE_PARK_SCAN_M},${lat},${lng});way["tourism"="theme_park"](around:${LARGE_PARK_SCAN_M},${lat},${lng});nwr["landuse"="military"](around:2500,${lat},${lng});nwr["military"](around:2500,${lat},${lng}););out center bb 240;`;
+
+  const data = await fetchOverpassJson(query, 13000);
+  const rawParks = [], rawHalls = [], milList = [];
+
+  if (data?.elements) {
+    const seenEl = new Set();
+    for (const el of data.elements) {
+      const ek = `${el.type}_${el.id}`;
+      if (seenEl.has(ek)) continue;
+      seenEl.add(ek);
+
+      const tags = el.tags || {};
+      const cLat = el.lat ?? el.center?.lat, cLng = el.lon ?? el.center?.lon;
+      if (typeof cLat !== "number" || typeof cLng !== "number") continue;
+      const rawName = (tags.name || tags["name:zh"] || "").trim();
+
+      if (tags.landuse === "military" || tags.military || MILITARY_RE.test(rawName)) {
+        milList.push({ lat: cLat, lng: cLng, name: rawName || "軍事管制區" });
+        continue;
+      }
+      if (tags.boundary === "national_park" || tags.protect_class === "2" || MOUNTAIN_PARK_RE.test(rawName)) {
+        continue;
+      }
+
+      const amenity = tags.amenity || "";
+      const isHall = ["community_centre", "townhall"].includes(amenity) || COMMUNITY_HALL_RE.test(rawName);
+      const dPlayer = distMeters(lat, lng, cLat, cLng);
+
+      let areaM2 = 0;
+      if (el.bounds) {
+        const hM = distMeters(el.bounds.minlat, cLng, el.bounds.maxlat, cLng);
+        const wM = distMeters(cLat, el.bounds.minlon, cLat, el.bounds.maxlon);
+        areaM2 = Math.max(0, hM * wM * 0.72);
+      }
+      const areaHa = Number((areaM2 / 10000).toFixed(2));
+
+      if (isHall) {
+        if (dPlayer <= 2500) {
+          rawHalls.push({
+            id: `osm_${ek}`,
+            name: rawName || "社區活動中心",
+            lat: cLat,
+            lng: cLng,
+            areaM2: Math.max(areaM2, 2500),
+            areaHa: Math.max(areaHa, 0.25),
+          });
+        }
+        continue;
+      }
+
+      const isParkTag = tags.leisure === "park" || tags.leisure === "garden"
+        || tags.landuse === "recreation_ground" || tags.tourism === "theme_park";
+      if (!isParkTag) continue;
+
+      // 超過 3km 僅收錄 >= 15 公頃的大型公園；3km 內中小型公園含 OSM 單點皆收錄
+      if (dPlayer > SMALL_PARK_SCAN_M && areaHa < 15) continue;
+      if (!rawName && areaM2 < 2500) continue;
+
+      rawParks.push({
+        id: `osm_${ek}`,
+        osmType: el.type,
+        osmId: el.id,
+        name: rawName || "鄰里公園",
+        lat: cLat,
+        lng: cLng,
+        bounds: el.bounds || null,
+        areaM2: areaM2 > 0 ? areaM2 : 9500, // OSM 單點小公園預設半徑約 55m
+        areaHa: areaM2 > 0 ? areaHa : 0.95,
+        dPlayer,
+      });
+    }
+  }
+
+  rawParks.sort((a, b) => b.areaM2 - a.areaM2);
+  const acceptedLarge = [];
+  const acceptedSmall = [];
+  const finalLarge = [];
+  const finalSmall = [];
+
+  for (const pk of rawParks) {
+    if (pk.areaHa >= 15) {
+      const dupLg = acceptedLarge.some((ap) => distMeters(pk.lat, pk.lng, ap.lat, ap.lng) < 350);
+      if (dupLg) continue;
+      acceptedLarge.push(pk);
+
+      const fallbackPoly = pk.bounds
+        ? makeBoundsPoly(pk.bounds)
+        : makeApproxPoly(pk.lat, pk.lng, Math.sqrt(pk.areaM2 / Math.PI), Math.sqrt(pk.areaM2 / Math.PI));
+      const ent = pickSouthEntrance(fallbackPoly, pk.lat, pk.lng);
+
+      finalLarge.push({
+        id: pk.id,
+        osmType: pk.osmType,
+        osmId: pk.osmId,
+        name: pk.name,
+        category: `大型公園 (${pk.areaHa}公頃·突圍)`,
+        lat: ent.lat,
+        lng: ent.lng,
+        centerLat: pk.lat,
+        centerLng: pk.lng,
+        entrance: ent,
+        polygon: fallbackPoly,
+        areaHa: pk.areaHa,
+        isLargePark: true,
+        radiusM: Math.round(Math.sqrt(pk.areaM2 / Math.PI)),
+      });
+    } else {
+      const insideLarge = acceptedLarge.some((lg) => distMeters(pk.lat, pk.lng, lg.lat, lg.lng) < Math.max(180, Math.sqrt(lg.areaM2 / Math.PI)));
+      const dupSm = acceptedSmall.some((ap) => distMeters(pk.lat, pk.lng, ap.lat, ap.lng) < SMALL_DEDUP_M);
+      if (insideLarge || dupSm) continue;
+      acceptedSmall.push(pk);
+
+      if (pk.areaHa >= 7) {
+        // 7 ~ 15 公頃：中型公園生成 2 個不相鄰副本（皆在公園內）
+        const subR = clamp(Math.round(Math.sqrt((pk.areaM2 * 0.42) / Math.PI)), 50, 120);
+        const spanM = clamp(Math.round(Math.sqrt(pk.areaM2) * 0.28), 70, 135);
+        const bearBase = (hashSiteSeed(pk.id, 7) % 180);
+        const pA = offsetLatLng(pk.lat, pk.lng, spanM, bearBase);
+        const pB = offsetLatLng(pk.lat, pk.lng, spanM, normDeg(bearBase + 180));
+        finalSmall.push({
+          id: `${pk.id}_A`,
+          name: `${pk.name}·北區`,
+          category: `中型公園 (${pk.areaHa}公頃)`,
+          lat: pA.lat,
+          lng: pA.lng,
+          areaHa: pk.areaHa,
+          isLargePark: false,
+          isSmall: true,
+          radiusM: subR,
+        });
+        finalSmall.push({
+          id: `${pk.id}_B`,
+          name: `${pk.name}·南區`,
+          category: `中型公園 (${pk.areaHa}公頃)`,
+          lat: pB.lat,
+          lng: pB.lng,
+          areaHa: pk.areaHa,
+          isLargePark: false,
+          isSmall: true,
+          radiusM: subR,
+        });
+      } else {
+        // < 7 公頃：小型公園生成 1 個副本（圓形邊界 = 公園實際大小）
+        const parkR = clamp(Math.round(Math.sqrt(pk.areaM2 / Math.PI)), 40, 145);
+        finalSmall.push({
+          id: pk.id,
+          name: pk.name,
+          category: `小型公園 (${pk.areaHa}公頃)`,
+          lat: pk.lat,
+          lng: pk.lng,
+          areaHa: pk.areaHa,
+          isLargePark: false,
+          isSmall: true,
+          radiusM: parkR,
+        });
+      }
+    }
+  }
+
+  // 獨立活動中心／聚會所：若位在已收錄公園內或 180m 內不重複設點
+  for (const h of rawHalls) {
+    const nearLarge = finalLarge.some((lg) => distMeters(h.lat, h.lng, lg.centerLat ?? lg.lat, lg.centerLng ?? lg.lng) < Math.max(180, lg.radiusM || 200));
+    const nearSmall = finalSmall.some((fs) => distMeters(h.lat, h.lng, fs.lat, fs.lng) < SMALL_DEDUP_M);
+    if (nearLarge || nearSmall) continue;
+    finalSmall.push({
+      id: h.id,
+      name: h.name,
+      category: "活動中心/聚會所",
+      lat: h.lat,
+      lng: h.lng,
+      areaHa: h.areaHa,
+      isLargePark: false,
+      isSmall: true,
+      radiusM: 55,
+    });
+  }
+
+  // 第 2 段：只針對 OSM 找到的大型公園補抓真實多邊形邊界
+  await hydrateLargeParkPolygons(finalLarge);
+
+  // 合併內建知名大型公園（知卡宣、美崙山、太平洋公園、大安森林、中央公園），確保不被洗掉
+  for (const fbPk of FALLBACK_PARKS) {
+    const exists = finalLarge.some((lg) =>
+      distMeters(fbPk.centerLat ?? fbPk.lat, fbPk.centerLng ?? fbPk.lng, lg.centerLat ?? lg.lat, lg.centerLng ?? lg.lng) < 650
+    );
+    if (!exists) finalLarge.push({ ...fbPk });
+  }
+
+  militaryZones = milList;
+  finalSmall.sort((a, b) => distMeters(lat, lng, a.lat, a.lng) - distMeters(lat, lng, b.lat, b.lng));
+  const combined = [...finalLarge, ...finalSmall.slice(0, 20)];
+
+  osmSites = combined;
+  lastOsmFetchMs = Date.now();
+  lastOsmLat = lat;
+  lastOsmLng = lng;
+  osmStatus = data
+    ? `已載入 ${finalLarge.length} 大型突圍 / ${Math.min(20, finalSmall.length)} 中小型據點`
+    : `掃描逾時·保留 ${finalLarge.length} 處大型突圍公園`;
+  saveOsmCache(lat, lng, osmSites, militaryZones);
+
   osmFetching = false;
   ctx.onSitesUpdated?.();
   return osmSites;
@@ -724,7 +818,7 @@ function hashSiteSeed(siteId, slotIdx) {
   return h >>> 0;
 }
 
-// ── V9.6：大型公園突圍 24H 全時段顯示；中小型公園每 4 小時輪替出現地點（不每次相同） ──
+// ── V9.6：大型公園突圍 24H 全時段顯示；中小型公園每 4 小時輪替地點並保底至少開放 4 處 ──
 export function getAllDungeonSites(now = ctx.now()) {
   const base = osmSites.length > 0 ? osmSites : FALLBACK_PARKS;
   const slotIdx = Math.floor(now / ROTATION_MS);
@@ -733,8 +827,11 @@ export function getAllDungeonSites(now = ctx.now()) {
 
   let activeSmalls = smallOnes;
   if (smallOnes.length > 4) {
-    activeSmalls = smallOnes.filter((s) => (hashSiteSeed(`${s.id}_loc`, slotIdx) % 100) < 60);
-    if (activeSmalls.length < 3) activeSmalls = smallOnes.slice(0, 3);
+    activeSmalls = smallOnes.filter((s) => (hashSiteSeed(`${s.id}_loc`, slotIdx) % 100) < 65);
+    if (activeSmalls.length < 4) {
+      const sorted = smallOnes.slice().sort((a, b) => hashSiteSeed(`${a.id}_rot`, slotIdx) - hashSiteSeed(`${b.id}_rot`, slotIdx));
+      activeSmalls = sorted.slice(0, 4);
+    }
   }
 
   const list = [...largeOnes, ...activeSmalls];
@@ -911,10 +1008,10 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
       return { ok: false, error: `場地已鎖定 4 小時（剩 ${ctx.fmtMMSS(slot.cooldownUntil - now)}）` };
     }
     const keyMeta = getRequiredKeyMeta(difficulty);
-    if (Number(playerState.inv?.[keyMeta.keyId] || 0) <= 0) {
+    if (!playerState.devTestMode && Number(playerState.inv?.[keyMeta.keyId] || 0) <= 0) {
       return { ok: false, error: `${keyMeta.name}不足` };
     }
-    consumedKey = true;
+    consumedKey = !playerState.devTestMode;
     consumedKeyId = keyMeta.keyId;
   }
 
@@ -1006,7 +1103,6 @@ export async function releaseSiteSlot(db, fb, site, playerState, cleared, prevCo
     }, { merge: true });
   } catch (_) {}
 }
-
 export function buildDungeonMapMarkers(playerState, onSelectSite, now = ctx.now()) {
   const sites = getAllDungeonSites(now);
   return sites.map((site) => {
@@ -1229,7 +1325,8 @@ export function stepMedicHeal(mob, allMobs, now = ctx.now()) {
     if (ratio < lowestRatio) { lowestRatio = ratio; target = m; }
   }
   if (!target) return null;
-  const amount = Math.round(Math.max(18, (target.maxHp || 100) * 0.16));
+  const rawAmt = Math.round(Math.max(18, (target.maxHp || 100) * 0.16));
+  const amount = target.isBoss ? Math.min(180, rawAmt) : rawAmt;
   target.hp = Math.min(target.maxHp || 100, target.hp + amount);
   mob.nextHealAt = now + 6500;
   mob.healFxUntil = now + 1100;
@@ -1498,6 +1595,7 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
       ctx.showToast?.(`🧪 已擊毀測試載具【${vehicle.name}】（測試結束，已回復測試前狀態）`, 2400);
       if (vehicle.isTestEntity && !hasActiveTestVehicle()) {
         ctx.onTestVehicleFinished?.(true, vehicle);
+        ctx.onTestVehicleCleared?.(true, vehicle);
       }
       return { hit: true, armored, effDmg, destroyed: true, rewardCoins: 0, rewardPts: 0, bountyCleared: false };
     }
