@@ -1,11 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.6 (獨立戰術地圖模組 map.js)
+// GLOBAL AR HUNT v10.0 (獨立戰術地圖模組 map.js)
 // 增量更新：
-// 1. 大型公園「突圍」(≥15公頃) 改繪製真實公園多邊形邊界 (L.polygon) 與入口圖釘，不再以圓圈標示
-// 2. 中小型公園依實際公園面積繪製等比圓形邊界
+// 1. 修正 dungeon.js 引入版本號對齊 ?v=10.0，修復戰術地圖無法顯示寶箱／NPC／載具的模組分身 Bug
+// 2. 大型公園「突圍」(≥15公頃) 繪製真實公園多邊形邊界與中心圖釘，文案同步為「任一邊界 3m 開啟」
 // 3. 戰術地圖不限距離顯示所有寶箱與 NPC，點擊事件氣泡 8 秒後自動消失
 // ==========================================================
-import { getV9SceneEntities } from "./dungeon.js?v=9.0";
+import { getV9SceneEntities } from "./dungeon.js?v=10.0";
 
 const TILE_URLS = {
   dark: {
@@ -310,7 +310,7 @@ function renderDungeonMarkers() {
     const isLargePark = Boolean(item.isLargePark || item.variantId === "extraction_park");
     const col = resolveDungeonMarkerColor(item);
 
-    // 1) 大型公園突圍：改畫真實公園多邊形邊界（不畫圓圈），並將圖釘置於公園入口
+    // 1) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘（任一邊界 3m 開啟）
     if (isLargePark && Array.isArray(item.polygon) && item.polygon.length >= 3) {
       L.polygon(item.polygon, {
         color: col,
@@ -321,9 +321,9 @@ function renderDungeonMarkers() {
         interactive: false,
       }).addTo(dungeonGroup);
 
-      const entLat = item.entrance?.lat ?? item.lat;
-      const entLng = item.entrance?.lng ?? item.lng;
-      const m = L.circleMarker([entLat, entLng], {
+      const pinLat = item.centerLat ?? item.lat;
+      const pinLng = item.centerLng ?? item.lng;
+      const m = L.circleMarker([pinLat, pinLng], {
         radius: 9,
         color: "#fef08a",
         weight: 2.6,
@@ -332,10 +332,10 @@ function renderDungeonMarkers() {
       }).addTo(dungeonGroup);
 
       const areaTxt = item.areaHa ? ` · ${item.areaHa}公頃` : "";
-      const tipText = `🌲 ${item.name} [突圍·24H]${areaTxt} · 入口 3m 開啟`;
+      const tipText = `🌲 ${item.name} [突圍·24H]${areaTxt} · 任一邊界 3m 開啟`;
       m.on("click", (ev) => {
         L.DomEvent.stopPropagation(ev);
-        showTimedMapTip(entLat, entLng, tipText, EVENT_TIP_DURATION_MS);
+        showTimedMapTip(pinLat, pinLng, tipText, EVENT_TIP_DURATION_MS);
         if (typeof item.onClick === "function") item.onClick(item);
       });
       return;
