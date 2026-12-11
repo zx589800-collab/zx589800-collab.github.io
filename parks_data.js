@@ -1,13 +1,13 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 全台 32 大公園、任意邊界 3m 距離算法與雙段獨立 OSM 掃描 (parks_data.js)
 // 從 dungeon.js 拆出瘦身：
-// 1. 第 1 段獨立輕量掃描 3km 中小型公園與活動中心（秒回上圖，不再因 10km 查詢逾時全軍覆沒）
+// 1. 第 1 段獨立輕量掃描 3km 中小型公園與活動中心（改用標準 out bb 語法與精準比對，修復 HTTP 400 錯誤）
 // 2. 第 2 段背景非同步掃描 10km 大型公園並補抓真實多邊形邊界
 // 3. 新增 getDistanceToLargeParkBoundary：任意一段多邊形邊界 3m 內或園區內皆可開啟突圍
 // ==========================================================
 import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=9.0";
 
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v10";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v10_fix";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
 const SMALL_PARK_SCAN_M = 3000;
@@ -17,8 +17,8 @@ const MILITARY_EXCLUSION_M = 280;
 
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
-  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ];
 
 const MOUNTAIN_PARK_RE = /國家公園|山脈|登山|步道|森林遊樂區|保護區|國家風景區|national\s*park|mountain/i;
@@ -202,6 +202,7 @@ let lastOsmLat = null;
 let lastOsmLng = null;
 let osmFetching = false;
 let osmStatus = "尚未掃描";
+let lastHttpErr = "";
 
 export function getOsmSites() { return osmSites; }
 export function getOsmStatus() { return osmStatus; }
@@ -234,7 +235,8 @@ function saveOsmCache(lat, lng, sites, milZones) {
   } catch (_) {}
 }
 
-async function fetchOverpassJson(query, timeoutMs = 9500) {
+async function fetchOverpassJson(query, timeoutMs = 10000) {
+  lastHttpErr = "";
   for (const url of OVERPASS_ENDPOINTS) {
     try {
       const ctrl = new AbortController();
@@ -246,10 +248,31 @@ async function fetchOverpassJson(query, timeoutMs = 9500) {
         signal: ctrl.signal,
       });
       clearTimeout(tid);
-      if (!resp.ok) continue;
+      if (!resp.ok) {
+        lastHttpErr = `HTTP ${resp.status}`;
+        continue;
+      }
       const data = await resp.json();
       if (data && Array.isArray(data.elements)) return data;
-    } catch (_) {}
+    } catch (e) {
+      lastHttpErr = e?.name === "AbortError" ? "逾時" : "連線失敗";
+    }
+  }
+  return null;
+}
+
+function getElementCenter(el) {
+  if (typeof el.lat === "number" && typeof el.lon === "number") {
+    return { lat: el.lat, lng: el.lon };
+  }
+  if (el.center && typeof el.center.lat === "number" && typeof el.center.lon === "number") {
+    return { lat: el.center.lat, lng: el.center.lon };
+  }
+  if (el.bounds) {
+    return {
+      lat: (el.bounds.minlat + el.bounds.maxlat) / 2,
+      lng: (el.bounds.minlon + el.bounds.maxlon) / 2,
+    };
   }
   return null;
 }
@@ -265,7 +288,7 @@ async function hydrateLargeParkPolygons(largeSites) {
   if (!clauses.length) return;
 
   const q = `[out:json][timeout:10];(${clauses.join("")});out geom;`;
-  const data = await fetchOverpassJson(q, 10000);
+  const data = await fetchOverpassJson(q, 10500);
   if (!data?.elements?.length) return;
 
   const byKey = new Map();
@@ -296,7 +319,7 @@ function mergeLargeWithFallbacks(largeList) {
   return out;
 }
 
-// ── V10.0 雙段獨立掃描：第 1 段專掃 3km 中小型公園(快速回傳上圖)；第 2 段再補抓 10km 大型公園 ──
+// ── V10.0 雙段獨立掃描：第 1 段專掃 3km 中小型公園(out bb 快速回傳上圖)；第 2 段再補抓 10km 大型公園 ──
 export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated = null) {
   if (typeof lat !== "number" || typeof lng !== "number") return osmSites;
   const now = Date.now();
@@ -310,9 +333,9 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
   osmFetching = true;
   osmStatus = "第 1 段：掃描 3km 中小型公園與活動中心…";
 
-  // ── 第 1 段：極輕量 3km 中小型公園／活動中心＋軍事區查詢（1~2 秒內完成） ──
-  const smallQuery = `[out:json][timeout:8];(nwr["leisure"~"park|garden"](around:${SMALL_PARK_SCAN_M},${lat},${lng});nwr["landuse"="recreation_ground"](around:${SMALL_PARK_SCAN_M},${lat},${lng});nwr["amenity"~"community_centre|townhall"](around:2500,${lat},${lng});nwr["landuse"="military"](around:2500,${lat},${lng});nwr["military"](around:2500,${lat},${lng}););out center bb 140;`;
-  const smallData = await fetchOverpassJson(smallQuery, 9500);
+  // ── 第 1 段：標準 out bb 輕量查詢（不混用 center 與 bb，精準比對加速） ──
+  const smallQuery = `[out:json][timeout:9];(nwr["leisure"="park"](around:${SMALL_PARK_SCAN_M},${lat},${lng});nwr["leisure"="garden"](around:${SMALL_PARK_SCAN_M},${lat},${lng});nwr["landuse"="recreation_ground"](around:${SMALL_PARK_SCAN_M},${lat},${lng});nwr["amenity"="community_centre"](around:2500,${lat},${lng});nwr["amenity"="townhall"](around:2500,${lat},${lng});nwr["landuse"="military"](around:2500,${lat},${lng}););out bb 160;`;
+  const smallData = await fetchOverpassJson(smallQuery, 10500);
 
   const rawSmallParks = [];
   const rawHalls = [];
@@ -326,9 +349,9 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
       if (seen.has(ek)) continue;
       seen.add(ek);
       const tags = el.tags || {};
-      const cLat = el.lat ?? el.center?.lat;
-      const cLng = el.lon ?? el.center?.lon;
-      if (typeof cLat !== "number" || typeof cLng !== "number") continue;
+      const center = getElementCenter(el);
+      if (!center) continue;
+      const cLat = center.lat, cLng = center.lng;
       const rawName = (tags.name || tags["name:zh"] || "").trim();
 
       if (tags.landuse === "military" || tags.military || MILITARY_RE.test(rawName)) {
@@ -356,7 +379,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
 
       const isParkTag = tags.leisure === "park" || tags.leisure === "garden" || tags.landuse === "recreation_ground";
       if (!isParkTag) continue;
-      if (!rawName && areaM2 < 2000) continue;
+      if (!rawName && areaM2 < 600) continue;
 
       if (areaHa >= 15) {
         const poly = el.bounds ? makeBoundsPoly(el.bounds) : makeApproxPoly(cLat, cLng, Math.sqrt(areaM2 / Math.PI), Math.sqrt(areaM2 / Math.PI));
@@ -417,22 +440,22 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
   lastOsmLng = lng;
   osmStatus = smallData
     ? `已載入 ${initialLarge.length} 大型突圍 / ${keptSmall.length} 中小型據點`
-    : `中小型逾時·保留 ${initialLarge.length} 大型突圍`;
+    : `掃描失敗(${lastHttpErr || "逾時"})·保留 ${initialLarge.length} 大型突圍`;
   saveOsmCache(lat, lng, osmSites, militaryZones);
   onUpdated?.();
 
   // ── 第 2 段：獨立補抓 10km 大型公園真實多邊形（即使失敗也不影響第 1 段已抓到的中小型公園） ──
   try {
-    const largeQuery = `[out:json][timeout:9];(way["leisure"~"park|garden"](around:${LARGE_PARK_SCAN_M},${lat},${lng});relation["leisure"~"park|garden"](around:${LARGE_PARK_SCAN_M},${lat},${lng});way["landuse"="recreation_ground"](around:${LARGE_PARK_SCAN_M},${lat},${lng}););out center bb 100;`;
-    const largeData = await fetchOverpassJson(largeQuery, 10000);
+    const largeQuery = `[out:json][timeout:10];(way["leisure"="park"](around:${LARGE_PARK_SCAN_M},${lat},${lng});relation["leisure"="park"](around:${LARGE_PARK_SCAN_M},${lat},${lng});way["landuse"="recreation_ground"](around:${LARGE_PARK_SCAN_M},${lat},${lng}););out bb 100;`;
+    const largeData = await fetchOverpassJson(largeQuery, 10500);
     const extraLarge = foundLargeFromSmall.slice();
 
     if (largeData?.elements) {
       for (const el of largeData.elements) {
         const tags = el.tags || {};
-        const cLat = el.lat ?? el.center?.lat;
-        const cLng = el.lon ?? el.center?.lon;
-        if (typeof cLat !== "number" || typeof cLng !== "number" || !el.bounds) continue;
+        const center = getElementCenter(el);
+        if (!center || !el.bounds) continue;
+        const cLat = center.lat, cLng = center.lng;
         const rawName = (tags.name || tags["name:zh"] || "").trim();
         if (tags.boundary === "national_park" || MOUNTAIN_PARK_RE.test(rawName) || MILITARY_RE.test(rawName)) continue;
 
