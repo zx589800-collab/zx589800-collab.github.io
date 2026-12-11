@@ -1,8 +1,8 @@
 // ==========================================================
-// tutorial.js v9.5
-// 基於 v9.0 純增量更新：
-// 1. 修復防爆盾需 250 分解鎖導致新玩家卡在步驟 3 的問題（未解鎖盾牌時自動改為導覽右上貼邊「🎒 包包」）
-// 2. 步驟 4 對齊 V9.5 雙原點扇形輪盤（#btn-radial-gadget），修正原 #btn-flash 失效問題
+// tutorial.js v9.6
+// 基於 v9.5 純增量更新：
+// 1. 步驟 5「大型公園搜打撤」更名為「大型公園突圍」，並對齊 1200m 雷達與 V9.6 版本標示
+// 2. 步驟 3 與步驟 4 同步補充 6 格投擲物 0 冷卻配置與榮譽幣商店說明
 // 3. 完整保留原有 5 步索引與 game.js advanceTutorialIf(0~4) 介面相容
 // ==========================================================
 import { $, clamp } from "./utils.js?v=9.0";
@@ -12,7 +12,7 @@ const TUT_STORAGE_KEY = "arhunt_tut_v1";
 const TUTORIAL_STEPS = [
   {
     title: "🎯 步驟 1/5：對準測試標靶並開火",
-    desc: "已為你開啟室內測試標靶！轉動手機瞄準前方標靶，按下 <b>FIRE</b> 射擊。",
+    desc: "已為你開啟室內測試標靶！轉動手機瞄準前方標靶，按下 <b>FIRE</b> 射擊（移動或殘血時會影響準心穩定度）。",
     targetId: "btn-fire",
   },
   {
@@ -27,18 +27,18 @@ const TUTORIAL_STEPS = [
     // 未解鎖 250 分防爆盾時自動切換的替代步驟（避免卡關）
     fallback: {
       title: "🎒 步驟 3/5：開啟戰術背包與外觀紙娃娃",
-      desc: "點擊右上貼邊的 <b>🎒 負重包包</b> 可檢視物資、自訂角色外觀、切換槍械工坊與個人倉庫（防爆盾可於積分商店 250 分永久解鎖）。",
+      desc: "點擊右上貼邊的 <b>🎒 負重包包</b> 可配置 6 格投擲物、檢視五級零件與角色外觀、切換槍械工坊與個人倉庫（防爆盾可於榮譽幣商店 250 分永久解鎖）。",
       targetId: "btn-bag-dock",
     },
   },
   {
     title: "⚡ 步驟 4/5：使用雙原點道具投擲閃光彈",
-    desc: "短按下方 <b>⚡ 道具</b> 原點投出閃光彈（長壓 0.3 秒可展開煙霧彈與手榴彈；教學期間不消耗庫存，記得背對閃光避免致盲）。",
+    desc: "短按下方 <b>⚡ 道具</b> 原點投出閃光彈（0 冷卻，長壓 0.3 秒可展開煙霧彈與手榴彈，快捷欄上限 6 顆；教學期間不消耗庫存，記得背對閃光避免致盲）。",
     targetId: "btn-radial-gadget",
   },
   {
     title: "🗺️ 步驟 5/5：開啟戰術地圖查看副本與事件",
-    desc: "最後點擊左上角 <b>雷達</b> 或右上角 <b>🗺️ 地圖</b> 查看公園副本、大型公園搜打撤與道路隨機 NPC 事件，完訓立即領取 <b>+50 幣</b> 獎勵！",
+    desc: "最後點擊左上角 <b>1200m 雷達</b> 或右上角 <b>🗺️ 地圖</b> 查看公園／活動中心副本、大型公園突圍與道路隨機 NPC 事件，完訓立即領取 <b>+50 信用</b> 獎勵！",
     targetId: "btn-map",
   },
 ];
@@ -118,7 +118,7 @@ export function startTutorial(force = false) {
     if ($("chk-targets")) $("chk-targets").checked = true;
     deps.spawnTestTargets?.();
   }
-  deps.showToast?.("🎓 V9.5 新手互動教學已啟動，完成 5 步即可領取 +50 幣！", 2600);
+  deps.showToast?.("🎓 V9.6 新手互動教學已啟動，完成 5 步即可領取 +50 戰爭信用！", 2600);
   applyTutorialStepUI();
 }
 
@@ -132,7 +132,7 @@ export function finishTutorial(completed = true) {
   if (completed) {
     state.coins += 50;
     deps.playTone?.("hit");
-    deps.showToast?.("🎉 新手訓練完成！獲得 +50 遊戲幣獎勵！", 3200);
+    deps.showToast?.("🎉 新手訓練完成！獲得 +50 戰爭信用獎勵！", 3200);
     deps.updateHudDom?.();
     deps.syncSelf?.(true);
   } else {
