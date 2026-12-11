@@ -1,11 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 全台 32 大公園、任意邊界 3m 距離算法與雙段獨立 OSM 掃描 (parks_data.js)
-// 修正：
-// 1. 加入 60 秒自動掃描失敗冷卻鎖，避免 GPS 每 20 秒連打 Overpass 遭限流封鎖
-// 2. 改採 GET 請求免 CORS preflight，並將第 2 段請求間隔拉長至 1.8 秒降低限流機率
-// 3. 維持八角形/內建多邊形保護與既有中小型據點保留，不因重掃失敗而清空地圖
+// GLOBAL AR HUNT v10.0 - 全台 32 大公園、任意邊界 3m、Photon 備援掃描與道路貼邊系統 (parks_data.js)
+// 更新：
+// 1. 新增 Photon OSM 備援查詢：Overpass 限流或斷線時自動改用 Photon 抓 3km 內公園與活動中心
+// 2. 新增周邊道路快取 (Overpass + OSRM 步行道路吸附備援) 與 pickRoadsidePoint（貼道路左右 2.5m 生成）
+// 3. 維持 60 秒失敗冷卻、八角形/內建多邊形保護與既有中小型據點保留
 // ==========================================================
-import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=9.0";
+import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
 const OSM_CACHE_KEY = "ar_osm_parks_cache_v10_poly";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -16,16 +16,23 @@ const LARGE_PARK_SCAN_M = 10000;
 const SMALL_DEDUP_M = 180;
 const MILITARY_EXCLUSION_M = 280;
 
+const ROAD_SCAN_M = 220;
+const ROAD_RESCAN_MOVE_M = 120;
+const ROAD_CACHE_TTL_MS = 5 * 60 * 1000;
+
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
   "https://lz4.overpass-api.de/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
 ];
+const PHOTON_ENDPOINT = "https://photon.komoot.io/api/";
+const OSRM_NEAREST_ENDPOINT = "https://router.project-osrm.org/nearest/v1/foot/";
 
 const MOUNTAIN_PARK_RE = /國家公園|山脈|登山|步道|森林遊樂區|保護區|國家風景區|national\s*park|mountain/i;
 const MILITARY_RE = /營區|軍營|軍事|基地|部隊|指揮部|憲兵|空軍|海軍|陸軍|聯勤|彈藥庫|military|barracks|airfield/i;
 const COMMUNITY_HALL_RE = /活動中心|聚會所|集會所|里民|社區中心|文化館|體育館/i;
+const PHOTON_NOISE_RE = /停車場|停車|公車|客運|車站|轉運站|站$|路$|街$|巷$|弄$|號$|診所|藥局|超商|飯店|旅館|民宿|餐廳|咖啡|銀行|郵局|國小|國中|高中|大學|幼稚園|幼兒園/i;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -102,7 +109,6 @@ export function isPointInPolygon(lat, lng, ring) {
   return inside;
 }
 
-// 計算玩家到多邊形「任一邊界」的最短距離（公尺）；若玩家已在多邊形內部則回傳 0
 export function getDistanceToLargeParkBoundary(lat, lng, site) {
   if (!site) return Infinity;
   const ring = site.polygon;
@@ -259,6 +265,13 @@ let osmFetching = false;
 let osmStatus = "尚未掃描";
 let lastHttpErr = "";
 
+// ── 周邊真實道路線段快取（供 NPC 與路上寶箱貼路邊生成） ──
+let roadPoints = [];
+let lastRoadFetchMs = 0;
+let lastRoadLat = null;
+let lastRoadLng = null;
+let roadFetching = false;
+
 export function getOsmSites() { return osmSites; }
 export function getOsmStatus() { return osmStatus; }
 export function getMilitaryZonesCount() { return militaryZones.length; }
@@ -290,7 +303,7 @@ function saveOsmCache(lat, lng, sites, milZones) {
   } catch (_) {}
 }
 
-async function fetchOverpassJson(query, timeoutMs = 11000) {
+async function fetchOverpassJson(query, timeoutMs = 10000) {
   lastHttpErr = "";
   const encoded = encodeURIComponent(query);
   for (const url of OVERPASS_ENDPOINTS) {
@@ -315,19 +328,234 @@ async function fetchOverpassJson(query, timeoutMs = 11000) {
   return null;
 }
 
-function getElementCenter(el) {
-  if (typeof el.lat === "number" && typeof el.lon === "number") {
-    return { lat: el.lat, lng: el.lon };
+// ── Photon OSM 備援查詢：免限流、秒回 3km 內公園與活動中心 ──
+async function fetchPhotonQuery(qText, lat, lng, limit = 25) {
+  try {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 7000);
+    const url = `${PHOTON_ENDPOINT}?q=${encodeURIComponent(qText)}&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}&limit=${limit}`;
+    const resp = await fetch(url, { method: "GET", signal: ctrl.signal });
+    clearTimeout(tid);
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    return Array.isArray(data?.features) ? data.features : [];
+  } catch (_) {
+    return [];
   }
-  if (el.center && typeof el.center.lat === "number" && typeof el.center.lon === "number") {
-    return { lat: el.center.lat, lng: el.center.lon };
+}
+
+async function fetchPhotonFallbackSites(lat, lng, initialLarge) {
+  const [parkFeats, hallFeats] = await Promise.all([
+    fetchPhotonQuery("公園", lat, lng, 30),
+    fetchPhotonQuery("活動中心", lat, lng, 16),
+  ]);
+
+  const rawSmall = [];
+  const seen = new Set();
+
+  const processFeat = (feat, expectHall) => {
+    const coords = feat?.geometry?.coordinates;
+    const props = feat?.properties || {};
+    if (!Array.isArray(coords) || coords.length < 2) return;
+    const cLng = Number(coords[0]), cLat = Number(coords[1]);
+    if (!Number.isFinite(cLat) || !Number.isFinite(cLng)) return;
+    if (distMeters(lat, lng, cLat, cLng) > SMALL_PARK_SCAN_M) return;
+
+    const name = String(props.name || "").trim();
+    if (!name || MOUNTAIN_PARK_RE.test(name) || MILITARY_RE.test(name) || PHOTON_NOISE_RE.test(name)) return;
+
+    const osmId = props.osm_id ? `${props.osm_type || "P"}_${props.osm_id}` : `${cLat.toFixed(4)}_${cLng.toFixed(4)}`;
+    if (seen.has(osmId)) return;
+    seen.add(osmId);
+
+    const val = String(props.osm_value || "").toLowerCase();
+    const isHall = expectHall || val === "community_centre" || val === "townhall" || COMMUNITY_HALL_RE.test(name);
+    const isPark = !isHall && (val === "park" || val === "garden" || val === "recreation_ground" || /公園|綠地|廣場/i.test(name));
+    if (!isHall && !isPark) return;
+
+    const insideLarge = initialLarge.some((lg) => getDistanceToLargeParkBoundary(cLat, cLng, lg) <= 30);
+    if (insideLarge) return;
+    if (rawSmall.some((fs) => distMeters(cLat, cLng, fs.lat, fs.lng) < SMALL_DEDUP_M)) return;
+
+    rawSmall.push({
+      id: `ph_${osmId}`,
+      name,
+      category: isHall ? "活動中心/聚會所" : "鄰里公園 (Photon)",
+      lat: cLat,
+      lng: cLng,
+      areaHa: isHall ? 0.3 : 0.9,
+      isLargePark: false,
+      isSmall: true,
+      radiusM: isHall ? 55 : 68,
+    });
+  };
+
+  parkFeats.forEach((f) => processFeat(f, false));
+  hallFeats.forEach((f) => processFeat(f, true));
+
+  rawSmall.sort((a, b) => distMeters(lat, lng, a.lat, a.lng) - distMeters(lat, lng, b.lat, b.lng));
+  return rawSmall.slice(0, 28);
+}
+
+// ── 周邊道路抓取（Overpass 優先；限流時改用 OSRM 步行道路吸附 API） ──
+async function fetchOsrmRoadSamples(lat, lng) {
+  const dirs = [0, 45, 90, 135, 180, 225, 270, 315];
+  const jobs = dirs.map(async (deg) => {
+    const sampleDist = 28 + (deg % 90 === 0 ? 18 : 34);
+    const pt = offsetLatLng(lat, lng, sampleDist, deg);
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 4500);
+    try {
+      const resp = await fetch(`${OSRM_NEAREST_ENDPOINT}${pt.lng.toFixed(6)},${pt.lat.toFixed(6)}?number=1`, {
+        method: "GET",
+        signal: ctrl.signal,
+      });
+      clearTimeout(tid);
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      const loc = data?.waypoints?.[0]?.location;
+      if (!Array.isArray(loc) || loc.length < 2) return null;
+      const rLng = Number(loc[0]), rLat = Number(loc[1]);
+      if (distMeters(lat, lng, rLat, rLng) > 160) return null;
+      // 順便抓 10m 外的相鄰點估算道路走向
+      const pt2 = offsetLatLng(rLat, rLng, 12, normDeg(deg + 90));
+      let roadBear = normDeg(deg + 90);
+      try {
+        const resp2 = await fetch(`${OSRM_NEAREST_ENDPOINT}${pt2.lng.toFixed(6)},${pt2.lat.toFixed(6)}?number=1`);
+        if (resp2.ok) {
+          const d2 = await resp2.json();
+          const loc2 = d2?.waypoints?.[0]?.location;
+          if (Array.isArray(loc2) && distMeters(rLat, rLng, loc2[1], loc2[0]) >= 3) {
+            roadBear = bearingDeg(rLat, rLng, loc2[1], loc2[0]);
+          }
+        }
+      } catch (_) {}
+      return { lat: rLat, lng: rLng, bearing: roadBear };
+    } catch (_) {
+      clearTimeout(tid);
+      return null;
+    }
+  });
+
+  const settled = await Promise.all(jobs);
+  const out = [];
+  for (const item of settled) {
+    if (!item) continue;
+    if (out.some((p) => distMeters(p.lat, p.lng, item.lat, item.lng) < 10)) continue;
+    out.push(item);
   }
-  if (el.bounds) {
+  return out;
+}
+
+export async function refreshNearbyRoads(lat, lng, force = false) {
+  if (typeof lat !== "number" || typeof lng !== "number") return roadPoints;
+  if (roadFetching) return roadPoints;
+  const now = Date.now();
+  if (!force && lastRoadLat != null && lastRoadLng != null && roadPoints.length >= 6) {
+    if (distMeters(lastRoadLat, lastRoadLng, lat, lng) < ROAD_RESCAN_MOVE_M && now - lastRoadFetchMs < ROAD_CACHE_TTL_MS) {
+      return roadPoints;
+    }
+  }
+
+  roadFetching = true;
+  try {
+    let collected = [];
+    // 先嘗試 OSRM 步行道路吸附（極快且不限流，確保穩定有真實道路點）
+    collected = await fetchOsrmRoadSamples(lat, lng);
+
+    // 若 Overpass 近期沒有被限流，再補充精細道路線段中點
+    if (Date.now() - lastFailMs > FAIL_COOLDOWN_MS) {
+      const roadBbox = makeBboxStr(lat, lng, ROAD_SCAN_M);
+      const q = `[out:json][timeout:7][bbox:${roadBbox}];way["highway"~"^(residential|tertiary|secondary|primary|unclassified|living_street|service|pedestrian|footway)$"];out geom 40;`;
+      const data = await fetchOverpassJson(q, 6500);
+      if (data?.elements?.length) {
+        const segPts = [];
+        for (const el of data.elements) {
+          const geom = el.geometry;
+          if (!Array.isArray(geom) || geom.length < 2) continue;
+          for (let i = 0; i < geom.length - 1; i++) {
+            const a = geom[i], b = geom[i + 1];
+            const segLen = distMeters(a.lat, a.lon, b.lat, b.lon);
+            if (segLen < 6) continue;
+            const mLat = (a.lat + b.lat) / 2;
+            const mLng = (a.lon + b.lon) / 2;
+            const bear = bearingDeg(a.lat, a.lon, b.lat, b.lon);
+            segPts.push({ lat: mLat, lng: mLng, bearing: bear });
+            if (segPts.length >= 80) break;
+          }
+          if (segPts.length >= 80) break;
+        }
+        if (segPts.length >= 4) collected = segPts;
+      }
+    }
+
+    if (collected.length > 0) {
+      roadPoints = collected;
+      lastRoadFetchMs = Date.now();
+      lastRoadLat = lat;
+      lastRoadLng = lng;
+    }
+    return roadPoints;
+  } finally {
+    roadFetching = false;
+  }
+}
+
+// 挑選「貼道路左／右側 2.5m」的真實可抵達位置（NPC 與路上寶箱專用）
+export function pickRoadsidePoint(lat, lng, minM = 20, maxM = 65, preferredHeading = null) {
+  if (roadPoints.length < 4 || (lastRoadLat != null && distMeters(lat, lng, lastRoadLat, lastRoadLng) > ROAD_RESCAN_MOVE_M)) {
+    refreshNearbyRoads(lat, lng, false);
+  }
+
+  let candidates = roadPoints.filter((rp) => {
+    const d = distMeters(lat, lng, rp.lat, rp.lng);
+    return d >= minM && d <= maxM && !isNearMilitaryZone(rp.lat, rp.lng);
+  });
+
+  if (candidates.length === 0) {
+    candidates = roadPoints.filter((rp) => {
+      const d = distMeters(lat, lng, rp.lat, rp.lng);
+      return d >= Math.max(10, minM * 0.5) && d <= maxM + 40 && !isNearMilitaryZone(rp.lat, rp.lng);
+    });
+  }
+
+  if (candidates.length > 0) {
+    let picked = null;
+    if (typeof preferredHeading === "number" && !Number.isNaN(preferredHeading) && Math.random() < 0.7) {
+      candidates.sort((a, b) => {
+        const da = Math.abs(((bearingDeg(lat, lng, a.lat, a.lng) - preferredHeading + 540) % 360) - 180);
+        const db = Math.abs(((bearingDeg(lat, lng, b.lat, b.lng) - preferredHeading + 540) % 360) - 180);
+        return da - db;
+      });
+      const pool = candidates.slice(0, Math.min(4, candidates.length));
+      picked = pool[Math.floor(Math.random() * pool.length)];
+    } else {
+      picked = candidates[Math.floor(Math.random() * candidates.length)];
+    }
+
+    const side = Math.random() < 0.5 ? "right" : "left";
+    const curbBear = normDeg((picked.bearing || 0) + (side === "right" ? 90 : -90));
+    const curbPos = offsetLatLng(picked.lat, picked.lng, 2.5, curbBear);
     return {
-      lat: (el.bounds.minlat + el.bounds.maxlat) / 2,
-      lng: (el.bounds.minlon + el.bounds.maxlon) / 2,
+      lat: curbPos.lat,
+      lng: curbPos.lng,
+      roadBearing: picked.bearing || 0,
+      side,
+      onRoad: true,
     };
   }
+
+  // 尚無道路快取時的保底（偏向玩家附近較小距離）
+  const fallbackDist = clamp(minM + Math.random() * Math.max(8, (maxM - minM) * 0.6), 12, maxM);
+  const bear = typeof preferredHeading === "number" ? preferredHeading : Math.random() * 360;
+  const pos = offsetLatLng(lat, lng, fallbackDist, bear);
+  return { lat: pos.lat, lng: pos.lng, roadBearing: bear, side: "right", onRoad: false };
+}
+
+function getElementCenter(el) {
+  if (typeof el.lat === "number" && typeof el.lon === "number") return { lat: el.lat, lng: el.lon };
+  if (el.center && typeof el.center.lat === "number" && typeof el.center.lon === "number") return { lat: el.center.lat, lng: el.center.lon };
+  if (el.bounds) return { lat: (el.bounds.minlat + el.bounds.maxlat) / 2, lng: (el.bounds.minlon + el.bounds.maxlon) / 2 };
   return null;
 }
 
@@ -363,7 +591,6 @@ async function hydrateLargeParkPolygons(largeSites) {
   }
 }
 
-// 合併內建 32 大公園與 OSM 大型公園：僅在 OSM 成功取得真實多邊形時才覆蓋內建邊界，杜絕長方形覆蓋
 function mergeLargeWithFallbacks(osmLargeList) {
   const out = FALLBACK_PARKS.map((p) => ({ ...p, polygon: p.polygon.slice() }));
   for (const lg of (osmLargeList || [])) {
@@ -374,12 +601,8 @@ function mergeLargeWithFallbacks(osmLargeList) {
       if (lg.hasExactPoly && Array.isArray(lg.polygon) && lg.polygon.length >= 3) {
         out[matchIdx] = {
           ...out[matchIdx],
-          osmType: lg.osmType,
-          osmId: lg.osmId,
-          polygon: lg.polygon,
-          hasExactPoly: true,
-          areaHa: lg.areaHa,
-          category: lg.category,
+          osmType: lg.osmType, osmId: lg.osmId,
+          polygon: lg.polygon, hasExactPoly: true, areaHa: lg.areaHa, category: lg.category,
         };
       }
     } else {
@@ -389,10 +612,13 @@ function mergeLargeWithFallbacks(osmLargeList) {
   return out;
 }
 
-// ── V10.0 雙段獨立掃描：防重入＋60秒失敗冷卻＋GET輕量請求 ──
+// ── V10.0 雙源掃描：Overpass 優先 + Photon 自動備援 + 背景更新道路快取 ──
 export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated = null) {
   if (typeof lat !== "number" || typeof lng !== "number") return osmSites;
   if (osmFetching) return osmSites;
+
+  // 背景同步更新周邊道路點（供 NPC / 寶箱貼路邊生成）
+  refreshNearbyRoads(lat, lng, force);
 
   const now = Date.now();
   if (!force && lastFailMs > 0 && now - lastFailMs < FAIL_COOLDOWN_MS) {
@@ -409,19 +635,32 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
 
   try {
     const smallBbox = makeBboxStr(lat, lng, SMALL_PARK_SCAN_M);
-    const smallQuery = `[out:json][timeout:12][bbox:${smallBbox}];(nwr["leisure"="park"];nwr["leisure"="garden"];nwr["landuse"="recreation_ground"];nwr["amenity"="community_centre"];nwr["amenity"="townhall"];nwr["landuse"="military"];);out tags bb 160;`;
-    const smallData = await fetchOverpassJson(smallQuery, 12500);
+    const smallQuery = `[out:json][timeout:10][bbox:${smallBbox}];(nwr["leisure"="park"];nwr["leisure"="garden"];nwr["landuse"="recreation_ground"];nwr["amenity"="community_centre"];nwr["amenity"="townhall"];nwr["landuse"="military"];);out tags bb 160;`;
+    const smallData = await fetchOverpassJson(smallQuery, 10500);
 
     if (!smallData) {
+      // Overpass 限流或斷線 → 立即切換 Photon OSM 備援（免 429 限流）
       lastFailMs = Date.now();
-      const prevSmallCnt = osmSites.filter((s) => !s.isLargePark).length;
-      const prevLargeCnt = osmSites.filter((s) => s.isLargePark).length;
-      if (prevSmallCnt > 0) {
-        osmStatus = `重掃限流(${lastHttpErr || "逾時"})·沿用 ${prevLargeCnt} 大型 / ${prevSmallCnt} 中小型`;
+      osmStatus = "Overpass 限流，切換 Photon OSM 備援掃描…";
+      const baseLarge = mergeLargeWithFallbacks([]);
+      const photonSmalls = await fetchPhotonFallbackSites(lat, lng, baseLarge);
+
+      if (photonSmalls.length > 0) {
+        osmSites = [...baseLarge, ...photonSmalls];
+        lastOsmFetchMs = Date.now();
+        lastOsmLat = lat;
+        lastOsmLng = lng;
+        osmStatus = `已載入 ${baseLarge.length} 大型突圍 / ${photonSmalls.length} 中小型據點 (Photon 備援)`;
+        saveOsmCache(lat, lng, osmSites, militaryZones);
       } else {
-        const fallbackLarge = mergeLargeWithFallbacks([]);
-        if (osmSites.length === 0) osmSites = fallbackLarge;
-        osmStatus = `掃描失敗(${lastHttpErr || "逾時"})·60s後重試 · 保留 ${fallbackLarge.length} 大型突圍`;
+        const prevSmallCnt = osmSites.filter((s) => !s.isLargePark).length;
+        const prevLargeCnt = osmSites.filter((s) => s.isLargePark).length;
+        if (prevSmallCnt > 0) {
+          osmStatus = `重掃限流(${lastHttpErr || "逾時"})·沿用 ${prevLargeCnt} 大型 / ${prevSmallCnt} 中小型`;
+        } else {
+          if (osmSites.length === 0) osmSites = baseLarge;
+          osmStatus = `掃描失敗(${lastHttpErr || "逾時"})·保留 ${baseLarge.length} 大型突圍`;
+        }
       }
       onUpdated?.();
       return osmSites;
@@ -520,14 +759,23 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
     }
 
     finalSmall.sort((a, b) => distMeters(lat, lng, a.lat, a.lng) - distMeters(lat, lng, b.lat, b.lng));
-    const keptSmall = finalSmall.slice(0, 28);
+    let keptSmall = finalSmall.slice(0, 28);
+    let srcTag = `OSM ${rawCount}筆`;
+
+    if (keptSmall.length === 0) {
+      const ph = await fetchPhotonFallbackSites(lat, lng, initialLarge);
+      if (ph.length > 0) {
+        keptSmall = ph;
+        srcTag = "Photon 備援";
+      }
+    }
 
     militaryZones = milList;
     osmSites = [...initialLarge, ...keptSmall];
     lastOsmFetchMs = Date.now();
     lastOsmLat = lat;
     lastOsmLng = lng;
-    osmStatus = `已載入 ${initialLarge.length} 大型突圍 / ${keptSmall.length} 中小型據點 (OSM ${rawCount}筆)`;
+    osmStatus = `已載入 ${initialLarge.length} 大型突圍 / ${keptSmall.length} 中小型據點 (${srcTag})`;
     saveOsmCache(lat, lng, osmSites, militaryZones);
     onUpdated?.();
 
@@ -571,7 +819,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
         await hydrateLargeParkPolygons(extraLarge);
         const mergedLarge = mergeLargeWithFallbacks(extraLarge);
         osmSites = [...mergedLarge, ...keptSmall];
-        osmStatus = `已載入 ${mergedLarge.length} 大型突圍 / ${keptSmall.length} 中小型據點 (OSM ${rawCount}筆)`;
+        osmStatus = `已載入 ${mergedLarge.length} 大型突圍 / ${keptSmall.length} 中小型據點 (${srcTag})`;
         saveOsmCache(lat, lng, osmSites, militaryZones);
         onUpdated?.();
       }
