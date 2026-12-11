@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.6 - 雙半徑兩段式公園掃描、大型公園真實邊界突圍、T1~T3隨機箱與NPC脫戰檢查 (dungeon.js)
+// GLOBAL AR HUNT v9.6 - 全台 32 大公園突圍、每日變動輪替時段、兩段式公園掃描與 NPC 脫戰檢查 (dungeon.js)
 // 增量更新：
-// 1. 改採兩段式輕量掃描：第 1 段 out center bb 掃 10km 大型公園(>=15公頃) + 3km 中小型公園/活動中心(排除球場)，第 2 段僅對大型公園抓真實多邊形
-// 2. 內建大型突圍公園(知卡宣/美崙山/太平洋公園等)改採合併去重，不再被單一小據點覆蓋消失
-// 3. 中小型據點間距 >= 180m 防集中，每 4 小時輪替並保底開放至少 4 處（普60% > 困30% > 地獄10%），進出鎖 4 小時
+// 1. 擴充全台 32 處 >=15 公頃免費大型公園內建清單（超大型平地森林鎖定核心遊憩區半徑 380~450m）
+// 2. 中小型公園改為「每日變動換班時間＋每日不同開放組合」，採全域一致公式同步（消除玩家交會落差）
+// 3. 大型公園突圍維持 24 小時開放、真實多邊形邊界、入口 3m 開啟、不參與輪替與鎖定
 // 4. 路上隨機寶箱僅生 T1~T3、寶箱/NPC 3m 互動、NPC 脫戰檢查、測試載具擊毀雙重回呼與醫護兵對 Boss 補血上限
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
@@ -21,6 +21,7 @@ export const INTERACT_RANGE_CRATE_M = 3;       // 寶箱靠近 3m 即可開啟
 export const INTERACT_RANGE_EXTRACT_M = 12;
 
 const ROTATION_MS = 4 * 60 * 60 * 1000;
+const TZ_OFFSET_MS = 8 * 60 * 60 * 1000;       // 台灣時間 UTC+8
 const SLOT_EXPIRE_MS = 20 * 60 * 1000;
 // V9.6：中小型公園副本無論成功、失敗或撤退，只要有人進入再出來一律鎖定 4 小時
 const SLOT_COOLDOWN_MS = 4 * 60 * 60 * 1000;
@@ -320,18 +321,69 @@ function pickSouthEntrance(poly, fallbackLat, fallbackLng) {
   return { lat: ent[0], lng: ent[1] };
 }
 
+function mkLargePark(id, name, cLat, cLng, areaHa, rxM, ryM) {
+  const poly = makeApproxPoly(cLat, cLng, rxM, ryM);
+  const ent = pickSouthEntrance(poly, cLat, cLng);
+  return {
+    id,
+    name,
+    category: `大型公園 (${areaHa}公頃·突圍)`,
+    lat: ent.lat,
+    lng: ent.lng,
+    centerLat: cLat,
+    centerLng: cLng,
+    entrance: ent,
+    isLargePark: true,
+    areaHa,
+    polygon: poly,
+    radiusM: Math.round((rxM + ryM) * 0.5),
+  };
+}
+
+// ── 全台 32 處 >=15 公頃免費大型公園內建清單（超大型平地森林鎖定核心區 380~450m） ──
 const FALLBACK_PARKS = [
-  { id: "fb_park_1", name: "美崙山生態公園", category: "大型公園(≥15公頃·突圍)", lat: 23.9960, lng: 121.6135, centerLat: 23.9985, centerLng: 121.6135, entrance: { lat: 23.9960, lng: 121.6135 }, isLargePark: true, areaHa: 50, polygon: makeApproxPoly(23.9985, 121.6135, 360, 420), radiusM: 380 },
-  { id: "fb_park_2", name: "太平洋公園南濱段", category: "大型公園(≥15公頃·突圍)", lat: 23.9670, lng: 121.6105, centerLat: 23.9685, centerLng: 121.6112, entrance: { lat: 23.9670, lng: 121.6105 }, isLargePark: true, areaHa: 21, polygon: makeApproxPoly(23.9685, 121.6112, 240, 280), radiusM: 260 },
-  { id: "fb_park_3", name: "知卡宣綠森林親水公園", category: "大型公園(≥15公頃·突圍)", lat: 23.9508, lng: 121.5841, centerLat: 23.9522, centerLng: 121.5841, entrance: { lat: 23.9508, lng: 121.5841 }, isLargePark: true, areaHa: 18, polygon: makeApproxPoly(23.9522, 121.5841, 220, 260), radiusM: 240 },
-  { id: "fb_park_4", name: "大安森林公園", category: "大型公園(≥15公頃·突圍)", lat: 25.0305, lng: 121.5354, centerLat: 25.0330, centerLng: 121.5354, entrance: { lat: 25.0305, lng: 121.5354 }, isLargePark: true, areaHa: 26, polygon: makeApproxPoly(25.0330, 121.5354, 280, 300), radiusM: 290 },
-  { id: "fb_park_5", name: "中央公園", category: "大型公園(≥15公頃·突圍)", lat: 22.6105, lng: 120.3016, centerLat: 22.6125, centerLng: 120.3016, entrance: { lat: 22.6105, lng: 120.3016 }, isLargePark: true, areaHa: 16, polygon: makeApproxPoly(22.6125, 120.3016, 220, 230), radiusM: 225 },
+  // 北部
+  mkLargePark("fb_tp_daan",      "大安森林公園",         25.0330, 121.5354, 26,   280, 300),
+  mkLargePark("fb_tp_youth",     "青年公園",             25.0226, 121.5034, 25,   260, 290),
+  mkLargePark("fb_tp_dajia",     "大佳河濱公園",         25.0736, 121.5361, 42,   380, 260),
+  mkLargePark("fb_nt_metro",     "新北大都會公園",       25.0566, 121.4819, 424,  420, 450),
+  mkLargePark("fb_nt_sunshine",  "陽光運動公園",         24.9788, 121.5198, 20,   250, 260),
+  mkLargePark("fb_ty_hutoushan", "虎頭山公園",           25.0028, 121.3282, 15,   220, 230),
+  mkLargePark("fb_hc_green",     "青青草原",             24.7731, 120.9278, 64,   380, 360),
+  mkLargePark("fb_hc_park",      "新竹公園",             24.8012, 120.9794, 18,   230, 250),
+  // 中部
+  mkLargePark("fb_ml_zhunan",    "竹南運動公園",         24.6889, 120.8872, 17,   230, 240),
+  mkLargePark("fb_tc_metro",     "臺中都會公園",         24.2036, 120.5988, 88,   400, 420),
+  mkLargePark("fb_tc_central",   "臺中中央公園",         24.1872, 120.6540, 67,   300, 440),
+  mkLargePark("fb_tc_aofeng",    "鰲峰山運動公園",       24.2673, 120.5839, 60,   360, 380),
+  mkLargePark("fb_ch_xizhou",    "溪州公園",             23.8510, 120.5177, 123,  420, 400),
+  mkLargePark("fb_yl_expo",      "雲林農博生態園區",     23.7295, 120.4150, 18,   240, 240),
+  // 南部
+  mkLargePark("fb_cy_beixiang",  "北香湖公園",           23.4945, 120.4314, 25,   280, 280),
+  mkLargePark("fb_cy_park",      "嘉義公園",             23.4828, 120.4638, 23,   270, 270),
+  mkLargePark("fb_tn_metro",     "臺南都會公園",         22.9347, 120.2261, 66,   380, 400),
+  mkLargePark("fb_kh_weiwuying", "衛武營都會公園",       22.6215, 120.3435, 47,   360, 390),
+  mkLargePark("fb_kh_metro",     "高雄都會公園",         22.7248, 120.3210, 95,   420, 440),
+  mkLargePark("fb_kh_cijin",     "旗津海岸公園",         22.5968, 120.2738, 45,   220, 420),
+  mkLargePark("fb_pt_civic",     "屏東縣民公園",         22.6625, 120.4910, 20,   250, 280),
+  mkLargePark("fb_pt_linhou",    "林後四林平地森林園區", 22.5175, 120.5930, 1005, 420, 420),
+  // 東部與離島
+  mkLargePark("fb_il_luodong",   "羅東運動公園",         24.6838, 121.7556, 47,   380, 380),
+  mkLargePark("fb_il_yilan",     "宜蘭運動公園",         24.7365, 121.7575, 27,   290, 290),
+  mkLargePark("fb_il_dongshan",  "冬山河親水公園",       24.6725, 121.8128, 24,   280, 270),
+  mkLargePark("fb_hl_meilun",    "美崙山生態公園",       23.9985, 121.6135, 50,   360, 420),
+  mkLargePark("fb_hl_pacific",   "太平洋公園南濱段",     23.9685, 121.6112, 21,   240, 280),
+  mkLargePark("fb_hl_zhikaxuan", "知卡宣綠森林親水公園", 23.9522, 121.5841, 18,   220, 260),
+  mkLargePark("fb_hl_danong",    "大農大富平地森林園區", 23.6062, 121.4048, 1250, 420, 420),
+  mkLargePark("fb_tt_forest",    "臺東森林公園",         22.7652, 121.1583, 280,  400, 400),
+  mkLargePark("fb_km_zhongshan", "中山紀念林",           24.4446, 118.3522, 100,  380, 380),
+  mkLargePark("fb_ph_lintou",    "林投公園",             23.5625, 119.6562, 20,   250, 260),
 ];
 
 const TEST_SITE_ID = "__test_site_local__";
 const TEST_COOLDOWN_KEY = "ar_test_site_cd_v1";
 const TEST_VARIANT_KEY = "ar_test_site_variant_v1";
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v7";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v8";
 
 let ctx = {
   getState: () => null, now: () => Date.now(), distMeters, offsetLatLng,
@@ -552,7 +604,7 @@ async function hydrateLargeParkPolygons(largeSites) {
   }
 }
 
-// ── V9.6 雙半徑兩段式掃描：10km 大型公園突圍 + 3km 中小型公園/活動中心（徹底排除單一球場，保留大型保底公園） ──
+// ── V9.6 雙半徑兩段式掃描：10km 大型公園突圍 + 3km 中小型公園/活動中心（徹底排除球場，合併全台 32 大公園） ──
 export async function refreshNearbyParkSites(lat, lng, force = false) {
   if (typeof lat !== "number" || typeof lng !== "number") return getAllDungeonSites();
 
@@ -618,7 +670,6 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
         || tags.landuse === "recreation_ground" || tags.tourism === "theme_park";
       if (!isParkTag) continue;
 
-      // 超過 3km 僅收錄 >= 15 公頃的大型公園；3km 內中小型公園含 OSM 單點皆收錄
       if (dPlayer > SMALL_PARK_SCAN_M && areaHa < 15) continue;
       if (!rawName && areaM2 < 2500) continue;
 
@@ -630,7 +681,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
         lat: cLat,
         lng: cLng,
         bounds: el.bounds || null,
-        areaM2: areaM2 > 0 ? areaM2 : 9500, // OSM 單點小公園預設半徑約 55m
+        areaM2: areaM2 > 0 ? areaM2 : 9500,
         areaHa: areaM2 > 0 ? areaHa : 0.95,
         dPlayer,
       });
@@ -677,7 +728,6 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
       acceptedSmall.push(pk);
 
       if (pk.areaHa >= 7) {
-        // 7 ~ 15 公頃：中型公園生成 2 個不相鄰副本（皆在公園內）
         const subR = clamp(Math.round(Math.sqrt((pk.areaM2 * 0.42) / Math.PI)), 50, 120);
         const spanM = clamp(Math.round(Math.sqrt(pk.areaM2) * 0.28), 70, 135);
         const bearBase = (hashSiteSeed(pk.id, 7) % 180);
@@ -706,7 +756,6 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
           radiusM: subR,
         });
       } else {
-        // < 7 公頃：小型公園生成 1 個副本（圓形邊界 = 公園實際大小）
         const parkR = clamp(Math.round(Math.sqrt(pk.areaM2 / Math.PI)), 40, 145);
         finalSmall.push({
           id: pk.id,
@@ -723,7 +772,6 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
     }
   }
 
-  // 獨立活動中心／聚會所：若位在已收錄公園內或 180m 內不重複設點
   for (const h of rawHalls) {
     const nearLarge = finalLarge.some((lg) => distMeters(h.lat, h.lng, lg.centerLat ?? lg.lat, lg.centerLng ?? lg.lng) < Math.max(180, lg.radiusM || 200));
     const nearSmall = finalSmall.some((fs) => distMeters(h.lat, h.lng, fs.lat, fs.lng) < SMALL_DEDUP_M);
@@ -741,10 +789,9 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
     });
   }
 
-  // 第 2 段：只針對 OSM 找到的大型公園補抓真實多邊形邊界
   await hydrateLargeParkPolygons(finalLarge);
 
-  // 合併內建知名大型公園（知卡宣、美崙山、太平洋公園、大安森林、中央公園），確保不被洗掉
+  // 合併全台 32 處免費大型公園（若 OSM 尚未涵蓋則保留內建邊界）
   for (const fbPk of FALLBACK_PARKS) {
     const exists = finalLarge.some((lg) =>
       distMeters(fbPk.centerLat ?? fbPk.lat, fbPk.centerLng ?? fbPk.lng, lg.centerLat ?? lg.lat, lg.centerLng ?? lg.lng) < 650
@@ -754,15 +801,15 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
 
   militaryZones = milList;
   finalSmall.sort((a, b) => distMeters(lat, lng, a.lat, a.lng) - distMeters(lat, lng, b.lat, b.lng));
-  const combined = [...finalLarge, ...finalSmall.slice(0, 20)];
+  const combined = [...finalLarge, ...finalSmall.slice(0, 28)];
 
   osmSites = combined;
   lastOsmFetchMs = Date.now();
   lastOsmLat = lat;
   lastOsmLng = lng;
   osmStatus = data
-    ? `已載入 ${finalLarge.length} 大型突圍 / ${Math.min(20, finalSmall.length)} 中小型據點`
-    : `掃描逾時·保留 ${finalLarge.length} 處大型突圍公園`;
+    ? `已載入 ${finalLarge.length} 大型突圍 / ${Math.min(28, finalSmall.length)} 中小型據點`
+    : `掃描逾時·保留 ${finalLarge.length} 處全台大型突圍公園`;
   saveOsmCache(lat, lng, osmSites, militaryZones);
 
   osmFetching = false;
@@ -818,20 +865,29 @@ function hashSiteSeed(siteId, slotIdx) {
   return h >>> 0;
 }
 
-// ── V9.6：大型公園突圍 24H 全時段顯示；中小型公園每 4 小時輪替地點並保底至少開放 4 處 ──
+// ── V9.6 每日變動輪替時段（每天偏移 0~230 分鐘，全域公式一致，讓每天開放時段與公園組合都不同） ──
+function getDailyRotationInfo(now = ctx.now()) {
+  const localMs = now + TZ_OFFSET_MS;
+  const dayIdx = Math.floor(localMs / 86400000);
+  const dailyOffsetMs = (hashSiteSeed("daily_rot_shift", dayIdx) % 24) * 10 * 60 * 1000;
+  const shifted = Math.max(0, localMs - dailyOffsetMs);
+  const slotIdx = Math.floor(shifted / ROTATION_MS);
+  const remainMs = ROTATION_MS - (shifted % ROTATION_MS);
+  return { dayIdx, slotIdx, remainMs };
+}
+
+// ── 大型公園突圍 24H 全時段顯示；中小型公園依「日期＋每日變動 4 小時時段」全域一致輪替開放 ──
 export function getAllDungeonSites(now = ctx.now()) {
   const base = osmSites.length > 0 ? osmSites : FALLBACK_PARKS;
-  const slotIdx = Math.floor(now / ROTATION_MS);
+  const { dayIdx, slotIdx } = getDailyRotationInfo(now);
   const largeOnes = base.filter((s) => s.isLargePark);
   const smallOnes = base.filter((s) => !s.isLargePark);
 
-  let activeSmalls = smallOnes;
-  if (smallOnes.length > 4) {
-    activeSmalls = smallOnes.filter((s) => (hashSiteSeed(`${s.id}_loc`, slotIdx) % 100) < 65);
-    if (activeSmalls.length < 4) {
-      const sorted = smallOnes.slice().sort((a, b) => hashSiteSeed(`${a.id}_rot`, slotIdx) - hashSiteSeed(`${b.id}_rot`, slotIdx));
-      activeSmalls = sorted.slice(0, 4);
-    }
+  let activeSmalls = smallOnes.filter((s) => (hashSiteSeed(`${s.id}_open_${dayIdx}`, slotIdx) % 100) < 65);
+  // 若該區真的只有極少據點且剛好全未抽中，依全域固定排序保底至少開 2 個
+  if (smallOnes.length > 0 && activeSmalls.length === 0) {
+    const sorted = smallOnes.slice().sort((a, b) => hashSiteSeed(`${a.id}_fb_${dayIdx}`, slotIdx) - hashSiteSeed(`${b.id}_fb_${dayIdx}`, slotIdx));
+    activeSmalls = sorted.slice(0, Math.min(2, sorted.length));
   }
 
   const list = [...largeOnes, ...activeSmalls];
@@ -841,7 +897,7 @@ export function getAllDungeonSites(now = ctx.now()) {
 }
 
 export function getSiteById(id) { return getAllDungeonSites().find((s) => s.id === id) || null; }
-export function getNextRotationMs(now = ctx.now()) { return ROTATION_MS - (now % ROTATION_MS); }
+export function getNextRotationMs(now = ctx.now()) { return getDailyRotationInfo(now).remainMs; }
 
 // ── V9.6 難度權重：普通 (60%) > 困難 (30%) > 攻堅地獄 (10%)；大型公園固定 24H 突圍 ──
 export function getSiteVariant(site, now = ctx.now()) {
@@ -856,8 +912,8 @@ export function getSiteVariant(site, now = ctx.now()) {
   if (site?.isLargePark) {
     return DUNGEON_VARIANTS.find((v) => v.id === "extraction_park") || DUNGEON_VARIANTS[7];
   }
-  const slotIdx = Math.floor(now / ROTATION_MS);
-  const roll = hashSiteSeed(`${site?.id || "site"}_var`, slotIdx) % 100;
+  const { dayIdx, slotIdx } = getDailyRotationInfo(now);
+  const roll = hashSiteSeed(`${site?.id || "site"}_var_${dayIdx}`, slotIdx) % 100;
   let vid = "tower_normal";
   if (roll < 32) vid = "tower_normal";      // 32% 訊號塔·普通
   else if (roll < 60) vid = "boss_normal";  // 28% 攻堅·普通
@@ -1103,6 +1159,7 @@ export async function releaseSiteSlot(db, fb, site, playerState, cleared, prevCo
     }, { merge: true });
   } catch (_) {}
 }
+
 export function buildDungeonMapMarkers(playerState, onSelectSite, now = ctx.now()) {
   const sites = getAllDungeonSites(now);
   return sites.map((site) => {
