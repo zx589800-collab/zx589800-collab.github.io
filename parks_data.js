@@ -1,15 +1,16 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 全台 32 大公園、任意邊界 3m 距離算法與雙段獨立 OSM 掃描 (parks_data.js)
 // 修正：
-// 1. 移除粗略矩形覆蓋，未抓回真實多邊形前保留內建/八角形邊界，並支援拼接 OSM relation 多段外框
-// 2. 加入防重入鎖定與分段 1.2 秒節流緩衝，避免短時間連發請求遭 Overpass 限流斷線
-// 3. 重掃遇限流時保留現有已載入的中小型據點並正確顯示狀態，同時刷新快取鍵清除舊矩形資料
+// 1. 加入 60 秒自動掃描失敗冷卻鎖，避免 GPS 每 20 秒連打 Overpass 遭限流封鎖
+// 2. 改採 GET 請求免 CORS preflight，並將第 2 段請求間隔拉長至 1.8 秒降低限流機率
+// 3. 維持八角形/內建多邊形保護與既有中小型據點保留，不因重掃失敗而清空地圖
 // ==========================================================
 import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=9.0";
 
 const OSM_CACHE_KEY = "ar_osm_parks_cache_v10_poly";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
+const FAIL_COOLDOWN_MS = 60 * 1000;
 const SMALL_PARK_SCAN_M = 3000;
 const LARGE_PARK_SCAN_M = 10000;
 const SMALL_DEDUP_M = 180;
@@ -17,8 +18,8 @@ const MILITARY_EXCLUSION_M = 280;
 
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
-  "https://lz4.overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
+  "https://lz4.overpass-api.de/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
 ];
 
@@ -251,6 +252,7 @@ export const FALLBACK_PARKS = [
 let osmSites = [];
 let militaryZones = [];
 let lastOsmFetchMs = 0;
+let lastFailMs = 0;
 let lastOsmLat = null;
 let lastOsmLng = null;
 let osmFetching = false;
@@ -290,14 +292,13 @@ function saveOsmCache(lat, lng, sites, milZones) {
 
 async function fetchOverpassJson(query, timeoutMs = 11000) {
   lastHttpErr = "";
+  const encoded = encodeURIComponent(query);
   for (const url of OVERPASS_ENDPOINTS) {
     try {
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), timeoutMs);
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body: "data=" + encodeURIComponent(query),
+      const resp = await fetch(`${url}?data=${encoded}`, {
+        method: "GET",
         signal: ctrl.signal,
       });
       clearTimeout(tid);
@@ -308,7 +309,7 @@ async function fetchOverpassJson(query, timeoutMs = 11000) {
       const data = await resp.json();
       if (data && Array.isArray(data.elements)) return data;
     } catch (e) {
-      lastHttpErr = e?.name === "AbortError" ? "逾時" : "連線失敗";
+      lastHttpErr = e?.name === "AbortError" ? "逾時" : "限流/斷線";
     }
   }
   return null;
@@ -388,12 +389,15 @@ function mergeLargeWithFallbacks(osmLargeList) {
   return out;
 }
 
-// ── V10.0 雙段獨立掃描：防重入＋節流，第 1 段速掃 3km 中小型據點，第 2 段背景補抓 10km 真實多邊形 ──
+// ── V10.0 雙段獨立掃描：防重入＋60秒失敗冷卻＋GET輕量請求 ──
 export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated = null) {
   if (typeof lat !== "number" || typeof lng !== "number") return osmSites;
   if (osmFetching) return osmSites;
 
   const now = Date.now();
+  if (!force && lastFailMs > 0 && now - lastFailMs < FAIL_COOLDOWN_MS) {
+    return osmSites;
+  }
   if (!force && lastOsmLat != null && lastOsmLng != null) {
     if (distMeters(lastOsmLat, lastOsmLng, lat, lng) < OSM_RESCAN_MOVE_M && now - lastOsmFetchMs < OSM_CACHE_TTL_MS) {
       return osmSites;
@@ -409,6 +413,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
     const smallData = await fetchOverpassJson(smallQuery, 12500);
 
     if (!smallData) {
+      lastFailMs = Date.now();
       const prevSmallCnt = osmSites.filter((s) => !s.isLargePark).length;
       const prevLargeCnt = osmSites.filter((s) => s.isLargePark).length;
       if (prevSmallCnt > 0) {
@@ -416,12 +421,13 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
       } else {
         const fallbackLarge = mergeLargeWithFallbacks([]);
         if (osmSites.length === 0) osmSites = fallbackLarge;
-        osmStatus = `掃描失敗(${lastHttpErr || "逾時"})·保留 ${fallbackLarge.length} 大型突圍`;
+        osmStatus = `掃描失敗(${lastHttpErr || "逾時"})·60s後重試 · 保留 ${fallbackLarge.length} 大型突圍`;
       }
       onUpdated?.();
       return osmSites;
     }
 
+    lastFailMs = 0;
     const rawSmallParks = [];
     const rawHalls = [];
     const milList = [];
@@ -525,9 +531,9 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
     saveOsmCache(lat, lng, osmSites, militaryZones);
     onUpdated?.();
 
-    // ── 第 2 段：節流延遲 1.2 秒後再補抓 10km 大型公園與真實多邊形 ──
+    // ── 第 2 段：節流延遲 1.8 秒後再補抓 10km 大型公園與真實多邊形 ──
     try {
-      await sleep(1200);
+      await sleep(1800);
       const largeBbox = makeBboxStr(lat, lng, LARGE_PARK_SCAN_M);
       const largeQuery = `[out:json][timeout:10][bbox:${largeBbox}];(way["leisure"="park"];relation["leisure"="park"];way["landuse"="recreation_ground"];);out tags bb 100;`;
       const largeData = await fetchOverpassJson(largeQuery, 11000);
@@ -561,7 +567,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
       }
 
       if (extraLarge.length > 0) {
-        await sleep(1200);
+        await sleep(1800);
         await hydrateLargeParkPolygons(extraLarge);
         const mergedLarge = mergeLargeWithFallbacks(extraLarge);
         osmSites = [...mergedLarge, ...keptSmall];
