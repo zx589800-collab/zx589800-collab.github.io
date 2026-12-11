@@ -1,9 +1,9 @@
 // ==========================================================
-// renderer.js v9.6 (完整更新版)
-// 1. 隱藏 AR 畫面 0° 地平線虛線與仰角字樣
-// 2. 傳遞換槍抬槍 (equipUntil/equipMs) 與第一人稱補抗彈板／打針動作 (actionFx) 至 weapons_fx.js
-// 3. 統一支援煙霧彈／閃光彈／破片手榴彈手持渲染、鏡頭仰俯角控距 (2m~30m) 與動態地面落點拋物線
-// 4. 寶箱與 NPC 10m 內於 AR 畫面顯示、3m 內互動；大型公園突圍 3m 入口開啟、中小型 5m 開啟
+// renderer.js v10.0 (完整更新版)
+// 1. 大型公園突圍改為「任一邊界 3m 內（或園區內部）」皆可顯示開啟按鈕，不再受限單一入口點
+// 2. 雷達上的大型公園改以園區中心座標繪製，避免單一入口偏位
+// 3. 串接 v10.0 sprites.js（玩家走跑動作）、weapons_fx.js（泵動霰彈槍＋新打針動作）與 dungeon.js
+// 4. 維持隱藏地平線、三種投擲物手持與仰俯角控距、寶箱／NPC 10m 顯示與 3m 互動
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -11,13 +11,14 @@ import {
   SITE_TRIGGER_M, EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_TRIGGER_M, AIRDROP_LOOT_M,
   INTERACT_RANGE_NPC_M, INTERACT_RANGE_CRATE_M,
   getAllDungeonSites, getSiteVariant, getSiteStatus, canJoinActiveSlot, getV9SceneEntities,
-} from "./dungeon.js?v=9.0";
+  getDistanceToLargeParkBoundary,
+} from "./dungeon.js?v=10.0";
 import {
   drawPixelMob, drawArmoredVehicle, drawFieldNPC, drawLootCrate,
   drawPlayerAvatar, resolveViewDir8,
-} from "./sprites.js?v=9.0";
+} from "./sprites.js?v=10.0";
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
-import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=9.0";
+import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.0";
 
 export const RADAR_RANGE_M = 300;          // 內圈戰術距離與重武滑軌基準
 export const RADAR_PLAYER_RANGE_M = 1200;  // 圓形雷達最遠探測玩家敵人距離
@@ -52,14 +53,14 @@ const THROW_META = {
   flash: { icon: "⚡", name: "閃光彈",     color: "#fde047", blastM: 8 },
 };
 
-// ── V9.6 鏡頭仰俯角即時換算投擲距離（低頭 -45°→2m、平視 0°→17m、抬頭 +35°→30m） ──
+// ── 鏡頭仰俯角即時換算投擲距離（低頭 -45°→2m、平視 0°→17m、抬頭 +35°→30m） ──
 export function calcPitchThrowDist(pitchDeg) {
   const p = clamp(Number(pitchDeg) || 0, -45, 35);
   if (p <= 0) return Math.round(clamp(17 + (p / 45) * 15, 2, 17));
   return Math.round(clamp(17 + (p / 35) * 13, 17, 30));
 }
 
-// ── V9.6 殘血準心抖動中心點（供 renderer.js 與 game.js 共用，確保準心與彈著完全一致） ──
+// ── 殘血準心抖動中心點（供 renderer.js 與 game.js 共用，確保準心與彈著完全一致） ──
 export function getCrosshairCenter(state, cw, ch, now) {
   const cx = cw / 2;
   const cy = ch / 2;
@@ -75,7 +76,7 @@ export function getCrosshairCenter(state, cw, ch, now) {
   return { x: cx + jx, y: cy + jy, jitterPx: amp };
 }
 
-// ── V9.6 倍鏡甜蜜點＋步槍縮散＋移動擴散計算（供 renderer.js 與 game.js 共用） ──
+// ── 倍鏡甜蜜點＋步槍縮散＋移動擴散計算（供 renderer.js 與 game.js 共用） ──
 export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
   const cat = weapon?.cat || "";
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
@@ -367,8 +368,8 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
     const v = getSiteVariant(s, now);
     const vc = resolveVariantColors(v);
     const st = getSiteStatus(s, state, now);
-    const pLat = s.entrance?.lat ?? s.lat;
-    const pLng = s.entrance?.lng ?? s.lng;
+    const pLat = s.isLargePark ? (s.centerLat ?? s.lat) : s.lat;
+    const pLng = s.isLargePark ? (s.centerLng ?? s.lng) : s.lng;
     if (st.status === "cooldown") {
       plot(pLat, pLng, SITE_COLORS.cooldown, 3.0, "#cbd5e1", 1.1, RADAR_PLAYER_RANGE_M);
     } else if (st.status === "active") {
@@ -459,7 +460,7 @@ export function renderArFrame({
     ctx.restore();
   }
 
-  // ── 1) 副本與空投靠近按鈕（大型公園突圍離入口 3m 開啟；中小型公園 5m 開啟） ──
+  // ── 1) 副本與空投靠近按鈕（大型公園突圍：任一邊界 3m 內或園區內皆可開啟；中小型公園 5m 開啟） ──
   const lootBtn = $("btn-open-airdrop");
   const nearBtn = $("btn-near-dungeon");
   if (lootBtn) {
@@ -480,9 +481,9 @@ export function renderArFrame({
       const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
       let nearest = null;
       for (const s of sites) {
-        const refLat = s.isLargePark ? (s.entrance?.lat ?? s.lat) : s.lat;
-        const refLng = s.isLargePark ? (s.entrance?.lng ?? s.lng) : s.lng;
-        const d = distMeters(state.lat, state.lng, refLat, refLng);
+        const d = s.isLargePark
+          ? getDistanceToLargeParkBoundary(state.lat, state.lng, s)
+          : distMeters(state.lat, state.lng, s.lat, s.lng);
         const openMaxD = s.isTest ? 999 : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : SITE_OPEN_M);
         if (d <= openMaxD && (!nearest || d < nearest.dist)) nearest = { site: s, dist: d };
       }
@@ -504,7 +505,7 @@ export function renderArFrame({
             : (ns.isTest
               ? `🧪 ${ns.name} [${v.shortTag}] · 無獎勵測試`
               : (ns.isLargePark
-                ? `🌲 ${ns.name} [突圍·24H] 入口 (${nearest.dist.toFixed(1)}m) · 開啟`
+                ? `🌲 ${ns.name} [突圍·24H] (${nearest.dist <= 0.5 ? "園區內" : `邊界 ${nearest.dist.toFixed(1)}m`}) · 開啟`
                 : `${v.icon} ${ns.name} [${v.shortTag}] (${nearest.dist.toFixed(1)}m) · 開啟`));
         }
         nearBtn.dataset.siteId = ns.id;
