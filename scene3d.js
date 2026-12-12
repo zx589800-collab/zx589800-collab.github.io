@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - Three.js 雙層 3D 渲染底座 (scene3d.js)
 // 1. 單一透明 WebGL 畫布 (#ar-3d-canvas) 同時驅動「AR 世界場景」與「第一人稱武器場景」
-// 2. 世界場景對齊 GPS 方位／仰俯角與橫直屏動態 FOV（供第二、三階段 3D 人物與載具共用）
-// 3. 武器場景採獨立深度緩衝，確保 3D 槍械永遠不穿模且自動適配橫／直拿比例
+// 2. 世界場景對齊 GPS 方位／仰俯角與橫直屏動態 FOV，並即時更新世界矩陣供 2D 判定框 1:1 鎖定
+// 3. 新增 projectWorldPointToScreen()，確保 3D 人物／載具／寶箱與 2D 射擊框上下左右完全重合不漂移
 // 4. 內建材質快取與基礎三點光影，維持低面數體素風格與手機 60 FPS 流暢度
 // ==========================================================
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
@@ -12,6 +12,9 @@ export { THREE };
 const DEG2RAD = Math.PI / 180;
 const METERS_PER_DEG_LAT = 111320;
 const EYE_HEIGHT_M = 1.55;
+
+const _vProj = new THREE.Vector3();
+const _vCam = new THREE.Vector3();
 
 const engine = {
   ready: false,
@@ -27,6 +30,8 @@ const engine = {
   lastW: 0,
   lastH: 0,
   lastDpr: 0,
+  curFovH: 58,
+  curFovV: 72,
 };
 
 const materialCache = new Map();
@@ -66,7 +71,7 @@ export function initScene3D(canvasId = "ar-3d-canvas") {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
 
-    // 1) AR 世界場景（二、三階段：3D 玩家／副本怪／NPC／裝甲車／寶箱）
+    // 1) AR 世界場景（3D 玩家／副本怪／NPC／裝甲車／寶箱）
     const worldScene = new THREE.Scene();
     const worldCamera = new THREE.PerspectiveCamera(50, 1, 0.2, 1200);
     worldCamera.rotation.order = "YXZ";
@@ -74,7 +79,7 @@ export function initScene3D(canvasId = "ar-3d-canvas") {
     worldScene.add(worldRoot);
     addTacticalLights(worldScene);
 
-    // 2) 第一人稱視角場景（一階段：3D 槍械、配件與關節雙手）
+    // 2) 第一人稱視角場景（3D 槍械、配件與關節雙手）
     const vmScene = new THREE.Scene();
     const vmCamera = new THREE.PerspectiveCamera(50, 1, 0.04, 20);
     const vmRoot = new THREE.Group();
@@ -104,6 +109,10 @@ export function isScene3DReady() {
 
 export function getScene3D() {
   return engine;
+}
+
+export function getWorldCameraFovDeg() {
+  return { fovH: engine.curFovH, fovV: engine.curFovV };
 }
 
 // ── 材質快取（避免重複配置 GPU 資源） ──
@@ -170,9 +179,12 @@ export function syncWorldCamera({ heading = 0, pitch = 0, zoom = 1, cw, ch, fovH
   if (!engine.ready || !cw || !ch) return;
   const aspect = cw / ch;
   const baseFovH = cw > ch ? fovHLandscape : fovHPortrait;
-  const effFovH = Math.max(8, baseFovH / Math.max(1, zoom));
+  const effFovH = Math.max(6, baseFovH / Math.max(1, zoom));
   const fovVRad = 2 * Math.atan(Math.tan((effFovH * DEG2RAD) / 2) / aspect);
-  const fovVDeg = Math.max(10, Math.min(95, fovVRad / DEG2RAD));
+  const fovVDeg = Math.max(8, Math.min(115, fovVRad / DEG2RAD));
+
+  engine.curFovH = effFovH;
+  engine.curFovV = fovVDeg;
 
   const cam = engine.worldCamera;
   if (Math.abs(cam.aspect - aspect) > 0.001 || Math.abs(cam.fov - fovVDeg) > 0.05) {
@@ -182,6 +194,7 @@ export function syncWorldCamera({ heading = 0, pitch = 0, zoom = 1, cw, ch, fovH
   }
   cam.position.set(0, 0, 0);
   cam.rotation.set(pitch * DEG2RAD, -heading * DEG2RAD, 0, "YXZ");
+  cam.updateMatrixWorld(true);
 }
 
 export function syncViewmodelCamera(cw, ch) {
@@ -194,6 +207,23 @@ export function syncViewmodelCamera(cw, ch) {
     cam.fov = targetFov;
     cam.updateProjectionMatrix();
   }
+}
+
+// ── 將 3D 世界座標點投影回 2D 螢幕像素（供 2D 射擊判定框、血條與 3D 實體 1:1 鎖定） ──
+export function projectWorldPointToScreen(x, y, z, cw, ch) {
+  if (!engine.ready || !cw || !ch) return null;
+  const cam = engine.worldCamera;
+  _vCam.set(x, y, z).applyMatrix4(cam.matrixWorldInverse);
+  const depth = -_vCam.z;
+  if (depth < 0.25) return { x: -9999, y: -9999, inFront: false, depth };
+
+  _vProj.set(x, y, z).project(cam);
+  return {
+    x: (_vProj.x * 0.5 + 0.5) * cw,
+    y: (-_vProj.y * 0.5 + 0.5) * ch,
+    inFront: true,
+    depth,
+  };
 }
 
 // ── 每幀執行雙層 3D 渲染（世界層 → 清深度 → 第一人稱武器層） ──
