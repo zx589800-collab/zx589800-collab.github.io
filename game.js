@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版)
-// 1. 新增 GPS 靜止微幅漂移死區＋動態平滑濾波，解決靠近 NPC／寶箱時人物亂跳問題
-// 2. 串接常駐「🎯 任務追蹤卡片」HUD（即時方向箭頭、距離、進度與地圖／放棄按鈕）
+// 1. 新增畫面方向模式（自動旋轉／鎖定直向／鎖定橫向）與橫屏 3D 羅盤補償、水平視野散布對齊
+// 2. 維持 GPS 靜止微幅漂移死區＋動態平滑濾波、常駐「🎯 任務追蹤卡片」HUD
 // 3. 保留補給配額、測試模式扣彈匣換彈、泵動霰彈逐發裝填打斷、重武仰俯角鎖定與暗處防誤判
 // ==========================================================
 import {
@@ -100,6 +100,7 @@ const DEVICE_LOCK_KEY = "ar_device_login_lock_v1";
 const LEFT_HAND_KEY = "ar_left_hand_v1";
 const SWAP_RADIALS_KEY = "ar_swap_radials_v1";
 const COVER_DETECT_KEY = "ar_cover_detect_v1";
+const ORIENTATION_MODE_KEY = "ar_orientation_mode_v1";
 const LANG_KEY = "ar_lang_v1";
 const COMPASS_OFFSET_KEY = "ar_compass_offset_v1";
 const GUEST_UID_KEY = "ar_guest_uid_v1";
@@ -227,6 +228,7 @@ const state = {
   uid: "", sessionId: generateSessionId(), isGoogle: false, codename: "獵鷹-01", boundCodename: "",
   isDevChen: false, devTestMode: false, devGodMode: false, devBackupSnapshot: null,
   inGame: false, loginTs: 0, lang: localStorage.getItem(LANG_KEY) || "zh",
+  orientationMode: localStorage.getItem(ORIENTATION_MODE_KEY) || "auto",
 
   lat: 23.9739, lng: 121.6015, accuracy: 15, hasGps: false,
   heading: 0, pitch: 0, smoothHeading: null, smoothPitch: null,
@@ -291,6 +293,43 @@ let selectedDungeonSite = null, adTimerId = null, adState = null;
 let aiModel = null, aiLoading = false, aiDetectBusy = false, lastAiDetectMs = 0;
 
 const nowMs = () => Date.now() + state.clockOffsetMs;
+
+function getScreenOrientationAngle() {
+  if (typeof screen?.orientation?.angle === "number") return screen.orientation.angle;
+  if (typeof window.orientation === "number") return window.orientation;
+  return 0;
+}
+
+async function applyOrientationMode(mode, userTriggered = false) {
+  const valid = ["auto", "portrait", "landscape"].includes(mode) ? mode : "auto";
+  state.orientationMode = valid;
+  try { localStorage.setItem(ORIENTATION_MODE_KEY, valid); } catch (_) {}
+  if ($("sel-orientation-mode")) $("sel-orientation-mode").value = valid;
+
+  if (valid === "auto") {
+    try { screen.orientation?.unlock?.(); } catch (_) {}
+    if (userTriggered) showToast("📱 畫面方向：自動旋轉（手機直拿／橫拿皆可）", 1800);
+    return;
+  }
+
+  if (userTriggered && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+    try {
+      await document.documentElement.requestFullscreen();
+      if ($("chk-fullscreen")) $("chk-fullscreen").checked = true;
+    } catch (_) {}
+  }
+
+  if (screen.orientation?.lock) {
+    try {
+      await screen.orientation.lock(valid);
+      if (userTriggered) showToast(valid === "landscape" ? "📱 已鎖定為橫向模式" : "📱 已鎖定為直向模式", 1800);
+      return;
+    } catch (_) {}
+  }
+  if (userTriggered) {
+    showToast(`📱 瀏覽器未開放強制鎖定，請直接${valid === "landscape" ? "橫拿" : "直拿"}手機即可自動切換排版`, 2600);
+  }
+}
 
 function clearReloadState() {
   state.reloadingUntil = 0;
@@ -865,7 +904,6 @@ function startGpsWatch() {
         const deadZoneM = clamp(acc * 0.65, 2.2, 6.0);
 
         if (!isPhysMoving && dispDist < deadZoneM) {
-          // 靜止防抖死區：過濾微幅 GPS 飄移，避免近距 NPC 旋轉跳動
           state.speedKmh *= 0.65;
           if (dispDist >= 1.8) {
             state.lat += (nLat - state.lat) * 0.08;
@@ -997,20 +1035,24 @@ function sampleCoverCamera(now) {
 
 function computeCameraOrientation3D(ev) {
   const degToRad = Math.PI / 180;
+  const screenAngle = getScreenOrientationAngle();
+  const isLand = Math.abs(screenAngle) === 90 || screenAngle === 270;
   const betaRad = ((typeof ev.beta === "number" ? ev.beta : 90) * degToRad);
   const gammaRad = ((typeof ev.gamma === "number" ? ev.gamma : 0) * degToRad);
+  // 實體後鏡頭 (-Z) 的垂直分量為 -cos(beta)*cos(gamma)，直拿與橫拿皆連續精準
   const pitch = clamp((Math.asin(clamp(-Math.cos(betaRad) * Math.cos(gammaRad), -1, 1)) * 180) / Math.PI, -65, 65);
 
   if (typeof ev.webkitCompassHeading === "number" && !Number.isNaN(ev.webkitCompassHeading)) {
-    state.sensorSrc = "iOS 3D Compass";
-    return { heading: normDeg(ev.webkitCompassHeading), pitch };
+    state.sensorSrc = isLand ? "iOS 3D Compass (橫屏)" : "iOS 3D Compass";
+    return { heading: normDeg(ev.webkitCompassHeading + screenAngle), pitch };
   }
   if (typeof ev.alpha !== "number" || Number.isNaN(ev.alpha)) return { heading: null, pitch };
   const alphaRad = ev.alpha * degToRad;
   const cA = Math.cos(alphaRad), sA = Math.sin(alphaRad), sB = Math.sin(betaRad), cG = Math.cos(gammaRad), sG = Math.sin(gammaRad);
   const vE = -cA * sG - sA * sB * cG, vN = -sA * sG + cA * sB * cG;
   if (vE * vE + vN * vN < 0.025) return { heading: null, pitch };
-  state.sensorSrc = ev.absolute ? "3D Matrix Abs" : "3D Matrix Rel";
+  const baseSrc = ev.absolute ? "3D Matrix Abs" : "3D Matrix Rel";
+  state.sensorSrc = isLand ? `${baseSrc} (橫屏)` : baseSrc;
   return { heading: normDeg((Math.atan2(vE, vN) * 180) / Math.PI), pitch };
 }
 
@@ -1064,6 +1106,13 @@ async function startOrientationSensors() {
       state.movingUntil = Math.max(state.movingUntil, now + 950);
     }
   }, { passive: true });
+
+  const onViewportRotate = () => {
+    if (state.sensorSrc.includes("iOS")) state.smoothHeading = null;
+    if (state.inGame) updateHudDom();
+  };
+  window.addEventListener("orientationchange", onViewportRotate);
+  window.addEventListener("resize", onViewportRotate);
 
   let dragX = null, dragY = null;
   $("game-screen")?.addEventListener("pointerdown", (e) => {
@@ -1423,8 +1472,9 @@ function fireOneShot() {
   const canvas = $("ar-canvas");
   const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
   const zoom = getCurrentZoom();
+  const activeFovH = cw > ch ? 74 : 58;
   const chPos = getCrosshairCenter(state, cw, ch, now);
-  const spreadPx = clamp(calcEffectiveSpreadDeg(state, w, zoom, now) * (cw / (58 / zoom)), 10, Math.min(cw, ch) * 0.44);
+  const spreadPx = clamp(calcEffectiveSpreadDeg(state, w, zoom, now) * (cw / (activeFovH / zoom)), 10, Math.min(cw, ch) * 0.44);
   const mz = getWeaponMuzzlePos(cw, ch, w.modelId || w.id, zoom, state.riotActive, state.leftHand);
   const projected = getProjectedTargets(state, cw, ch, zoom, now);
   const apBoost = now < (state.apAmmoUntil || 0) ? 1.5 : 1;
@@ -2728,7 +2778,26 @@ function bindUiEvents() {
       else { state.aiEnabled = false; state.aiBoxes = []; if ($("ai-status")) $("ai-status").textContent = "狀態：已關閉（僅建議於室內或人少時開啟，戶外人多不建議）"; }
     });
   }
-  on("chk-fullscreen", "change", (e) => { if (e.target.checked) document.documentElement.requestFullscreen?.().catch(() => {}); else if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); });
+
+  on("chk-fullscreen", "change", async (e) => {
+    if (e.target.checked) {
+      try {
+        await document.documentElement.requestFullscreen?.();
+        if (state.orientationMode !== "auto") applyOrientationMode(state.orientationMode, false);
+      } catch (_) {}
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  });
+  document.addEventListener("fullscreenchange", () => {
+    if ($("chk-fullscreen")) $("chk-fullscreen").checked = Boolean(document.fullscreenElement);
+  });
+
+  const selOrient = $("sel-orientation-mode");
+  if (selOrient) {
+    selOrient.value = state.orientationMode;
+    selOrient.addEventListener("change", (e) => applyOrientationMode(e.target.value, true));
+  }
 
   const chkLeft = $("chk-left-hand");
   if (chkLeft) {
