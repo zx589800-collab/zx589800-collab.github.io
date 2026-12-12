@@ -1,8 +1,9 @@
 // ==========================================================
 // renderer.js v10.0 (完整更新版)
-// 1. 左上角雷達同步為 OpenStreetMap 彩色街道底圖（150m 等比例隨羅盤旋轉）
-// 2. 雷達圖示區分：副本／NPC／寶箱一律以圓點顯示；玩家敵人一律以箭頭顯示（150m 內顯示朝向、150~1200m 貼邊指路）
-// 3. 維持 NPC／寶箱 12m 進場・15m 離場防閃爍、5m 互動、道路任務高亮、狙擊／射手甜蜜點散布與重武仰俯角鎖定
+// 1. 左上角雷達同步為 OpenStreetMap 彩色街道底圖（150m 等比例隨羅盤旋轉，視野扇形隨橫直屏自動調整）
+// 2. 新增橫／直屏動態視野（直屏 58° / 橫屏 74°），確保橫拿時 AR 目標投影、準心散布與彈著完全對齊
+// 3. 雷達圖示區分：副本／NPC／寶箱一律以圓點顯示；玩家敵人一律以箭頭顯示（150m 內顯示朝向、150~1200m 貼邊指路）
+// 4. 維持 NPC／寶箱 12m 進場・15m 離場防閃爍、5m 互動、道路任務高亮、狙擊／射手甜蜜點散布與重武仰俯角鎖定
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -29,9 +30,19 @@ export const CRATE_AR_HIDE_M = 15;
 export const SITE_OPEN_M = 5;              // 中小型公園副本靠近 5m 內才可開啟
 export const FOV_H_DEG = 58;
 export const FOV_V_DEG = 46;
+export const FOV_H_LANDSCAPE_DEG = 74;
 const FRAG_BLAST_M = 10;
 const GROUND_FLOOR_OFFSET = -0.5;          // 眼高約 1.6m，換算樓層單位約 -0.5
 const RADAR_TILE_ZOOM = 17;                // 對應 150m 近景街道與巷弄清晰度
+
+function getActiveFov(cw, ch) {
+  if (cw > ch && ch > 0) {
+    const fovH = FOV_H_LANDSCAPE_DEG;
+    const fovV = clamp(fovH * (ch / cw), 36, 48);
+    return { fovH, fovV };
+  }
+  return { fovH: FOV_H_DEG, fovV: FOV_V_DEG };
+}
 
 // 記錄目前已進入 AR 視野的 NPC／寶箱 ID（遲滯防閃爍）
 const visibleFieldIds = new Set();
@@ -240,13 +251,14 @@ export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom) {
   const dist = distMeters(state.lat, state.lng, lat, lng);
   const dH = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading);
   const dV = toDeg(Math.atan2(floorDiff * 3.2, Math.max(dist, 1))) - state.pitch;
+  const { fovH, fovV } = getActiveFov(cw, ch);
   return {
     dist,
     dH,
     dV,
-    sx: cw / 2 + (dH / (FOV_H_DEG / zoom)) * cw,
-    sy: ch / 2 - (dV / (FOV_V_DEG / zoom)) * ch,
-    visible: Math.abs(dH) < (FOV_H_DEG / zoom) * 0.75,
+    sx: cw / 2 + (dH / (fovH / zoom)) * cw,
+    sy: ch / 2 - (dV / (fovV / zoom)) * ch,
+    visible: Math.abs(dH) < (fovH / zoom) * 0.75,
   };
 }
 
@@ -387,11 +399,12 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
   ctx.lineTo(W - 4, cy);
   ctx.stroke();
 
-  // 視野扇形
+  // 視野扇形（橫屏自動對應 74° 寬視野）
+  const radarFovH = window.innerWidth > window.innerHeight ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG;
   ctx.fillStyle = "rgba(16, 185, 129, 0.26)";
   ctx.beginPath();
   ctx.moveTo(cx, cy);
-  ctx.arc(cx, cy, R, -Math.PI / 2 - toRad(FOV_H_DEG / 2), -Math.PI / 2 + toRad(FOV_H_DEG / 2));
+  ctx.arc(cx, cy, R, -Math.PI / 2 - toRad(radarFovH / 2), -Math.PI / 2 + toRad(radarFovH / 2));
   ctx.closePath();
   ctx.fill();
 
@@ -1176,6 +1189,7 @@ export function renderArFrame({
   } catch (_) {}
 
   const chPos = getCrosshairCenter(state, cw, ch, now);
+  const { fovH: activeFovH } = getActiveFov(cw, ch);
 
   ctx.save();
   try {
@@ -1273,7 +1287,7 @@ export function renderArFrame({
     } else {
       const adrC = getActiveAdrenaline(state, now) === "adrC";
       const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
-      const spreadPx = clamp(effSpread * (cw / (FOV_H_DEG / zoom)), 10, Math.min(cw, ch) * 0.44);
+      const spreadPx = clamp(effSpread * (cw / (activeFovH / zoom)), 10, Math.min(cw, ch) * 0.44);
       const isLowHpShake = chPos.jitterPx > 0;
       const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
       ctx.strokeStyle = isLowHpShake
