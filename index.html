@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AR Hunt" />
+  <meta name="theme-color" content="#070b12" />
   <meta name="description" content="GLOBAL AR HUNT 是一款免下載的 HTML5 實境定位（GPS + AR）多人戰術網頁遊戲，支援 6 人小隊免傷協作、五色公園共鬥副本、雙層裝甲車與 4 種戰場 NPC 事件。" />
   <title>GLOBAL AR HUNT v10.0 3D | 全球實境戰術獵殺</title>
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
@@ -259,7 +264,7 @@
         <div class="top-center-col">
           <div class="status-bar compact center-status-bar">
             <span id="hud-gps">GPS --</span>
-            <span id="hud-heading" class="mono-green">000° N · 0°</span>
+            <span id="hud-heading" class="mono-green" title="點擊重新授權 iPhone 陀螺儀">000° N · 0°</span>
             <span id="hud-online">在線 1</span>
           </div>
         </div>
@@ -659,7 +664,7 @@
         </label>
 
         <label class="toggle-row">
-          <span>🖥️ 全螢幕模式（隱藏瀏覽器工具列）</span>
+          <span>🖥️ 全螢幕模式（iOS 請點分享 → 加入主畫面）</span>
           <input id="chk-fullscreen" type="checkbox" />
         </label>
         <div class="slider-block compact-block">
@@ -754,6 +759,9 @@
         </div>
 
         <button id="btn-logout" type="button" class="btn-danger">登出返回大廳</button>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-settings-close" type="button" class="btn-primary">← 返回戰場</button>
       </div>
     </div>
 
