@@ -1,9 +1,9 @@
 // ==========================================================
-// renderer.js v10.0 (完整更新版)
-// 1. 左上角雷達同步為 OpenStreetMap 彩色街道底圖（150m 等比例隨羅盤旋轉，視野扇形隨橫直屏自動調整）
-// 2. 新增橫／直屏動態視野（直屏 58° / 橫屏 74°），確保橫拿時 AR 目標投影、準心散布與彈著完全對齊
-// 3. 雷達圖示區分：副本／NPC／寶箱一律以圓點顯示；玩家敵人一律以箭頭顯示（150m 內顯示朝向、150~1200m 貼邊指路）
-// 4. 維持 NPC／寶箱 12m 進場・15m 離場防閃爍、5m 互動、道路任務高亮、狙擊／射手甜蜜點散布與重武仰俯角鎖定
+// renderer.js v10.0 (3D 關節人物串接完整版)
+// 1. 接入 scene3d.js 世界相機與 characters_3d.js，將玩家／隊友／副本敵軍／Boss／NPC／標靶升級為真 3D 關節建模
+// 2. 頂層 2D 畫布保留血條、護甲、名稱標籤、瞄準框與彈道，並保留 WebGL 不可用時自動退回 2D 人物備援
+// 3. 左上角雷達維持 OpenStreetMap 彩色街道底圖（150m 等比例隨羅盤旋轉，視野扇形隨橫直屏自動調整）
+// 4. 維持橫／直屏動態視野（58° / 74°）、NPC／寶箱遲滯防閃爍、狙擊甜蜜點散布與重武仰俯角鎖定
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -19,6 +19,8 @@ import {
 } from "./sprites.js?v=10.0";
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.0";
+import { initScene3D, isScene3DReady, syncWorldCamera } from "./scene3d.js?v=10.0";
+import { syncCharacters3D } from "./characters_3d.js?v=10.0";
 
 export const RADAR_RANGE_M = 150;          // 雷達等比例街道底圖半徑 (150m)
 export const RADAR_PLAYER_RANGE_M = 1200;  // 超出 150m 至 1200m 貼雷達邊緣顯示
@@ -659,6 +661,56 @@ export function renderArFrame({
     ctx.restore();
   }
 
+  // ── 0) 預先計算目標投影、同步 3D 世界相機與 3D 關節人物 ──
+  const adrAOn = getActiveAdrenaline(state, now) === "adrA";
+  const sizeBoost = adrAOn ? 1.3 : 1;
+  const projectedTargets = getProjectedTargets(state, cw, ch, zoom, now);
+  const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
+  const v9 = getV9SceneEntities?.();
+
+  // 先整理視野內 NPC，同時提供 3D 人物層與 2D 標籤層使用
+  const visibleNpcs = [];
+  let nearestContext = null;
+  if (v9) {
+    (v9.npcs || []).forEach((npc) => {
+      if (!npc) return;
+      const p = projectGeo(state, npc.lat, npc.lng, 0, cw, ch, zoom);
+      const interactR = Math.max(INTERACT_RANGE_NPC_M, 5);
+      if (p.dist <= interactR && (!nearestContext || p.dist < nearestContext.dist)) {
+        nearestContext = { type: "npc", target: npc, dist: p.dist, label: `💬 與 ${npc.name} 對話 (${p.dist.toFixed(1)}m)` };
+      }
+      const inRange = checkHysteresisVisible(npc.id, p.dist, NPC_AR_VISIBLE_M, NPC_AR_HIDE_M);
+      if (p.visible && inRange) {
+        visibleNpcs.push({ raw: npc, p, interactR, dist: p.dist });
+      }
+    });
+  }
+
+  let chars3DActive = false;
+  try {
+    if (isScene3DReady() || initScene3D("ar-3d-canvas")) {
+      syncWorldCamera({
+        heading: state.heading,
+        pitch: state.pitch,
+        zoom,
+        cw,
+        ch,
+        fovHPortrait: FOV_H_DEG,
+        fovHLandscape: FOV_H_LANDSCAPE_DEG,
+      });
+      chars3DActive = Boolean(syncCharacters3D({
+        state,
+        targets: projectedTargets,
+        npcs: visibleNpcs,
+        now,
+        dt: Number.isFinite(dt) ? dt : 0.016,
+        sizeBoost,
+      }));
+    }
+  } catch (_) {
+    chars3DActive = false;
+  }
+
   // ── 1) 副本與空投靠近按鈕（大型公園突圍：任一邊界 3m 內或園區內皆可開啟；中小型公園 5m 開啟） ──
   const lootBtn = $("btn-open-airdrop");
   const nearBtn = $("btn-near-dungeon");
@@ -718,10 +770,7 @@ export function renderArFrame({
     }
   }
 
-  // ── 2) 場景實體繪製（寶箱與 NPC：12m 進場 / 15m 離場確保實際 10m 穩定可見；互動距離 5m） ──
-  const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
-  const v9 = getV9SceneEntities?.();
-  let nearestContext = null;
+  // ── 2) 場景實體繪製（寶箱暫維持 2D、NPC 3D 啟用時僅繪製頂層標籤） ──
   if (v9) {
     if (!isTestDg) {
       (v9.crates || []).forEach((c) => {
@@ -763,25 +812,19 @@ export function renderArFrame({
       });
     }
 
-    (v9.npcs || []).forEach((npc) => {
-      if (!npc) return;
-      const p = projectGeo(state, npc.lat, npc.lng, 0, cw, ch, zoom);
-      const interactR = Math.max(INTERACT_RANGE_NPC_M, 5);
-      if (p.dist <= interactR && (!nearestContext || p.dist < nearestContext.dist)) {
-        nearestContext = { type: "npc", target: npc, dist: p.dist, label: `💬 與 ${npc.name} 對話 (${p.dist.toFixed(1)}m)` };
-      }
-      const inRange = checkHysteresisVisible(npc.id, p.dist, NPC_AR_VISIBLE_M, NPC_AR_HIDE_M);
-      if (!p.visible || !inRange) return;
+    visibleNpcs.forEach(({ raw: npc, p, interactR }) => {
       const effD = Math.max(p.dist, 3.2);
       const sc = clamp(14 / effD, 0.34, 1.02) * Math.min(zoom, 2);
       const nw = clamp(78 * sc, 30, 108);
       const nh = clamp(98 * sc, 38, 130);
       const nx = p.sx - nw / 2;
       const ny = p.sy - nh / 2;
-      const npcDir8 = getEntityViewDir8(state, npc);
       ctx.save();
       try {
-        drawFieldNPC(ctx, npc, nx, ny, nw, nh, now, npcDir8);
+        if (!chars3DActive) {
+          const npcDir8 = getEntityViewDir8(state, npc);
+          drawFieldNPC(ctx, npc, nx, ny, nw, nh, now, npcDir8);
+        }
         ctx.font = "bold 10.5px sans-serif";
         ctx.textAlign = "center";
         ctx.shadowColor = "rgba(0,0,0,0.92)";
@@ -840,9 +883,8 @@ export function renderArFrame({
     }
   }
 
-  // ── 3) 可射擊目標繪製（載具 / T1~T7 敵軍 / 真人玩家與標靶） ──
-  const adrAOn = getActiveAdrenaline(state, now) === "adrA";
-  getProjectedTargets(state, cw, ch, zoom, now).forEach((t) => {
+  // ── 3) 可射擊目標繪製（載具暫維持 2D；人物 3D 啟用時僅繪製頂層血甲條、標籤與瞄準框） ──
+  projectedTargets.forEach((t) => {
     if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
     const x = t.sx - t.w / 2;
     const y = t.sy - t.h / 2;
@@ -895,19 +937,21 @@ export function renderArFrame({
         const isAiming = !isStunned && ((mob.kind === "sniper" && timeToAtk < 1200) || ((mob.kind === "shooter" || mob.kind === "grunt") && timeToAtk < 850));
         const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
         const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
-        const viewDir8 = getEntityViewDir8(state, mob);
 
-        ctx.save();
-        try {
-          drawPixelMob(ctx, mob, x, y, t.w, t.h, now, viewDir8);
-        } catch (_) {
-          ctx.fillStyle = "rgba(239, 68, 68, 0.72)";
-          ctx.fillRect(x + t.w * 0.2, y + t.h * 0.1, t.w * 0.6, t.h * 0.85);
-          ctx.strokeStyle = "#fef08a";
-          ctx.lineWidth = 2;
-          ctx.strokeRect(x, y, t.w, t.h);
-        } finally {
-          ctx.restore();
+        if (!chars3DActive) {
+          const viewDir8 = getEntityViewDir8(state, mob);
+          ctx.save();
+          try {
+            drawPixelMob(ctx, mob, x, y, t.w, t.h, now, viewDir8);
+          } catch (_) {
+            ctx.fillStyle = "rgba(239, 68, 68, 0.72)";
+            ctx.fillRect(x + t.w * 0.2, y + t.h * 0.1, t.w * 0.6, t.h * 0.85);
+            ctx.strokeStyle = "#fef08a";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x, y, t.w, t.h);
+          } finally {
+            ctx.restore();
+          }
         }
 
         const bw = Math.max(34, t.w);
@@ -954,17 +998,19 @@ export function renderArFrame({
       const hasHelmet = (t.raw.helmetHp || 0) > 0;
 
       if (t.isTest) {
-        const mockMob = {
-          id: t.raw.id || "test_dummy",
-          kind: (t.raw.riotActive && (t.raw.riotHp || 0) > 0) ? "shield" : (t.raw.kind || "grunt"),
-          name: t.raw.codename || "測試標靶",
-          hp: t.raw.hp ?? 100,
-          maxHp: t.raw.maxHp ?? 100,
-          armor: t.raw.riotActive ? (t.raw.riotHp || 0) : (t.raw.armorHp || 0),
-          maxArmor: t.raw.riotActive ? 180 : 200,
-          isBoss: false,
-        };
-        drawPixelMob(ctx, mockMob, x, y, t.w, t.h, now, "front");
+        if (!chars3DActive) {
+          const mockMob = {
+            id: t.raw.id || "test_dummy",
+            kind: (t.raw.riotActive && (t.raw.riotHp || 0) > 0) ? "shield" : (t.raw.kind || "grunt"),
+            name: t.raw.codename || "測試標靶",
+            hp: t.raw.hp ?? 100,
+            maxHp: t.raw.maxHp ?? 100,
+            armor: t.raw.riotActive ? (t.raw.riotHp || 0) : (t.raw.armorHp || 0),
+            maxArmor: t.raw.riotActive ? 180 : 200,
+            isBoss: false,
+          };
+          drawPixelMob(ctx, mockMob, x, y, t.w, t.h, now, "front");
+        }
 
         ctx.strokeStyle = "rgba(250, 204, 21, 0.35)";
         ctx.lineWidth = 1;
@@ -976,7 +1022,7 @@ export function renderArFrame({
         ctx.moveTo(x + 2, legY); ctx.lineTo(x + 9, legY);
         ctx.moveTo(x + t.w - 9, legY); ctx.lineTo(x + t.w - 2, legY);
         ctx.stroke();
-      } else {
+      } else if (!chars3DActive || t.aiSnapped) {
         const pDir8 = getEntityViewDir8(state, t.raw);
         drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, pDir8, t.isAlly);
       }
@@ -1358,3 +1404,4 @@ export function renderArFrame({
   } catch (_) {} finally {
     ctx.restore();
   }
+}
