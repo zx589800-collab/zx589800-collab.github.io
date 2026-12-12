@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 3D 關節人物建模與骨架動畫系統 (characters_3d.js)
-// 1. 支援真人玩家／隊友／T1~T7 副本敵軍／Boss／路邊 NPC／測試標靶
-// 2. 完整關節骨架（頭、軀幹、雙臂、雙腿）＋ 360° 順暢轉向與動態步伐（idle/walk/run/aim/charge/stun）
-// 3. 即時紙娃娃裝備呈現（外觀配色、T1~T3 頭盔、防彈背心、戰術背包、透明視窗防爆盾與手持 3D 槍械）
+// 1. 升級雙關節骨架（上臂＋手肘前臂、大腿＋膝蓋小腿），徹底消除直臂「殭屍走」與僵硬直腿
+// 2. 修正舉盾防爆盾傾斜平放與槍口局部軸向，確保防爆盾垂直立於身前、槍口精準朝前
+// 3. 支援真人玩家／隊友／T1~T7 副本敵軍／Boss／路邊 NPC／測試標靶 360° 順暢轉向與紙娃娃裝備
 // 4. 全部件共用單一 Unit BoxGeometry，進出視野零 GPU 記憶體洩漏，維持手機高幀率
 // ==========================================================
 import {
@@ -104,8 +104,8 @@ function buildRiotShield3D() {
   return g;
 }
 
-// ── 建立高辨識度 3D 關節人物模型（腳底 y=0，身高 ~1.78m，正面朝 -Z） ──
-function createCharacterRig(profile) {
+// ── 建立高辨識度雙關節 3D 人物模型（腳底 y=0，身高 ~1.78m，正面朝 -Z） ──
+export function createCharacterRig(profile) {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
@@ -125,22 +125,24 @@ function createCharacterRig(profile) {
   addPart(pelvis, 0.08, 0.065, 0.05, 0x475569, [0, 0.075, -0.125], { metalness: 0.65 }); // 腰帶扣
   addPart(pelvis, 0.06, 0.14, 0.10, 0x1e293b, [0.22, -0.04, 0.01], { roughness: 0.75 }); // 右腿槍套
 
-  // 2) 左右腿（含護膝與作戰靴）
+  // 2) 左右雙關節腿（大腿樞軸＋膝蓋小腿樞軸）
   const makeLeg = (side) => {
-    const piv = new THREE.Group();
-    piv.position.set(side * 0.115, 0.76, 0);
-    bodyPivot.add(piv);
+    const hip = new THREE.Group();
+    hip.position.set(side * 0.115, 0.76, 0);
+    bodyPivot.add(hip);
     // 大腿＋戰術護膝
-    addPart(piv, 0.165, 0.36, 0.175, pantsCol, [0, -0.18, 0], { roughness: 0.85 });
-    addPart(piv, 0.175, 0.105, 0.045, 0x1e293b, [0, -0.34, -0.085], { roughness: 0.6, metalness: 0.2 });
-    // 小腿
-    addPart(piv, 0.145, 0.29, 0.16, pantsCol, [0, -0.50, 0.005], { roughness: 0.85 });
-    // 作戰靴
-    addPart(piv, 0.16, 0.13, 0.25, shoeCol, [0, -0.695, -0.03], { roughness: 0.75 });
-    return piv;
+    addPart(hip, 0.165, 0.36, 0.175, pantsCol, [0, -0.18, 0], { roughness: 0.85 });
+    addPart(hip, 0.175, 0.105, 0.045, 0x1e293b, [0, -0.34, -0.085], { roughness: 0.6, metalness: 0.2 });
+    // 膝蓋關節（小腿＋作戰靴）
+    const shin = new THREE.Group();
+    shin.position.set(0, -0.36, 0);
+    hip.add(shin);
+    addPart(shin, 0.145, 0.29, 0.16, pantsCol, [0, -0.14, 0.005], { roughness: 0.85 });
+    addPart(shin, 0.16, 0.13, 0.25, shoeCol, [0, -0.335, -0.03], { roughness: 0.75 });
+    return { hip, shin };
   };
-  const leftLeg = makeLeg(-1);
-  const rightLeg = makeLeg(1);
+  const leftLegObj = makeLeg(-1);
+  const rightLegObj = makeLeg(1);
 
   // 3) 上半身軀幹（樞軸在腰部，跑步／瞄準時可自然前傾）
   const torso = new THREE.Group();
@@ -153,16 +155,13 @@ function createCharacterRig(profile) {
   // 防彈背心（Plate Carrier）＋ 胸前彈匣袋 ＋ 無線電天線
   if (hasVest) {
     addPart(torso, 0.45, 0.38, 0.28, vestCol, [0, 0.27, 0], { roughness: 0.72, metalness: 0.18 });
-    // 胸前 3 格步槍彈匣袋
     for (let i = -1; i <= 1; i++) {
       addPart(torso, 0.095, 0.13, 0.055, 0x1e293b, [i * 0.115, 0.19, -0.155], { roughness: 0.75 });
     }
-    // 肩帶＋無線電天線
     addPart(torso, 0.09, 0.06, 0.29, 0x1e293b, [-0.15, 0.49, 0], { roughness: 0.7 });
     addPart(torso, 0.09, 0.06, 0.29, 0x1e293b, [0.15, 0.49, 0], { roughness: 0.7 });
     addPart(torso, 0.018, 0.26, 0.018, 0x94a3b8, [-0.19, 0.58, 0.11], { metalness: 0.8 });
     if (isMedic) {
-      // 醫護兵胸前紅十字徽章
       addPart(torso, 0.14, 0.045, 0.02, 0xef4444, [0, 0.36, -0.15], { emissive: 0xef4444, emissiveIntensity: 0.6 });
       addPart(torso, 0.045, 0.14, 0.02, 0xef4444, [0, 0.36, -0.15], { emissive: 0xef4444, emissiveIntensity: 0.6 });
     }
@@ -190,11 +189,8 @@ function createCharacterRig(profile) {
   head.position.set(0, 0.54, 0);
   torso.add(head);
 
-  // 頸部＋頭顱
   addPart(head, 0.14, 0.08, 0.14, skinCol, [0, 0.01, 0], { roughness: 0.8 });
   addPart(head, 0.27, 0.27, 0.27, skinCol, [0, 0.17, 0], { roughness: 0.78 });
-
-  // 戰術護目鏡／面罩（正面 -Z，明顯區分敵我與職業）
   addPart(head, 0.285, 0.085, 0.05, 0x0f172a, [0, 0.195, -0.125], { metalness: 0.5 });
   addPart(head, 0.23, 0.056, 0.056, visorCol, [0, 0.195, -0.132], {
     emissive: visorCol, emissiveIntensity: isNpc || isQuest || isBoss || isAlly ? 0.9 : 0.6, roughness: 0.2,
@@ -204,47 +200,49 @@ function createCharacterRig(profile) {
     const hCol = isBoss ? 0x7f1d1d : (helmetTier >= 3 ? 0x1e293b : (helmetTier === 2 ? 0x334155 : 0x3f6212));
     addPart(head, 0.31, 0.15, 0.31, hCol, [0, 0.265, 0.005], { metalness: 0.38, roughness: 0.5 });
     addPart(head, 0.30, 0.09, 0.18, hCol, [0, 0.18, 0.075], { metalness: 0.38, roughness: 0.5 });
-    // T2 以上：夜視儀支架
     if (helmetTier >= 2) {
       addPart(head, 0.11, 0.06, 0.08, 0x0f172a, [0, 0.31, -0.165], { metalness: 0.7 });
       addPart(head, 0.032, 0.032, 0.04, visorCol, [-0.03, 0.31, -0.20], { emissive: visorCol, emissiveIntensity: 1.0 });
       addPart(head, 0.032, 0.032, 0.04, visorCol, [0.03, 0.31, -0.20], { emissive: visorCol, emissiveIntensity: 1.0 });
     }
-    // T3 防爆面罩下顎護甲
     if (helmetTier >= 3) {
       addPart(head, 0.29, 0.09, 0.08, 0x334155, [0, 0.10, -0.125], { metalness: 0.55 });
     }
   } else {
-    // 髮型（無頭盔時呈現）
     addPart(head, 0.29, 0.09, 0.29, hairCol, [0, 0.29, 0.005], { roughness: 0.9 });
     addPart(head, 0.285, 0.15, 0.09, hairCol, [0, 0.20, 0.11], { roughness: 0.9 });
   }
 
-  // 5) 左右手臂（含肩甲、手套、右手武器、左手可切換防爆盾）
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.285, 0.44, 0);
-  torso.add(leftArm);
-  addPart(leftArm, 0.135, 0.28, 0.14, shirtCol, [0, -0.13, 0], { roughness: 0.82 });
-  addPart(leftArm, 0.12, 0.26, 0.125, 0x334155, [0, -0.37, 0], { roughness: 0.78 });
-  addPart(leftArm, 0.115, 0.10, 0.12, 0x475569, [0, -0.52, -0.01], { roughness: 0.7 });
+  // 5) 左右雙關節手臂（肩關節上臂＋手肘關節前臂與手套）
+  const makeArm = (side) => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.285, 0.44, 0);
+    torso.add(shoulder);
+    addPart(shoulder, 0.135, 0.27, 0.14, shirtCol, [0, -0.13, 0], { roughness: 0.82 });
 
+    const forearm = new THREE.Group();
+    forearm.position.set(0, -0.26, 0);
+    shoulder.add(forearm);
+    addPart(forearm, 0.118, 0.24, 0.122, 0x334155, [0, -0.12, 0], { roughness: 0.78 });
+    addPart(forearm, 0.112, 0.095, 0.118, 0x475569, [0, -0.26, -0.01], { roughness: 0.7 });
+    return { shoulder, forearm };
+  };
+  const leftArmObj = makeArm(-1);
+  const rightArmObj = makeArm(1);
+
+  // 防爆盾掛載於左前臂，加上垂直補償角確保舉盾時直立護在身前
   const shieldMesh = buildRiotShield3D();
-  shieldMesh.position.set(-0.08, -0.32, -0.24);
+  shieldMesh.position.set(-0.04, -0.18, -0.10);
+  shieldMesh.rotation.set(-1.50, 0.18, 0);
   shieldMesh.visible = Boolean(profile.hasShield);
-  leftArm.add(shieldMesh);
+  leftArmObj.forearm.add(shieldMesh);
 
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.285, 0.44, 0);
-  torso.add(rightArm);
-  addPart(rightArm, 0.135, 0.28, 0.14, shirtCol, [0, -0.13, 0], { roughness: 0.82 });
-  addPart(rightArm, 0.12, 0.26, 0.125, 0x334155, [0, -0.37, 0], { roughness: 0.78 });
-  addPart(rightArm, 0.115, 0.10, 0.12, 0x475569, [0, -0.52, -0.01], { roughness: 0.7 });
-
+  // 手持 3D 武器掛載於右前臂手掌（-π/2 確保前臂前伸時槍口筆直朝前 -Z）
   const weaponGroup = buildHeldWeapon3D(gunType, visorCol);
-  weaponGroup.position.set(-0.04, -0.48, -0.06);
-  weaponGroup.rotation.set(Math.PI * 0.5, 0, 0);
+  weaponGroup.position.set(-0.02, -0.25, -0.02);
+  weaponGroup.rotation.set(-Math.PI * 0.5, 0, 0);
   weaponGroup.visible = !isNpc;
-  rightArm.add(weaponGroup);
+  rightArmObj.forearm.add(weaponGroup);
 
   // 6) 狀態特效群組（暈眩轉星、Boss 蓄力光環、醫護兵治療十字）
   const stunGroup = new THREE.Group();
@@ -275,10 +273,14 @@ function createCharacterRig(profile) {
     bodyPivot,
     torso,
     head,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg,
+    leftArm: leftArmObj.shoulder,
+    leftForearm: leftArmObj.forearm,
+    rightArm: rightArmObj.shoulder,
+    rightForearm: rightArmObj.forearm,
+    leftLeg: leftLegObj.hip,
+    leftShin: leftLegObj.shin,
+    rightLeg: rightLegObj.hip,
+    rightShin: rightLegObj.shin,
     shieldMesh,
     weaponGroup,
     stunGroup,
@@ -286,6 +288,31 @@ function createCharacterRig(profile) {
     healCross,
     curYaw: null,
     sig: profile.sig,
+  };
+}
+
+export function buildProfileForPlayer(p, isAlly = false) {
+  const app = p?.appearance || {};
+  const skinCol = pickColor(SKIN_PALETTE, app.skin ?? 0, 0xf3c6a5);
+  const hairCol = pickColor(HAIR_PALETTE, app.hair ?? 1, 0x1e293b);
+  const shirtCol = pickColor(SHIRT_PALETTE, app.shirt ?? 0, 0x334155);
+  const pantsCol = pickColor(PANTS_PALETTE, app.pants ?? 0, 0x1e293b);
+  const shoeCol = pickColor(SHOE_PALETTE, app.shoes ?? 0, 0x0f172a);
+  const hasArmor = (p?.armorHp || 0) > 0;
+  const helmetTier = (p?.helmetHp || 0) > 0 ? Math.max(1, Number(p?.helmetTier || 1)) : 0;
+  const bagTier = Math.max(1, Math.min(4, Number(p?.bagTier || 1)));
+  const visorCol = isAlly ? 0x38bdf8 : 0xef4444;
+  const hasShield = Boolean(p?.riotActive && (p?.riotHp || 0) > 0);
+  const sig = `pl_${skinCol}_${hairCol}_${shirtCol}_${pantsCol}_${shoeCol}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}`;
+  return {
+    sig, skinCol, hairCol, shirtCol, pantsCol, shoeCol,
+    vestCol: isAlly ? 0x1e3a8a : 0x1e293b,
+    visorCol,
+    helmetTier,
+    hasVest: hasArmor,
+    bagTier,
+    gunType: hasShield ? "pistol" : "rifle",
+    isBoss: false, isMedic: false, isNpc: false, isQuest: false, isAlly, hasShield,
   };
 }
 
@@ -340,34 +367,10 @@ function buildProfileForEntity(item) {
     };
   }
 
-  // 真人玩家／隊友
-  const p = item.raw;
-  const app = p.appearance || {};
-  const skinCol = pickColor(SKIN_PALETTE, app.skin ?? 0, 0xf3c6a5);
-  const hairCol = pickColor(HAIR_PALETTE, app.hair ?? 0, 0x1e293b);
-  const shirtCol = pickColor(SHIRT_PALETTE, app.shirt ?? 0, 0x334155);
-  const pantsCol = pickColor(PANTS_PALETTE, app.pants ?? 0, 0x1e293b);
-  const shoeCol = pickColor(SHOE_PALETTE, app.shoes ?? 0, 0x0f172a);
-  const hasArmor = (p.armorHp || 0) > 0;
-  const helmetTier = (p.helmetHp || 0) > 0 ? Math.max(1, Number(p.helmetTier || 1)) : 0;
-  const bagTier = Math.max(1, Math.min(4, Number(p.bagTier || 1)));
-  const isAlly = Boolean(item.isAlly);
-  const visorCol = isAlly ? 0x38bdf8 : 0xef4444;
-  const hasShield = Boolean(p.riotActive && (p.riotHp || 0) > 0);
-  const sig = `pl_${skinCol}_${hairCol}_${shirtCol}_${pantsCol}_${shoeCol}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}`;
-  return {
-    sig, skinCol, hairCol, shirtCol, pantsCol, shoeCol,
-    vestCol: isAlly ? 0x1e3a8a : 0x1e293b,
-    visorCol,
-    helmetTier,
-    hasVest: hasArmor,
-    bagTier,
-    gunType: hasShield ? "pistol" : "rifle",
-    isBoss: false, isMedic: false, isNpc: false, isQuest: false, isAlly, hasShield,
-  };
+  return buildProfileForPlayer(item.raw, Boolean(item.isAlly));
 }
 
-function animateCharacterRig(rig, item, now, dt) {
+function animateCharacterRig(rig, item, now) {
   const raw = item.raw;
   const tSec = now * 0.001;
   const isStunned = item.category === "mob" && now < (raw.stunUntil || 0);
@@ -388,10 +391,7 @@ function animateCharacterRig(rig, item, now, dt) {
   rig.chargeAura.visible = isCharging;
   rig.healCross.visible = isHealing;
 
-  // 狀態特效動畫
-  if (isStunned) {
-    rig.stunGroup.rotation.y = tSec * 4.5;
-  }
+  if (isStunned) rig.stunGroup.rotation.y = tSec * 4.5;
   if (isCharging) {
     const pulse = 1 + Math.sin(tSec * 14) * 0.22;
     rig.chargeAura.scale.set(0.95 * pulse, 0.08, 0.95 * pulse);
@@ -401,67 +401,97 @@ function animateCharacterRig(rig, item, now, dt) {
     rig.healCross.rotation.y = tSec * 2.5;
   }
 
-  // 步伐與姿態骨架計算
-  let legAmp = 0;
-  let speed = 2.2;
-  let leanX = 0;
-  let bobY = Math.sin(tSec * 2.4) * 0.018;
-
+  // 暈眩狀態：低頭扶額晃動
   if (isStunned) {
-    rig.torso.rotation.set(0.12, Math.sin(tSec * 7) * 0.14, Math.cos(tSec * 6) * 0.16);
-    rig.head.rotation.set(0.18, Math.sin(tSec * 9) * 0.25, 0);
+    rig.torso.rotation.set(0.10, Math.sin(tSec * 6) * 0.12, Math.cos(tSec * 5) * 0.14);
+    rig.head.rotation.set(0.22, Math.sin(tSec * 8) * 0.24, 0);
     rig.leftLeg.rotation.x = 0;
     rig.rightLeg.rotation.x = 0;
-    rig.leftArm.rotation.set(0.3, 0, -0.35);
-    rig.rightArm.rotation.set(0.3, 0, 0.35);
+    rig.leftShin.rotation.x = -0.08;
+    rig.rightShin.rotation.x = -0.08;
+    rig.leftArm.rotation.set(0.65, 0.2, -0.35);
+    rig.leftForearm.rotation.set(1.15, 0.3, 0);
+    rig.rightArm.rotation.set(0.35, -0.1, 0.25);
+    rig.rightForearm.rotation.set(0.65, 0, 0);
     rig.bodyPivot.position.y = 0;
     return;
   }
 
+  // 雙關節步伐（大腿擺動＋小腿自然向後屈膝）
+  let legAmp = 0;
+  let kneeAmp = 0;
+  let speed = 2.2;
+  let leanX = 0;
+  let bobY = Math.sin(tSec * 2.4) * 0.015;
+
   if (moveState === "run") {
-    legAmp = 0.72;
-    speed = 10.5;
-    leanX = -0.18;
-    bobY = Math.abs(Math.sin(tSec * speed)) * 0.075;
+    legAmp = 0.68;
+    kneeAmp = 0.92;
+    speed = 10.2;
+    leanX = -0.16;
+    bobY = Math.abs(Math.sin(tSec * speed)) * 0.07;
   } else if (moveState === "walk") {
-    legAmp = 0.42;
-    speed = 6.2;
-    leanX = -0.07;
-    bobY = Math.abs(Math.sin(tSec * speed)) * 0.04;
+    legAmp = 0.38;
+    kneeAmp = 0.52;
+    speed = 5.8;
+    leanX = -0.05;
+    bobY = Math.abs(Math.sin(tSec * speed)) * 0.035;
   }
 
   const phase = tSec * speed;
-  const swing = Math.sin(phase) * legAmp;
+  const lSwing = Math.sin(phase) * legAmp;
+  const rSwing = Math.sin(phase + Math.PI) * legAmp;
+  const lKnee = moveState === "idle" ? 0.04 : Math.max(0.05, -Math.sin(phase - 0.55)) * kneeAmp;
+  const rKnee = moveState === "idle" ? 0.04 : Math.max(0.05, -Math.sin(phase + Math.PI - 0.55)) * kneeAmp;
+
   rig.bodyPivot.position.y = bobY;
-  rig.leftLeg.rotation.x = swing;
-  rig.rightLeg.rotation.x = -swing;
-  rig.torso.rotation.set(leanX, Math.sin(phase) * (legAmp * 0.12), 0);
+  rig.leftLeg.rotation.x = lSwing;
+  rig.leftShin.rotation.x = -lKnee;
+  rig.rightLeg.rotation.x = rSwing;
+  rig.rightShin.rotation.x = -rKnee;
+
+  rig.torso.rotation.set(leanX, Math.sin(phase) * (legAmp * 0.14), 0);
   rig.head.rotation.set(-leanX * 0.5, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : 0, 0);
 
+  // 雙關節手臂姿態（上臂自然微垂＋手肘彎曲收於胸前，徹底告別殭屍直臂）
   if (item.category === "npc") {
-    // NPC 友善待機：雙手自然微擺
-    rig.leftArm.rotation.set(-swing * 0.6, 0, -0.08);
-    rig.rightArm.rotation.set(swing * 0.6, 0, 0.08);
+    rig.leftArm.rotation.set(-lSwing * 0.75, 0, -0.08);
+    rig.leftForearm.rotation.set(0.22 + Math.max(0, -lSwing) * 0.35, 0, 0);
+    rig.rightArm.rotation.set(-rSwing * 0.75, 0, 0.08);
+    rig.rightForearm.rotation.set(0.22 + Math.max(0, -rSwing) * 0.35, 0, 0);
   } else if (isCharging) {
-    // Boss 蓄力舉槍姿態
-    rig.rightArm.rotation.set(1.85 + Math.sin(tSec * 16) * 0.08, 0, 0.18);
-    rig.leftArm.rotation.set(1.65, 0, -0.22);
+    rig.rightArm.rotation.set(0.62, -0.12, 0.12);
+    rig.rightForearm.rotation.set(0.95 + Math.sin(tSec * 18) * 0.06, -0.15, 0);
+    rig.leftArm.rotation.set(0.68, 0.38, -0.10);
+    rig.leftForearm.rotation.set(0.88, 0.35, 0);
   } else if (isThrowing) {
-    // 擲彈兵高舉手臂準備投擲
-    rig.rightArm.rotation.set(2.25, 0, 0.2);
-    rig.leftArm.rotation.set(0.65, 0.25, -0.15);
+    rig.rightArm.rotation.set(1.65, -0.15, 0.22);
+    rig.rightForearm.rotation.set(0.75, 0, 0);
+    rig.leftArm.rotation.set(0.28, 0.25, -0.12);
+    rig.leftForearm.rotation.set(0.65, 0.2, 0);
   } else if (hasShield) {
-    // 舉盾姿態：左手橫舉防爆盾護住正面，右手側伸瞄準
-    rig.leftArm.rotation.set(1.32, 0.42, 0.08);
-    rig.rightArm.rotation.set(1.42, -0.12, 0.05);
-  } else if (isAiming || item.category === "player" || item.category === "test") {
-    // 戰術舉槍瞄準（雙手托槍朝前）
-    rig.rightArm.rotation.set(1.46, -0.10, 0);
-    rig.leftArm.rotation.set(1.36, 0.42, 0);
+    rig.leftArm.rotation.set(0.38, 0.26, -0.06);
+    rig.leftForearm.rotation.set(1.12, 0.24, 0);
+    rig.shieldMesh.rotation.set(-1.50, 0.18, 0);
+    rig.rightArm.rotation.set(0.55, -0.10, 0.08);
+    rig.rightForearm.rotation.set(0.98, 0, 0);
+  } else if (moveState === "run") {
+    const sway = Math.sin(phase) * 0.12;
+    rig.rightArm.rotation.set(0.26 + sway, -0.25, 0.12);
+    rig.rightForearm.rotation.set(1.08, -0.45, 0);
+    rig.leftArm.rotation.set(0.32 - sway, 0.45, -0.08);
+    rig.leftForearm.rotation.set(1.05, 0.55, 0);
+  } else if (isAiming || item.category === "test") {
+    rig.rightArm.rotation.set(0.56, -0.12, 0.06);
+    rig.rightForearm.rotation.set(1.00, -0.18, 0);
+    rig.leftArm.rotation.set(0.52, 0.46, -0.06);
+    rig.leftForearm.rotation.set(0.98, 0.42, 0);
   } else {
-    // 巡邏低姿持槍
-    rig.rightArm.rotation.set(1.05 - swing * 0.22, -0.12, 0);
-    rig.leftArm.rotation.set(0.95 + swing * 0.22, 0.36, 0);
+    const sway = Math.sin(phase) * (moveState === "walk" ? 0.08 : 0.02);
+    rig.rightArm.rotation.set(0.24 + sway, -0.16, 0.08);
+    rig.rightForearm.rotation.set(0.84, -0.22, 0);
+    rig.leftArm.rotation.set(0.28 - sway, 0.42, -0.06);
+    rig.leftForearm.rotation.set(0.82, 0.38, 0);
   }
 }
 
@@ -530,7 +560,6 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     // 3) 360° 順暢朝向插值（0°=北=-Z、90°=東=+X → rotY = -heading * DEG2RAD）
     let targetHeading = typeof item.raw.facing === "number" ? item.raw.facing : item.raw.heading;
     if (typeof targetHeading !== "number" || Number.isNaN(targetHeading)) {
-      // 未提供朝向時（例如測試標靶或面向玩家的 NPC），自動面向玩家
       targetHeading = (Math.atan2(-wp.x, wp.z) * 180) / Math.PI;
     }
     const targetYaw = -targetHeading * DEG2RAD;
@@ -542,11 +571,10 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     }
     rig.root.rotation.y = rig.curYaw;
 
-    // 4) 執行關節骨架動畫
-    animateCharacterRig(rig, item, now, dt);
+    // 4) 執行雙關節骨架動畫
+    animateCharacterRig(rig, item, now);
   }
 
-  // 清除已離開視野或陣亡的人物 Rig
   for (const [key, rig] of characterPool.entries()) {
     if (!activeKeys.has(key)) {
       if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
