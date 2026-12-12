@@ -1,7 +1,7 @@
 // ==========================================================
-// renderer.js v10.0 (3D 關節人物串接完整版)
-// 1. 接入 scene3d.js 世界相機與 characters_3d.js，將玩家／隊友／副本敵軍／Boss／NPC／標靶升級為真 3D 關節建模
-// 2. 頂層 2D 畫布保留血條、護甲、名稱標籤、瞄準框與彈道，並保留 WebGL 不可用時自動退回 2D 人物備援
+// renderer.js v10.0 (全 3D 世界串接完整版：槍械＋關節人物＋裝甲載具＋軍規戰利品箱)
+// 1. 接入 scene3d.js、characters_3d.js 與 vehicles_crates_3d.js，全面啟用輕量真 3D 體素渲染
+// 2. 頂層 2D 畫布專職血條、護甲、名稱標籤、瞄準框、準心與彈道，並保留 WebGL 不可用時自動退回 2D 備援
 // 3. 左上角雷達維持 OpenStreetMap 彩色街道底圖（150m 等比例隨羅盤旋轉，視野扇形隨橫直屏自動調整）
 // 4. 維持橫／直屏動態視野（58° / 74°）、NPC／寶箱遲滯防閃爍、狙擊甜蜜點散布與重武仰俯角鎖定
 // ==========================================================
@@ -21,6 +21,7 @@ import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveA
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.0";
 import { initScene3D, isScene3DReady, syncWorldCamera } from "./scene3d.js?v=10.0";
 import { syncCharacters3D } from "./characters_3d.js?v=10.0";
+import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=10.0";
 
 export const RADAR_RANGE_M = 150;          // 雷達等比例街道底圖半徑 (150m)
 export const RADAR_PLAYER_RANGE_M = 1200;  // 超出 150m 至 1200m 貼雷達邊緣顯示
@@ -661,17 +662,44 @@ export function renderArFrame({
     ctx.restore();
   }
 
-  // ── 0) 預先計算目標投影、同步 3D 世界相機與 3D 關節人物 ──
+  // ── 0) 預先計算目標投影、同步 3D 世界相機、3D 關節人物與 3D 載具／戰利品箱 ──
   const adrAOn = getActiveAdrenaline(state, now) === "adrA";
   const sizeBoost = adrAOn ? 1.3 : 1;
+  const safeDt = Number.isFinite(dt) ? dt : 0.016;
   const projectedTargets = getProjectedTargets(state, cw, ch, zoom, now);
+  const visibleVehicles = projectedTargets.filter((t) => !t.dead && t.isVehicle);
   const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
   const v9 = getV9SceneEntities?.();
 
-  // 先整理視野內 NPC，同時提供 3D 人物層與 2D 標籤層使用
+  // 先整理視野內寶箱與 NPC，同時提供 3D 渲染層與頂層 2D 標籤使用
+  const visibleCrates = [];
   const visibleNpcs = [];
   let nearestContext = null;
   if (v9) {
+    if (!isTestDg) {
+      (v9.crates || []).forEach((c) => {
+        if (!c || c.opened) return;
+        const p = projectGeo(state, c.lat, c.lng, 0, cw, ch, zoom);
+        const interactR = Math.max(INTERACT_RANGE_CRATE_M, 5);
+        if (p.dist <= interactR && (!nearestContext || p.dist < nearestContext.dist)) {
+          nearestContext = {
+            type: "crate",
+            target: c,
+            dist: p.dist,
+            label: c.isRoadQuestItem
+              ? `🎯 回收任務物資箱 (${p.dist.toFixed(1)}m)`
+              : `📦 開啟戰利品箱 (T${c.tier || 1} · ${p.dist.toFixed(1)}m)`,
+          };
+        }
+        const inRange = c.isRoadQuestItem
+          ? p.dist <= 45
+          : checkHysteresisVisible(c.id, p.dist, CRATE_AR_VISIBLE_M, CRATE_AR_HIDE_M);
+        if (p.visible && inRange) {
+          visibleCrates.push({ raw: c, p, interactR, dist: p.dist });
+        }
+      });
+    }
+
     (v9.npcs || []).forEach((npc) => {
       if (!npc) return;
       const p = projectGeo(state, npc.lat, npc.lng, 0, cw, ch, zoom);
@@ -687,6 +715,7 @@ export function renderArFrame({
   }
 
   let chars3DActive = false;
+  let vehCrates3DActive = false;
   try {
     if (isScene3DReady() || initScene3D("ar-3d-canvas")) {
       syncWorldCamera({
@@ -703,12 +732,21 @@ export function renderArFrame({
         targets: projectedTargets,
         npcs: visibleNpcs,
         now,
-        dt: Number.isFinite(dt) ? dt : 0.016,
+        dt: safeDt,
+        sizeBoost,
+      }));
+      vehCrates3DActive = Boolean(syncVehiclesAndCrates3D({
+        state,
+        vehicles: visibleVehicles,
+        crates: visibleCrates,
+        now,
+        dt: safeDt,
         sizeBoost,
       }));
     }
   } catch (_) {
     chars3DActive = false;
+    vehCrates3DActive = false;
   }
 
   // ── 1) 副本與空投靠近按鈕（大型公園突圍：任一邊界 3m 內或園區內皆可開啟；中小型公園 5m 開啟） ──
@@ -770,47 +808,30 @@ export function renderArFrame({
     }
   }
 
-  // ── 2) 場景實體繪製（寶箱暫維持 2D、NPC 3D 啟用時僅繪製頂層標籤） ──
+  // ── 2) 場景實體繪製（3D 啟用時僅於頂層繪製名稱與距離標籤，未支援 WebGL 自動退回 2D） ──
   if (v9) {
-    if (!isTestDg) {
-      (v9.crates || []).forEach((c) => {
-        if (!c || c.opened) return;
-        const p = projectGeo(state, c.lat, c.lng, 0, cw, ch, zoom);
-        const interactR = Math.max(INTERACT_RANGE_CRATE_M, 5);
-        if (p.dist <= interactR && (!nearestContext || p.dist < nearestContext.dist)) {
-          nearestContext = {
-            type: "crate",
-            target: c,
-            dist: p.dist,
-            label: c.isRoadQuestItem
-              ? `🎯 回收任務物資箱 (${p.dist.toFixed(1)}m)`
-              : `📦 開啟戰利品箱 (T${c.tier || 1} · ${p.dist.toFixed(1)}m)`,
-          };
-        }
-        const inRange = c.isRoadQuestItem
-          ? p.dist <= 45
-          : checkHysteresisVisible(c.id, p.dist, CRATE_AR_VISIBLE_M, CRATE_AR_HIDE_M);
-        if (!p.visible || !inRange) return;
-        const effD = Math.max(p.dist, 3.2);
-        const sc = clamp(12 / effD, 0.30, 1.05) * Math.min(zoom, 2);
-        const cwCrate = clamp(68 * sc, 26, 94);
-        const chCrate = clamp(68 * sc, 26, 94);
-        ctx.save();
-        try {
+    visibleCrates.forEach(({ raw: c, p }) => {
+      const effD = Math.max(p.dist, 3.2);
+      const sc = clamp(12 / effD, 0.30, 1.05) * Math.min(zoom, 2);
+      const cwCrate = clamp(68 * sc, 26, 94);
+      const chCrate = clamp(68 * sc, 26, 94);
+      ctx.save();
+      try {
+        if (!vehCrates3DActive) {
           drawLootCrate(ctx, c, p.sx - cwCrate / 2, p.sy - chCrate / 2, cwCrate, chCrate, now);
-          ctx.font = "bold 10.5px sans-serif";
-          ctx.textAlign = "center";
-          ctx.shadowColor = "rgba(0,0,0,0.92)";
-          ctx.shadowBlur = 3;
-          ctx.fillStyle = c.isRoadQuestItem ? "#fde047" : (CRATE_RADAR_COLORS[c.tier] || "#fde68a");
-          ctx.fillText(c.isRoadQuestItem ? "🎯 任務物資箱" : `📦 T${c.tier || 1} 寶箱`, p.sx, p.sy - chCrate / 2 - 6);
-          ctx.fillStyle = "#e2e8f0";
-          ctx.fillText(`${p.dist.toFixed(1)}m`, p.sx, p.sy + chCrate / 2 + 12);
-        } catch (_) {} finally {
-          ctx.restore();
         }
-      });
-    }
+        ctx.font = "bold 10.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.shadowColor = "rgba(0,0,0,0.92)";
+        ctx.shadowBlur = 3;
+        ctx.fillStyle = c.isRoadQuestItem ? "#fde047" : (CRATE_RADAR_COLORS[c.tier] || "#fde68a");
+        ctx.fillText(c.isRoadQuestItem ? "🎯 任務物資箱" : `📦 T${c.tier || 1} 寶箱`, p.sx, p.sy - chCrate / 2 - 6);
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillText(`${p.dist.toFixed(1)}m`, p.sx, p.sy + chCrate / 2 + 12);
+      } catch (_) {} finally {
+        ctx.restore();
+      }
+    });
 
     visibleNpcs.forEach(({ raw: npc, p, interactR }) => {
       const effD = Math.max(p.dist, 3.2);
@@ -883,7 +904,7 @@ export function renderArFrame({
     }
   }
 
-  // ── 3) 可射擊目標繪製（載具暫維持 2D；人物 3D 啟用時僅繪製頂層血甲條、標籤與瞄準框） ──
+  // ── 3) 可射擊目標繪製（3D 啟用時僅繪製頂層血甲條、標籤與瞄準框） ──
   projectedTargets.forEach((t) => {
     if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
     const x = t.sx - t.w / 2;
@@ -894,14 +915,16 @@ export function renderArFrame({
       if (t.isVehicle) {
         const veh = t.raw;
         const isCharging = Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
-        ctx.save();
-        try {
-          drawArmoredVehicle(ctx, veh, x, y, t.w, t.h, now, state.lat, state.lng);
-        } catch (_) {
-          ctx.fillStyle = "rgba(249, 115, 22, 0.72)";
-          ctx.fillRect(x, y, t.w, t.h);
-        } finally {
-          ctx.restore();
+        if (!vehCrates3DActive) {
+          ctx.save();
+          try {
+            drawArmoredVehicle(ctx, veh, x, y, t.w, t.h, now, state.lat, state.lng);
+          } catch (_) {
+            ctx.fillStyle = "rgba(249, 115, 22, 0.72)";
+            ctx.fillRect(x, y, t.w, t.h);
+          } finally {
+            ctx.restore();
+          }
         }
 
         const bw = Math.max(46, t.w * 0.85);
