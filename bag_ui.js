@@ -1,9 +1,10 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 整合式背包、補給配額、彈藥堆疊與個人倉庫 UI 模組 (bag_ui.js)
 // 更新：
-// 1. 新增「🧰 配額」分頁：投擲物(合計6)、急救針(3)、抗彈板(3)、鎮靜劑(2)、穿甲彈匣(2)、腎上腺素A/B/C(合計3)
-// 2. 包包／配額／槍械／個人倉庫四頁籤統一內嵌於 #modal-bag 切換，並移除包包主頁舊投擲配置框
-// 3. 各口徑備彈與火箭彈以堆疊卡片顯示於「戰術物資」，支援批次出售與進出個人倉庫
+// 1. 包包內角色預覽 (#paperdoll-canvas) 升級為 Three.js 3D 雙關節人物建模，支援 360° 拖曳旋轉與即時裝備同步
+// 2. 新增「🧰 配額」分頁：投擲物(合計6)、急救針(3)、抗彈板(3)、鎮靜劑(2)、穿甲彈匣(2)、腎上腺素A/B/C(合計3)
+// 3. 包包／配額／槍械／個人倉庫四頁籤統一內嵌於 #modal-bag 切換，並移除包包主頁舊投擲配置框
+// 4. 各口徑備彈與火箭彈以堆疊卡片顯示於「戰術物資」，支援批次出售與進出個人倉庫
 // ==========================================================
 import { $, clamp, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import {
@@ -11,6 +12,8 @@ import {
 } from "./shop.js?v=9.0";
 import { drawPaperdollPreview } from "./sprites.js?v=10.0";
 import { grantRandomCraftParts } from "./dungeon.js?v=10.0";
+import { THREE } from "./scene3d.js?v=10.0";
+import { createCharacterRig, buildProfileForPlayer } from "./characters_3d.js?v=10.0";
 
 export const QUICK_SUPPLY_LIMITS = {
   med: 3,
@@ -85,6 +88,167 @@ let ctx = {
 let activeBagCat = "all";
 let selectedBagItemKey = null;
 
+// ── 包包內 3D 角色展示台（支援 360° 拖曳旋轉，關閉背包自動休眠不耗電） ──
+const doll3d = {
+  ready: false,
+  failed: false,
+  renderer: null,
+  scene: null,
+  camera: null,
+  rig: null,
+  sig: "",
+  yaw: Math.PI + 0.28,
+  dragging: false,
+  dragX: 0,
+  rafId: 0,
+  lastMs: 0,
+};
+
+function initPaperdoll3D(canvas) {
+  if (doll3d.ready) return true;
+  if (doll3d.failed || !canvas) return false;
+  try {
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      powerPreference: "low-power",
+    });
+    renderer.setClearColor(0x000000, 0);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(canvas.width || 110, canvas.height || 146, false);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(34, (canvas.width || 110) / (canvas.height || 146), 0.1, 20);
+    camera.position.set(0, 1.04, 3.25);
+    camera.lookAt(0, 0.92, 0);
+
+    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.35);
+    hemi.position.set(0, 8, 0);
+    scene.add(hemi);
+
+    const key = new THREE.DirectionalLight(0xffffff, 1.4);
+    key.position.set(2.5, 5, 4);
+    scene.add(key);
+
+    const rim = new THREE.DirectionalLight(0x38bdf8, 0.65);
+    rim.position.set(-3, 3, -3);
+    scene.add(rim);
+
+    // 腳下圓形戰術展示底座
+    const baseMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a, roughness: 0.6, metalness: 0.45, transparent: true, opacity: 0.82,
+    });
+    const baseRing = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.58, 0.05, 24), baseMat);
+    baseRing.position.set(0, -0.025, 0);
+    scene.add(baseRing);
+
+    canvas.style.touchAction = "none";
+    canvas.style.cursor = "grab";
+    canvas.addEventListener("pointerdown", (e) => {
+      doll3d.dragging = true;
+      doll3d.dragX = e.clientX;
+      canvas.style.cursor = "grabbing";
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!doll3d.dragging) return;
+      const dx = e.clientX - doll3d.dragX;
+      doll3d.dragX = e.clientX;
+      doll3d.yaw += dx * 0.018;
+    });
+    const endDrag = (e) => {
+      doll3d.dragging = false;
+      canvas.style.cursor = "grab";
+      if (e?.pointerId != null) try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    };
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+
+    doll3d.renderer = renderer;
+    doll3d.scene = scene;
+    doll3d.camera = camera;
+    doll3d.ready = true;
+    return true;
+  } catch (_) {
+    doll3d.failed = true;
+    return false;
+  }
+}
+
+function isPaperdollVisible() {
+  const modal = $("modal-bag");
+  const viewBag = $("bag-view-bag");
+  const backdrop = $("modal-backdrop");
+  return Boolean(
+    modal && !modal.classList.contains("hidden")
+    && viewBag && !viewBag.classList.contains("hidden")
+    && backdrop && !backdrop.classList.contains("hidden")
+  );
+}
+
+function tickPaperdoll3D(ts) {
+  if (!doll3d.ready || !doll3d.rig || !isPaperdollVisible()) {
+    doll3d.rafId = 0;
+    return;
+  }
+  doll3d.rafId = requestAnimationFrame(tickPaperdoll3D);
+  const dt = Math.min(0.08, doll3d.lastMs ? (ts - doll3d.lastMs) / 1000 : 0.016);
+  doll3d.lastMs = ts;
+
+  if (!doll3d.dragging) {
+    doll3d.yaw += dt * 0.45;
+  }
+  const rig = doll3d.rig;
+  const t = ts * 0.0022;
+  rig.root.rotation.y = doll3d.yaw;
+  rig.bodyPivot.position.y = Math.sin(t) * 0.014;
+  rig.head.rotation.y = Math.sin(t * 0.7) * 0.10;
+  // 自然低姿持槍待機（雙肘微彎）
+  rig.rightArm.rotation.set(0.24, -0.16, 0.08);
+  rig.rightForearm.rotation.set(0.84, -0.22, 0);
+  rig.leftArm.rotation.set(0.28, 0.42, -0.06);
+  rig.leftForearm.rotation.set(0.82, 0.38, 0);
+  rig.leftLeg.rotation.x = 0.03;
+  rig.rightLeg.rotation.x = -0.03;
+  rig.leftShin.rotation.x = -0.04;
+  rig.rightShin.rotation.x = -0.04;
+
+  doll3d.renderer.render(doll3d.scene, doll3d.camera);
+}
+
+function renderPaperdoll3D(st) {
+  const canvas = $("paperdoll-canvas");
+  if (!canvas) return;
+
+  if (!initPaperdoll3D(canvas)) {
+    drawPaperdollPreview(canvas, st.appearance, {
+      helmetTier: st.helmetHp > 0 ? st.helmetTier : 0,
+      armorHp: st.armorHp,
+      bagTier: st.bagTier,
+    });
+    return;
+  }
+
+  const profile = buildProfileForPlayer(st, true);
+  if (!doll3d.rig || doll3d.sig !== profile.sig) {
+    if (doll3d.rig && doll3d.rig.root.parent === doll3d.scene) {
+      doll3d.scene.remove(doll3d.rig.root);
+    }
+    doll3d.rig = createCharacterRig(profile);
+    doll3d.scene.add(doll3d.rig.root);
+    doll3d.sig = profile.sig;
+  }
+
+  doll3d.lastMs = performance.now();
+  if (!doll3d.rafId) {
+    doll3d.rafId = requestAnimationFrame(tickPaperdoll3D);
+  }
+}
+
 export function initBagUi(options) {
   ctx = { ...ctx, ...options };
 }
@@ -144,12 +308,12 @@ export function openBagModal(view = "bag") {
     $("bag-modal-title").textContent = titles[view] || titles.bag;
   }
 
+  ctx.openModal("modal-bag");
+
   if (view === "quota") renderQuotaView();
   else if (view === "armory") ctx.renderArmoryModal();
   else if (view === "stash") renderStashView(now);
   else renderBagView();
-
-  ctx.openModal("modal-bag");
 }
 
 function adjustThrowableQuota(id, delta) {
@@ -204,15 +368,12 @@ function autoFillAllQuotas() {
   const st = ctx.getState();
   if (!st) return;
   let moved = 0;
-  // 先依序補單項醫療／防護／穿甲
   SUPPLY_QUOTA_ITEMS.forEach((it) => {
     while (adjustSupplyQuota(it.id, 1)) moved += 1;
   });
-  // 補腎上腺素（合計 3 支）
   ADR_QUOTA_ITEMS.forEach((it) => {
     while (adjustSupplyQuota(it.id, 1)) moved += 1;
   });
-  // 補投擲物（合計 6 顆）
   THROWABLE_SHOP_ITEMS.forEach((ti) => {
     while (adjustThrowableQuota(ti.id, 1)) moved += 1;
   });
@@ -241,7 +402,6 @@ export function renderQuotaView() {
 
   stage.innerHTML = "";
 
-  // 頂部標題與一鍵補滿列
   const topBar = document.createElement("div");
   topBar.className = "quota-topbar";
   topBar.innerHTML = `
@@ -330,7 +490,6 @@ export function renderQuotaView() {
   });
   stage.appendChild(adrSec);
 
-  // 下方：背包內現有可裝填的戰術物資格（點擊可直接 +1 裝填）
   if (!grid) return;
   grid.innerHTML = "";
   const bagSupplies = [];
@@ -444,11 +603,8 @@ export function renderBagView() {
   const bagSum = getLootBagSummary(st);
   if ($("slot-pack-val")) $("slot-pack-val").textContent = `T${st.bagTier} · ${bagSum.maxWeight}kg`;
 
-  drawPaperdollPreview($("paperdoll-canvas"), st.appearance, {
-    helmetTier: st.helmetHp > 0 ? st.helmetTier : 0,
-    armorHp: st.armorHp,
-    bagTier: st.bagTier,
-  });
+  // 渲染 3D 雙關節角色展示台（不支援 WebGL 時自動退回 2D）
+  renderPaperdoll3D(st);
 
   const grid = $("bag-item-grid");
   const actBox = $("bag-item-actions");
@@ -616,7 +772,7 @@ export function renderStashView(now = ctx.now()) {
       if (!item) return;
       if (item.kind === "loot" && item.raw) st.lootBag.push(item.raw);
       else if (item.kind === "inv" && item.id) st.inv[item.id] = (st.inv[item.id] || 0) + 1;
-      else if (item.kind === "craftPart" && item.id) ctx.ensureCraftPartsObj()[item.id] = (st.craftParts[item.id] || 0) + 1;
+      else if (item.kind === "craftPart" && item.id) ctx.ensureCraftPartsObj()[item.id] = (ctx.ensureCraftPartsObj()[item.id] || 0) + 1;
       else if (item.kind === "ammo" && item.id) st.ammoReserve[item.id] = (st.ammoReserve[item.id] || 0) + Math.max(1, Number(item.count || 1));
       else if (item.kind === "rocket") st.rockets = (st.rockets || 0) + Math.max(1, Number(item.count || 1));
 
