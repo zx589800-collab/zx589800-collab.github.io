@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 整合式背包、彈藥堆疊與個人倉庫 UI 模組 (bag_ui.js)
-// 從 game.js 拆出瘦身：
-// 1. 包包／軍械／個人倉庫三頁籤統一內嵌於 #modal-bag 切換，不中斷不跳出
-// 2. 各口徑備彈與火箭彈以堆疊卡片顯示於「戰術物資」，支援批次出售與進出個人倉庫
-// 3. 保留 Minecraft 紙娃娃預覽、6 格投擲快捷配置與 PvP 受擊倉庫鎖定
+// GLOBAL AR HUNT v10.0 - 整合式背包、補給配額、彈藥堆疊與個人倉庫 UI 模組 (bag_ui.js)
+// 更新：
+// 1. 新增「🧰 配額」分頁：投擲物(合計6)、急救針(3)、抗彈板(3)、鎮靜劑(2)、穿甲彈匣(2)、腎上腺素A/B/C(合計3)
+// 2. 包包／配額／槍械／個人倉庫四頁籤統一內嵌於 #modal-bag 切換，並移除包包主頁舊投擲配置框
+// 3. 各口徑備彈與火箭彈以堆疊卡片顯示於「戰術物資」，支援批次出售與進出個人倉庫
 // ==========================================================
 import { $, clamp, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import {
@@ -11,6 +11,31 @@ import {
 } from "./shop.js?v=9.0";
 import { drawPaperdollPreview } from "./sprites.js?v=10.0";
 import { grantRandomCraftParts } from "./dungeon.js?v=10.0";
+
+export const QUICK_SUPPLY_LIMITS = {
+  med: 3,
+  plate: 3,
+  sedative: 2,
+  apAmmo: 2,
+  adrA: 3,
+  adrB: 3,
+  adrC: 3,
+};
+export const ADR_GROUP_MAX = 3;
+const ADR_IDS = ["adrA", "adrB", "adrC"];
+
+const SUPPLY_QUOTA_ITEMS = [
+  { id: "med",      name: "醫療針劑",   icon: "💉", max: QUICK_SUPPLY_LIMITS.med },
+  { id: "plate",    name: "抗彈板",     icon: "🛡️", max: QUICK_SUPPLY_LIMITS.plate },
+  { id: "sedative", name: "神經鎮靜劑", icon: "🧪", max: QUICK_SUPPLY_LIMITS.sedative },
+  { id: "apAmmo",   name: "穿甲彈匣",   icon: "🔥", max: QUICK_SUPPLY_LIMITS.apAmmo },
+];
+
+const ADR_QUOTA_ITEMS = [
+  { id: "adrA", name: "腎上腺素 A 型", icon: "🔴" },
+  { id: "adrB", name: "腎上腺素 B 型", icon: "🟡" },
+  { id: "adrC", name: "腎上腺素 C 型", icon: "🔵" },
+];
 
 const AMMO_META = {
   "9mm":  { name: "9mm 彈藥",    icon: "🔸", batch: 30, unitSell: 0.4, unitWeight: 0.012 },
@@ -35,6 +60,10 @@ const INV_NAMES = {
   dungeonKey: { name: "副本鑰匙",   icon: "🔑", sell: 75,  cat: "tactical" },
   hellKey:    { name: "地獄鑰匙",   icon: "🗝️", sell: 200, cat: "tactical" },
 };
+
+const QUOTA_ITEM_IDS = new Set([
+  "frag", "flash", "smoke", "med", "plate", "sedative", "apAmmo", "adrA", "adrB", "adrC",
+]);
 
 let ctx = {
   getState: () => null,
@@ -65,12 +94,28 @@ export function setActiveBagCat(cat) {
   selectedBagItemKey = null;
 }
 
+export function ensureQuickSupplies(st) {
+  if (!st) return { med: 0, plate: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0 };
+  if (!st.quickSupplies || typeof st.quickSupplies !== "object") {
+    st.quickSupplies = { med: 0, plate: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0 };
+  }
+  Object.keys(QUICK_SUPPLY_LIMITS).forEach((k) => {
+    st.quickSupplies[k] = clamp(Math.floor(Number(st.quickSupplies[k] || 0)), 0, QUICK_SUPPLY_LIMITS[k]);
+  });
+  return st.quickSupplies;
+}
+
 function getQuickThrowableTotal(st) {
   const qt = st.quickThrowables || { flash: 0, smoke: 0, frag: 0 };
   return (Number(qt.flash) || 0) + (Number(qt.smoke) || 0) + (Number(qt.frag) || 0);
 }
 
-// ── 統一內嵌切換：包包 / 槍械 / 倉庫（全部留在 #modal-bag 內不跳出） ──
+function getQuickAdrTotal(st) {
+  const qs = ensureQuickSupplies(st);
+  return (qs.adrA || 0) + (qs.adrB || 0) + (qs.adrC || 0);
+}
+
+// ── 統一內嵌切換：包包 / 配額 / 槍械 / 倉庫（全部留在 #modal-bag 內不跳出） ──
 export function openBagModal(view = "bag") {
   const st = ctx.getState();
   if (!st) return;
@@ -85,20 +130,239 @@ export function openBagModal(view = "bag") {
     b.classList.toggle("active", b.dataset.bagNav === view);
   });
   $("bag-view-bag")?.classList.toggle("hidden", view !== "bag");
+  $("bag-view-quota")?.classList.toggle("hidden", view !== "quota");
   $("bag-view-armory")?.classList.toggle("hidden", view !== "armory");
   $("bag-view-stash")?.classList.toggle("hidden", view !== "stash");
 
   if ($("bag-modal-title")) {
-    $("bag-modal-title").textContent = view === "armory"
-      ? "🔫 軍械合成工坊與內嵌改裝"
-      : (view === "stash" ? "📦 個人倉庫（死亡不掉落）" : "🎒 戰術背包與角色外觀");
+    const titles = {
+      bag: "🎒 戰術背包與角色外觀",
+      quota: "🧰 戰術補給配額（快捷攜行量）",
+      armory: "🔫 軍械合成工坊與內嵌改裝",
+      stash: "📦 個人倉庫（死亡不掉落）",
+    };
+    $("bag-modal-title").textContent = titles[view] || titles.bag;
   }
 
-  if (view === "armory") ctx.renderArmoryModal();
+  if (view === "quota") renderQuotaView();
+  else if (view === "armory") ctx.renderArmoryModal();
   else if (view === "stash") renderStashView(now);
   else renderBagView();
 
   ctx.openModal("modal-bag");
+}
+
+function adjustThrowableQuota(id, delta) {
+  const st = ctx.getState();
+  if (!st) return false;
+  const qt = st.quickThrowables || (st.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
+  st.inv = st.inv || {};
+
+  if (delta < 0) {
+    if ((qt[id] || 0) <= 0) return false;
+    qt[id] -= 1;
+    if (!st.devTestMode) st.inv[id] = (st.inv[id] || 0) + 1;
+  } else {
+    if (getQuickThrowableTotal(st) >= QUICK_THROWABLE_MAX) return false;
+    if (!st.devTestMode) {
+      if ((st.inv[id] || 0) <= 0) return false;
+      st.inv[id] -= 1;
+    }
+    qt[id] = (qt[id] || 0) + 1;
+  }
+  return true;
+}
+
+function adjustSupplyQuota(id, delta) {
+  const st = ctx.getState();
+  if (!st) return false;
+  const qs = ensureQuickSupplies(st);
+  st.inv = st.inv || {};
+  const isAdr = ADR_IDS.includes(id);
+
+  if (delta < 0) {
+    if ((qs[id] || 0) <= 0) return false;
+    qs[id] -= 1;
+    if (!st.devTestMode) st.inv[id] = (st.inv[id] || 0) + 1;
+  } else {
+    if (isAdr) {
+      if (getQuickAdrTotal(st) >= ADR_GROUP_MAX) return false;
+    } else {
+      const cap = QUICK_SUPPLY_LIMITS[id] || 3;
+      if ((qs[id] || 0) >= cap) return false;
+    }
+    if (!st.devTestMode) {
+      if ((st.inv[id] || 0) <= 0) return false;
+      st.inv[id] -= 1;
+    }
+    qs[id] = (qs[id] || 0) + 1;
+  }
+  return true;
+}
+
+function autoFillAllQuotas() {
+  const st = ctx.getState();
+  if (!st) return;
+  let moved = 0;
+  // 先依序補單項醫療／防護／穿甲
+  SUPPLY_QUOTA_ITEMS.forEach((it) => {
+    while (adjustSupplyQuota(it.id, 1)) moved += 1;
+  });
+  // 補腎上腺素（合計 3 支）
+  ADR_QUOTA_ITEMS.forEach((it) => {
+    while (adjustSupplyQuota(it.id, 1)) moved += 1;
+  });
+  // 補投擲物（合計 6 顆）
+  THROWABLE_SHOP_ITEMS.forEach((ti) => {
+    while (adjustThrowableQuota(ti.id, 1)) moved += 1;
+  });
+
+  if (moved > 0) {
+    ctx.playTone("hit");
+    ctx.showToast(`🧰 已快速補入 ${moved} 件戰術補給至快捷欄`, 1600);
+    renderQuotaView();
+    ctx.updateHudDom();
+    ctx.syncSelf(true);
+  } else {
+    ctx.showToast("🧰 快捷配額已滿或背包無可補充物資", 1500);
+  }
+}
+
+export function renderQuotaView() {
+  const st = ctx.getState();
+  const stage = $("quota-stage");
+  const grid = $("quota-bag-grid");
+  if (!st || !stage) return;
+
+  const qt = st.quickThrowables || (st.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
+  const qs = ensureQuickSupplies(st);
+  const throwTotal = getQuickThrowableTotal(st);
+  const adrTotal = getQuickAdrTotal(st);
+
+  stage.innerHTML = "";
+
+  // 頂部標題與一鍵補滿列
+  const topBar = document.createElement("div");
+  topBar.className = "quota-topbar";
+  topBar.innerHTML = `
+    <span class="muted" style="font-size:11px;">戰場上扇形僅消耗已裝填的配額，用完需開此頁補充</span>
+    <button type="button" class="btn-mini gold" id="btn-quota-autofill">⚡ 一鍵補滿</button>`;
+  topBar.querySelector("#btn-quota-autofill")?.addEventListener("click", autoFillAllQuotas);
+  stage.appendChild(topBar);
+
+  const makeRow = (icon, name, bagCnt, eqCnt, maxLabel, canSub, canAdd, onSub, onAdd) => {
+    const row = document.createElement("div");
+    row.className = "quota-row";
+    const bagTxt = st.devTestMode ? "∞" : String(bagCnt);
+    row.innerHTML = `
+      <span class="quota-lbl">${icon} <b>${escHtml(name)}</b> <span class="muted">(包:${bagTxt})</span></span>
+      <span class="quota-ctrl">
+        <button type="button" class="btn-mini js-q-sub" ${canSub ? "" : "disabled"}>−</button>
+        <b class="quota-num">${eqCnt}${maxLabel ? `<span class="muted">/${maxLabel}</span>` : ""}</b>
+        <button type="button" class="btn-mini gold js-q-add" ${canAdd ? "" : "disabled"}>+</button>
+      </span>`;
+    row.querySelector(".js-q-sub")?.addEventListener("click", () => {
+      if (onSub()) { ctx.playTone("hit"); renderQuotaView(); ctx.updateHudDom(); ctx.syncSelf(true); }
+    });
+    row.querySelector(".js-q-add")?.addEventListener("click", () => {
+      if (onAdd()) { ctx.playTone("hit"); renderQuotaView(); ctx.updateHudDom(); ctx.syncSelf(true); }
+    });
+    return row;
+  };
+
+  // 1) 投擲物配額區（合計上限 6 顆）
+  const throwSec = document.createElement("div");
+  throwSec.className = "quota-section";
+  throwSec.innerHTML = `
+    <div class="quota-sec-head">
+      <b>💣 投擲物配額（0 冷卻）</b>
+      <span class="quota-cap">${throwTotal} / ${QUICK_THROWABLE_MAX} 顆</span>
+    </div>`;
+  THROWABLE_SHOP_ITEMS.forEach((ti) => {
+    const bagCnt = Number(st.inv?.[ti.id] || 0);
+    const eqCnt = Number(qt[ti.id] || 0);
+    const canAdd = throwTotal < QUICK_THROWABLE_MAX && (st.devTestMode || bagCnt > 0);
+    throwSec.appendChild(makeRow(
+      ti.icon, ti.name, bagCnt, eqCnt, "", eqCnt > 0, canAdd,
+      () => adjustThrowableQuota(ti.id, -1),
+      () => adjustThrowableQuota(ti.id, 1)
+    ));
+  });
+  stage.appendChild(throwSec);
+
+  // 2) 醫療、防護與強化配額區
+  const supSec = document.createElement("div");
+  supSec.className = "quota-section";
+  supSec.innerHTML = `
+    <div class="quota-sec-head">
+      <b>💉 醫療與戰術補給配額</b>
+      <span class="muted" style="font-size:11px;">各別攜行上限</span>
+    </div>`;
+  SUPPLY_QUOTA_ITEMS.forEach((si) => {
+    const bagCnt = Number(st.inv?.[si.id] || 0);
+    const eqCnt = Number(qs[si.id] || 0);
+    const canAdd = eqCnt < si.max && (st.devTestMode || bagCnt > 0);
+    supSec.appendChild(makeRow(
+      si.icon, si.name, bagCnt, eqCnt, String(si.max), eqCnt > 0, canAdd,
+      () => adjustSupplyQuota(si.id, -1),
+      () => adjustSupplyQuota(si.id, 1)
+    ));
+  });
+  stage.appendChild(supSec);
+
+  // 3) 腎上腺素配額區（A/B/C 合計上限 3 支）
+  const adrSec = document.createElement("div");
+  adrSec.className = "quota-section";
+  adrSec.innerHTML = `
+    <div class="quota-sec-head">
+      <b>⚡ 腎上腺素配額（A/B/C 共用）</b>
+      <span class="quota-cap">${adrTotal} / ${ADR_GROUP_MAX} 支</span>
+    </div>`;
+  ADR_QUOTA_ITEMS.forEach((ai) => {
+    const bagCnt = Number(st.inv?.[ai.id] || 0);
+    const eqCnt = Number(qs[ai.id] || 0);
+    const canAdd = adrTotal < ADR_GROUP_MAX && (st.devTestMode || bagCnt > 0);
+    adrSec.appendChild(makeRow(
+      ai.icon, ai.name, bagCnt, eqCnt, "", eqCnt > 0, canAdd,
+      () => adjustSupplyQuota(ai.id, -1),
+      () => adjustSupplyQuota(ai.id, 1)
+    ));
+  });
+  stage.appendChild(adrSec);
+
+  // 下方：背包內現有可裝填的戰術物資格（點擊可直接 +1 裝填）
+  if (!grid) return;
+  grid.innerHTML = "";
+  const bagSupplies = [];
+  Object.keys(INV_NAMES).forEach((id) => {
+    if (!QUOTA_ITEM_IDS.has(id)) return;
+    const cnt = Number(st.inv?.[id] || 0);
+    if (cnt > 0) bagSupplies.push({ id, count: cnt, ...INV_NAMES[id] });
+  });
+
+  if (bagSupplies.length === 0) {
+    grid.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:10px 0;">背包目前沒有多餘的補給品（可至商店購買或從倉庫取出）</div>`;
+    return;
+  }
+
+  bagSupplies.forEach((it) => {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "bag-item-card";
+    card.innerHTML = `<span>${it.icon}</span><b>${escHtml(it.name)}</b><span>x${it.count}</span>`;
+    card.addEventListener("click", () => {
+      const ok = ["frag", "flash", "smoke"].includes(it.id)
+        ? adjustThrowableQuota(it.id, 1)
+        : adjustSupplyQuota(it.id, 1);
+      if (ok) {
+        ctx.playTone("hit");
+        renderQuotaView(); ctx.updateHudDom(); ctx.syncSelf(true);
+      } else {
+        ctx.showToast("⚠️ 該項目配額已達攜行上限", 1400);
+      }
+    });
+    grid.appendChild(card);
+  });
 }
 
 function buildBagItemList() {
@@ -108,30 +372,19 @@ function buildBagItemList() {
   const cp = ctx.ensureCraftPartsObj();
   const tb = ctx.ensureTierBlueprints();
 
-  // 1) 戰術物資：道具與補給品
   Object.keys(INV_NAMES).forEach((id) => {
     const cnt = Number(st.inv?.[id] || 0);
     if (cnt > 0) items.push({ key: `inv_${id}`, kind: "inv", id, count: cnt, ...INV_NAMES[id] });
   });
 
-  // 2) V10.0 戰術物資：各口徑彈藥堆疊與反裝甲火箭彈
   Object.keys(AMMO_META).forEach((cal) => {
     const cnt = Math.max(0, Math.floor(Number(st.ammoReserve?.[cal] || 0)));
     if (cnt > 0) {
       const m = AMMO_META[cal];
       const batch = Math.min(m.batch, cnt);
       items.push({
-        key: `ammo_${cal}`,
-        kind: "ammo",
-        id: cal,
-        count: cnt,
-        batch,
-        unitWeight: m.unitWeight,
-        name: m.name,
-        icon: m.icon,
-        sell: Math.max(1, Math.round(m.unitSell * batch)),
-        cat: "tactical",
-        isAmmo: true,
+        key: `ammo_${cal}`, kind: "ammo", id: cal, count: cnt, batch, unitWeight: m.unitWeight,
+        name: m.name, icon: m.icon, sell: Math.max(1, Math.round(m.unitSell * batch)), cat: "tactical", isAmmo: true,
       });
     }
   });
@@ -139,39 +392,23 @@ function buildBagItemList() {
   const rocketCnt = Math.max(0, Math.floor(Number(st.rockets || 0)));
   if (rocketCnt > 0) {
     items.push({
-      key: "ammo_rocket",
-      kind: "rocket",
-      id: "rocket",
-      count: rocketCnt,
-      batch: 1,
-      unitWeight: 1.4,
-      name: "反裝甲火箭彈",
-      icon: "🚀",
-      sell: 45,
-      cat: "tactical",
-      isAmmo: true,
+      key: "ammo_rocket", kind: "rocket", id: "rocket", count: rocketCnt, batch: 1, unitWeight: 1.4,
+      name: "反裝甲火箭彈", icon: "🚀", sell: 45, cat: "tactical", isAmmo: true,
     });
   }
 
-  // 3) 五級細項零件
   const allParts = Array.isArray(window.CRAFT_PARTS_DATA) ? window.CRAFT_PARTS_DATA : [];
   allParts.forEach((pt) => {
     const cnt = Number(cp[pt.id] || 0);
     if (cnt > 0) {
       items.push({
-        key: `cp_${pt.id}`,
-        kind: "craftPart",
-        id: pt.id,
-        count: cnt,
-        name: `[T${pt.tier}]${pt.name?.zh || pt.id}`,
-        icon: pt.icon || "🔩",
-        sell: Math.max(8, Math.round(pt.baseCoins * 0.5)),
-        cat: "parts",
+        key: `cp_${pt.id}`, kind: "craftPart", id: pt.id, count: cnt,
+        name: `[T${pt.tier}]${pt.name?.zh || pt.id}`, icon: pt.icon || "🔩",
+        sell: Math.max(8, Math.round(pt.baseCoins * 0.5)), cat: "parts",
       });
     }
   });
 
-  // 4) 藍圖與破碎藍圖
   ["t1", "t2", "t3", "t4", "t5"].forEach((k, i) => {
     const cnt = Number(tb[k] || 0);
     if (cnt > 0) items.push({ key: `bp_${k}`, kind: "bp", id: k, count: cnt, name: `T${i + 1}藍圖`, icon: "📜", sell: (i + 1) * 35, cat: "blueprint" });
@@ -180,14 +417,12 @@ function buildBagItemList() {
     items.push({ key: "bp_broken", kind: "brokenBp", id: "broken", count: st.brokenBlueprints, name: "破碎藍圖", icon: "🧩", sell: 10, cat: "blueprint" });
   }
 
-  // 5) 重要物品
   if ((st.techStones || 0) > 0) items.push({ key: "sp_stone", kind: "special", id: "techStones", count: st.techStones, name: "技術祕石", icon: "💎", sell: 0, cat: "special" });
   if ((st.revives || 0) > 0) items.push({ key: "sp_revive", kind: "special", id: "revives", count: st.revives, name: "立即復活卷", icon: "🎟️", sell: 0, cat: "special" });
   if (st.lotteryTicketMonth === getMonthKey()) {
     items.push({ key: "sp_lottery", kind: "special", id: "lottery", count: 1, name: `${st.lotteryTicketMonth}彩券`, icon: "🎰", sell: 0, cat: "special" });
   }
 
-  // 6) 戰利品
   (st.lootBag || []).forEach((lt, idx) => {
     items.push({
       key: `loot_${idx}`, kind: "loot", id: idx, count: 1,
@@ -196,60 +431,6 @@ function buildBagItemList() {
   });
 
   return items;
-}
-
-function renderQuickThrowableConfig() {
-  const st = ctx.getState();
-  const bagView = $("bag-view-bag");
-  if (!st || !bagView) return;
-
-  let box = $("bag-throwable-config");
-  if (!box) {
-    box = document.createElement("div");
-    box.id = "bag-throwable-config";
-    box.className = "stats-box";
-    box.style.margin = "0 0 8px 0";
-    const catTabs = bagView.querySelector(".bag-cat-tabs");
-    if (catTabs) bagView.insertBefore(box, catTabs);
-    else bagView.appendChild(box);
-  }
-
-  const qt = st.quickThrowables || (st.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
-  const totalEq = getQuickThrowableTotal(st);
-  box.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-      <b>💣 快捷欄投擲配置（0 冷卻）</b>
-      <span style="color:#fde047;font-weight:800;">${totalEq} / ${QUICK_THROWABLE_MAX} 顆</span>
-    </div>
-    <div style="display:flex;flex-direction:column;gap:4px;" id="qt-rows"></div>`;
-
-  const rowsWrap = box.querySelector("#qt-rows");
-  THROWABLE_SHOP_ITEMS.forEach((ti) => {
-    const bagCnt = Number(st.inv?.[ti.id] || 0);
-    const eqCnt = Number(qt[ti.id] || 0);
-    const row = document.createElement("div");
-    row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;";
-    row.innerHTML = `
-      <span>${ti.icon} ${ti.name} <span class="muted">(包:${bagCnt})</span></span>
-      <span style="display:flex;align-items:center;gap:5px;">
-        <button type="button" class="btn-mini js-qt-sub" ${eqCnt <= 0 ? "disabled" : ""}>−</button>
-        <b style="min-width:16px;text-align:center;">${eqCnt}</b>
-        <button type="button" class="btn-mini gold js-qt-add" ${(bagCnt <= 0 || totalEq >= QUICK_THROWABLE_MAX) ? "disabled" : ""}>+</button>
-      </span>`;
-    row.querySelector(".js-qt-sub")?.addEventListener("click", () => {
-      if ((qt[ti.id] || 0) <= 0) return;
-      qt[ti.id] -= 1;
-      st.inv[ti.id] = (st.inv[ti.id] || 0) + 1;
-      renderBagView(); ctx.updateHudDom(); ctx.syncSelf(true);
-    });
-    row.querySelector(".js-qt-add")?.addEventListener("click", () => {
-      if ((st.inv?.[ti.id] || 0) <= 0 || getQuickThrowableTotal(st) >= QUICK_THROWABLE_MAX) return;
-      st.inv[ti.id] -= 1;
-      qt[ti.id] = (qt[ti.id] || 0) + 1;
-      renderBagView(); ctx.updateHudDom(); ctx.syncSelf(true);
-    });
-    rowsWrap?.appendChild(row);
-  });
 }
 
 export function renderBagView() {
@@ -268,8 +449,6 @@ export function renderBagView() {
     armorHp: st.armorHp,
     bagTier: st.bagTier,
   });
-
-  renderQuickThrowableConfig();
 
   const grid = $("bag-item-grid");
   const actBox = $("bag-item-actions");
@@ -313,15 +492,19 @@ function renderBagItemActions(it) {
   const batchTxt = (it.kind === "ammo" || it.kind === "rocket") && it.batch > 1 ? ` x${it.batch}` : "";
   const canDeposit = !st.inDungeon && ctx.now() >= st.stashCombatLockUntil
     && (it.kind === "loot" || it.kind === "inv" || it.kind === "craftPart" || it.kind === "ammo" || it.kind === "rocket");
+  const canQuota = it.kind === "inv" && QUOTA_ITEM_IDS.has(it.id);
 
   actBox.innerHTML = `
     <div><b>${it.icon} ${escHtml(it.name)}</b>（持有 x${it.count}）</div>
     <div class="dg-tool-row" style="margin:2px 0 0 0;">
+      ${canQuota ? `<button type="button" class="btn-mini accent js-bag-quota">🧰 裝入配額</button>` : ""}
       ${it.sell > 0 ? `<button type="button" class="btn-mini gold js-bag-sell">💰 出售${batchTxt} (+${it.sell}幣)</button>` : ""}
       ${it.kind === "loot" || it.kind === "bp" ? `<button type="button" class="btn-mini js-bag-dismantle">♻️ 分解</button>` : ""}
       ${it.kind === "craftPart" || it.kind === "bp" || it.kind === "brokenBp" ? `<button type="button" class="btn-mini accent js-bag-craft">🔧 前往合成</button>` : ""}
       ${canDeposit ? `<button type="button" class="btn-mini ally js-bag-stash">📦 存入${batchTxt}</button>` : ""}
     </div>`;
+
+  actBox.querySelector(".js-bag-quota")?.addEventListener("click", () => openBagModal("quota"));
 
   actBox.querySelector(".js-bag-sell")?.addEventListener("click", () => {
     if (it.kind === "loot") st.lootBag.splice(it.id, 1);
