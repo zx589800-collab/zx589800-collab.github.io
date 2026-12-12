@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 整合式背包、補給配額、彈藥堆疊與個人倉庫 UI 模組 (bag_ui.js)
 // 更新：
-// 1. 修正包包內 3D 角色畫布被 pixelRatio 撐大問題（鎖定 110x146px 並拉遠相機完整呈現全身）
-// 2. 修正 3D 角色雙手內收角度，呈現自然雙手戰術持槍姿勢，支援 360° 拖曳旋轉
+// 1. 包包內 3D 角色改用共用 applyLowReadyPose()，與戰場 Low Ready 斜跨持槍姿勢 100% 一致
+// 2. 即時同步當前裝備槍型（突擊／衝鋒／霰彈／狙擊／機槍／手槍／榴彈）與 110x146px 鎖定顯示比例
 // 3. 保留「🧰 配額」分頁、四頁籤內嵌切換與彈藥堆疊存取／出售功能
 // ==========================================================
 import { $, clamp, fmtMMSS, escHtml } from "./utils.js?v=9.0";
@@ -12,7 +12,9 @@ import {
 import { drawPaperdollPreview } from "./sprites.js?v=10.0";
 import { grantRandomCraftParts } from "./dungeon.js?v=10.0";
 import { THREE } from "./scene3d.js?v=10.0";
-import { createCharacterRig, buildProfileForPlayer } from "./characters_3d.js?v=10.0";
+import {
+  createCharacterRig, buildProfileForPlayer, applyLowReadyPose,
+} from "./characters_3d.js?v=10.0";
 
 export const QUICK_SUPPLY_LIMITS = {
   med: 3,
@@ -106,11 +108,26 @@ const doll3d = {
   lastMs: 0,
 };
 
+function resolveBagGunType(st) {
+  if (st?.riotActive && (st?.riotHp || 0) > 0) return "pistol";
+  const rawId = st?.loadoutIds?.[st?.weaponIdx || 0] || st?.loadoutIds?.[0] || "A01";
+  const up = String(rawId).toUpperCase();
+  if (up.startsWith("GL")) return "gl";
+  if (up.startsWith("SG")) return "shotgun";
+  if (up.startsWith("SN")) return "sniper";
+  const ch = up[0];
+  if (ch === "P") return "pistol";
+  if (ch === "S") return "smg";
+  if (ch === "G") return "shotgun";
+  if (ch === "L" || ch === "M") return "lmg";
+  if (ch === "D" || ch === "N") return "sniper";
+  return "rifle";
+}
+
 function initPaperdoll3D(canvas) {
   if (doll3d.ready) return true;
   if (doll3d.failed || !canvas) return false;
   try {
-    // 鎖定顯示尺寸，避免 pixelRatio=2 把畫布撐大兩倍擠爆排版
     canvas.style.width = `${DOLL_W}px`;
     canvas.style.height = `${DOLL_H}px`;
     canvas.style.display = "block";
@@ -214,14 +231,8 @@ function tickPaperdoll3D(ts) {
   rig.bodyPivot.position.y = Math.sin(t) * 0.012;
   rig.head.rotation.y = Math.sin(t * 0.7) * 0.08;
 
-  // 自然雙手戰術持槍姿勢（右手正 Y 內收握槍、左手負 Y 跨胸托住護木）
-  rig.rightArm.rotation.set(0.50, 0.16, -0.06);
-  rig.rightForearm.rotation.set(0.96, 0.10, 0);
-  rig.leftArm.rotation.set(0.58, -0.46, 0.10);
-  rig.leftForearm.rotation.set(0.90, -0.34, 0);
-  if (rig.weaponGroup) {
-    rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.22, 0);
-  }
+  // 與戰場完全一致的標準 Low Ready 斜跨持槍姿勢
+  applyLowReadyPose(rig, Math.sin(t) * 0.015);
 
   rig.leftLeg.rotation.x = 0.04;
   rig.rightLeg.rotation.x = -0.04;
@@ -244,7 +255,7 @@ function renderPaperdoll3D(st) {
     return;
   }
 
-  const profile = buildProfileForPlayer(st, true);
+  const profile = buildProfileForPlayer({ ...st, weaponModel: resolveBagGunType(st) }, true);
   if (!doll3d.rig || doll3d.sig !== profile.sig) {
     if (doll3d.rig && doll3d.rig.root.parent === doll3d.scene) {
       doll3d.scene.remove(doll3d.rig.root);
