@@ -1,9 +1,8 @@
 // ==========================================================
 // renderer.js v10.0 (完整更新版)
-// 1. 大型公園突圍改為「任一邊界 3m 內（或園區內部）」皆可顯示開啟按鈕，不再受限單一入口點
-// 2. 雷達上的大型公園改以園區中心座標繪製，避免單一入口偏位
-// 3. 串接 v10.0 sprites.js（玩家走跑動作）、weapons_fx.js（泵動霰彈槍＋新打針動作）與 dungeon.js
-// 4. 維持隱藏地平線、三種投擲物手持與仰俯角控距、寶箱／NPC 10m 顯示與 3m 互動
+// 1. 重調狙擊槍／射手步槍腰射大散布（狙擊≥8.5°、射手≥5.5°）與開鏡甜蜜點下限（狙擊0.65°、射手0.85°）
+// 2. 重武器改採仰俯角控距＋目標鎖定（40mm 榴彈 10~120m / 反裝甲火箭 15~300m），移除距離滑軌依賴
+// 3. 支援泵動式霰彈槍逐發裝填中即時彈量顯示，並維持大型公園任一邊界 3m 與寶箱／NPC 10m AR 顯示
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -20,7 +19,7 @@ import {
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.0";
 
-export const RADAR_RANGE_M = 300;          // 內圈戰術距離與重武滑軌基準
+export const RADAR_RANGE_M = 300;          // 內圈戰術距離基準
 export const RADAR_PLAYER_RANGE_M = 1200;  // 圓形雷達最遠探測玩家敵人距離
 export const AR_MAX_RANGE_M = 1000;        // AR 射擊畫面顯示距離
 export const NPC_AR_VISIBLE_M = 10;        // 隨機 NPC 走近 10m 內才於 AR 畫面顯示人物
@@ -60,6 +59,31 @@ export function calcPitchThrowDist(pitchDeg) {
   return Math.round(clamp(17 + (p / 35) * 13, 17, 30));
 }
 
+// ── 重武器射程規格（40mm 榴彈槍 10~120m / 反裝甲火箭筒 15~300m） ──
+export function getLauncherRangeMeta(weapon) {
+  const isGl = Boolean(
+    weapon && (
+      weapon.ammo === "40mm" ||
+      String(weapon.id || "").startsWith("G") ||
+      /榴彈|40mm|MGL|M32|M79|GL/i.test(String(weapon.name || ""))
+    )
+  );
+  if (isGl) {
+    return { isGrenadeLauncher: true, minDist: 10, maxDist: 120, midDist: 52, blastM: 10, icon: "💥", label: "40mm 榴彈" };
+  }
+  return { isGrenadeLauncher: false, minDist: 15, maxDist: 300, midDist: 110, blastM: 15, icon: "🚀", label: "反裝甲火箭" };
+}
+
+// ── 鏡頭仰俯角即時換算重武器預估落點距離（低頭 -45°→minDist、平視 0°→midDist、抬頭 +35°→maxDist） ──
+export function calcPitchLauncherDist(pitchDeg, weapon) {
+  const meta = getLauncherRangeMeta(weapon);
+  const p = clamp(Number(pitchDeg) || 0, -45, 35);
+  if (p <= 0) {
+    return Math.round(clamp(meta.midDist + (p / 45) * (meta.midDist - meta.minDist), meta.minDist, meta.midDist));
+  }
+  return Math.round(clamp(meta.midDist + (p / 35) * (meta.maxDist - meta.midDist), meta.midDist, meta.maxDist));
+}
+
 // ── 殘血準心抖動中心點（供 renderer.js 與 game.js 共用，確保準心與彈著完全一致） ──
 export function getCrosshairCenter(state, cw, ch, now) {
   const cx = cw / 2;
@@ -76,39 +100,40 @@ export function getCrosshairCenter(state, cw, ch, now) {
   return { x: cx + jx, y: cy + jy, jitterPx: amp };
 }
 
-// ── 倍鏡甜蜜點＋步槍縮散＋移動擴散計算（供 renderer.js 與 game.js 共用） ──
+// ── 倍鏡甜蜜點＋狙擊／射手腰射大散布＋移動擴散計算（供 renderer.js 與 game.js 共用） ──
 export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
   const cat = weapon?.cat || "";
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
-  const baseSpread = Math.max(0.2, Number(state?.spreadDeg ?? weapon?.spread ?? 2.4));
+  const baseSpread = Math.max(0.25, Number(state?.spreadDeg ?? weapon?.spread ?? 2.4));
   const adrC = getActiveAdrenaline(state, now) === "adrC";
   const swayPenalty = Math.max(1, Number(state?.swayMult || 1));
   const moveMult = Math.max(1, Number(state?.moveSpreadMult || 1));
 
-  let zoomMult = 1.0;
+  let deg = baseSpread;
   if (cat === "sniper" || wModelId === "sniper") {
-    if (zoom <= 1) zoomMult = 2.45;
-    else if (zoom <= 2) zoomMult = 0.55;
-    else if (zoom <= 4) zoomMult = 0.13;
-    else zoomMult = 0.25;
+    // 狙擊槍：未開鏡腰射散布極大（≥8.5°），4x~8x 甜蜜點收束但不低於 0.65°
+    if (zoom <= 1) deg = Math.max(8.5, baseSpread * 4.5);
+    else if (zoom <= 2) deg = Math.max(2.8, baseSpread * 1.65);
+    else if (zoom <= 8) deg = Math.max(0.65, baseSpread * 0.55);
+    else deg = Math.max(0.95, baseSpread * 0.75);
   } else if (cat === "dmr") {
-    if (zoom <= 1) zoomMult = 1.20;
-    else if (zoom <= 2) zoomMult = 0.24;
-    else if (zoom <= 4) zoomMult = 0.18;
-    else zoomMult = 0.32;
+    // 射手步槍：未開鏡腰射散布大（≥5.5°），2x~4x 甜蜜點收束但不低於 0.85°
+    if (zoom <= 1) deg = Math.max(5.5, baseSpread * 3.1);
+    else if (zoom <= 4) deg = Math.max(0.85, baseSpread * 0.62);
+    else deg = Math.max(1.35, baseSpread * 0.90);
   } else if (cat === "ar" || cat === "br") {
-    if (zoom <= 1) zoomMult = 0.76;
-    else if (zoom <= 2) zoomMult = 0.36;
-    else zoomMult = 0.52;
+    if (zoom <= 1) deg = baseSpread * 0.78;
+    else if (zoom <= 2) deg = Math.max(0.55, baseSpread * 0.42);
+    else deg = Math.max(0.75, baseSpread * 0.58);
   } else if (cat === "shotgun") {
-    zoomMult = 1.15;
+    deg = baseSpread * 1.15;
   } else {
-    if (zoom <= 1) zoomMult = 0.95;
-    else if (zoom <= 2) zoomMult = 0.44;
-    else zoomMult = 0.62;
+    if (zoom <= 1) deg = baseSpread * 0.95;
+    else if (zoom <= 2) deg = Math.max(0.65, baseSpread * 0.48);
+    else deg = Math.max(0.85, baseSpread * 0.65);
   }
 
-  return baseSpread * zoomMult * (adrC ? 0.7 : 1) * swayPenalty * moveMult;
+  return deg * (adrC ? 0.7 : 1) * swayPenalty * moveMult;
 }
 
 function resolveVariantColors(v) {
@@ -250,7 +275,7 @@ function mapRadarRadius(distM, R) {
   return R * (0.66 + extra * 0.32);
 }
 
-export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
+export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon = null) {
   const rc = $("radar-canvas");
   if (!rc) return;
   const ctx = rc.getContext("2d");
@@ -314,17 +339,19 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null) {
   }
 
   const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
-  if (state.rocketEquipped || heldThrow) {
-    const meta = heldThrow ? (THROW_META[heldThrow] || THROW_META.frag) : null;
+  const isLauncher = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher");
+  if (isLauncher || heldThrow) {
+    const tMeta = heldThrow ? (THROW_META[heldThrow] || THROW_META.frag) : null;
+    const lMeta = isLauncher ? getLauncherRangeMeta(weapon) : null;
     const aimDist = heldThrow
       ? clamp(state.throwPreviewDist ?? calcPitchThrowDist(state.pitch), 2, 30)
-      : clamp(state.rocketDist, 0, RADAR_RANGE_M);
-    const aimBlast = heldThrow ? meta.blastM : rocketBlastM;
+      : clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(state.pitch, weapon), lMeta.minDist, lMeta.maxDist);
+    const aimBlast = heldThrow ? tMeta.blastM : (lMeta?.blastM || rocketBlastM);
     const ry = cy - mapRadarRadius(aimDist, R);
     const blastR = Math.max(4, (aimBlast / RADAR_RANGE_M) * (R * 0.66));
     const danger = (!heldThrow || heldThrow === "frag") && aimDist <= aimBlast;
     ctx.save();
-    ctx.strokeStyle = danger ? "#ff4d5e" : (meta ? meta.color : "#fb923c");
+    ctx.strokeStyle = danger ? "#ff4d5e" : (tMeta ? tMeta.color : "#fb923c");
     ctx.fillStyle = danger
       ? "rgba(255,77,94,0.28)"
       : (heldThrow === "smoke" ? "rgba(203,213,225,0.24)" : (heldThrow === "flash" ? "rgba(253,224,71,0.24)" : "rgba(251,146,60,0.22)"));
@@ -1005,13 +1032,16 @@ export function renderArFrame({
           : `${meta.icon} ${meta.name} · 仰角預估 ${aimDist}m（按射擊投出）`);
       ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
     } else if (isLauncherMode) {
-      const aimDist = state.rocketDist;
-      const blastM = rocketBlastM;
+      const lMeta = getLauncherRangeMeta(weapon);
+      const aimDist = clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(state.pitch, weapon), lMeta.minDist, lMeta.maxDist);
+      const blastM = lMeta.blastM;
+      const lockedLabel = state.launcherLockedName || "";
       const danger = aimDist <= blastM;
-      const col = danger ? "#ff4d5e" : "#fb923c";
-      const ringR = clamp((blastM / Math.max(aimDist, 6)) * 95, 18, 92);
+      const col = danger ? "#ff4d5e" : (lockedLabel ? "#fde047" : "#fb923c");
+      const ringR = clamp((blastM / Math.max(aimDist, 8)) * 92, 18, 86);
+
       ctx.strokeStyle = col;
-      ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : "rgba(251,146,60,0.12)";
+      ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : (lockedLabel ? "rgba(253,224,71,0.12)" : "rgba(251,146,60,0.12)");
       ctx.setLineDash([6, 4]);
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -1025,21 +1055,41 @@ export function renderArFrame({
       ctx.moveTo(chPos.x, chPos.y - 14); ctx.lineTo(chPos.x, chPos.y - 4);
       ctx.moveTo(chPos.x, chPos.y + 4); ctx.lineTo(chPos.x, chPos.y + 14);
       ctx.stroke();
-      ctx.font = "bold 12px sans-serif";
+
+      ctx.font = "bold 11.5px sans-serif";
       ctx.textAlign = "center";
+      ctx.shadowColor = "rgba(0,0,0,0.9)";
+      ctx.shadowBlur = 4;
       ctx.fillStyle = col;
-      const estSelfDmg = calcRocketDamage(aimDist, rocketBlastM, 90, 35);
-      ctx.fillText(
-        danger
-          ? `⚠️ 過近 ${aimDist}m · 預估誤傷自己 -${estSelfDmg} HP`
-          : `🚀 重武鎖定距離 ${aimDist}m（爆傷半徑 ${blastM}m）`,
-        chPos.x,
-        chPos.y + ringR + 18
-      );
+      const estSelfDmg = danger ? calcRocketDamage(aimDist, blastM, 90, 35) : 0;
+      const subTxt = danger
+        ? `⚠️ 過近 ${aimDist}m · 預估誤傷自己 -${estSelfDmg} HP`
+        : (lockedLabel
+          ? `🎯 鎖定 ${lockedLabel} · ${aimDist}m（爆傷 ${blastM}m）`
+          : `${lMeta.icon} ${lMeta.label} · 仰角預估 ${aimDist}m（${lMeta.minDist}~${lMeta.maxDist}m）`);
+      ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
+
+      // 準心旁顯示重武彈匣／備彈與換彈狀態
+      const curAmmo = state.ammo[state.weaponIdx] ?? 0;
+      const reserveAmmo = state.devTestMode
+        ? "∞"
+        : (lMeta.isGrenadeLauncher ? (state.ammoReserve?.["40mm"] ?? 0) : (state.rockets ?? 0));
+      const isReloading = (state.reloadingUntil || 0) > now;
+      const ammoText = isReloading
+        ? `裝填 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`
+        : `${curAmmo}/${reserveAmmo}`;
+      ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "top";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+      ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
+      ctx.fillStyle = isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa");
+      ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
     } else {
       const adrC = getActiveAdrenaline(state, now) === "adrC";
       const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
-      const spreadPx = clamp(effSpread * (cw / (FOV_H_DEG / zoom)), 8, Math.min(cw, ch) * 0.42);
+      const spreadPx = clamp(effSpread * (cw / (FOV_H_DEG / zoom)), 10, Math.min(cw, ch) * 0.44);
       const isLowHpShake = chPos.jitterPx > 0;
       const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
       ctx.strokeStyle = isLowHpShake
@@ -1072,6 +1122,7 @@ export function renderArFrame({
       const isReloading = (state.reloadingUntil || 0) > now;
       const isEquipping = (state.equipUntil || 0) > now;
       const isActioning = (state.actionFx?.endAt || 0) > now;
+      const isPumpReloading = Boolean(state.pumpReloadActive && isReloading);
 
       let ammoText = reserveAmmo !== null ? `${curAmmo}/${reserveAmmo}` : String(curAmmo);
       let ammoCol = curAmmo === 0 ? "#ff4d5e" : "#e8f5f2";
@@ -1084,6 +1135,10 @@ export function renderArFrame({
       } else if (isEquipping) {
         ammoText = `切槍 ${((state.equipUntil - now) / 1000).toFixed(1)}s`;
         ammoCol = "#7dd3fc";
+        smallFont = true;
+      } else if (isPumpReloading) {
+        ammoText = curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`;
+        ammoCol = "#fde047";
         smallFont = true;
       } else if (isReloading) {
         ammoText = `換彈 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`;
