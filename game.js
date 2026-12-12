@@ -1,10 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版)
-// 1. 對齊 map.js?v=10.0，並串接補給配額 (quickSupplies) 雲端存檔與扇形消耗
-// 2. 測試模式改為備彈無限但照常消耗彈匣與觸發換彈動作
-// 3. 泵動式霰彈槍改為逐發裝填 (0.48s/發)，彈倉 ≥1 發時按射擊可隨時打斷開火
-// 4. 重武移除距離滑軌，改採仰俯角控距＋準心目標鎖定（40mm 榴彈 10~120m / 火箭筒 15~300m）
-// 5. 改善暗處未遮擋誤判遮蔽物（動態環境亮度基準＋驟暗落差＋貼鏡特徵），並加入設定開關
+// 1. 新增 GPS 靜止微幅漂移死區＋動態平滑濾波，解決靠近 NPC／寶箱時人物亂跳問題
+// 2. 串接常駐「🎯 任務追蹤卡片」HUD（即時方向箭頭、距離、進度與地圖／放棄按鈕）
+// 3. 保留補給配額、測試模式扣彈匣換彈、泵動霰彈逐發裝填打斷、重武仰俯角鎖定與暗處防誤判
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -33,6 +31,7 @@ import {
   spawnArmoredVehicle, damageArmoredVehicle, stepV9Scene,
   clearV9Scene, getV9SceneEntities, getDistanceToLargeParkBoundary,
   isNpcSafeModeActive, hasActiveTestVehicle, clearTestVehicles,
+  getActiveMissionTracker, abandonActiveMission,
 } from "./dungeon.js?v=10.0";
 import {
   MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, AD_REVIVE_DAILY_MAX,
@@ -842,6 +841,7 @@ function runGpsMockCheck() {
   );
 }
 
+// ── V10.0 GPS 防抖死區＋平滑濾波（徹底解決靠近 NPC／寶箱時人物亂跳） ──
 function startGpsWatch() {
   if (!navigator.geolocation) return;
   navigator.geolocation.watchPosition(
@@ -852,16 +852,40 @@ function startGpsWatch() {
 
       if (state.lastGpsLat != null && state.lastGpsMs > 0) {
         const dtSec = Math.max(0.25, (now - state.lastGpsMs) / 1000);
-        const movedM = distMeters(state.lastGpsLat, state.lastGpsLng, nLat, nLng);
-        const calcKmh = (movedM / dtSec) * 3.6;
+        const rawMovedM = distMeters(state.lastGpsLat, state.lastGpsLng, nLat, nLng);
+        const calcKmh = (rawMovedM / dtSec) * 3.6;
 
-        if (acc <= 35 && movedM >= 60 && calcKmh > TELEPORT_VIOLATION_KMH) {
+        if (acc <= 35 && rawMovedM >= 60 && calcKmh > TELEPORT_VIOLATION_KMH) {
           recordAntiCheatViolation(`精準跳點速度異常 (${Math.round(calcKmh)} km/h > ${TELEPORT_VIOLATION_KMH})`);
           return;
         }
-        const rawKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0 ? pos.coords.speed * 3.6 : calcKmh;
-        state.speedKmh = state.speedKmh * 0.55 + Math.min(220, rawKmh) * 0.45;
-        if (movedM >= 1.2 || state.speedKmh >= 2.0) state.movingUntil = now + 1800;
+        const gpsSpdKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0 ? pos.coords.speed * 3.6 : null;
+        const isPhysMoving = now < state.accelMoveUntil || now < state.accelRunUntil || (gpsSpdKmh != null && gpsSpdKmh >= 2.2);
+        const dispDist = distMeters(state.lat, state.lng, nLat, nLng);
+        const deadZoneM = clamp(acc * 0.65, 2.2, 6.0);
+
+        if (!isPhysMoving && dispDist < deadZoneM) {
+          // 靜止防抖死區：過濾微幅 GPS 飄移，避免近距 NPC 旋轉跳動
+          state.speedKmh *= 0.65;
+          if (dispDist >= 1.8) {
+            state.lat += (nLat - state.lat) * 0.08;
+            state.lng += (nLng - state.lng) * 0.08;
+          }
+        } else {
+          const rawKmh = gpsSpdKmh != null ? gpsSpdKmh : calcKmh;
+          state.speedKmh = state.speedKmh * 0.55 + Math.min(220, rawKmh) * 0.45;
+          if (dispDist >= 1.6 || state.speedKmh >= 2.2) state.movingUntil = now + 1800;
+
+          if (dispDist >= 12) {
+            state.lat = nLat; state.lng = nLng;
+          } else {
+            const alpha = isPhysMoving
+              ? clamp(0.30 + (dispDist / 12) * 0.45, 0.30, 0.75)
+              : clamp(0.22 + (dispDist / 15) * 0.38, 0.22, 0.60);
+            state.lat += (nLat - state.lat) * alpha;
+            state.lng += (nLng - state.lng) * alpha;
+          }
+        }
 
         const inVehicleRange = state.speedKmh >= VEHICLE_SHIELD_MIN_KMH && state.speedKmh <= TELEPORT_VIOLATION_KMH;
         if (inVehicleRange && !state.vehicleShieldOn) {
@@ -870,10 +894,12 @@ function startGpsWatch() {
         } else if (!inVehicleRange && state.vehicleShieldOn) {
           state.vehicleShieldOn = false;
         }
+      } else {
+        state.lat = nLat; state.lng = nLng;
       }
 
       state.lastGpsLat = nLat; state.lastGpsLng = nLng; state.lastGpsMs = now;
-      state.lat = nLat; state.lng = nLng; state.accuracy = Math.max(3, acc); state.hasGps = true;
+      state.accuracy = Math.max(3, acc); state.hasGps = true;
 
       if (now - lastSiteRefreshMs > 20000) {
         lastSiteRefreshMs = now;
@@ -944,11 +970,8 @@ function sampleCoverCamera(now) {
       coverAmbientMean = Math.max(mean, 12);
     }
 
-    // 1) 手指或布料近距離貼住鏡頭：均勻低對比＋暖紅光滲透
     const fingerCover = mean < 68 && stdDev < 9.5 && redRatio > 0.46;
-    // 2) 相對於環境基準亮度瞬間驟暗（≥62% 落差）且畫面極平坦（排除純暗房）
     const suddenDrop = coverAmbientMean >= 26 && mean < coverAmbientMean * 0.38 && stdDev < 6.5;
-    // 3) 鏡頭完全貼死牆面／物體：極低均勻度（標準差 < 2.2）且極暗
     const flatOccluded = mean < 6 && stdDev < 2.2 && coverAmbientMean >= 18;
 
     const rawBlocked = fingerCover || suddenDrop || flatOccluded;
@@ -956,7 +979,6 @@ function sampleCoverCamera(now) {
       coverDarkStreak = Math.min(6, coverDarkStreak + 1);
     } else {
       coverDarkStreak = 0;
-      // 非遮蔽時緩慢更新環境基準亮度，走入暗處自然適應不誤判
       coverAmbientMean = coverAmbientMean * 0.90 + mean * 0.10;
     }
 
@@ -1045,7 +1067,7 @@ async function startOrientationSensors() {
 
   let dragX = null, dragY = null;
   $("game-screen")?.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button, input, select, .modal, .map-overlay, .hud-top, .hud-bottom")) return;
+    if (e.target.closest("button, input, select, .modal, .map-overlay, .hud-top, .hud-bottom, .mission-tracker")) return;
     dragX = e.clientX; dragY = e.clientY;
   });
   window.addEventListener("pointermove", (e) => {
@@ -1159,7 +1181,6 @@ function getCurrentZoom() {
 }
 
 function syncDistanceWheelPanel() {
-  // V10.0 已移除底部重武距離滑軌，改由鏡頭仰俯角與準心鎖定控距
   const w = getCurrentWeapon();
   if (!state.heldThrowable && (state.rocketEquipped || w?.cat === "launcher")) {
     state.rocketDist = calcPitchLauncherDist(state.pitch, w);
@@ -1224,7 +1245,6 @@ function startReload() {
 
   const adrB = getActiveAdrenaline(state, now) === "adrB";
   if (isPumpShotgun(w)) {
-    // 泵動式霰彈槍：逐發裝填（0.48s/發），彈倉 ≥1 發時按射擊可隨時打斷開火
     const shellMs = Math.round(PUMP_SHELL_RELOAD_MS * (adrB ? 0.7 : 1));
     const shellsToLoad = Math.min(need, reserve);
     state.pumpReloadActive = true;
@@ -1391,7 +1411,6 @@ function fireOneShot() {
 
   state.lastShotMs = now;
   state.peekUntil = Math.max(state.peekUntil, now + 1500);
-  // 測試模式亦照常消耗彈匣以供測試換彈動作（備彈保持無限）
   state.ammo[state.weaponIdx] -= 1;
   playGunshot(w.modelId || w.id);
   triggerWeaponFireFx(w.modelId || w.id, getSoundStyle(), {
@@ -2029,6 +2048,24 @@ function syncRadialLayout() {
   if (rightSlot.firstElementChild) rightSlot.firstElementChild.dataset.side = state.leftHand ? "left" : "right";
 }
 
+function updateMissionTrackerDom(now) {
+  const box = $("mission-tracker");
+  if (!box) return;
+  const mt = (!state.inDungeon && !state.tutorial?.active) ? getActiveMissionTracker(state, now) : null;
+  if (!mt) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  box.classList.toggle("is-bounty", mt.kind === "bounty");
+  if ($("mt-badge")) $("mt-badge").textContent = mt.badge;
+  if ($("mt-title")) $("mt-title").textContent = mt.title;
+  if ($("mt-hint")) $("mt-hint").textContent = mt.stepHint;
+  if ($("mt-reward")) $("mt-reward").textContent = mt.rewardText;
+  if ($("mt-dist")) $("mt-dist").textContent = `${mt.arrow} ${mt.dirLabel} ${mt.distM}m`;
+  if ($("mt-progress-fill")) $("mt-progress-fill").style.width = `${mt.progressPct}%`;
+}
+
 function updateHudDom() {
   const now = nowMs();
   if ($("player-name")) {
@@ -2125,6 +2162,9 @@ function updateHudDom() {
     else if (npcSafe) { shieldBanner.classList.remove("hidden"); shieldBanner.textContent = "💬 NPC 對話／任務進行中 · PvP 免互射保護"; }
     else shieldBanner.classList.add("hidden");
   }
+
+  // 常駐任務追蹤卡片更新
+  updateMissionTrackerDom(now);
 
   const curW = getCurrentWeapon(), isLauncherMode = !state.heldThrowable && (state.rocketEquipped || curW.cat === "launcher");
   const btnFire = $("btn-fire");
@@ -2531,6 +2571,8 @@ function bindUiEvents() {
   on("btn-settings", "click", () => { updateHudDom(); openModal("modal-settings"); });
   on("btn-map", "click", () => { syncDungeonMapPins(); openTacMap(); advanceTutorialIf(4); });
   on("radar-wrap", "click", () => { syncDungeonMapPins(); openTacMap(); advanceTutorialIf(4); });
+  on("btn-mt-map", "click", () => { syncDungeonMapPins(); openTacMap(); });
+  on("btn-mt-abandon", "click", () => { abandonActiveMission(state); });
   on("btn-floor-up", "click", () => { state.floor = clamp(state.floor + 1, -5, 99); updateHudDom(); syncSelf(true); });
   on("btn-floor-down", "click", () => { state.floor = clamp(state.floor - 1, -5, 99); updateHudDom(); syncSelf(true); });
 
@@ -2712,7 +2754,7 @@ function bindUiEvents() {
   const selVar = $("sel-dg-test-variant");
   if (selVar) { selVar.value = getTestSiteVariant(); selVar.addEventListener("change", (e) => { setTestSiteVariant(e.target.value); syncDungeonMapPins(); }); }
   on("btn-dg-rescan", "click", async () => {
-    showToast("🌲 第 1 段掃描 3km 中小型公園與活動中心…", 1600);
+    showToast("🌲 第 1 段掃描 2km 中小型公園與活動中心…", 1600);
     await refreshNearbyParkSites(state.lat, state.lng, true);
     syncDungeonMapPins(); updateHudDom();
     showToast(`🌲 掃描完成：${getDungeonStats().osmStatus}`, 2200);
