@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT v10.0 - style.css（3D 雙畫布疊層、縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包、補給配額、常駐任務卡與橫直屏自適應） */
+/* GLOBAL AR HUNT v10.0 - style.css（軍規消光金屬瞄準鏡、iOS Safari dvh 彈窗防裁切、3D 雙畫布疊層、雙層扇形選單與橫直屏自適應） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -180,18 +180,156 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 #flash-overlay { z-index: 19; background: #ffffff; transition: opacity 0.08s linear; }
 #hurt-overlay { z-index: 6; background: radial-gradient(circle, transparent 42%, rgba(239, 68, 68, 0.58) 100%); }
 
-.scope-overlay { position: fixed; inset: 0; z-index: 7; pointer-events: none; }
-.scope-ring {
-  position: absolute; left: 50%; top: 50%; width: min(74vw, 74vh); height: min(74vw, 74vh);
-  transform: translate(-50%, -50%); border-radius: 50%; border: 2px solid rgba(56, 189, 248, 0.75);
-  box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.52);
+/* ── V10.0 軍規消光槍鐵光學瞄準鏡（配合 3D 槍身材質與 ADS 舉槍淡入過渡） ── */
+.scope-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  will-change: opacity, transform;
+  transform-origin: 50% 50%;
 }
-.scope-h { position: absolute; left: 12%; right: 12%; top: 50%; height: 1px; background: rgba(56, 189, 248, 0.45); }
-.scope-v { position: absolute; top: 12%; bottom: 12%; left: 50%; width: 1px; background: rgba(56, 189, 248, 0.45); }
+.scope-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(76vw, 76dvh);
+  height: min(76vw, 76dvh);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 13px solid #1e293b;
+  outline: 3px solid #334155;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(14, 165, 233, 0.03) 0%,
+    rgba(15, 23, 42, 0.06) 66%,
+    rgba(2, 6, 23, 0.45) 89%,
+    rgba(2, 6, 23, 0.86) 100%
+  );
+  box-shadow:
+    inset 0 0 0 2px rgba(148, 163, 184, 0.42),
+    inset 0 0 22px 6px rgba(2, 6, 23, 0.72),
+    0 0 0 3px #0f172a,
+    0 0 0 9999px rgba(4, 8, 16, 0.76);
+}
+/* 頂部高低調整旋鈕（Elevation Turret） */
+.scope-ring::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -28px;
+  width: 44px;
+  height: 17px;
+  transform: translateX(-50%);
+  border-radius: 4px 4px 1px 1px;
+  background: linear-gradient(90deg, #1e293b 0%, #475569 25%, #334155 50%, #475569 75%, #1e293b 100%);
+  border: 1.5px solid #64748b;
+  border-bottom: none;
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.65);
+}
+/* 右側風偏調整旋鈕（Windage Turret） */
+.scope-ring::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -28px;
+  width: 17px;
+  height: 44px;
+  transform: translateY(-50%);
+  border-radius: 1px 4px 4px 1px;
+  background: linear-gradient(180deg, #1e293b 0%, #475569 25%, #334155 50%, #475569 75%, #1e293b 100%);
+  border: 1.5px solid #64748b;
+  border-left: none;
+  box-shadow: 2px 0 10px rgba(0, 0, 0, 0.65);
+}
+/* 密位點十字分化線（鎖定於圓鏡內部，橫直屏皆不溢出） */
+.scope-h {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(min(76vw, 76dvh) - 26px);
+  height: 2px;
+  transform: translate(-50%, -50%);
+  background: linear-gradient(
+    90deg,
+    rgba(15, 23, 42, 0.94) 0%,
+    rgba(15, 23, 42, 0.94) 24%,
+    rgba(226, 232, 240, 0.68) 24%,
+    rgba(226, 232, 240, 0.68) 46%,
+    transparent 46%,
+    transparent 54%,
+    rgba(226, 232, 240, 0.68) 54%,
+    rgba(226, 232, 240, 0.68) 76%,
+    rgba(15, 23, 42, 0.94) 76%,
+    rgba(15, 23, 42, 0.94) 100%
+  );
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.85);
+}
+.scope-h::before {
+  content: "";
+  position: absolute;
+  left: 26%;
+  right: 26%;
+  top: -3px;
+  height: 8px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(226, 232, 240, 0.7) 0 1.5px,
+    transparent 1.5px 14px
+  );
+  opacity: 0.75;
+}
+.scope-v {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: calc(min(76vw, 76dvh) - 26px);
+  transform: translate(-50%, -50%);
+  background: linear-gradient(
+    180deg,
+    rgba(15, 23, 42, 0.94) 0%,
+    rgba(15, 23, 42, 0.94) 24%,
+    rgba(226, 232, 240, 0.68) 24%,
+    rgba(226, 232, 240, 0.68) 46%,
+    transparent 46%,
+    transparent 54%,
+    rgba(226, 232, 240, 0.68) 54%,
+    rgba(226, 232, 240, 0.68) 76%,
+    rgba(15, 23, 42, 0.94) 76%,
+    rgba(15, 23, 42, 0.94) 100%
+  );
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.85);
+}
+.scope-v::before {
+  content: "";
+  position: absolute;
+  top: 26%;
+  bottom: 26%;
+  left: -3px;
+  width: 8px;
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(226, 232, 240, 0.7) 0 1.5px,
+    transparent 1.5px 14px
+  );
+  opacity: 0.75;
+}
 .scope-label {
-  position: absolute; left: 50%; top: calc(50% + min(37vw, 37vh) + 8px); transform: translateX(-50%);
-  background: rgba(2, 6, 23, 0.8); border: 1px solid rgba(56, 189, 248, 0.5);
-  padding: 2px 8px; border-radius: 999px; font-size: 11px; color: #bae6fd;
+  position: absolute;
+  left: 50%;
+  top: calc(50% + min(38vw, 38dvh) + 12px);
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, #1e293b, #0f172a);
+  border: 1.5px solid #64748b;
+  padding: 2px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #e2e8f0;
+  letter-spacing: 0.6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
 }
 
 .shield-banner {
@@ -359,6 +497,10 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   font-size: 9px; line-height: 1.25; text-align: center;
   background: rgba(8, 14, 24, 0.66); border: 1px solid rgba(255, 255, 255, 0.14);
   padding: 3px 6px; border-radius: 9px; max-width: 100%; backdrop-filter: blur(6px);
+}
+#hud-heading {
+  pointer-events: auto;
+  cursor: pointer;
 }
 
 .radar-wrap {
@@ -707,7 +849,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .radial-node[data-side="right"] .fan-arc .fan-item:nth-child(3) { --fx: -86px; --fy: -22px; }
 .radial-node[data-side="right"] .fan-arc .fan-item:nth-child(4) { --fx: -84px; --fy: 32px; }
 
-/* 腎上腺素二級展開欄（滑至「腎上腺」時於內側浮現 A / B / C 三型） */
+/* 腎上腺素二級展開欄 */
 .radial-adr-subfan {
   position: absolute;
   bottom: -14px;
@@ -905,16 +1047,54 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .ad-pause-hint { margin-top: 12px; padding: 6px 10px; border-radius: 10px; background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(245, 158, 11, 0.55); color: #fde68a; font-size: 12px; font-weight: 700; }
 .ad-foot { text-align: center; font-size: 11px; color: var(--muted); }
 
-.modal-backdrop { position: fixed; inset: 0; z-index: 1200; background: rgba(2, 6, 23, 0.72); backdrop-filter: blur(4px); display: grid; place-items: center; padding: 10px; }
-.modal { width: 100%; max-width: 440px; max-height: 88vh; background: var(--panel-solid); border: 1px solid var(--line); border-radius: 18px; display: flex; flex-direction: column; overflow: hidden; }
+/* ── V10.0 彈窗系統（iOS Safari dvh 動態視窗防裁切＋安全區留白＋底部固定返回列） ── */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: calc(10px + var(--safe-top)) calc(10px + var(--safe-right)) calc(10px + var(--safe-bot)) calc(10px + var(--safe-left));
+}
+.modal {
+  width: 100%;
+  max-width: 440px;
+  max-height: 82vh;
+  max-height: calc(100dvh - 28px - var(--safe-top) - var(--safe-bot));
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .modal-head h3 { margin: 0; font-size: 15px; }
-.modal-close { padding: 4px 10px; min-width: 30px; height: 30px; border-radius: 999px; background: rgba(30, 41, 59, 0.9); font-size: 12.5px; font-weight: 700; }
-.modal-body { padding: 12px 14px 16px; overflow-y: auto; flex: 1; min-height: 0; }
+.modal-close { padding: 4px 10px; min-width: 32px; height: 32px; border-radius: 999px; background: rgba(30, 41, 59, 0.95); border: 1px solid rgba(148, 163, 184, 0.35); font-size: 13px; font-weight: 800; }
+.modal-body { padding: 12px 14px 16px; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; flex: 1; min-height: 0; }
+.modal-foot {
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  background: rgba(10, 16, 28, 0.96);
+  flex-shrink: 0;
+}
+.modal-foot .btn-primary,
+.modal-foot .btn-secondary {
+  margin-bottom: 0;
+  padding: 10px 14px;
+}
 
 /* ── Minecraft 風格整合式背包彈窗（包包／配額／軍械／倉庫內嵌切換） ── */
 .bag-shell { max-width: 460px; padding: 0; }
-.bag-layout { display: flex; width: 100%; height: 100%; max-height: 88vh; }
+.bag-layout {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  max-height: 82vh;
+  max-height: calc(100dvh - 28px - var(--safe-top) - var(--safe-bot));
+}
 .bag-side-tabs {
   width: 54px; flex-shrink: 0; background: rgba(7, 11, 18, 0.95);
   border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; padding: 8px 4px;
@@ -1085,7 +1265,6 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   }
   .map-edge-btn.settings-edge-btn { border-right: 1px solid rgba(148, 163, 184, 0.55); }
 
-  /* 頂部提示與任務卡收攏於上方中段，完全避開中央準心 */
   .shield-banner { top: calc(30px + var(--safe-top)); font-size: 10px; padding: 3px 9px; }
   .cover-banner { top: calc(52px + var(--safe-top)); font-size: 10px; padding: 3px 9px; }
   .ac-banner { top: calc(74px + var(--safe-top)); font-size: 10px; padding: 3px 10px; }
@@ -1101,7 +1280,6 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .mt-title { font-size: 11.5px; }
   .mt-hint { font-size: 10px; }
 
-  /* 教學框、NPC 對話與 Toast 改置於中下方槍械欄上方，不壓準心 */
   .tut-box {
     top: auto;
     bottom: calc(54px + var(--safe-bot));
@@ -1117,7 +1295,6 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   }
   .toast { font-size: 11px; padding: 4px 11px; }
 
-  /* 底部操作區精簡尺寸＋安全距＋槍械欄居中收攏 */
   .hud-bottom {
     padding: 0 calc(20px + var(--safe-right)) calc(6px + var(--safe-bot)) calc(20px + var(--safe-left));
   }
@@ -1155,11 +1332,19 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .wp-range { font-size: 8.5px; }
 
   /* 彈窗、背包與戰術大地圖橫屏優化 */
-  .modal { max-width: min(86vw, 560px); max-height: 92vh; }
+  .modal {
+    max-width: min(86vw, 560px);
+    max-height: 90vh;
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bot));
+  }
   .modal-head { padding: 8px 14px; }
   .modal-body { padding: 10px 12px 12px; }
+  .modal-foot { padding: 7px 12px; }
   .bag-shell { max-width: min(90vw, 620px); }
-  .bag-layout { max-height: 92vh; }
+  .bag-layout {
+    max-height: 90vh;
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bot));
+  }
   .bag-item-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 
   .tac-map { min-height: 140px; }
@@ -1167,5 +1352,5 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .map-bottombar { padding: 5px 10px 6px; gap: 4px; }
   .map-ctrl-btn { padding: 5px 6px; font-size: 11px; }
   .map-legend { font-size: 9.5px; gap: 3px 8px; }
-  .death-card { max-height: 92vh; overflow-y: auto; padding: 14px 16px; }
+  .death-card { max-height: 92dvh; overflow-y: auto; padding: 14px 16px; }
 }
