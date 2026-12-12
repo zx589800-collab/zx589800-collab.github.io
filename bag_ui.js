@@ -1,10 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 整合式背包、補給配額、彈藥堆疊與個人倉庫 UI 模組 (bag_ui.js)
 // 更新：
-// 1. 包包內角色預覽 (#paperdoll-canvas) 升級為 Three.js 3D 雙關節人物建模，支援 360° 拖曳旋轉與即時裝備同步
-// 2. 新增「🧰 配額」分頁：投擲物(合計6)、急救針(3)、抗彈板(3)、鎮靜劑(2)、穿甲彈匣(2)、腎上腺素A/B/C(合計3)
-// 3. 包包／配額／槍械／個人倉庫四頁籤統一內嵌於 #modal-bag 切換，並移除包包主頁舊投擲配置框
-// 4. 各口徑備彈與火箭彈以堆疊卡片顯示於「戰術物資」，支援批次出售與進出個人倉庫
+// 1. 修正包包內 3D 角色畫布被 pixelRatio 撐大問題（鎖定 110x146px 並拉遠相機完整呈現全身）
+// 2. 修正 3D 角色雙手內收角度，呈現自然雙手戰術持槍姿勢，支援 360° 拖曳旋轉
+// 3. 保留「🧰 配額」分頁、四頁籤內嵌切換與彈藥堆疊存取／出售功能
 // ==========================================================
 import { $, clamp, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import {
@@ -88,7 +87,10 @@ let ctx = {
 let activeBagCat = "all";
 let selectedBagItemKey = null;
 
-// ── 包包內 3D 角色展示台（支援 360° 拖曳旋轉，關閉背包自動休眠不耗電） ──
+// ── 包包內 3D 角色展示台（鎖定 110x146px，支援 360° 拖曳旋轉，關閉自動休眠） ──
+const DOLL_W = 110;
+const DOLL_H = 146;
+
 const doll3d = {
   ready: false,
   failed: false,
@@ -97,7 +99,7 @@ const doll3d = {
   camera: null,
   rig: null,
   sig: "",
-  yaw: Math.PI + 0.28,
+  yaw: Math.PI + 0.32,
   dragging: false,
   dragX: 0,
   rafId: 0,
@@ -108,6 +110,11 @@ function initPaperdoll3D(canvas) {
   if (doll3d.ready) return true;
   if (doll3d.failed || !canvas) return false;
   try {
+    // 鎖定顯示尺寸，避免 pixelRatio=2 把畫布撐大兩倍擠爆排版
+    canvas.style.width = `${DOLL_W}px`;
+    canvas.style.height = `${DOLL_H}px`;
+    canvas.style.display = "block";
+
     const renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
@@ -116,15 +123,15 @@ function initPaperdoll3D(canvas) {
     });
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(canvas.width || 110, canvas.height || 146, false);
+    renderer.setSize(DOLL_W, DOLL_H, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(34, (canvas.width || 110) / (canvas.height || 146), 0.1, 20);
-    camera.position.set(0, 1.04, 3.25);
-    camera.lookAt(0, 0.92, 0);
+    const camera = new THREE.PerspectiveCamera(34, DOLL_W / DOLL_H, 0.1, 20);
+    camera.position.set(0, 0.98, 3.85);
+    camera.lookAt(0, 0.90, 0);
 
     const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.35);
     hemi.position.set(0, 8, 0);
@@ -138,11 +145,10 @@ function initPaperdoll3D(canvas) {
     rim.position.set(-3, 3, -3);
     scene.add(rim);
 
-    // 腳下圓形戰術展示底座
     const baseMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a, roughness: 0.6, metalness: 0.45, transparent: true, opacity: 0.82,
     });
-    const baseRing = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.58, 0.05, 24), baseMat);
+    const baseRing = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.56, 0.05, 24), baseMat);
     baseRing.position.set(0, -0.025, 0);
     scene.add(baseRing);
 
@@ -200,22 +206,27 @@ function tickPaperdoll3D(ts) {
   doll3d.lastMs = ts;
 
   if (!doll3d.dragging) {
-    doll3d.yaw += dt * 0.45;
+    doll3d.yaw += dt * 0.42;
   }
   const rig = doll3d.rig;
   const t = ts * 0.0022;
   rig.root.rotation.y = doll3d.yaw;
-  rig.bodyPivot.position.y = Math.sin(t) * 0.014;
-  rig.head.rotation.y = Math.sin(t * 0.7) * 0.10;
-  // 自然低姿持槍待機（雙肘微彎）
-  rig.rightArm.rotation.set(0.24, -0.16, 0.08);
-  rig.rightForearm.rotation.set(0.84, -0.22, 0);
-  rig.leftArm.rotation.set(0.28, 0.42, -0.06);
-  rig.leftForearm.rotation.set(0.82, 0.38, 0);
-  rig.leftLeg.rotation.x = 0.03;
-  rig.rightLeg.rotation.x = -0.03;
-  rig.leftShin.rotation.x = -0.04;
-  rig.rightShin.rotation.x = -0.04;
+  rig.bodyPivot.position.y = Math.sin(t) * 0.012;
+  rig.head.rotation.y = Math.sin(t * 0.7) * 0.08;
+
+  // 自然雙手戰術持槍姿勢（右手正 Y 內收握槍、左手負 Y 跨胸托住護木）
+  rig.rightArm.rotation.set(0.50, 0.16, -0.06);
+  rig.rightForearm.rotation.set(0.96, 0.10, 0);
+  rig.leftArm.rotation.set(0.58, -0.46, 0.10);
+  rig.leftForearm.rotation.set(0.90, -0.34, 0);
+  if (rig.weaponGroup) {
+    rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.22, 0);
+  }
+
+  rig.leftLeg.rotation.x = 0.04;
+  rig.rightLeg.rotation.x = -0.04;
+  rig.leftShin.rotation.x = -0.05;
+  rig.rightShin.rotation.x = -0.05;
 
   doll3d.renderer.render(doll3d.scene, doll3d.camera);
 }
@@ -603,7 +614,6 @@ export function renderBagView() {
   const bagSum = getLootBagSummary(st);
   if ($("slot-pack-val")) $("slot-pack-val").textContent = `T${st.bagTier} · ${bagSum.maxWeight}kg`;
 
-  // 渲染 3D 雙關節角色展示台（不支援 WebGL 時自動退回 2D）
   renderPaperdoll3D(st);
 
   const grid = $("bag-item-grid");
@@ -772,7 +782,7 @@ export function renderStashView(now = ctx.now()) {
       if (!item) return;
       if (item.kind === "loot" && item.raw) st.lootBag.push(item.raw);
       else if (item.kind === "inv" && item.id) st.inv[item.id] = (st.inv[item.id] || 0) + 1;
-      else if (item.kind === "craftPart" && item.id) ctx.ensureCraftPartsObj()[item.id] = (ctx.ensureCraftPartsObj()[item.id] || 0) + 1;
+      else if (item.kind === "craftPart" && item.id) ctx.ensureCraftPartsObj()[item.id] = (st.craftParts[item.id] || 0) + 1;
       else if (item.kind === "ammo" && item.id) st.ammoReserve[item.id] = (st.ammoReserve[item.id] || 0) + Math.max(1, Number(item.count || 1));
       else if (item.kind === "rocket") st.rockets = (st.rockets || 0) + Math.max(1, Number(item.count || 1));
 
