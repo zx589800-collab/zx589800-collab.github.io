@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.6 - 遊戲幣經濟、商店、四階背包、投擲物、彈藥、積分商店與交易所模組 (shop.js)
+// GLOBAL AR HUNT v10.0 - 遊戲幣經濟、商店、四階背包、補給配額消耗、彈藥、積分商店與交易所模組 (shop.js)
 // 增量更新：
-// 1. 支援 Chen 測試者模式：顯示無限戰爭信用 (∞) 與無限榮譽幣 (∞)，所有商店道具、背包、彈藥與祕石免費購買
-// 2. 同步副本鑰匙冷卻說明為 4 小時，並支援動態防彈衣護值上限顯示
-// 3. 完整保留交易所（±20% 定價、90% 實得、10% 入續獎池、T4/T5 榮譽幣交易）與月度續獎池彩券
+// 1. 戰場使用補給品 (useSupplyItem) 改為消耗 quickSupplies 攜行配額，用完須開背包「🧰 配額」補充
+// 2. 新增 createDefaultQuickSupplies / normalizeQuickSupplies 並將配額內物資納入負重計算
+// 3. 同步商店內「背包／配額」雙數量顯示，並更新榴彈／投擲物仰角控距說明
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -72,7 +72,7 @@ export const BAG_TIERS = [
 ];
 
 export const THROWABLE_SHOP_ITEMS = [
-  { id: "frag",  name: "破片手榴彈", icon: "💣", weight: 0.45, stackSize: 10, price: 60, cdMs: 0, desc: "0 冷卻 · 0.45 kg/顆（10顆/格）· 可調投距 0~30m，1 秒引爆高爆傷害（過近會自傷）" },
+  { id: "frag",  name: "破片手榴彈", icon: "💣", weight: 0.45, stackSize: 10, price: 60, cdMs: 0, desc: "0 冷卻 · 0.45 kg/顆（10顆/格）· 仰角控距 2~30m／準心鎖定目標，1 秒引爆高爆傷害" },
   { id: "flash", name: "戰術閃光彈", icon: "⚡", weight: 0.35, stackSize: 10, price: 45, cdMs: 0, desc: "0 冷卻 · 0.35 kg/顆（10顆/格）· 1 秒引爆，範圍 18m 未背對者致盲 3.5 秒並斷 Boss 招" },
   { id: "smoke", name: "戰術煙霧彈", icon: "💨", weight: 0.40, stackSize: 10, price: 45, cdMs: 0, desc: "0 冷卻 · 0.40 kg/顆（10顆/格）· 1 秒釋放濃煙持續 15 秒，進入霧區螢幕霧化掩蔽" },
 ];
@@ -83,8 +83,8 @@ export const AMMO_SHOP_ITEMS = [
   { id: "762",    name: "7.62mm 穿甲彈匣 (+40發)",    weight: 1.04, price: 120, rounds: 40, desc: "適用戰鬥步槍、精準射手與狙擊槍（7.62mm 口徑）" },
   { id: "12g",    name: "12G 霰彈彈藥 (+24發)",       weight: 1.08, price: 85,  rounds: 24, desc: "適用霰彈槍（12 Gauge 口徑）" },
   { id: "338",    name: ".338 狙擊彈匣 (+20發)",      weight: 0.96, price: 160, rounds: 20, desc: "適用重型狙擊槍（.338 口徑，高穿甲）" },
-  { id: "40mm",   name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.90, price: 140, rounds: 3,  desc: "專用 40mm 榴彈炮／榴彈發射器（支援距離調節滾輪）" },
-  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",      weight: 1.80, price: 180, rounds: 1,  desc: "專用反裝甲火箭筒（對裝甲車與主戰坦克高破甲爆破）" },
+  { id: "40mm",   name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.90, price: 140, rounds: 3,  desc: "專用 40mm 榴彈炮／發射器（仰角控距 10~120m／準心鎖定目標）" },
+  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",      weight: 1.80, price: 180, rounds: 1,  desc: "專用反裝甲火箭筒（仰角控距 15~300m／準心鎖定目標，高破甲爆破）" },
 ];
 
 export const SHOP_ITEMS = [
@@ -130,6 +130,20 @@ export function createDefaultInv() {
     dungeonKey: 0, hellKey: 0,
     frag: 0, flash: 0, smoke: 0,
   };
+}
+
+export function createDefaultQuickSupplies() {
+  return {
+    med: 0, plate: 0, sedative: 0, apAmmo: 0,
+    adrA: 0, adrB: 0, adrC: 0,
+  };
+}
+
+export function normalizeQuickSupplies(raw) {
+  const base = createDefaultQuickSupplies();
+  if (!raw || typeof raw !== "object") return base;
+  Object.keys(base).forEach((k) => { base[k] = Math.max(0, Math.floor(Number(raw[k] || 0))); });
+  return base;
 }
 
 export function createDefaultCd() {
@@ -208,6 +222,12 @@ export function getLootBagSummary(state) {
     ["frag", "flash", "smoke"].forEach((k) => {
       const cnt = Math.max(0, Number(state.quickThrowables[k] || 0));
       if (cnt > 0) totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.4);
+    });
+  }
+  if (state?.quickSupplies && typeof state.quickSupplies === "object") {
+    ["plate", "med", "sedative", "apAmmo", "adrA", "adrB", "adrC"].forEach((k) => {
+      const cnt = Math.max(0, Number(state.quickSupplies[k] || 0));
+      if (cnt > 0) totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.15);
     });
   }
   if (state?.craftParts && typeof state.craftParts === "object") {
@@ -365,7 +385,7 @@ async function buyMonthlyLotteryTicket() {
 }
 
 // ==========================================================
-// V9.6 交易所與月度續獎池（支援 Firestore 雲端同步＋本機備援）
+// V10.0 交易所與月度續獎池（支援 Firestore 雲端同步＋本機備援）
 // ==========================================================
 function loadLocalExchangeState() {
   try {
@@ -1063,7 +1083,7 @@ export function renderShopModal() {
     row.style.borderColor = "rgba(250, 204, 21, 0.35)";
     row.innerHTML = `
       <div class="shop-item-info">
-        <b>${tItem.icon} ${escHtml(tItem.name)}</b>（背包：<span class="coin-num">${bagCnt}</span> · 快捷欄：${eqCnt}）
+        <b>${tItem.icon} ${escHtml(tItem.name)}</b>（背包：<span class="coin-num">${bagCnt}</span> · 配額：${eqCnt}）
         <div class="muted">${tItem.desc}</div>
       </div>
       <button type="button" class="btn-mini gold js-buy-throw">${isDev ? "免費" : `${tItem.price} 幣`}</button>`;
@@ -1076,16 +1096,20 @@ export function renderShopModal() {
   // 5) 戰術消耗品與副本鑰匙清單
   SHOP_ITEMS.forEach((item) => {
     const owned = st.inv[item.id] || 0;
+    const eqCnt = item.inQuickBar ? Number(st.quickSupplies?.[item.id] || 0) : 0;
     const hasLimit = Boolean(item.dailyLimit && item.dailyKey);
     const boughtToday = hasLimit ? (daily[item.dailyKey] || 0) : 0;
     const soldOut = !isDev && hasLimit && boughtToday >= item.dailyLimit;
     const limitTag = hasLimit ? ` · 今日 ${boughtToday}/${item.dailyLimit}` : "";
+    const countMeta = item.inQuickBar
+      ? `背包：<span class="coin-num">${owned}</span> · 配額：${eqCnt}`
+      : `持有：<span class="coin-num">${owned}</span>${limitTag}`;
 
     const row = document.createElement("div");
     row.className = "shop-item";
     row.innerHTML = `
       <div class="shop-item-info">
-        <b>${item.icon} ${item.name}</b>（持有：<span class="coin-num">${owned}</span>${limitTag}）
+        <b>${item.icon} ${item.name}</b>（${countMeta}）
         <div class="muted">${item.desc}</div>
       </div>
       <button type="button" class="btn-mini gold js-buy-item">${soldOut ? "今日已滿" : (isDev ? "免費" : `${item.price} 幣`)}</button>`;
@@ -1146,7 +1170,7 @@ function buyCoinItem(item) {
   const quotaMsg = (!st.devTestMode && item.dailyLimit && item.dailyKey)
     ? ` · 今日 ${daily[item.dailyKey]}/${item.dailyLimit}`
     : (st.devTestMode ? " · 測試免費" : "");
-  deps.showToast(`✅ 已取得 ${item.name}（持有 ${st.inv[item.id]}${quotaMsg}）`, 1400);
+  deps.showToast(`✅ 已取得 ${item.name}（背包 ${st.inv[item.id]}${quotaMsg}）`, 1400);
   renderShopModal();
   renderSupplyStrip();
   deps.updateHudDom?.();
@@ -1160,10 +1184,25 @@ export function useSupplyItem(itemId) {
 
   const item = SHOP_ITEMS.find((it) => it.id === itemId);
   if (!item || !item.inQuickBar) return;
-  if ((st.inv[item.id] || 0) <= 0) {
-    deps.showToast(`${item.icon} 沒有${item.name}，請至遊戲幣商店購買`, 1500);
+
+  st.quickSupplies = st.quickSupplies || createDefaultQuickSupplies();
+  const quickCnt = Number(st.quickSupplies[item.id] || 0);
+  const bagCnt = Number(st.inv?.[item.id] || 0);
+  if (!st.devTestMode && quickCnt <= 0) {
+    deps.showToast(
+      bagCnt > 0
+        ? `${item.icon} ${item.name}快捷配額已用完！請開包包「🧰 配額」補充（背包剩 ${bagCnt}）`
+        : `${item.icon} 沒有${item.name}，請至遊戲幣商店購買並裝入「🧰 配額」`,
+      1800
+    );
     return;
   }
+
+  const consumeOne = () => {
+    if (!st.devTestMode) {
+      st.quickSupplies[item.id] = Math.max(0, Number(st.quickSupplies[item.id] || 0) - 1);
+    }
+  };
 
   if (item.id === "plate") {
     const maxArmor = st.maxArmorHp || 200;
@@ -1173,7 +1212,7 @@ export function useSupplyItem(itemId) {
     }
     const cdLeft = (st.itemCdUntil.plate || 0) - now;
     if (cdLeft > 0) { deps.showToast(`⏳ 抗彈板冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
-    st.inv.plate -= 1;
+    consumeOne();
     const before = st.armorHp ?? 0;
     st.armorHp = Math.min(maxArmor, before + 100);
     st.itemCdUntil.plate = now + item.cdMs;
@@ -1187,7 +1226,7 @@ export function useSupplyItem(itemId) {
     if (st.hp >= 100) { deps.showToast("💚 血量已滿 (100/100)", 1200); return; }
     const cdLeft = (st.itemCdUntil.med || 0) - now;
     if (cdLeft > 0) { deps.showToast(`⏳ 恢復針劑冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
-    st.inv.med -= 1;
+    consumeOne();
     const before = st.hp;
     st.hp = Math.min(100, st.hp + 30);
     st.itemCdUntil.med = now + item.cdMs;
@@ -1204,7 +1243,7 @@ export function useSupplyItem(itemId) {
     }
     const cdLeft = (st.itemCdUntil.sedative || 0) - now;
     if (cdLeft > 0) { deps.showToast(`⏳ 神經鎮靜劑冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
-    st.inv.sedative -= 1;
+    consumeOne();
     st.sedativeUntil = now + item.durMs;
     st.itemCdUntil.sedative = st.sedativeUntil + item.cdMs;
     deps.playTone?.("hit");
@@ -1220,7 +1259,7 @@ export function useSupplyItem(itemId) {
     }
     const cdLeft = (st.itemCdUntil.apAmmo || 0) - now;
     if (cdLeft > 0) { deps.showToast(`⏳ 穿甲彈匣冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
-    st.inv.apAmmo -= 1;
+    consumeOne();
     st.apAmmoUntil = now + item.durMs;
     st.itemCdUntil.apAmmo = st.apAmmoUntil + item.cdMs;
     deps.playTone?.("reload");
@@ -1238,7 +1277,7 @@ export function useSupplyItem(itemId) {
     }
     const cdLeft = (st.itemCdUntil[item.id] || 0) - now;
     if (cdLeft > 0) { deps.showToast(`⏳ ${item.name} 冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
-    st.inv[item.id] -= 1;
+    consumeOne();
     const endAt = now + item.durMs;
     st.activeBuff = { id: item.id, label: item.buffLabel, dot: item.dot, endAt };
     st.itemCdUntil[item.id] = endAt + item.cdMs;
@@ -1255,11 +1294,12 @@ export function renderSupplyStrip() {
   const wrap = $("supply-strip");
   if (!wrap) return;
   wrap.innerHTML = "";
+  const qs = st.quickSupplies || createDefaultQuickSupplies();
   QUICK_SUPPLY_ITEMS.forEach((item) => {
-    const count = st.inv[item.id] || 0;
+    const count = st.devTestMode ? "∞" : (qs[item.id] || 0);
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `sp-slot dot-${item.dot}` + (count <= 0 ? " empty" : "");
+    btn.className = `sp-slot dot-${item.dot}` + (!st.devTestMode && count <= 0 ? " empty" : "");
     btn.dataset.itemId = item.id;
     btn.innerHTML = `
       <span class="sp-head"><i class="sp-dot ${item.dot}"></i><span class="sp-name">${item.shortName}</span></span>
@@ -1296,12 +1336,13 @@ export function updateSupplyAndBuffTimers(st, now) {
   if (!st.supplyOpen) return;
   const wrap = $("supply-strip");
   if (!wrap) return;
+  const qs = st.quickSupplies || createDefaultQuickSupplies();
 
   QUICK_SUPPLY_ITEMS.forEach((item) => {
     const btn = wrap.querySelector(`.sp-slot[data-item-id="${item.id}"]`);
     if (!btn) return;
     const subEl = btn.querySelector(".sp-sub");
-    const count = st.inv[item.id] || 0;
+    const count = st.devTestMode ? "∞" : (qs[item.id] || 0);
     const isSedActive = item.id === "sedative" && now < (st.sedativeUntil || 0);
     const isApActive = item.id === "apAmmo" && now < (st.apAmmoUntil || 0);
     const isThisActive = activeId === item.id || isSedActive || isApActive;
@@ -1311,7 +1352,7 @@ export function updateSupplyAndBuffTimers(st, now) {
 
     btn.classList.toggle("buff-active", isThisActive);
     btn.classList.toggle("on-cd", inCd || Boolean(blockedByOther));
-    btn.classList.toggle("empty", count <= 0 && !isThisActive);
+    btn.classList.toggle("empty", !st.devTestMode && count <= 0 && !isThisActive);
     if (!subEl) return;
     if (isSedActive) {
       subEl.textContent = `生效 ${Math.max(1, Math.ceil((st.sedativeUntil - now) / 1000))}s · x${count}`;
