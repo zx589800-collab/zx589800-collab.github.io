@@ -66,7 +66,7 @@
 
         <ul class="rule-list">
           <li><b>組隊共鬥與突圍：</b>中小型公園需走近 <b>5m 內</b>開啟（進出鎖定 <b>4 小時</b>）；≥15 公頃大型公園為 <b>24 小時突圍模式</b>（<b>任一邊界 3m 內或公園內部</b>皆可開啟、進場 30 秒保護）。</li>
-          <li><b>V10.0 動態步伐與遮蔽：</b>角色模型即時同步<b>站立／走路／跑步</b>動作；躲入遮蔽物後<b>敵方不可見且免傷</b>，手機鏡頭伸出即視同露頭；雷達即時街道底圖 <b>300m</b>（外圈箭頭 <b>1200m</b>）。</li>
+          <li><b>V10.0 動態步伐與遮蔽：</b>角色模型即時同步<b>站立／走路／跑步</b>動作；躲入遮蔽物後<b>敵方不可見且免傷</b>，手機鏡頭伸出即視同露頭；雷達即時街道底圖 <b>150m</b>（外圈敵人箭頭 <b>1200m</b>）。</li>
           <li><b>組隊與配色：</b>全球同圖最多 <b>6 人</b>；<b>隊友藍／敵人紅／護盾綠／副本怪黑／載具橘／NPC紫</b>。隊友槍枝與火箭免傷，閃光彈未背對即致盲。</li>
           <li><b>安全與補給：</b>時速 <b>40～180 km/h</b> 自動開啟載具保護（<b>&gt;180 km/h</b> 跳點違規 3 次踢出）；快捷攜行量可於背包「🧰 配額」自由配置；手動保護可按射擊鍵快捷解除。</li>
         </ul>
@@ -223,12 +223,12 @@
     <!-- V10.0 頂部三欄 HUD：左(雷達+精簡浮空血條+6人名冊) / 中(定位羅盤傾斜角在線) / 右(包包 / 隊友+地圖 / 樓層+設定) -->
     <header class="hud-top">
       <div class="hud-upper-row hud-3col">
-        <!-- 左欄：圓形雷達 (300m 街道底圖) + 緊湊純浮空狀態區 -->
+        <!-- 左欄：圓形雷達 (150m 街道底圖) + 緊湊純浮空狀態區 -->
         <div class="top-left-col">
           <div id="radar-wrap" class="radar-wrap" role="button" tabindex="0" title="點擊展開戰術大地圖">
             <canvas id="radar-canvas" width="116" height="116"></canvas>
           </div>
-          <div id="radar-tag" class="radar-tag">RADAR 300m · 地圖</div>
+          <div id="radar-tag" class="radar-tag">RADAR 150m · 地圖</div>
 
           <div class="player-bare floating-hud compact-hud">
             <div class="player-bare-row">
@@ -661,6 +661,17 @@
           <span>🖥️ 全螢幕模式（隱藏瀏覽器工具列）</span>
           <input id="chk-fullscreen" type="checkbox" />
         </label>
+        <div class="slider-block compact-block">
+          <div class="slider-head">
+            <span>📱 畫面方向模式</span>
+            <select id="sel-orientation-mode" class="mini-select">
+              <option value="auto">自動旋轉（直／橫皆可）</option>
+              <option value="portrait">鎖定直向（全螢幕生效）</option>
+              <option value="landscape">鎖定橫向（全螢幕生效）</option>
+            </select>
+          </div>
+          <div class="muted small-note">手機直拿／橫拿皆已自適應排版；Android 選鎖定時會自動進入全螢幕並鎖定方向，iOS 請直接轉動手機。</div>
+        </div>
         <label class="toggle-row">
           <span>🤚 左手模式（交換射擊／盾牌與鏡像持槍）</span>
           <input id="chk-left-hand" type="checkbox" />
