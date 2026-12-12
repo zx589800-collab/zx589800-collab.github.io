@@ -1,0 +1,223 @@
+// ==========================================================
+// GLOBAL AR HUNT v10.0 - Three.js 雙層 3D 渲染底座 (scene3d.js)
+// 1. 單一透明 WebGL 畫布 (#ar-3d-canvas) 同時驅動「AR 世界場景」與「第一人稱武器場景」
+// 2. 世界場景對齊 GPS 方位／仰俯角與橫直屏動態 FOV（供第二、三階段 3D 人物與載具共用）
+// 3. 武器場景採獨立深度緩衝，確保 3D 槍械永遠不穿模且自動適配橫／直拿比例
+// 4. 內建材質快取與基礎三點光影，維持低面數體素風格與手機 60 FPS 流暢度
+// ==========================================================
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+
+export { THREE };
+
+const DEG2RAD = Math.PI / 180;
+const METERS_PER_DEG_LAT = 111320;
+const EYE_HEIGHT_M = 1.55;
+
+const engine = {
+  ready: false,
+  failed: false,
+  canvas: null,
+  renderer: null,
+  worldScene: null,
+  worldCamera: null,
+  worldRoot: null,
+  vmScene: null,
+  vmCamera: null,
+  vmRoot: null,
+  lastW: 0,
+  lastH: 0,
+  lastDpr: 0,
+};
+
+const materialCache = new Map();
+
+function addTacticalLights(scene) {
+  const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x334155, 1.25);
+  hemi.position.set(0, 12, 0);
+  scene.add(hemi);
+
+  const key = new THREE.DirectionalLight(0xffffff, 1.35);
+  key.position.set(4, 9, 6);
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0x7dd3fc, 0.48);
+  rim.position.set(-6, 4, -5);
+  scene.add(rim);
+}
+
+export function initScene3D(canvasId = "ar-3d-canvas") {
+  if (engine.ready) return true;
+  if (engine.failed) return false;
+
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return false;
+
+  try {
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      powerPreference: "high-performance",
+      premultipliedAlpha: true,
+    });
+    renderer.setClearColor(0x000000, 0);
+    renderer.autoClear = false;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+
+    // 1) AR 世界場景（二、三階段：3D 玩家／副本怪／NPC／裝甲車／寶箱）
+    const worldScene = new THREE.Scene();
+    const worldCamera = new THREE.PerspectiveCamera(50, 1, 0.2, 1200);
+    worldCamera.rotation.order = "YXZ";
+    const worldRoot = new THREE.Group();
+    worldScene.add(worldRoot);
+    addTacticalLights(worldScene);
+
+    // 2) 第一人稱視角場景（一階段：3D 槍械、配件與關節雙手）
+    const vmScene = new THREE.Scene();
+    const vmCamera = new THREE.PerspectiveCamera(50, 1, 0.04, 20);
+    const vmRoot = new THREE.Group();
+    vmScene.add(vmRoot);
+    addTacticalLights(vmScene);
+
+    engine.canvas = canvas;
+    engine.renderer = renderer;
+    engine.worldScene = worldScene;
+    engine.worldCamera = worldCamera;
+    engine.worldRoot = worldRoot;
+    engine.vmScene = vmScene;
+    engine.vmCamera = vmCamera;
+    engine.vmRoot = vmRoot;
+    engine.ready = true;
+    return true;
+  } catch (err) {
+    engine.failed = true;
+    console.warn("[scene3d] WebGL 初始化失敗，自動維持 2D 渲染:", err?.message || err);
+    return false;
+  }
+}
+
+export function isScene3DReady() {
+  return engine.ready;
+}
+
+export function getScene3D() {
+  return engine;
+}
+
+// ── 材質快取（避免重複配置 GPU 資源） ──
+export function getVoxelMaterial(color, opts = {}) {
+  const hex = typeof color === "number" ? color : new THREE.Color(color).getHex();
+  const roughness = opts.roughness ?? 0.55;
+  const metalness = opts.metalness ?? 0.25;
+  const emissive = opts.emissive ?? 0x000000;
+  const emissiveIntensity = opts.emissiveIntensity ?? 0;
+  const opacity = opts.opacity ?? 1;
+  const transparent = Boolean(opts.transparent || opacity < 1);
+  const key = `${hex}_${roughness}_${metalness}_${emissive}_${emissiveIntensity}_${opacity}_${transparent ? 1 : 0}`;
+
+  if (materialCache.has(key)) return materialCache.get(key);
+  const mat = new THREE.MeshStandardMaterial({
+    color: hex,
+    roughness,
+    metalness,
+    emissive,
+    emissiveIntensity,
+    opacity,
+    transparent,
+    flatShading: true,
+  });
+  materialCache.set(key, mat);
+  return mat;
+}
+
+// ── 快速建立體素方塊 ──
+export function createVoxelBox(w, h, d, colorOrMat, pos = null, rot = null, matOpts = null) {
+  const geom = new THREE.BoxGeometry(w, h, d);
+  const mat = colorOrMat?.isMaterial ? colorOrMat : getVoxelMaterial(colorOrMat, matOpts || {});
+  const mesh = new THREE.Mesh(geom, mat);
+  if (pos) mesh.position.set(pos[0] || 0, pos[1] || 0, pos[2] || 0);
+  if (rot) mesh.rotation.set(rot[0] || 0, rot[1] || 0, rot[2] || 0);
+  return mesh;
+}
+
+// ── GPS 經緯度轉 Three.js 世界座標（+X 東、+Y 上、-Z 北） ──
+export function geoToWorldPos(originLat, originLng, targetLat, targetLng, floorDiff = 0) {
+  const cosLat = Math.max(0.2, Math.cos(originLat * DEG2RAD));
+  const eastM = (targetLng - originLng) * METERS_PER_DEG_LAT * cosLat;
+  const northM = (targetLat - originLat) * METERS_PER_DEG_LAT;
+  const yM = floorDiff * 3.2 - EYE_HEIGHT_M;
+  return { x: eastM, y: yM, z: -northM };
+}
+
+// ── 同步畫布尺寸與橫／直屏透視相機 ──
+function ensureRendererSize(cw, ch) {
+  if (!engine.ready) return;
+  const w = Math.max(1, Math.round(cw));
+  const h = Math.max(1, Math.round(ch));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (w !== engine.lastW || h !== engine.lastH || dpr !== engine.lastDpr) {
+    engine.lastW = w;
+    engine.lastH = h;
+    engine.lastDpr = dpr;
+    engine.renderer.setPixelRatio(dpr);
+    engine.renderer.setSize(w, h, false);
+  }
+}
+
+export function syncWorldCamera({ heading = 0, pitch = 0, zoom = 1, cw, ch, fovHPortrait = 58, fovHLandscape = 74 }) {
+  if (!engine.ready || !cw || !ch) return;
+  const aspect = cw / ch;
+  const baseFovH = cw > ch ? fovHLandscape : fovHPortrait;
+  const effFovH = Math.max(8, baseFovH / Math.max(1, zoom));
+  const fovVRad = 2 * Math.atan(Math.tan((effFovH * DEG2RAD) / 2) / aspect);
+  const fovVDeg = Math.max(10, Math.min(95, fovVRad / DEG2RAD));
+
+  const cam = engine.worldCamera;
+  if (Math.abs(cam.aspect - aspect) > 0.001 || Math.abs(cam.fov - fovVDeg) > 0.05) {
+    cam.aspect = aspect;
+    cam.fov = fovVDeg;
+    cam.updateProjectionMatrix();
+  }
+  cam.position.set(0, 0, 0);
+  cam.rotation.set(pitch * DEG2RAD, -heading * DEG2RAD, 0, "YXZ");
+}
+
+export function syncViewmodelCamera(cw, ch) {
+  if (!engine.ready || !cw || !ch) return;
+  const aspect = cw / ch;
+  const targetFov = cw > ch ? 46 : 56;
+  const cam = engine.vmCamera;
+  if (Math.abs(cam.aspect - aspect) > 0.001 || Math.abs(cam.fov - targetFov) > 0.05) {
+    cam.aspect = aspect;
+    cam.fov = targetFov;
+    cam.updateProjectionMatrix();
+  }
+}
+
+// ── 每幀執行雙層 3D 渲染（世界層 → 清深度 → 第一人稱武器層） ──
+export function renderScene3D(cw, ch) {
+  if (!engine.ready || !cw || !ch) return;
+  ensureRendererSize(cw, ch);
+  syncViewmodelCamera(cw, ch);
+  const r = engine.renderer;
+  r.clear();
+  if (engine.worldRoot.children.length > 0) {
+    r.render(engine.worldScene, engine.worldCamera);
+    r.clearDepth();
+  }
+  if (engine.vmRoot.children.length > 0) {
+    r.render(engine.vmScene, engine.vmCamera);
+  }
+}
+
+// ── 將 3D 視角內的局部點位（如槍口／拋殼口）投影回 2D 螢幕座標（供彈道與火光對齊） ──
+export function projectViewmodelPointToScreen(worldVec3, cw, ch) {
+  if (!engine.ready || !worldVec3) return null;
+  const v = worldVec3.clone().project(engine.vmCamera);
+  return {
+    x: (v.x * 0.5 + 0.5) * cw,
+    y: (-v.y * 0.5 + 0.5) * ch,
+  };
+}
