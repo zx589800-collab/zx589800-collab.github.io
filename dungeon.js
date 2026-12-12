@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 副本輪替、大型公園任一邊界 3m 突圍、裝甲載具與 NPC 系統 (dungeon.js 瘦身版)
-// 1. 公園資料、多邊形距離算法與雙段獨立 OSM 掃描已拆出至 parks_data.js
-// 2. 大型公園突圍改為「任一邊界 3m 內或園區內」皆可開啟，超界給予 12m 邊界緩衝
-// 3. 路上隨機寶箱調整為每 6 分鐘生成（T1 65% / T2 30% / T3 5%），並保留 NPC 脫戰檢查
+// GLOBAL AR HUNT v10.0 - 副本輪替、大型公園任一邊界 3m 突圍、道路貼邊 NPC／寶箱系統 (dungeon.js 瘦身版)
+// 1. 公園資料、多邊形距離算法、Photon 備援與道路貼邊點取樣已拆出至 parks_data.js
+// 2. 隨機 NPC、道路委託目標、路上寶箱與街道空投全面改用 pickRoadsidePoint() 貼道路左右 2.5m 生成
+// 3. 路上隨機寶箱每 6 分鐘生成（T1 65% / T2 30% / T3 5%），並保留大型公園任一邊界 3m 開啟與 NPC 脫戰檢查
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -10,6 +10,7 @@ import {
   FALLBACK_PARKS, isPointInPolygon, getDistanceToLargeParkBoundary,
   getOsmSites, getOsmStatus, getMilitaryZonesCount, isNearMilitaryZone,
   loadOsmCache, refreshNearbyParkSites as refreshOsmSitesRaw,
+  pickRoadsidePoint,
 } from "./parks_data.js?v=10.0";
 
 export { isPointInPolygon, getDistanceToLargeParkBoundary };
@@ -302,20 +303,20 @@ function writeTestCooldown(ts) { try { localStorage.setItem(TEST_COOLDOWN_KEY, S
 
 export function spawnAirdropNow(lat, lng) {
   const now = ctx.now();
-  const distM = 35 + Math.random() * 65;
-  const pos = offsetLatLng(lat, lng, distM, Math.random() * 360);
+  const roadPt = pickRoadsidePoint(lat, lng, 35, 95);
+  const distM = distMeters(lat, lng, roadPt.lat, roadPt.lng);
   const isHard = Math.random() < 0.45;
   activeAirdrop = {
     id: "airdrop_active", name: isHard ? "高價值空投·困難" : "高價值空投·普通",
-    category: "街道隨機空投", lat: pos.lat, lng: pos.lng,
+    category: "街道隨機空投", lat: roadPt.lat, lng: roadPt.lng,
     isAirdrop: true, difficulty: isHard ? "hard" : "normal", expiresAt: now + AIRDROP_DURATION_MS,
   };
   nextAirdropAtMs = now + AIRDROP_MIN_INTERVAL_MS + Math.random() * (AIRDROP_MAX_INTERVAL_MS - AIRDROP_MIN_INTERVAL_MS);
   ctx.onSitesUpdated?.();
   ctx.showToast(
     isHard
-      ? `🟥 緊急高價值空投！困難紅箱已突發降落於 ${Math.round(distM)}m`
-      : `📦 高價值空投已突發降落於 ${Math.round(distM)}m！開啟地圖查看`,
+      ? `🟥 緊急高價值空投！困難紅箱已突發降落於路邊 ${Math.round(distM)}m`
+      : `📦 高價值空投已突發降落於路邊 ${Math.round(distM)}m！開啟地圖查看`,
     2800
   );
 }
@@ -932,13 +933,22 @@ function buildNoCrossRoadRoute(startLat, startLng, baseHeading, side, totalDistM
 export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, forceTest = false) {
   if (!forceTest && isNearMilitaryZone(playerLat, playerLng)) return null;
   const now = ctx.now();
-  const side = Math.random() < 0.5 ? "right" : "left";
-  const sideLabel = side === "right" ? "右側人行道（僅右轉不跨路口）" : "左側人行道（僅左轉不跨路口）";
-  const sideOffsetBear = normDeg(playerHeading + (side === "right" ? 40 : -40));
-  const distM = forceTest ? 2.5 : (NPC_SPAWN_MIN_M + Math.random() * (NPC_SPAWN_MAX_M - NPC_SPAWN_MIN_M));
-  const npcPos = offsetLatLng(playerLat, playerLng, distM, sideOffsetBear);
-  if (!forceTest && isNearMilitaryZone(npcPos.lat, npcPos.lng)) return null;
+  let side = Math.random() < 0.5 ? "right" : "left";
+  let distM = 2.5;
+  let npcPos;
 
+  if (forceTest) {
+    const sideOffsetBear = normDeg(playerHeading + (side === "right" ? 40 : -40));
+    npcPos = offsetLatLng(playerLat, playerLng, distM, sideOffsetBear);
+  } else {
+    const roadPt = pickRoadsidePoint(playerLat, playerLng, NPC_SPAWN_MIN_M, NPC_SPAWN_MAX_M, playerHeading);
+    npcPos = { lat: roadPt.lat, lng: roadPt.lng };
+    side = roadPt.side || side;
+    distM = distMeters(playerLat, playerLng, npcPos.lat, npcPos.lng);
+    if (isNearMilitaryZone(npcPos.lat, npcPos.lng)) return null;
+  }
+
+  const sideLabel = side === "right" ? "右側人行道（僅右轉不跨路口）" : "左側人行道（僅左轉不跨路口）";
   const shapes = ["L", "U", "O"];
   const shape = shapes[Math.floor(Math.random() * shapes.length)];
   const shapeLabel = shape === "L" ? "L字形" : (shape === "U" ? "ㄇ字形" : "口字形");
@@ -949,7 +959,7 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
   const npc = {
     id: npcId, role: "road_npc", name: roadNames[Math.floor(Math.random() * roadNames.length)],
     roleTag: "道路隨機委託", appearance: generateAppearanceFromSeed(npcId),
-    lat: npcPos.lat, lng: npcPos.lng, facing: normDeg(playerHeading + 180),
+    lat: npcPos.lat, lng: npcPos.lng, facing: bearingDeg(npcPos.lat, npcPos.lng, playerLat, playerLng),
     completed: false, expiresAt: now + NPC_LIFETIME_MS,
     roadMeta: { side, sideLabel, shape, shapeLabel, totalDistM, taskType },
     greeting: taskType === "collect"
@@ -962,7 +972,7 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
   };
   v9Scene.npcs.push(npc); v9Scene.active = true;
   ctx.playTone?.("npc");
-  ctx.showToast?.(`🚶 雷達偵測到道路 NPC【${npc.name}】(${Math.round(distM)}m · 停留 15m)`, 2200);
+  ctx.showToast?.(`🚶 雷達偵測到路邊 NPC【${npc.name}】(${Math.round(distM)}m · 停留 15m)`, 2200);
   return npc;
 }
 
@@ -984,11 +994,12 @@ function startRoadMissionFromNpc(npc, st) {
 function spawnNextRoadMissionTarget(st, rm) {
   if (!rm || rm.done >= rm.goal) return;
   const wp = rm.waypoints[Math.min(rm.wpIdx, rm.waypoints.length - 1)];
-  const pos = offsetLatLng(st.lat, st.lng, 22 + Math.random() * 18, wp ? wp.bear : (st.heading || 0));
+  const roadPt = pickRoadsidePoint(st.lat, st.lng, 22, 42, wp ? wp.bear : (st.heading || 0));
   if (rm.taskType === "collect") {
-    spawnLootCrate(pos.lat, pos.lng, 2, "道路委託物資箱", { isRoadQuestItem: true });
+    spawnLootCrate(roadPt.lat, roadPt.lng, 2, "道路委託物資箱", { isRoadQuestItem: true });
   } else {
-    const mob = createMobFromArchetype(Math.random() < 0.5 ? "grunt" : "flanker", pos.lat, pos.lng, 1, 1.0, st.floor || 1, ctx.now(), rm.done);
+    const mob = createMobFromArchetype(Math.random() < 0.5 ? "grunt" : "flanker", roadPt.lat, roadPt.lng, 1, 1.0, st.floor || 1, ctx.now(), rm.done);
+    mob.lat = roadPt.lat; mob.lng = roadPt.lng; mob.dispLat = roadPt.lat; mob.dispLng = roadPt.lng;
     mob.isRoadQuestMob = true; mob.name = "道路游擊兵";
     st.dungeonEnemies.push(mob);
   }
@@ -1097,10 +1108,10 @@ function stepRandomFieldEvents(state, now) {
     nextNpcSpawnMs = now + 45 * 1000;
   } else if (now >= nextNpcSpawnMs && v9Scene.npcs.length < NPC_MAX_ACTIVE) {
     nextNpcSpawnMs = now + NPC_SPAWN_MIN_INTERVAL_MS + Math.random() * (NPC_SPAWN_MAX_INTERVAL_MS - NPC_SPAWN_MIN_INTERVAL_MS);
-    if (Math.random() < 0.55) spawnRoadNpcEvent(state.lat, state.lng, Math.random() * 360, false);
+    if (Math.random() < 0.55) spawnRoadNpcEvent(state.lat, state.lng, state.heading || 0, false);
     else {
       const roles = ["merchant", "wounded_pmc", "intel_officer", "engineer"];
-      spawnNPCByRole(roles[Math.floor(Math.random() * roles.length)], state.lat, state.lng, Math.random() * 360, false);
+      spawnNPCByRole(roles[Math.floor(Math.random() * roles.length)], state.lat, state.lng, state.heading || 0, false);
     }
   }
 
@@ -1110,9 +1121,9 @@ function stepRandomFieldEvents(state, now) {
 
   const unopenedCrates = v9Scene.crates.filter((c) => !c.opened && !c.isRoadQuestItem);
   if (unopenedCrates.length < 2) {
-    const pos = offsetLatLng(state.lat, state.lng, 22 + Math.random() * 40, Math.random() * 360);
+    const roadPt = pickRoadsidePoint(state.lat, state.lng, 22, 62);
     const r = Math.random();
-    spawnLootCrate(pos.lat, pos.lng, r < 0.65 ? 1 : (r < 0.95 ? 2 : 3));
+    spawnLootCrate(roadPt.lat, roadPt.lng, r < 0.65 ? 1 : (r < 0.95 ? 2 : 3));
   }
 }
 
@@ -1156,19 +1167,28 @@ export function spawnNPCByRole(role, playerLat, playerLng, playerHeading = 0, fo
   if (role === "road_npc") return spawnRoadNpcEvent(playerLat, playerLng, playerHeading, forceClose);
   const now = ctx.now();
   const evt = EVENT_SCHEDULES.find((e) => e.role === role) || EVENT_SCHEDULES[0];
-  const distM = forceClose ? 2.5 : (NPC_SPAWN_MIN_M + Math.random() * (NPC_SPAWN_MAX_M - NPC_SPAWN_MIN_M));
-  const pos = offsetLatLng(playerLat, playerLng, distM, playerHeading);
-  if (!forceClose && isNearMilitaryZone(pos.lat, pos.lng)) return null;
+  let pos, distM;
+
+  if (forceClose) {
+    distM = 2.5;
+    pos = offsetLatLng(playerLat, playerLng, distM, playerHeading);
+  } else {
+    const roadPt = pickRoadsidePoint(playerLat, playerLng, NPC_SPAWN_MIN_M, NPC_SPAWN_MAX_M, playerHeading);
+    pos = { lat: roadPt.lat, lng: roadPt.lng };
+    distM = distMeters(playerLat, playerLng, pos.lat, pos.lng);
+    if (isNearMilitaryZone(pos.lat, pos.lng)) return null;
+  }
 
   const id = nextV9Id("npc");
   const npc = {
     id, eventId: evt.id, role: evt.role, name: evt.name, roleTag: evt.roleTag,
     appearance: generateAppearanceFromSeed(id), greeting: evt.greeting, options: evt.options,
-    lat: pos.lat, lng: pos.lng, facing: normDeg(playerHeading + 180), expiresAt: now + NPC_LIFETIME_MS, completed: false,
+    lat: pos.lat, lng: pos.lng, facing: bearingDeg(pos.lat, pos.lng, playerLat, playerLng),
+    expiresAt: now + NPC_LIFETIME_MS, completed: false,
   };
   v9Scene.npcs.push(npc); v9Scene.active = true;
   ctx.playTone?.("npc");
-  ctx.showToast?.(`💬 雷達偵測到 ${npc.name} (${Math.round(distM)}m · 停留 15m)`, 2200);
+  ctx.showToast?.(`💬 雷達偵測到路邊 ${npc.name} (${Math.round(distM)}m · 停留 15m)`, 2200);
   return npc;
 }
 
