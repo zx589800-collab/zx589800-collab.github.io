@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 3D 關節人物建模與骨架動畫系統 (characters_3d.js)
-// 1. 雙關節骨架（上臂＋手肘前臂、大腿＋膝蓋小腿），平時採標準 Low Ready 斜跨持槍姿勢
-// 2. 開火／瞄準時立刻抬槍切換「雙手抵肩朝前射擊」＋ 3D 槍口十字火光與後座微震，讓對方清楚看見開火方向
-// 3. 支援玩家實際槍型同步（步槍／衝鋒／霰彈／狙擊／機槍／手槍／榴彈）與垂直防爆盾
+// 1. 支援室內／戶外 AI 射線反投影貼合（aiWorldPos）與 60 FPS 平滑位置插值，含斜坡自動貼地
+// 2. 室內空間作戰模式下若目標處於牆後遮蔽（wallBlocked），自動隱藏 3D 模型防止穿牆透視
+// 3. 保留雙關節骨架、標準 Low Ready 斜跨持槍、開火抵肩朝前＋3D 槍口火光與實際槍型同步
 // 4. 匯出 applyLowReadyPose 供包包內 3D 展示台共用，確保戰場與包包持槍姿勢 100% 一致
 // ==========================================================
 import {
@@ -32,6 +32,7 @@ const MOB_STYLE_MAP = {
 };
 
 const characterPool = new Map();
+const _targetPos = new THREE.Vector3();
 
 function pickColor(palette, idx, fallback) {
   const n = Number(idx);
@@ -309,6 +310,7 @@ export function createCharacterRig(profile) {
     stunGroup,
     chargeAura,
     healCross,
+    curPos: null,
     curYaw: null,
     sig: profile.sig,
   };
@@ -546,17 +548,19 @@ function animateCharacterRig(rig, item, now) {
   }
 }
 
-// ── 每幀同步所有 3D 人物至世界場景（回傳 true 代表 3D 已接管人物繪製） ──
+// ── 每幀同步所有 3D 人物至世界場景（支援 AI 射線反投影貼合真人與室內牆後隱藏） ──
 export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, sizeBoost = 1 }) {
   if (!isScene3DReady() && !initScene3D("ar-3d-canvas")) return false;
   const { worldRoot } = getScene3D();
   if (!worldRoot) return false;
 
+  const safeDt = Number.isFinite(dt) ? Math.min(0.1, Math.max(0.001, dt)) : 0.016;
   const activeKeys = new Set();
   const items = [];
 
   for (const t of targets) {
-    if (!t || t.dead || t.isVehicle || t.aiSnapped) continue;
+    // 室內隔間防穿牆：wallBlocked 時不顯示 3D 人物，防止透視穿牆
+    if (!t || t.dead || t.isVehicle || t.wallBlocked) continue;
     const raw = t.raw;
     const category = t.isMob ? "mob" : (t.isTest ? "test" : "player");
     const id = raw.uid || raw.id || `${category}_${items.length}`;
@@ -569,6 +573,8 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       lng: t.isTest ? raw.lng : (raw.dispLng ?? raw.lng),
       floorDiff: (raw.floor || state.floor) - state.floor,
       dist: t.dist,
+      aiSnapped: Boolean(t.aiSnapped),
+      aiWorldPos: t.aiWorldPos || null,
     });
   }
 
@@ -583,6 +589,8 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       lng: n.raw.lng,
       floorDiff: 0,
       dist: n.dist,
+      aiSnapped: false,
+      aiWorldPos: null,
     });
   }
 
@@ -598,8 +606,21 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       characterPool.set(item.key, rig);
     }
 
-    const wp = geoToWorldPos(state.lat, state.lng, item.lat, item.lng, item.floorDiff);
-    rig.root.position.set(wp.x, wp.y, wp.z);
+    // 優先使用 AI 射線反投影座標（含斜坡高低差貼地），未鎖定時回退 GPS 世界座標
+    const wp = (item.aiSnapped && item.aiWorldPos)
+      ? item.aiWorldPos
+      : geoToWorldPos(state.lat, state.lng, item.lat, item.lng, item.floorDiff);
+
+    _targetPos.set(wp.x, wp.y, wp.z);
+    if (!rig.curPos) {
+      rig.curPos = _targetPos.clone();
+    } else if (rig.curPos.distanceTo(_targetPos) > 8) {
+      rig.curPos.copy(_targetPos);
+    } else {
+      const posAlpha = Math.min(1, safeDt * (item.aiSnapped ? 14 : 10));
+      rig.curPos.lerp(_targetPos, posAlpha);
+    }
+    rig.root.position.copy(rig.curPos);
 
     const bossMult = item.category === "mob" && item.raw.isBoss ? 1.35 : 1;
     const boostMult = (item.category === "npc" || item.isAlly) ? 1 : sizeBoost;
@@ -608,14 +629,14 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
 
     let targetHeading = typeof item.raw.facing === "number" ? item.raw.facing : item.raw.heading;
     if (typeof targetHeading !== "number" || Number.isNaN(targetHeading)) {
-      targetHeading = (Math.atan2(-wp.x, wp.z) * 180) / Math.PI;
+      targetHeading = (Math.atan2(-rig.curPos.x, rig.curPos.z) * 180) / Math.PI;
     }
     const targetYaw = -targetHeading * DEG2RAD;
     if (rig.curYaw === null) {
       rig.curYaw = targetYaw;
     } else {
       let diff = ((targetYaw - rig.curYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-      rig.curYaw += diff * Math.min(1, dt * 10);
+      rig.curYaw += diff * Math.min(1, safeDt * 10);
     }
     rig.root.rotation.y = rig.curYaw;
 
