@@ -1,14 +1,15 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 第一人稱真 3D 體素槍械與關節雙手 (weapons_3d.js)
 // 1. 全槍種立體體素建模（魚骨導軌、散熱孔、拋殼窗、動態槍機／滑套、扳機護弓、夜光準星）
-// 2. 配件紙娃娃即時 3D 組裝（紅點／中倍／高倍鏡、消音／制退、握把、彈鼓、槍托、雷射）
-// 3. 關節式左手臂＋完整分段換彈（離護木 → 拔舊彈匣 → 插新彈匣 → 拉柄上膛 → 回護木）
-// 4. 泵動霰彈槍逐發塞彈＋前後拉護木上膛、橫直屏原生透視適配與左手鏡像支援
+// 2. 新增 3D 舉槍瞄準（ADS）平滑抬槍／放槍過渡動畫，並同步控制瞄準鏡淡入淡出
+// 3. 分階段機械換彈音效同步（退匣／插匣／拉柄上膛）與泵動霰彈槍逐發塞彈 1:1 節奏鎖定
+// 4. 支援配件紙娃娃即時 3D 組裝、橫直屏原生透視適配與左手鏡像
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
   getVoxelMaterial, createVoxelBox, renderScene3D, projectViewmodelPointToScreen,
 } from "./scene3d.js?v=10.0";
+import { playReloadStage } from "./audio.js?v=10.0";
 
 const THROWABLE_IDS = new Set(["frag", "smoke", "flash"]);
 
@@ -34,6 +35,16 @@ const rigCache = new Map();
 const MAX_RIG_CACHE = 8;
 let activeCacheKey = "";
 let activeRig = null;
+
+// ADS 舉槍過渡進度（0 = 腰射, 1 = 完全抵肩開鏡）
+let adsBlend = 0;
+
+// 換彈階段音效追蹤（避免重複觸發）
+const reloadAudioState = { key: "", magOut: false, magIn: false, boltRack: false };
+
+// 泵動霰彈槍裝滿最後一發後的自動拉護木上膛動畫計時
+let wasPumpReloading = false;
+let postPumpRackUntil = 0;
 
 function clamp01(v) {
   return Math.max(0, Math.min(1, Number(v) || 0));
@@ -118,13 +129,9 @@ function addGlowSight(parent, x, y, z, color) {
 function buildRightHand(parent, gripX, gripY, gripZ) {
   const g = new THREE.Group();
   g.position.set(gripX, gripY, gripZ);
-  // 手掌（戰術手套）
   addBox(g, 0.068, 0.064, 0.072, 0x475569, [0.004, -0.005, 0.012], { roughness: 0.72, metalness: 0.1 });
-  // 指節護塊
   addBox(g, 0.072, 0.020, 0.036, 0x64748b, [0.004, 0.022, -0.006], { roughness: 0.55, metalness: 0.25 });
-  // 扳機指
   addBox(g, 0.016, 0.018, 0.046, 0x64748b, [0.028, 0.018, -0.036], { roughness: 0.68 });
-  // 手腕護套＋戰術袖口
   addBox(g, 0.074, 0.068, 0.046, 0x334155, [0.014, -0.020, 0.066], { roughness: 0.8 }, [0.22, -0.14, 0]);
   addBox(g, 0.088, 0.084, 0.22, 0x1e293b, [0.046, -0.075, 0.185], { roughness: 0.88 }, [0.34, -0.22, 0]);
   parent.add(g);
@@ -133,23 +140,17 @@ function buildRightHand(parent, gripX, gripY, gripZ) {
 
 function buildArticulatedLeftHand(parent) {
   const handGroup = new THREE.Group();
-  // 手掌
   addBox(handGroup, 0.068, 0.056, 0.076, 0x475569, [0, 0, 0], { roughness: 0.72, metalness: 0.1 });
-  // 指節碳纖護塊
   addBox(handGroup, 0.022, 0.022, 0.052, 0x64748b, [-0.028, 0.012, -0.004], { roughness: 0.5, metalness: 0.3 });
-  // 拇指（扣於護木／彈匣側邊）
   addBox(handGroup, 0.024, 0.022, 0.042, 0x64748b, [-0.022, 0.032, -0.010], { roughness: 0.68 });
-  // 手腕（含戰術手錶亮點）
   addBox(handGroup, 0.070, 0.060, 0.040, 0x334155, [-0.010, -0.012, 0.050], { roughness: 0.8 });
   addBox(handGroup, 0.012, 0.022, 0.024, 0x0f172a, [-0.042, 0.002, 0.050], { metalness: 0.6 });
   addBox(handGroup, 0.006, 0.014, 0.016, 0x2ef2b8, [-0.046, 0.002, 0.050], { emissive: 0x2ef2b8, emissiveIntensity: 1.0 });
 
-  // 動態彈藥容器（霰彈紅殼／榴彈／火箭頭，由左手直接握持）
   const shellHolder = new THREE.Group();
   shellHolder.visible = false;
   handGroup.add(shellHolder);
 
-  // 獨立左前臂（每幀自動從手腕連向左下方肩膀，動作絕不斷節）
   const armGroup = new THREE.Group();
   const sleeve = createVoxelBox(0.082, 0.078, 1, 0x1e293b, [0, 0, 0], null, { roughness: 0.88, metalness: 0.05 });
   armGroup.add(sleeve);
@@ -324,7 +325,6 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
     boltAnchor.set(-0.026, 0.036, -0.04);
     hasMag = !isRevolver;
 
-    // 握把與下槍身
     addBox(gunGroup, 0.034, 0.105, 0.056, isRevolver ? 0x78350f : fDark, [0, -0.052, 0.02], { roughness: 0.8 }, [0.18, 0, 0]);
     addTriggerGuard(gunGroup, -0.042, -0.008);
     addBox(gunGroup, 0.038, 0.026, Math.abs(zTip) + 0.03, bDark, [0, 0.004, zTip * 0.5 + 0.015], { metalness: 0.55 });
@@ -334,20 +334,16 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
       addBox(gunGroup, 0.026, 0.030, Math.abs(zTip) - 0.10, bMain, [0, 0.032, (zTip - 0.11) * 0.5], { metalness: 0.7, roughness: 0.3 });
       addGlowSight(gunGroup, 0, 0.052, zTip + 0.018, acc);
     } else {
-      // 動態滑套（開火與換彈時真實後移）
       const slideLen = Math.abs(zTip) + 0.04;
       const slideCol = isDeagle ? 0xdbeafe : bMain;
       addBox(boltGroup, isDeagle ? 0.048 : 0.040, isDeagle ? 0.042 : 0.034, slideLen, slideCol, [0, 0.032, zTip * 0.5 + 0.02], { metalness: 0.7, roughness: 0.28 });
-      // 拋殼窗＋防滑鋸齒
       addBox(boltGroup, 0.010, 0.020, 0.044, 0x0f172a, [0.018, 0.038, -0.065]);
       addBox(boltGroup, 0.022, 0.022, 0.052, 0xcbd5e1, [0.004, 0.032, -0.068], { metalness: 0.85, roughness: 0.2 });
       addGlowSight(boltGroup, -0.010, topY + 0.006, 0.032, acc);
       addGlowSight(boltGroup, 0.010, topY + 0.006, 0.032, acc);
       addGlowSight(boltGroup, 0, topY + 0.006, zTip + 0.016, acc);
       gunGroup.add(boltGroup);
-      // 內層槍管
       addBox(gunGroup, 0.020, 0.020, 0.05, 0x475569, [0, 0.028, zTip - 0.008], { metalness: 0.75 });
-      // 動態彈匣
       addBox(magGroup, 0.026, isAuto ? 0.125 : 0.096, 0.040, 0x334155, [0, -0.012, 0], { metalness: 0.55 }, [0.18, 0, 0]);
       addBox(magGroup, 0.032, 0.014, 0.048, 0x475569, [0, isAuto ? -0.072 : -0.056, 0.010], { metalness: 0.6 }, [0.18, 0, 0]);
       magGroup.position.copy(magAnchor);
@@ -371,7 +367,6 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
     addBox(gunGroup, 0.036, 0.066, 0.11, fDark, [0, 0.008, 0.14], { roughness: 0.78 });
     addBox(gunGroup, 0.034, 0.098, 0.050, 0x1e293b, [0, -0.062, 0.04], { roughness: 0.8 }, [0.16, 0, 0]);
     addTriggerGuard(gunGroup, -0.015, -0.020);
-    // 動態槍機
     addBox(boltGroup, 0.014, 0.022, 0.052, 0xcbd5e1, [0.023, 0.026, -0.075], { metalness: 0.85, roughness: 0.2 });
     addBox(boltGroup, 0.024, 0.010, 0.014, 0x94a3b8, [-0.034, 0.034, -0.14], { metalness: 0.75 });
     gunGroup.add(boltGroup);
@@ -418,18 +413,15 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
       addBox(gunGroup, 0.030, 0.030, 0.38, bDark, [0, 0.032, -0.36], { metalness: 0.7, roughness: 0.3 });
       addBox(gunGroup, 0.026, 0.026, 0.34, 0x334155, [0, 0.002, -0.34], { metalness: 0.65, roughness: 0.35 });
       addRail(gunGroup, -0.16, 0.06, 0.051, 0.024);
-      // 機匣側邊彈藥排（4 顆紅金霰彈殼）
       for (let i = 0; i < 4; i++) {
         addBox(gunGroup, 0.014, 0.036, 0.014, 0xef4444, [-0.034, 0.012, -0.02 - i * 0.024], { roughness: 0.45 });
         addBox(gunGroup, 0.015, 0.012, 0.015, 0xfacc15, [-0.034, -0.006, -0.02 - i * 0.024], { metalness: 0.8 });
       }
-      // 動態槍機
       addBox(boltGroup, 0.014, 0.024, 0.068, 0xe2e8f0, [0.025, 0.024, -0.075], { metalness: 0.85, roughness: 0.2 });
       gunGroup.add(boltGroup);
     }
 
     if (isPump) {
-      // 動態泵動護木（前後滑動）
       addBox(pumpGroup, 0.052, 0.044, 0.15, fMain, [0, -0.004, -0.28], { roughness: 0.75 });
       for (let z = -0.34; z <= -0.22; z += 0.024) {
         addBox(pumpGroup, 0.056, 0.032, 0.008, 0x0f172a, [0, -0.004, z]);
@@ -462,11 +454,9 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
     addBox(gunGroup, 0.054, 0.088, 0.15, fDark, [0, 0.002, 0.16], { roughness: 0.78 });
     addBox(gunGroup, 0.038, 0.102, 0.054, 0x1e293b, [0, -0.068, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
     addTriggerGuard(gunGroup, -0.012, -0.026);
-    // 動態槍機
     addBox(boltGroup, 0.016, 0.026, 0.064, 0xcbd5e1, [0.034, 0.036, -0.07], { metalness: 0.85 });
     addBox(boltGroup, 0.028, 0.012, 0.016, 0x94a3b8, [-0.044, 0.042, -0.08], { metalness: 0.75 });
     gunGroup.add(boltGroup);
-    // 彈鏈盒
     addBox(magGroup, 0.108, 0.112, 0.118, fMain, [0, -0.01, 0], { roughness: 0.72 });
     for (let i = -2; i <= 2; i++) {
       addBox(magGroup, 0.012, 0.036, 0.012, 0xfde047, [-0.042, 0.060, i * 0.020], { metalness: 0.85, roughness: 0.2 });
@@ -490,17 +480,14 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
     addRail(gunGroup, -0.36, 0.06, 0.049, 0.024);
     addBox(gunGroup, 0.024, 0.024, 0.28, bMain, [0, 0.022, -0.52], { metalness: 0.75, roughness: 0.28 });
     addMuzzleBrake(gunGroup, zTip, 0.022, 0.022);
-    // 摺疊兩腳架
     addBox(gunGroup, 0.056, 0.020, 0.09, 0x1e293b, [0, -0.024, -0.38], { metalness: 0.6 });
     addBox(gunGroup, 0.042, 0.084, 0.16, fDark, [0, -0.004, 0.16], { roughness: 0.76 });
     addBox(gunGroup, 0.034, 0.095, 0.050, 0x1e293b, [0, -0.064, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
     addTriggerGuard(gunGroup, -0.010, -0.022);
-    // 栓動拉機柄
     addBox(boltGroup, 0.016, 0.022, 0.054, 0xe2e8f0, [0.024, 0.024, -0.06], { metalness: 0.85, roughness: 0.2 });
     addBox(boltGroup, 0.036, 0.012, 0.012, 0xcbd5e1, [0.034, 0.026, -0.01], { metalness: 0.85 });
     addBox(boltGroup, 0.018, 0.018, 0.018, 0x94a3b8, [0.052, 0.024, -0.01], { metalness: 0.85 });
     gunGroup.add(boltGroup);
-    // 預設 4x 狙擊鏡（未裝額外瞄具時顯示）
     if (!equippedMods?.optic) {
       addBox(gunGroup, 0.024, 0.022, 0.020, 0x1e293b, [0, 0.066, -0.01], { metalness: 0.6 });
       addBox(gunGroup, 0.024, 0.022, 0.020, 0x1e293b, [0, 0.066, -0.14], { metalness: 0.6 });
@@ -547,10 +534,8 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
     addBox(gunGroup, 0.096, 0.096, 0.66, fMain, [0, 0.026, -0.12], { roughness: 0.65, metalness: 0.25 });
     addBox(gunGroup, 0.112, 0.112, 0.062, bMain, [0, 0.026, -0.44], { metalness: 0.55 });
     addBox(gunGroup, 0.112, 0.112, 0.056, bDark, [0, 0.026, 0.21], { metalness: 0.55 });
-    // 紅色反裝甲彈頭
     addBox(gunGroup, 0.072, 0.072, 0.096, 0xdc2626, [0, 0.026, -0.50], { roughness: 0.4, metalness: 0.3 });
     addBox(gunGroup, 0.076, 0.076, 0.018, 0xfde047, [0, 0.026, -0.49], { roughness: 0.35 });
-    // 側面光學瞄具
     addBox(gunGroup, 0.036, 0.052, 0.11, 0x334155, [-0.068, 0.044, -0.12], { metalness: 0.6 });
     addBox(gunGroup, 0.024, 0.032, 0.008, 0x38bdf8, [-0.068, 0.044, -0.062], { emissive: 0x0284c7, emissiveIntensity: 0.9 });
     addBox(gunGroup, 0.034, 0.088, 0.046, 0x1e293b, [0, -0.056, -0.18], { roughness: 0.82 });
@@ -585,7 +570,6 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
       addMuzzleBrake(gunGroup, zTip, 0.022, 0.016);
       addBox(gunGroup, 0.034, 0.095, 0.048, 0x1e293b, [0, -0.064, -0.04], { roughness: 0.82 }, [0.16, 0, 0]);
     } else {
-      // M4A1 / SCAR 雙層上下機匣＋戰術魚骨護木
       addBox(gunGroup, 0.056, 0.046, 0.27, bMain, [0, 0.030, -0.05], { metalness: 0.55, roughness: 0.38 });
       addBox(gunGroup, 0.050, 0.036, 0.25, bDark, [0, -0.010, -0.05], { metalness: 0.45, roughness: 0.5 });
       addBox(gunGroup, 0.044, 0.030, 0.074, bDark, [0, -0.034, -0.14], { metalness: 0.45 });
@@ -594,14 +578,12 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
       addRail(gunGroup, -0.37, 0.07, isScar ? 0.055 : 0.052, 0.024);
       addBox(gunGroup, 0.022, 0.022, 0.17, 0x334155, [0, 0.020, -0.46], { metalness: 0.72 });
       addMuzzleBrake(gunGroup, zTip, 0.020, 0.016);
-      // 緩衝管＋伸縮槍托
       addBox(gunGroup, 0.028, 0.028, 0.14, 0x334155, [0, 0.024, 0.14], { metalness: 0.6 });
       addBox(gunGroup, 0.044, 0.088, 0.11, fDark, [0, -0.002, 0.21], { roughness: 0.76 });
       addBox(gunGroup, 0.034, 0.096, 0.048, 0x1e293b, [0, -0.064, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
     }
 
     addTriggerGuard(gunGroup, isBullpup ? -0.10 : -0.01, -0.024);
-    // 動態槍機＋拉機柄
     addBox(boltGroup, 0.014, 0.022, 0.062, 0xcbd5e1, [0.025, 0.028, -0.075], { metalness: 0.85, roughness: 0.2 });
     addBox(boltGroup, 0.030, 0.010, 0.014, 0x94a3b8, [-0.034, 0.036, isBullpup ? -0.14 : -0.05], { metalness: 0.75 });
     gunGroup.add(boltGroup);
@@ -612,7 +594,6 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
       addGlowSight(gunGroup, 0, 0.076, -0.39, acc);
     }
 
-    // 動態彈匣（含加強肋條與底板）
     const magCol = isAk ? 0x78350f : 0x334155;
     addBox(magGroup, 0.032, 0.140, 0.062, magCol, [0, -0.012, 0], { roughness: 0.62, metalness: 0.35 }, [-0.14, 0, 0]);
     addBox(magGroup, 0.036, 0.016, 0.068, 0x475569, [0, -0.082, -0.012], { metalness: 0.5 });
@@ -630,9 +611,7 @@ function createWeaponRig(modelId, rawWeaponId, equippedMods) {
   gunGroup.add(ejectAnchor);
   gunGroup.add(flashMesh);
 
-  // 建立左手關節組（掛在 gunGroup 內，確保手與槍身同步傾斜）
   const leftHandData = buildArticulatedLeftHand(gunGroup);
-  // 預先放一顆霰彈殼／榴彈／火箭頭在左手殼槽中（換彈時才顯示）
   if (modelId === "shotgun") {
     addBox(leftHandData.shellHolder, 0.018, 0.018, 0.048, 0xef4444, [0, 0.024, -0.015], { roughness: 0.4 });
     addBox(leftHandData.shellHolder, 0.019, 0.019, 0.016, 0xfacc15, [0, 0.024, 0.016], { metalness: 0.85 });
@@ -674,9 +653,53 @@ function getOrCreateRig(modelId, rawWeaponId, equippedMods) {
   return { key, rig };
 }
 
-// ── 完整分段換彈動畫（雙手關節＋彈匣插拔＋拉柄上膛） ──
-function applyReloadAnimation(rig, reloadProg, now, pumpSlide) {
+// ── 分階段機械換彈音效觸發（退匣 → 插匣 → 拉機柄／滑套上膛） ──
+function triggerStagedReloadAudio(rig, prog, reloadSessionKey, pumpReloadActive) {
+  if (pumpReloadActive) return; // 泵動霰彈由 game.js 依逐發裝填事件精準觸發
+  if (reloadAudioState.key !== reloadSessionKey) {
+    reloadAudioState.key = reloadSessionKey;
+    reloadAudioState.magOut = false;
+    reloadAudioState.magIn = false;
+    reloadAudioState.boltRack = false;
+  }
+  if (rig.modelId === "gl" || rig.modelId === "rocket") {
+    if (!reloadAudioState.magOut && prog >= 0.16) {
+      reloadAudioState.magOut = true;
+      playReloadStage("mag_out");
+    }
+    if (!reloadAudioState.magIn && prog >= 0.62) {
+      reloadAudioState.magIn = true;
+      playReloadStage("shell_in");
+    }
+    if (!reloadAudioState.boltRack && prog >= 0.80) {
+      reloadAudioState.boltRack = true;
+      playReloadStage("bolt_rack");
+    }
+    return;
+  }
+  if (!reloadAudioState.magOut && prog >= 0.14) {
+    reloadAudioState.magOut = true;
+    playReloadStage("mag_out");
+  }
+  if (!reloadAudioState.magIn && prog >= 0.64) {
+    reloadAudioState.magIn = true;
+    playReloadStage("mag_in");
+  }
+  if (!reloadAudioState.boltRack && prog >= 0.78) {
+    reloadAudioState.boltRack = true;
+    playReloadStage(rig.modelId === "pistol" ? "slide_rack" : "bolt_rack");
+  }
+}
+
+// ── 完整分段換彈動畫（雙手關節＋彈匣插拔＋拉柄上膛＋霰彈逐發 1:1 對齊） ──
+function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
   const { gunGroup, magGroup, pumpGroup, boltGroup, leftHandData, anchors, isPump, modelId } = rig;
+  const {
+    reloadStartAt = 0,
+    pumpReloadActive = false,
+    pumpNextShellAt = 0,
+    pumpShellIntervalMs = 480,
+  } = opts;
   const p = clamp01(reloadProg);
   const lh = leftHandData.handGroup;
   const rest = anchors.restHand;
@@ -690,50 +713,51 @@ function applyReloadAnimation(rig, reloadProg, now, pumpSlide) {
   boltGroup.position.set(0, 0, 0);
   pumpGroup.position.set(0, 0, 0);
 
-  // 1) 槍身自然傾斜，讓玩家清楚看見左手換彈與拉柄動作
   let gunDipY = 0;
   let gunRotX = 0;
   let gunRotZ = 0;
   let gunRotY = 0;
   let hx = rest.x, hy = rest.y, hz = rest.z;
 
-  if (isPump || (modelId === "shotgun" && !anchors.hasMag)) {
-    const tiltIn = p < 0.14 ? p / 0.14 : (p > 0.90 ? (1 - p) / 0.10 : 1);
-    gunDipY = -tiltIn * 0.045;
-    gunRotX = tiltIn * 0.18;
+  if (pumpReloadActive || isPump || (modelId === "shotgun" && !anchors.hasMag)) {
+    // 泵動霰彈槍逐發裝填：1:1 鎖定 pumpNextShellAt，塞入瞬間剛好彈數 +1 並播放卡扣聲
+    const elapsed = reloadStartAt > 0 ? Math.max(0, now - reloadStartAt) : 240;
+    const tiltIn = clamp01(elapsed / 140);
+    const interval = Math.max(150, pumpShellIntervalMs || 480);
+    const sub = pumpNextShellAt > 0
+      ? clamp01(1 - (pumpNextShellAt - now) / interval)
+      : ((now % interval) / interval);
+
+    // 推入卡扣瞬間的微小上推回饋
+    const insertKick = sub >= 0.80 ? Math.sin(((sub - 0.80) / 0.20) * Math.PI) * 0.016 : 0;
+
+    gunDipY = -tiltIn * 0.045 + insertKick;
+    gunRotX = tiltIn * 0.18 + insertKick * 2.2;
     gunRotZ = tiltIn * 0.36;
     gunRotY = tiltIn * 0.18;
 
-    if (p < 0.14) {
-      const t = p / 0.14;
-      hx = lerp(rest.x, -0.01, t);
-      hy = lerp(rest.y, -0.18, t);
-      hz = lerp(rest.z, -0.06, t);
-    } else if (p < 0.78) {
-      // 配合 0.48s 逐發裝填週期，左手反覆將紅金霰彈殼推入下方進彈口
-      const sub = (now % 480) / 480;
-      if (sub < 0.58) {
-        const t = sub / 0.58;
-        hx = lerp(-0.04, 0.0, t);
-        hy = lerp(-0.22, -0.036, t);
-        hz = lerp(-0.04, -0.08, t);
-      } else {
-        const t = (sub - 0.58) / 0.42;
-        hx = lerp(0.0, -0.04, t);
-        hy = lerp(-0.036, -0.22, t);
-        hz = lerp(-0.08, -0.04, t);
-      }
-      leftHandData.shellHolder.visible = sub < 0.62;
-    } else if (p < 0.94) {
-      // 最後一發裝完：左手回護木前後泵動上膛
-      const s = Math.sin(((p - 0.78) / 0.16) * Math.PI);
-      pumpGroup.position.z = s * 0.085;
-      boltGroup.position.z = s * 0.055;
-      hx = rest.x;
-      hy = rest.y;
-      hz = rest.z + s * 0.085;
+    if (sub < 0.24) {
+      // 左手從下方腰袋取出一發紅金霰彈殼
+      const t = sub / 0.24;
+      hx = lerp(-0.01, -0.05, t);
+      hy = lerp(-0.14, -0.23, t);
+      hz = lerp(-0.07, -0.03, t);
+      leftHandData.shellHolder.visible = sub > 0.12;
+    } else if (sub < 0.84) {
+      // 向上推入下方進彈口
+      const t = (sub - 0.24) / 0.60;
+      const ease = 1 - Math.pow(1 - t, 2);
+      hx = lerp(-0.05, 0.0, ease);
+      hy = lerp(-0.23, -0.032, ease);
+      hz = lerp(-0.03, -0.085, ease);
+      leftHandData.shellHolder.visible = true;
     } else {
-      hx = rest.x; hy = rest.y; hz = rest.z;
+      // 彈殼推入管狀彈倉完成，左手微退準備下一發
+      const t = (sub - 0.84) / 0.16;
+      hx = lerp(0.0, -0.01, t);
+      hy = lerp(-0.032, -0.14, t);
+      hz = lerp(-0.085, -0.07, t);
+      leftHandData.shellHolder.visible = false;
     }
   } else if (modelId === "gl" || modelId === "rocket") {
     const wave = Math.sin(p * Math.PI);
@@ -775,13 +799,11 @@ function applyReloadAnimation(rig, reloadProg, now, pumpSlide) {
 
     const dir = anchors.topMag ? 1 : -1;
     if (p < 0.14) {
-      // 階段 1：左手離開護木，伸向彈匣
       const t = p / 0.14;
       hx = lerp(rest.x, magA.x - 0.02, t);
       hy = lerp(rest.y, magA.y, t);
       hz = lerp(rest.z, magA.z, t);
     } else if (p < 0.36) {
-      // 階段 2：握住舊彈匣向下拔出（P90 向上拔出）
       const t = (p - 0.14) / 0.22;
       const moveY = dir * t * 0.24;
       magGroup.position.set(magA.x, magA.y + moveY, magA.z + t * 0.03);
@@ -790,14 +812,12 @@ function applyReloadAnimation(rig, reloadProg, now, pumpSlide) {
       hy = magA.y + moveY;
       hz = magA.z + t * 0.03;
     } else if (p < 0.46) {
-      // 階段 3：丟棄舊彈匣（彈匣井明顯變空），左手下探取新彈匣
       magGroup.visible = false;
       const t = (p - 0.36) / 0.10;
       hx = magA.x - 0.03;
       hy = magA.y + dir * (0.24 + Math.sin(t * Math.PI) * 0.05);
       hz = magA.z + 0.04;
     } else if (p < 0.70) {
-      // 階段 4：左手拿著新彈匣向上推入彈匣井並拍緊
       const t = (p - 0.46) / 0.24;
       const ease = 1 - Math.pow(1 - t, 2);
       const moveY = dir * (1 - ease) * 0.24;
@@ -806,20 +826,17 @@ function applyReloadAnimation(rig, reloadProg, now, pumpSlide) {
       hy = magA.y + moveY;
       hz = magA.z + (1 - ease) * 0.03;
     } else if (p < 0.78) {
-      // 階段 5：左手移至拉機柄／手槍滑套
       const t = (p - 0.70) / 0.08;
       hx = lerp(magA.x - 0.02, boltA.x, t);
       hy = lerp(magA.y, boltA.y, t);
       hz = lerp(magA.z, boltA.z, t);
     } else if (p < 0.92) {
-      // 階段 6：向後拉動拉機柄／滑套上膛再釋放
       const pull = Math.sin(((p - 0.78) / 0.14) * Math.PI);
       boltGroup.position.z = pull * 0.075;
       hx = boltA.x;
       hy = boltA.y;
       hz = boltA.z + pull * 0.075;
     } else {
-      // 階段 7：左手流暢回到護木握持位置
       const t = (p - 0.92) / 0.08;
       hx = lerp(boltA.x, rest.x, t);
       hy = lerp(boltA.y, rest.y, t);
@@ -840,8 +857,10 @@ function applyReloadAnimation(rig, reloadProg, now, pumpSlide) {
 
 // ── 每幀更新並渲染 3D 第一人稱武器 ──
 export function updateAndRenderWeapon3D({
-  cw, ch, now, modelId, rawWeaponId = "", equippedMods = null, zoom = 1,
-  reloadingUntil = 0, reloadMs = 1500, equipUntil = 0, equipMs = 600,
+  cw, ch, dt = 0.016, now, modelId, rawWeaponId = "", equippedMods = null, zoom = 1,
+  reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
+  pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
+  equipUntil = 0, equipMs = 600,
   actionHide = 0, riotActive = false, hidden = false,
   swayMult = 1, leftHand = false, recoil = 0,
   flashActive = false, flashStyle = "tactical", pumpSlide = 0,
@@ -851,8 +870,39 @@ export function updateAndRenderWeapon3D({
   }
 
   const { vmRoot } = getScene3D();
-  const drawGun = !hidden && zoom <= 1 && actionHide < 0.96;
+  const safeDt = Math.min(0.08, Math.max(0.001, Number.isFinite(dt) ? dt : 0.016));
+  const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
+  const isEquipping = equipUntil > now && equipMs > 0;
 
+  // 偵測泵動霰彈槍剛完成裝填：觸發一次拉護木上膛視覺動作
+  if (wasPumpReloading && !pumpReloadActive && modelId === "shotgun") {
+    postPumpRackUntil = now + 260;
+  }
+  wasPumpReloading = Boolean(pumpReloadActive && isReloading);
+
+  // ADS 舉槍瞄準平滑過渡（開鏡時將 3D 槍抬升至眼位，抵達後淡入瞄準鏡）
+  const wantAds = !hidden && zoom > 1 && !isReloading && !isEquipping && actionHide < 0.2
+    && !THROWABLE_IDS.has(modelId) && !riotActive;
+  const adsSpeed = wantAds ? 11.5 : 13.5;
+  adsBlend += ((wantAds ? 1 : 0) - adsBlend) * Math.min(1, safeDt * adsSpeed);
+  if (adsBlend < 0.004) adsBlend = 0;
+  if (adsBlend > 0.996) adsBlend = 1;
+  const adsEase = adsBlend * adsBlend * (3 - 2 * adsBlend);
+
+  // 同步控制光學瞄準鏡疊層淡入／微縮放，讓舉槍與開鏡無縫銜接
+  const scopeEl = document.getElementById("scope-overlay");
+  if (scopeEl) {
+    if (zoom > 1 && !hidden) {
+      const scopeAlpha = clamp01((adsBlend - 0.56) / 0.36);
+      scopeEl.style.opacity = String(scopeAlpha.toFixed(3));
+      scopeEl.style.transform = `scale(${(1.07 - scopeAlpha * 0.07).toFixed(3)})`;
+    } else {
+      scopeEl.style.opacity = "0";
+      scopeEl.style.transform = "";
+    }
+  }
+
+  const drawGun = !hidden && actionHide < 0.96 && adsBlend < 0.92;
   if (!drawGun) {
     if (activeRig) activeRig.root.visible = false;
     renderScene3D(cw, ch);
@@ -868,20 +918,24 @@ export function updateAndRenderWeapon3D({
   }
   rig.root.visible = true;
 
-  // 橫直屏自然持槍基準（橫屏收斂於右下方，直屏居中偏右，絕不擋準心）
   const isLandscape = cw > ch;
-  const baseX = isLandscape ? (riotActive ? 0.30 : 0.27) : (riotActive ? 0.25 : 0.21);
-  const baseY = isLandscape ? (riotActive ? -0.22 : -0.21) : (riotActive ? -0.25 : -0.24);
-  const baseZ = isLandscape ? -0.52 : -0.56;
+  const hipX = isLandscape ? (riotActive ? 0.30 : 0.27) : (riotActive ? 0.25 : 0.21);
+  const hipY = isLandscape ? (riotActive ? -0.22 : -0.21) : (riotActive ? -0.25 : -0.24);
+  const hipZ = isLandscape ? -0.52 : -0.56;
+
+  // ADS 抬槍目標位置（居中貼近相機，瞄準鏡正好對準畫面中央）
+  const baseX = lerp(hipX, 0.0, adsEase);
+  const baseY = lerp(hipY, -0.095, adsEase);
+  const baseZ = lerp(hipZ, -0.34, adsEase);
 
   const tSec = now * 0.0022;
-  const sw = Math.max(0.2, Math.min(3.0, Number(swayMult) || 1));
+  const sw = Math.max(0.2, Math.min(3.0, Number(swayMult) || 1)) * (1 - adsEase * 0.65);
   const swayX = Math.cos(tSec) * 0.006 * sw;
   const swayY = Math.sin(tSec * 2) * 0.006 * sw;
 
   let equipDipY = 0;
   let equipRotX = 0;
-  if (equipUntil > now && equipMs > 0) {
+  if (isEquipping) {
     const ep = clamp01(1 - (equipUntil - now) / equipMs);
     const ease = 1 - Math.pow(1 - ep, 3);
     equipDipY = -(1 - ease) * 0.26;
@@ -899,15 +953,14 @@ export function updateAndRenderWeapon3D({
   );
   rig.root.scale.set(leftHand ? -1 : 1, 1, 1);
 
-  // 基礎持槍角度（槍口微微收向中央準心）
+  const hipRotY = isLandscape ? 0.12 : 0.10;
   rig.gunGroup.position.set(0, 0, 0);
   rig.gunGroup.rotation.set(
-    0.04 + equipRotX + recPitch - actionHide * 0.45,
-    isLandscape ? 0.12 : 0.10,
+    lerp(0.04, 0.0, adsEase) + equipRotX + recPitch - actionHide * 0.45,
+    lerp(hipRotY, 0.0, adsEase),
     0
   );
 
-  // 槍口火光（消音器縮小、重砲放大）
   rig.flashMesh.visible = Boolean(flashActive && !THROWABLE_IDS.has(modelId));
   if (rig.flashMesh.visible) {
     const fSc = flashStyle === "suppressed" ? 0.42 : (flashStyle === "heavy" ? 1.35 : 0.95);
@@ -915,17 +968,31 @@ export function updateAndRenderWeapon3D({
     rig.flashMesh.rotation.z = (now * 0.05) % Math.PI;
   }
 
-  const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
   if (isReloading) {
-    const prog = clamp01(1 - (reloadingUntil - now) / reloadMs);
-    applyReloadAnimation(rig, prog, now, pumpSlide);
+    const totalDur = reloadStartAt > 0 && reloadingUntil > reloadStartAt
+      ? (reloadingUntil - reloadStartAt)
+      : reloadMs;
+    const prog = reloadStartAt > 0
+      ? clamp01((now - reloadStartAt) / Math.max(1, totalDur))
+      : clamp01(1 - (reloadingUntil - now) / Math.max(1, reloadMs));
+    const sessionKey = `${reloadStartAt || reloadingUntil}_${rawWeaponId || modelId}`;
+    triggerStagedReloadAudio(rig, prog, sessionKey, pumpReloadActive);
+    applyReloadAnimation(rig, prog, now, {
+      reloadStartAt,
+      pumpReloadActive,
+      pumpNextShellAt,
+      pumpShellIntervalMs,
+    });
   } else {
-    // 非換彈：彈匣歸位、開火時槍機／滑套真實後座、泵動霰彈槍護木＋左手前後滑動
+    reloadAudioState.key = "";
     rig.magGroup.visible = true;
     rig.magGroup.position.copy(rig.anchors.magAnchor);
     rig.magGroup.rotation.set(0, 0, 0);
 
-    const ps = rig.isPump ? clamp01(pumpSlide) : 0;
+    const postRackSlide = now < postPumpRackUntil
+      ? Math.sin(clamp01(1 - (postPumpRackUntil - now) / 260) * Math.PI)
+      : 0;
+    const ps = rig.isPump ? clamp01(Math.max(pumpSlide, postRackSlide)) : 0;
     rig.pumpGroup.position.set(0, 0, ps * 0.085);
     rig.boltGroup.position.set(0, 0, Math.max(rec * 0.045, ps * 0.055));
 
