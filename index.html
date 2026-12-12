@@ -659,7 +659,7 @@
         </div>
 
         <label class="toggle-row">
-          <span>🧱 遮蔽物隱蔽偵測（暗房／夜戰誤判時可關閉）</span>
+          <span>🧱 遮蔽物隱蔽偵測（暗房／夜戰誤判可關 · 與室內作戰互斥）</span>
           <input id="chk-cover-detect" type="checkbox" checked />
         </label>
 
@@ -720,10 +720,14 @@
         <div id="dev-chen-panel" class="stats-box hidden" style="border-color:rgba(250,204,21,0.65);"></div>
 
         <label class="toggle-row">
-          <span>🏠 室內作戰：人形 AI 視覺磁吸（建議室內／人少開啟）</span>
+          <span>🏠 室內空間作戰（防穿牆＋視覺測距＋3D貼合 · 自動關閉遮蔽偵測）</span>
           <input id="chk-ai" type="checkbox" />
         </label>
-        <div id="ai-status" class="muted small-note">狀態：已關閉（僅建議於室內或人少時開啟，戶外人多不建議）</div>
+        <label class="toggle-row">
+          <span>🌲 戶外 AI 真人模型貼合（5~45m 3D 貼合＋羅盤自動微調）</span>
+          <input id="chk-outdoor-ai" type="checkbox" />
+        </label>
+        <div id="ai-status" class="muted small-note">狀態：已關閉（室內與遮蔽偵測互斥；戶外模式可與遮蔽偵測並存）</div>
 
         <div class="slider-block">
           <div class="slider-head">
