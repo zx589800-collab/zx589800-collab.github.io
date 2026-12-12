@@ -1358,4 +1358,3 @@ export function renderArFrame({
   } catch (_) {} finally {
     ctx.restore();
   }
-}
