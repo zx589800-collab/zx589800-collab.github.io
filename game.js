@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版)
-// 1. 修復 iPhone Safari 陀螺儀授權時機（點擊同步請求權限）與 iOS 全螢幕引導提示
-// 2. 補上主迴圈 2.5s 心跳同步與開火狀態同步（lastFireAt / fireSeq / weaponModel），解決雙機看不到彼此並支援對方開火視覺
-// 3. 開鏡換彈自動退出瞄準（scopeIdx 歸零）、精準同步泵動霰彈槍逐發裝填與上膛音效節奏
-// 4. 維持畫面方向模式、GPS 靜止防抖死區、常駐任務追蹤卡、補給配額與暗處防誤判
+// 1. 室內空間作戰系統（AI 防穿牆＋視覺測距）與「遮蔽物隱蔽偵測」互斥連動，互不干擾
+// 2. 支援「戶外 AI 真人模型貼合」模式與視覺輔助羅盤自動微調，AI 掃描提速至 220ms 並計算動態速度
+// 3. 保留 iPhone Safari 陀螺儀同步授權、2.5s 心跳同步、開火狀態同步、開鏡換彈退鏡與霰彈節奏對齊
+// 4. 維持畫面方向模式、GPS 靜止防抖死區、常駐任務追蹤卡與補給配額
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -234,6 +234,7 @@ const state = {
   lat: 23.9739, lng: 121.6015, accuracy: 15, hasGps: false,
   heading: 0, pitch: 0, smoothHeading: null, smoothPitch: null,
   compassOffset: Number(localStorage.getItem(COMPASS_OFFSET_KEY) || 0) || 0,
+  pendingCompassNudge: 0,
   sensorSrc: "待機中", floor: 1,
 
   speedKmh: 0, moveState: "idle", accelMoveUntil: 0, accelRunUntil: 0,
@@ -282,7 +283,8 @@ const state = {
 
   enemies: new Map(), targetsEnabled: false, targets: [], medkits: [], smokes: [],
   flyingGrenades: [], flyingRockets: [], explosions: [], tracers: [],
-  flashBlindUntil: 0, hurtUntil: 0, aiEnabled: false, aiBoxes: [],
+  flashBlindUntil: 0, hurtUntil: 0,
+  aiMode: "off", aiEnabled: false, aiBoxes: [], aiCrowdWarn: false,
   inDungeon: false, dungeon: null, dungeonEnemies: [],
   tutorial: { active: false, step: 0, highlightedEl: null },
 };
@@ -293,7 +295,7 @@ let handledHitIds = new Set(), cameraStream = null, coverSampleCanvas = null, co
 let lastCoverSampleMs = 0, coverAmbientMean = null, coverDarkStreak = 0;
 let lastFrameMs = 0, lastSyncMs = 0, lastSiteRefreshMs = 0, lastEnemyPruneMs = 0;
 let selectedDungeonSite = null, adTimerId = null, adState = null;
-let aiModel = null, aiLoading = false, aiDetectBusy = false, lastAiDetectMs = 0;
+let aiModel = null, aiLoading = false, aiDetectBusy = false, lastAiDetectMs = 0, lastAiResultMs = 0;
 
 const nowMs = () => Date.now() + state.clockOffsetMs;
 
@@ -528,42 +530,134 @@ function loadExternalScript(src) {
   });
 }
 
-async function enableIndoorAiMagnet() {
+// ── V10.0 人形 AI 視覺系統（支援「室內防穿牆互斥模式」與「戶外 3D 真人貼合模式」） ──
+function syncAiModeUi() {
+  const chkIndoor = $("chk-ai");
+  const chkOutdoor = $("chk-outdoor-ai");
   const statusEl = $("ai-status");
-  if (aiModel) { state.aiEnabled = true; if (statusEl) statusEl.textContent = "狀態：室內作戰 AI 磁吸運行中（建議僅於室內／人少時開啟）"; return true; }
+  if (chkIndoor) chkIndoor.checked = state.aiMode === "indoor";
+  if (chkOutdoor) chkOutdoor.checked = state.aiMode === "outdoor";
+  if (statusEl) {
+    if (aiLoading) {
+      statusEl.textContent = "狀態：正在下載純本機人形辨識模型（首次約 5~10 秒）…";
+    } else if (state.aiMode === "indoor") {
+      statusEl.textContent = "狀態：🏠 室內空間作戰運行中（已停用遮蔽偵測 · 防穿牆＋視覺測距＋3D 貼合）";
+    } else if (state.aiMode === "outdoor") {
+      statusEl.textContent = "狀態：🌲 戶外 AI 貼合運行中（5~45m 3D 模型自動貼合真人＋羅盤微調）";
+    } else {
+      statusEl.textContent = "狀態：已關閉（室內與遮蔽偵測互斥；戶外模式可與遮蔽偵測並存）";
+    }
+  }
+}
+
+async function setAiVisionMode(targetMode) {
+  const mode = (targetMode === "indoor" || targetMode === "outdoor") ? targetMode : "off";
+  if (mode === "off") {
+    state.aiMode = "off";
+    state.aiEnabled = false;
+    state.aiBoxes = [];
+    state.aiCrowdWarn = false;
+    syncAiModeUi();
+    return true;
+  }
+
+  // 室內空間作戰模式與「遮蔽物隱蔽偵測」互斥：開啟室內作戰即自動關閉遮蔽物偵測
+  if (mode === "indoor" && state.coverSystemEnabled) {
+    state.coverSystemEnabled = false;
+    state.inCover = false;
+    state.peeking = false;
+    coverDarkStreak = 0;
+    try { localStorage.setItem(COVER_DETECT_KEY, "0"); } catch (_) {}
+    if ($("chk-cover-detect")) $("chk-cover-detect").checked = false;
+    syncSelf(true);
+  }
+
+  if (aiModel) {
+    state.aiMode = mode;
+    state.aiEnabled = true;
+    syncAiModeUi();
+    showToast(
+      mode === "indoor"
+        ? "🏠 室內空間作戰系統已啟動（已自動關閉遮蔽偵測，隔間防穿牆生效）"
+        : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
+      2200
+    );
+    return true;
+  }
+
   if (aiLoading) return false;
   aiLoading = true;
-  if (statusEl) statusEl.textContent = "狀態：正在下載純本機人形辨識模型（首次約 5~10 秒）…";
+  syncAiModeUi();
   try {
     if (!window.tf) await loadExternalScript("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js");
     if (!window.cocoSsd) await loadExternalScript("https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js");
     aiModel = await window.cocoSsd.load({ base: "lite_mobilenet_v2" });
-    aiLoading = false; state.aiEnabled = true;
-    if (statusEl) statusEl.textContent = "狀態：室內作戰 AI 磁吸已啟動（僅建議室內／人少時開啟）";
-    showToast("🤖 室內作戰人形 AI 磁吸已啟動！", 2000);
+    aiLoading = false;
+    state.aiMode = mode;
+    state.aiEnabled = true;
+    syncAiModeUi();
+    showToast(
+      mode === "indoor"
+        ? "🏠 室內空間作戰系統已啟動（防穿牆＋視覺測距＋3D 貼合）"
+        : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
+      2200
+    );
     return true;
   } catch (_) {
-    aiLoading = false; state.aiEnabled = false;
-    if ($("chk-ai")) $("chk-ai").checked = false;
-    if (statusEl) statusEl.textContent = "狀態：模型下載失敗（請確認網路暢通後重試）";
+    aiLoading = false;
+    state.aiMode = "off";
+    state.aiEnabled = false;
+    state.aiBoxes = [];
+    syncAiModeUi();
     showToast("⚠️ 人形 AI 模型載入失敗，請檢查網路連線", 2200);
     return false;
   }
 }
 
-function stepIndoorAiDetection(now) {
-  if (!state.aiEnabled || !aiModel || state.inDungeon || aiDetectBusy) { if (!state.aiEnabled) state.aiBoxes = []; return; }
-  if (now - lastAiDetectMs < 360) return;
+function stepPersonAiDetection(now) {
+  if (!state.aiEnabled || !aiModel || state.inDungeon || aiDetectBusy) {
+    if (!state.aiEnabled) { state.aiBoxes = []; state.aiCrowdWarn = false; }
+    return;
+  }
+  if (now - lastAiDetectMs < 220) return;
   const video = $("cam-video");
   if (!video || video.readyState < 2 || !video.videoWidth) return;
-  lastAiDetectMs = now; aiDetectBusy = true;
-  aiModel.detect(video, 4, 0.46)
+  lastAiDetectMs = now;
+  aiDetectBusy = true;
+
+  aiModel.detect(video, 6, 0.44)
     .then((preds) => {
       const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
-      state.aiBoxes = (preds || []).filter((p) => p.class === "person").map((p) => ({
-        x: p.bbox[0] / vw, y: p.bbox[1] / vh, w: p.bbox[2] / vw, h: p.bbox[3] / vh,
-      }));
-    }).catch(() => {}).finally(() => { aiDetectBusy = false; });
+      const doneNow = nowMs();
+      const dtAi = lastAiResultMs > 0 ? clamp((doneNow - lastAiResultMs) / 1000, 0.12, 1.0) : 0.25;
+      lastAiResultMs = doneNow;
+
+      const prevBoxes = Array.isArray(state.aiBoxes) ? state.aiBoxes : [];
+      const usedPrev = new Set();
+      const nextBoxes = [];
+
+      (preds || []).forEach((p) => {
+        if (p.class !== "person") return;
+        const x = p.bbox[0] / vw, y = p.bbox[1] / vh, w = p.bbox[2] / vw, h = p.bbox[3] / vh;
+        const cx = x + w * 0.5, cy = y + h * 0.5;
+        let bestIdx = -1, bestD = 0.18;
+        for (let i = 0; i < prevBoxes.length; i++) {
+          if (usedPrev.has(i)) continue;
+          const d = Math.hypot(cx - prevBoxes[i].cx, cy - prevBoxes[i].cy);
+          if (d < bestD) { bestD = d; bestIdx = i; }
+        }
+        let speed = 0;
+        if (bestIdx >= 0) {
+          usedPrev.add(bestIdx);
+          speed = Math.hypot(cx - prevBoxes[bestIdx].cx, cy - prevBoxes[bestIdx].cy) / dtAi;
+        }
+        nextBoxes.push({ x, y, w, h, cx, cy, speed, score: p.score || 0.5, seenAt: doneNow });
+      });
+
+      state.aiBoxes = nextBoxes;
+    })
+    .catch(() => {})
+    .finally(() => { aiDetectBusy = false; });
 }
 
 function applyLanguage(lang) {
@@ -972,7 +1066,7 @@ function stopCamera() {
 }
 
 function sampleCoverCamera(now) {
-  if (!state.coverSystemEnabled) {
+  if (!state.coverSystemEnabled || state.aiMode === "indoor") {
     state.inCover = false;
     state.peeking = false;
     coverDarkStreak = 0;
@@ -1381,7 +1475,7 @@ function computeThrowSolution(type, now, applyRandomOffset = false) {
   const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
   let best = null, bestErr = 95;
   for (const t of projected) {
-    if (t.dead || t.isAlly) continue;
+    if (t.dead || t.isAlly || t.wallBlocked) continue;
     const err = Math.hypot(t.sx - cw / 2, t.sy - ch / 2);
     if (err < bestErr) { bestErr = err; best = t; }
   }
@@ -1409,7 +1503,7 @@ function computeLauncherSolution(weapon, now) {
   const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
   let best = null, bestErr = 98;
   for (const t of projected) {
-    if (t.dead || t.isAlly) continue;
+    if (t.dead || t.isAlly || t.wallBlocked) continue;
     if (t.dist > meta.maxDist) continue;
     const err = Math.hypot(t.sx - cw / 2, t.sy - ch / 2);
     if (err < bestErr) { bestErr = err; best = t; }
@@ -1536,7 +1630,6 @@ function fireOneShot() {
   });
   advanceTutorialIf(0);
 
-  // 開火時以較快節流同步，讓對方玩家即時看見舉槍開火與火光
   syncSelf(false, true);
 
   const canvas = $("ar-canvas");
@@ -1554,7 +1647,7 @@ function fireOneShot() {
   const pelletCount = isShotgun ? 8 : 1;
   const basePelletDmg = isShotgun ? Math.max(4, Math.round((w.dmg / pelletCount) * 1.25)) : w.dmg;
   const pvpBatch = new Map();
-  let playedHitSound = false, blockedNpcSafeTip = false;
+  let playedHitSound = false, blockedNpcSafeTip = false, blockedWallTip = false;
 
   for (let pIdx = 0; pIdx < pelletCount; pIdx++) {
     const ang = isShotgun ? ((pIdx / pelletCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.55) : (Math.random() * Math.PI * 2);
@@ -1562,16 +1655,26 @@ function fireOneShot() {
     const hitX = chPos.x + Math.cos(ang) * rad, hitY = chPos.y + Math.sin(ang) * rad;
 
     let bestHit = null;
+    let hitWallTarget = false;
     for (const t of projected) {
       if (t.dead || t.isAlly || t.dist > w.range) continue;
       if ((t.isMob || t.isVehicle) && (t.raw.hp ?? 0) <= 0) continue;
       const x0 = t.sx - t.w / 2, y0 = t.sy - t.h / 2;
       if (hitX >= x0 && hitX <= x0 + t.w && hitY >= y0 && hitY <= y0 + t.h) {
+        if (t.wallBlocked) { hitWallTarget = true; continue; }
         if (!bestHit || t.dist < bestHit.dist) bestHit = t;
       }
     }
     if (!bestHit) {
-      if (!isShotgun || pIdx % 2 === 0) state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: "rgba(226,232,240,0.42)", label: "", endMs: now + 150 });
+      if (hitWallTarget) blockedWallTip = true;
+      if (!isShotgun || pIdx % 2 === 0) {
+        state.tracers.push({
+          x1: mz.x, y1: mz.y, x2: hitX, y2: hitY,
+          color: hitWallTarget ? "rgba(148,163,184,0.65)" : "rgba(226,232,240,0.42)",
+          label: hitWallTarget && pIdx === 0 ? "🧱牆體阻擋" : "",
+          endMs: now + 180,
+        });
+      }
       continue;
     }
 
@@ -1626,6 +1729,8 @@ function fireOneShot() {
   }
 
   if (blockedNpcSafeTip) showToast("💬 雙方其中一方正處於 NPC 對話或任務保護中，不可互射", 1800);
+  else if (blockedWallTip) showToast("🧱 目標位於隔間／牆後（AI 未見實人），無法穿透射擊", 1600);
+
   pvpBatch.forEach((info, targetUid) => {
     state.hitBatched += 1;
     state.shieldLockUntil = Math.max(state.shieldLockUntil, now + (info.dmg >= info.hpEst ? SHIELD_KILL_LOCK_MS : SHIELD_HIT_LOCK_MS));
@@ -2218,11 +2323,12 @@ function updateHudDom() {
 
   const covPill = $("hud-cover-pill");
   if (covPill) {
-    if (state.inCover && !state.peeking) { covPill.className = "cover-pill"; covPill.textContent = "🧱 隱蔽"; }
+    if (state.aiMode === "indoor") { covPill.className = "cover-pill"; covPill.textContent = "🏠 室內CQB"; }
+    else if (state.inCover && !state.peeking) { covPill.className = "cover-pill"; covPill.textContent = "🧱 隱蔽"; }
     else if (state.peeking) { covPill.className = "cover-pill peeking"; covPill.textContent = "👀 露頭"; }
     else covPill.className = "cover-pill hidden";
   }
-  $("cover-banner")?.classList.toggle("hidden", !(state.inCover && !state.peeking));
+  $("cover-banner")?.classList.toggle("hidden", !(state.coverSystemEnabled && state.aiMode !== "indoor" && state.inCover && !state.peeking));
 
   const bagSum = getLootBagSummary(state);
   const debuffPill = $("hud-debuff-pill");
@@ -2364,6 +2470,8 @@ function updateHudDom() {
   if ($("stat-gps-drop")) $("stat-gps-drop").textContent = String(state.gpsDropped);
   if ($("set-sensor-src")) $("set-sensor-src").textContent = state.sensorSrc;
   if ($("set-account-info")) $("set-account-info").textContent = `${state.codename} (${state.isGoogle ? "Google 綁定" : "遊客"}${state.isDevChen ? " · Chen Dev" : ""})`;
+  if ($("rng-compass")) $("rng-compass").value = String(Math.round(state.compassOffset));
+  if ($("compass-val")) $("compass-val").textContent = `${Math.round(state.compassOffset)}°`;
   updatePartyHud(state, ACTIVE_WINDOW_MS, now);
 }
 
@@ -2423,9 +2531,10 @@ async function logoutToLobby(isKicked = false) {
   if (state.devTestMode) exitDevTestMode(true);
   if (state.testVehicleSnapshot) restoreTestVehicleSnapshot("登出取消測試");
   state.inGame = false; state.firing = false; state.riotActive = false; state.rocketEquipped = false;
-  state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.aiEnabled = false; state.aiBoxes = [];
+  state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null;
+  state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiCrowdWarn = false;
   clearReloadState();
-  if ($("chk-ai")) $("chk-ai").checked = false;
+  syncAiModeUi();
   clearTutorialHighlight(); clearV9Scene(); closeAllModals(); closeTacMap();
   detachSessionGuard(); detachExchangeListeners(); stopCamera();
   try { detachDungeonSlotListener(); } catch (_) {}
@@ -2448,7 +2557,16 @@ function mainLoop(ts) {
   if (state.testVehicleSnapshot && !state.inDungeon && (state.hp <= 0 || state.deadUntil > now)) restoreTestVehicleSnapshot("測試載具戰敗");
   if (state.actionFx && now >= state.actionFx.endAt) state.actionFx = null;
 
-  sampleCoverCamera(now); stepIndoorAiDetection(now);
+  sampleCoverCamera(now); stepPersonAiDetection(now);
+
+  // 戶外視覺輔助羅盤自動微調（1 對 1 鎖定真人時極緩慢修正磁力計漂移）
+  if (state.pendingCompassNudge) {
+    const step = clamp(state.pendingCompassNudge, -0.35, 0.35);
+    state.compassOffset = Number(clamp(state.compassOffset + step, -180, 180).toFixed(2));
+    if (state.smoothHeading != null) state.smoothHeading = normDeg(state.smoothHeading + step);
+    state.heading = normDeg(state.heading + step);
+    state.pendingCompassNudge = 0;
+  }
 
   const w = getCurrentWeapon();
 
@@ -2517,7 +2635,6 @@ function mainLoop(ts) {
 
   if (state.firing) fireOneShot();
 
-  // 2.5 秒心跳同步自身座標、朝向與在線時間，徹底解決雙機看不到彼此
   if (now - lastSyncMs >= 2500) {
     syncSelf(false);
   }
@@ -2670,7 +2787,6 @@ function bindUiEvents() {
   on("sel-lang", "change", (e) => applyLanguage(e.target.value));
   on("btn-recheck-gps", "click", runGpsMockCheck);
 
-  // 登入按鈕點擊最前端同步請求 iOS 陀螺儀權限
   on("btn-guest-login", "click", () => {
     requestIosSensorPermissionsSync(false);
     enterBattlefield(false);
@@ -2686,7 +2802,6 @@ function bindUiEvents() {
     } catch (err) { showToast(`⚠️ Google 登入失敗：${err?.code || "已取消"}`, 2200); }
   });
 
-  // 遊戲中點擊羅盤數字可補觸發 iOS 陀螺儀授權
   on("hud-heading", "click", () => requestIosSensorPermissionsSync(true));
 
   document.querySelectorAll("[data-close='1']").forEach((btn) => btn.addEventListener("click", closeAllModals));
@@ -2865,25 +2980,46 @@ function bindUiEvents() {
   on("btn-tut-replay", "click", () => { closeAllModals(); startTutorial(true); });
   on("btn-toggle-shield", "click", handleToggleShieldButton);
 
+  // 遮蔽物隱蔽偵測：開啟時若室內作戰開啟中則自動關閉（兩套系統完全互斥）
   const chkCover = $("chk-cover-detect");
   if (chkCover) {
     chkCover.checked = state.coverSystemEnabled;
     chkCover.addEventListener("change", (e) => {
       state.coverSystemEnabled = Boolean(e.target.checked);
       try { localStorage.setItem(COVER_DETECT_KEY, state.coverSystemEnabled ? "1" : "0"); } catch (_) {}
-      if (!state.coverSystemEnabled) { state.inCover = false; state.peeking = false; coverDarkStreak = 0; }
-      else { coverAmbientMean = null; coverDarkStreak = 0; }
+      if (!state.coverSystemEnabled) {
+        state.inCover = false; state.peeking = false; coverDarkStreak = 0;
+      } else {
+        coverAmbientMean = null; coverDarkStreak = 0;
+        if (state.aiMode === "indoor") {
+          setAiVisionMode("off");
+          showToast("🧱 已開啟遮蔽物隱蔽偵測（已自動關閉室內空間作戰模式）", 2000);
+          updateHudDom(); syncSelf(true);
+          return;
+        }
+      }
       updateHudDom(); syncSelf(true);
       showToast(state.coverSystemEnabled ? "🧱 已開啟遮蔽物隱蔽偵測" : "🌙 已關閉遮蔽物隱蔽偵測（暗房／夜戰模式）", 1600);
     });
   }
 
+  // 🏠 室內空間作戰系統（互斥關閉遮蔽偵測，防穿牆＋視覺測距＋3D 貼合）
   const chkAi = $("chk-ai");
   if (chkAi) {
     chkAi.disabled = false; chkAi.checked = false;
     chkAi.addEventListener("change", (e) => {
-      if (e.target.checked) enableIndoorAiMagnet();
-      else { state.aiEnabled = false; state.aiBoxes = []; if ($("ai-status")) $("ai-status").textContent = "狀態：已關閉（僅建議於室內或人少時開啟，戶外人多不建議）"; }
+      setAiVisionMode(e.target.checked ? "indoor" : "off");
+      updateHudDom();
+    });
+  }
+
+  // 🌲 戶外 AI 真人模型貼合（5~45m 自動貼合 3D 模型並微調羅盤，可與遮蔽偵測並存）
+  const chkOutdoorAi = $("chk-outdoor-ai");
+  if (chkOutdoorAi) {
+    chkOutdoorAi.disabled = false; chkOutdoorAi.checked = false;
+    chkOutdoorAi.addEventListener("change", (e) => {
+      setAiVisionMode(e.target.checked ? "outdoor" : "off");
+      updateHudDom();
     });
   }
 
@@ -3005,7 +3141,7 @@ async function boot() {
 
   initTutorial({ getState: () => state, spawnTestTargets, showToast, playTone, updateHudDom, syncSelf });
 
-  applyLanguage(state.lang); bindUiEvents();
+  applyLanguage(state.lang); bindUiEvents(); syncAiModeUi();
   await initFirebase(); refreshLobbyDeviceLockBanner(); runGpsMockCheck();
   requestAnimationFrame(mainLoop);
 }
