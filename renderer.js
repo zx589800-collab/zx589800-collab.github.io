@@ -1,9 +1,9 @@
 // ==========================================================
-// renderer.js v10.0 (全 3D 投影鎖定＋動態散布修復＋敵方開火曳光完整版)
-// 1. 透過 scene3d.js 的 projectWorldPointToScreen() 鎖定 3D 實體與 2D 射擊框／血條，徹底消除上下漂移
-// 2. 拆分基礎散布與動態後座擴散，解除狙擊槍／射手步槍散布圈被下限鎖死的問題
-// 3. 新增敵對玩家開火火光與曳光彈線，並傳遞精準換彈總時長與霰彈逐發節奏給武器 3D 層
-// 4. 維持 150m OSM 彩色街道雷達、橫直屏動態視野、NPC／寶箱防閃爍與重武仰俯角鎖定
+// renderer.js v10.0 (室內防穿牆＋AI 視覺測距＋戶外 3D 射線貼合完整版)
+// 1. 室內空間作戰模式：強制 AI 視覺視線驗證（隔間／牆後標記 wallBlocked 不可射擊）＋ 0.6s 追蹤緩衝
+// 2. 動作速度比對＋路人干擾防呆＋戶外三重交叉驗證（方位角／GPS距離／移動狀態）與羅盤自動微調
+// 3. 新增 3D 射線反投影（aiWorldPos），支援斜坡貼地，鎖定真人時直接渲染 3D 人物不再退回 2D
+// 4. 維持 3D／2D 投影鎖定、動態散布修復、敵方開火曳光、150m OSM 街道雷達與橫直屏自適應
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -20,7 +20,7 @@ import {
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.0";
 import {
-  initScene3D, isScene3DReady, syncWorldCamera,
+  THREE, initScene3D, isScene3DReady, getScene3D, syncWorldCamera,
   geoToWorldPos, projectWorldPointToScreen,
 } from "./scene3d.js?v=10.0";
 import { syncCharacters3D } from "./characters_3d.js?v=10.0";
@@ -40,6 +40,12 @@ export const FOV_H_LANDSCAPE_DEG = 74;
 const FRAG_BLAST_M = 10;
 const GROUND_FLOOR_OFFSET = -0.5;          // 眼高約 1.6m，換算樓層單位約 -0.5
 const RADAR_TILE_ZOOM = 17;                // 對應 150m 近景街道與巷弄清晰度
+const AI_GRACE_MS = 600;                   // 視覺追蹤防閃爍寬限（0.6 秒）
+const INDOOR_WALL_CHECK_MAX_M = 35;        // 室內模式強制視覺防穿牆作用距離
+const ASSUMED_HUMAN_HEIGHT_M = 1.72;       // AI 身高視覺測距基準（成人平均身高）
+
+const _rayVec = new THREE.Vector3();
+const aiTrackMemory = new Map();
 
 function getActiveFov(cw, ch) {
   const safeW = Math.max(1, cw || window.innerWidth || 390);
@@ -48,6 +54,29 @@ function getActiveFov(cw, ch) {
   const aspect = safeW / safeH;
   const fovV = clamp(toDeg(2 * Math.atan(Math.tan(toRad(fovH / 2)) / aspect)), 28, 115);
   return { fovH, fovV };
+}
+
+// ── AI 身高視覺測距（依人形框高度比例與垂直視角反推真實距離） ──
+function estimateVisualDistM(boxHFrac, fovVDeg, zoom) {
+  const hFrac = clamp(Number(boxHFrac) || 0.2, 0.04, 0.96);
+  const effFovV = isScene3DReady() && getScene3D()?.worldCamera?.fov
+    ? getScene3D().worldCamera.fov
+    : clamp(fovVDeg / Math.max(1, zoom), 10, 115);
+  const tanHalf = Math.max(0.08, Math.tan(toRad(effFovV * 0.5)));
+  return clamp(ASSUMED_HUMAN_HEIGHT_M / (2 * tanHalf * hFrac), 1.6, 55);
+}
+
+// ── 3D 射線反投影：以 AI 人形框腳底中心＋測距距離反推 3D 世界座標（含斜坡高低差貼地） ──
+function unprojectPersonFoot3D(footPxX, footPxY, cw, ch, distM) {
+  if (!isScene3DReady() || !cw || !ch) return null;
+  const cam = getScene3D()?.worldCamera;
+  if (!cam) return null;
+  const ndcX = (footPxX / cw) * 2 - 1;
+  const ndcY = -(footPxY / ch) * 2 + 1;
+  _rayVec.set(ndcX, ndcY, 0.5).unproject(cam);
+  if (_rayVec.lengthSq() < 1e-6) return null;
+  _rayVec.normalize().multiplyScalar(clamp(distM, 1.5, 60));
+  return { x: _rayVec.x, y: _rayVec.y, z: _rayVec.z };
 }
 
 // 記錄目前已進入 AR 視野的 NPC／寶箱 ID（遲滯防閃爍）
@@ -294,7 +323,6 @@ export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom) {
 
   if (isScene3DReady()) {
     const wp = geoToWorldPos(state.lat, state.lng, lat, lng, floorDiff);
-    // floorDiff=0 對應眼高基準，與舊版投擲物／醫療包高度語意一致
     const sc = projectWorldPointToScreen(wp.x, floorDiff * 3.2, wp.z, cw, ch);
     if (sc && sc.inFront) {
       const visible = sc.x >= -cw * 0.25 && sc.x <= cw * 1.25 && sc.y >= -ch * 0.3 && sc.y <= ch * 1.3;
@@ -334,8 +362,8 @@ function projectEntityBox3D(state, lat, lng, floorDiff, entityH, widthRatio, cw,
 export function getProjectedTargets(state, cw, ch, zoom, now) {
   const list = [];
   const sizeBoost = getActiveAdrenaline(state, now) === "adrA" ? 1.3 : 1;
+  const { fovH, fovV } = getActiveFov(cw, ch);
 
-  // 確保即使由 game.js 開火時直接呼叫，3D 相機矩陣也已與當前鏡頭完全同步
   if (isScene3DReady()) {
     syncWorldCamera({
       heading: state.heading,
@@ -362,14 +390,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const box3d = projectEntityBox3D(state, mLat, mLng, floorDiff, 1.84 * bossMult * sizeBoost, 0.54, cw, ch, 18, 160, 24, 240);
       if (box3d) {
         if (!box3d.visible) return;
-        list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, dead: false });
+        list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, wallBlocked: false, dead: false });
         return;
       }
       if (!p.visible) return;
       const sc = clamp(15 / Math.max(p.dist, 2), 0.14, 1.05) * Math.min(zoom, 2.4) * bossMult;
       const w = clamp(82 * sc * sizeBoost, 18, 132);
       const h = clamp(104 * sc * sizeBoost, 24, 152);
-      list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, dead: false });
+      list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, wallBlocked: false, dead: false });
     });
   }
 
@@ -388,22 +416,23 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const box3d = projectEntityBox3D(state, vLat, vLng, floorDiff, vehH, 1.55, cw, ch, 30, 240, 22, 180);
       if (box3d) {
         if (!box3d.visible) return;
-        list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, dead: false });
+        list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, wallBlocked: false, dead: false });
         return;
       }
       if (!p.visible) return;
       const sc = clamp(18 / Math.max(p.dist, 3), 0.16, 1.15) * Math.min(zoom, 2.4) * (veh.isTank ? 1.25 : 1.05);
       const w = clamp(128 * sc * sizeBoost, 26, 195);
       const h = clamp(96 * sc * sizeBoost, 20, 146);
-      list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, dead: false });
+      list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, wallBlocked: false, dead: false });
     });
   }
 
-  // 3) 真人玩家與測試標靶
-  const pushOne = (raw, isTest) => {
+  // 3) 真人玩家與測試標靶（先收集候選，再做室內／戶外 AI 1 對 1 最佳配對與 3D 射線貼合）
+  const playerEntries = [];
+  const pushPlayerBase = (raw, isTest) => {
     if (!raw) return;
     const isAlly = !isTest && isAllyPlayer(raw, state);
-    if (!isTest && !isAlly && raw.inCover && !raw.peeking) return;
+    if (!isTest && !isAlly && state.aiMode !== "indoor" && raw.inCover && !raw.peeking) return;
 
     const lat = isTest ? raw.lat : (raw.dispLat ?? raw.lat);
     const lng = isTest ? raw.lng : (raw.dispLng ?? raw.lng);
@@ -434,47 +463,156 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       h = clamp((isTest ? 108 : 104) * scale, isTest ? 32 : 12, isTest ? 142 : 132) * mult;
     }
 
-    let aiSnapped = false;
-    if (!isAlly && !isTest && !state.inDungeon && state.aiEnabled && state.aiBoxes?.length && p.dist <= 55 * Math.sqrt(zoom) && Math.abs(p.dH) <= 24) {
-      let best = null;
-      let bestDist = 160;
-      for (const b of state.aiBoxes) {
-        const bx = (b.x + b.w / 2) * cw;
-        const by = (b.y + b.h * 0.38) * ch;
-        const dd = Math.hypot(bx - sx, by - sy);
-        if (dd < bestDist) {
-          bestDist = dd;
-          best = { bx, by, bw: b.w * cw, bh: b.h * ch };
-        }
-      }
-      if (best) {
-        sx = best.bx;
-        sy = best.by;
-        w = clamp(best.bw * 0.72, 16, 86) * mult;
-        h = clamp(best.bh * 0.75, 22, 114) * mult;
-        aiSnapped = true;
-      }
-    }
-
-    list.push({
+    const entry = {
       raw,
       isMob: false,
       isVehicle: false,
       isTest,
       isAlly,
       ...p,
+      gpsDist: p.dist,
+      gpsSx: sx,
       visible,
       sx,
       sy,
       w,
       h,
-      aiSnapped,
+      aiSnapped: false,
+      aiWorldPos: null,
+      aiDistM: null,
+      wallBlocked: false,
       dead: !isTest && (raw.deadUntil || 0) > now,
-    });
+      _mult: mult,
+    };
+    playerEntries.push(entry);
+    list.push(entry);
   };
 
-  state.enemies.forEach((e) => pushOne(e, false));
-  if (state.targetsEnabled) state.targets.forEach((t) => pushOne(t, true));
+  state.enemies.forEach((e) => pushPlayerBase(e, false));
+  if (state.targetsEnabled) state.targets.forEach((t) => pushPlayerBase(t, true));
+
+  // ── 4) 室內空間作戰 & 戶外 3D 真人貼合 AI 視覺配對引擎 ──
+  const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
+  const isIndoor = state.aiMode === "indoor";
+  const isOutdoor = state.aiMode === "outdoor";
+
+  if (aiActive) {
+    const realPlayers = playerEntries.filter((e) => !e.isTest && !e.dead);
+    const aiBoxes = Array.isArray(state.aiBoxes) ? state.aiBoxes : [];
+    const crowdDetected = aiBoxes.length > realPlayers.length && aiBoxes.length > 0;
+    state.aiCrowdWarn = crowdDetected;
+
+    const maxPxDist = isIndoor
+      ? (crowdDetected ? 95 : 175)
+      : (crowdDetected ? 88 : 140);
+    const maxAzDeg = isIndoor ? 28 : 12;
+
+    // 預先為所有候選 (player, box) 配對打分，避免兩人吸到同一個路人框
+    const pairs = [];
+    realPlayers.forEach((ent, pIdx) => {
+      const eligibleRange = isIndoor
+        ? (ent.gpsDist <= 55 * Math.sqrt(zoom))
+        : (ent.gpsDist >= 2.5 && ent.gpsDist <= 45 * Math.sqrt(zoom));
+      if (!eligibleRange) return;
+
+      const playerMoving = ent.raw.moveState === "walk" || ent.raw.moveState === "run";
+
+      aiBoxes.forEach((b, bIdx) => {
+        const bx = (b.x + b.w * 0.5) * cw;
+        const by = (b.y + b.h * 0.5) * ch;
+        const dd = Math.hypot(bx - ent.gpsSx, by - ent.sy);
+        if (dd > maxPxDist) return;
+
+        // 方位角誤差檢查
+        const azErrDeg = Math.abs(((bx - ent.gpsSx) / Math.max(1, cw)) * (fovH / zoom));
+        if (azErrDeg > maxAzDeg) return;
+
+        const estDist = estimateVisualDistM(b.h, fovV, zoom);
+
+        // 戶外模式三重交叉驗證：距離差不可超過容許誤差
+        if (isOutdoor) {
+          const gpsTolM = Math.max(8, (Number(ent.raw.accuracy) || 15) * 0.65 + (Number(state.accuracy) || 15) * 0.5 + 6);
+          if (Math.abs(estDist - ent.gpsDist) > gpsTolM) return;
+        }
+
+        // 動作交叉比對權重（移動 vs 靜止不一致時加懲罰，大幅降低誤吸旁觀者 D）
+        const boxMoving = (b.speed || 0) >= 0.065;
+        let motionPenalty = 0;
+        if (playerMoving !== boxMoving) {
+          motionPenalty = crowdDetected ? 58 : 26;
+        } else if (playerMoving && boxMoving) {
+          motionPenalty = -16;
+        }
+
+        const distPenalty = isOutdoor ? Math.abs(estDist - ent.gpsDist) * 2.4 : 0;
+        const score = dd + motionPenalty + distPenalty;
+        pairs.push({ pIdx, bIdx, score, bx, by, bw: b.w * cw, bh: b.h * ch, estDist, box: b });
+      });
+    });
+
+    pairs.sort((a, b) => a.score - b.score);
+    const usedPlayers = new Set();
+    const usedBoxes = new Set();
+
+    for (const pair of pairs) {
+      if (usedPlayers.has(pair.pIdx) || usedBoxes.has(pair.bIdx)) continue;
+      usedPlayers.add(pair.pIdx);
+      usedBoxes.add(pair.bIdx);
+
+      const ent = realPlayers[pair.pIdx];
+      const footX = pair.bx;
+      const footY = (pair.box.y + pair.box.h) * ch;
+      const worldPos = unprojectPersonFoot3D(footX, footY, cw, ch, pair.estDist);
+
+      ent.aiSnapped = true;
+      ent.aiDistM = pair.estDist;
+      ent.dist = isIndoor ? pair.estDist : (ent.gpsDist * 0.35 + pair.estDist * 0.65);
+      ent.sx = pair.bx;
+      ent.sy = pair.by;
+      ent.w = clamp(pair.bw * 0.78, 18, 160) * ent._mult;
+      ent.h = clamp(pair.bh * 0.92, 26, 260) * ent._mult;
+      ent.aiWorldPos = worldPos;
+
+      aiTrackMemory.set(ent.raw.uid, {
+        sx: ent.sx, sy: ent.sy, w: ent.w, h: ent.h,
+        dist: ent.dist, aiDistM: pair.estDist,
+        worldPos, lastSeenAt: now,
+      });
+
+      // 戶外 1 對 1 乾淨鎖定時，極緩慢微調羅盤偏移（修正磁力計漂移）
+      if (isOutdoor && !crowdDetected && ent.gpsDist >= 6) {
+        const errDeg = ((pair.bx - ent.gpsSx) / Math.max(1, cw)) * (fovH / zoom);
+        if (Math.abs(errDeg) >= 1.2 && Math.abs(errDeg) <= 18) {
+          state.pendingCompassNudge = -errDeg * 0.04;
+        }
+      }
+    }
+
+    // 0.6 秒視覺追蹤緩衝＋室內隔間防穿牆判定
+    realPlayers.forEach((ent, pIdx) => {
+      if (usedPlayers.has(pIdx)) return;
+      const mem = aiTrackMemory.get(ent.raw.uid);
+      if (mem && (now - mem.lastSeenAt) <= AI_GRACE_MS) {
+        ent.aiSnapped = true;
+        ent.sx = mem.sx;
+        ent.sy = mem.sy;
+        ent.w = mem.w;
+        ent.h = mem.h;
+        ent.dist = mem.dist;
+        ent.aiDistM = mem.aiDistM;
+        ent.aiWorldPos = mem.worldPos;
+      } else {
+        aiTrackMemory.delete(ent.raw.uid);
+        if (isIndoor && !ent.isAlly && ent.gpsDist <= INDOOR_WALL_CHECK_MAX_M) {
+          ent.wallBlocked = true;
+        }
+      }
+    });
+  } else {
+    state.aiCrowdWarn = false;
+    if (aiTrackMemory.size > 0) aiTrackMemory.clear();
+  }
+
   return list;
 }
 
@@ -686,7 +824,7 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
   state.enemies.forEach((e) => {
     if ((e.deadUntil || 0) > now) return;
     const ally = isAllyPlayer(e, state);
-    if (!ally && e.inCover && !e.peeking) return;
+    if (!ally && state.aiMode !== "indoor" && e.inCover && !e.peeking) return;
     const lat = e.dispLat ?? e.lat;
     const lng = e.dispLng ?? e.lng;
     const shielded = Boolean(e.shieldOn || e.npcSafe || (e.riotActive && (e.riotHp || 0) > 0));
@@ -761,7 +899,7 @@ export function renderArFrame({
 
   if (state.aiEnabled && state.aiBoxes?.length) {
     ctx.save();
-    ctx.strokeStyle = "rgba(46, 242, 184, 0.35)";
+    ctx.strokeStyle = state.aiCrowdWarn ? "rgba(250, 204, 21, 0.35)" : "rgba(46, 242, 184, 0.30)";
     ctx.setLineDash([4, 4]);
     state.aiBoxes.forEach((b) => ctx.strokeRect(b.x * cw, b.y * ch, b.w * cw, b.h * ch));
     ctx.restore();
@@ -788,6 +926,18 @@ export function renderArFrame({
   const visibleVehicles = projectedTargets.filter((t) => !t.dead && t.isVehicle);
   const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
   const v9 = getV9SceneEntities?.();
+
+  // 現場有旁觀者時於畫面上緣顯示收緊磁吸提示
+  if (state.aiEnabled && state.aiCrowdWarn) {
+    ctx.save();
+    ctx.font = "bold 10.5px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.fillRect(cw * 0.5 - 108, 92, 216, 20);
+    ctx.fillStyle = "#fde047";
+    ctx.fillText("⚠️ 現場含路人干擾 · 已收緊 AI 磁吸", cw * 0.5, 106);
+    ctx.restore();
+  }
 
   const visibleCrates = [];
   const visibleNpcs = [];
@@ -1132,6 +1282,23 @@ export function renderArFrame({
         return;
       }
 
+      // 室內隔間防穿牆狀態：目標躲在牆後未入鏡時，只留淡色方位提示，不顯示實心射擊框
+      if (t.wallBlocked) {
+        ctx.globalAlpha = 0.55;
+        ctx.strokeStyle = "#94a3b8";
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 4]);
+        ctx.strokeRect(x, y, t.w, t.h);
+        ctx.setLineDash([]);
+        ctx.font = "bold 10px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#cbd5e1";
+        ctx.fillText(`🧱 ${t.raw.codename || "敵人"} · 牆後遮蔽`, t.sx, y - 6);
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText(`${Math.round(t.dist)}m · 不可射擊`, t.sx, y + t.h + 12);
+        return;
+      }
+
       const hasShield = Boolean(t.raw.shieldOn || t.raw.npcSafe || (t.raw.riotActive && (t.raw.riotHp || 0) > 0));
       const hasArmor = (t.raw.armorHp || 0) > 0;
       const hasHelmet = (t.raw.helmetHp || 0) > 0;
@@ -1162,12 +1329,13 @@ export function renderArFrame({
         ctx.moveTo(x + 2, legY); ctx.lineTo(x + 9, legY);
         ctx.moveTo(x + t.w - 9, legY); ctx.lineTo(x + t.w - 2, legY);
         ctx.stroke();
-      } else if (!chars3DActive || t.aiSnapped) {
+      } else if (!chars3DActive) {
+        // 3D 啟用時即使 aiSnapped 也由 characters_3d.js 以 aiWorldPos 完整貼合 3D 模型，不再退回 2D
         const pDir8 = getEntityViewDir8(state, t.raw);
         drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, pDir8, t.isAlly);
       }
 
-      // 對方玩家開火曳光彈線（讓玩家清楚看見敵方正朝自己射擊）
+      // 對方玩家開火曳光彈線
       if (!t.isTest && t.raw.localFireTracerAt && (now - t.raw.localFireTracerAt) < 220) {
         const alpha = clamp(1 - (now - t.raw.localFireTracerAt) / 220, 0, 1);
         const mx = t.sx;
@@ -1244,9 +1412,11 @@ export function renderArFrame({
       const peekMark = t.raw.peeking ? " 👀" : "";
       const fireMark = isPlayerFiring ? " 🔥開火" : "";
       ctx.fillText(`${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")} [${t.raw.floor || 1}F]${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2);
-      const accTag = !t.isTest && (t.raw.accuracy || 0) >= 18 ? ` (±${Math.round(t.raw.accuracy)}m)` : "";
+      const distLabel = t.aiSnapped && t.aiDistM
+        ? `${t.aiDistM.toFixed(1)}m · AI鎖定`
+        : `${Math.round(t.dist)}m${!t.isTest && (t.raw.accuracy || 0) >= 18 ? ` (±${Math.round(t.raw.accuracy)}m)` : ""}`;
       ctx.fillStyle = col;
-      ctx.fillText(`${Math.round(t.dist)}m${accTag}`, t.sx, y + t.h + 12);
+      ctx.fillText(distLabel, t.sx, y + t.h + 12);
     } catch (_) {} finally {
       ctx.restore();
     }
