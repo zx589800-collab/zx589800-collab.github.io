@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT v10.0 - style.css（縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包與補給配額樣式） */
+/* GLOBAL AR HUNT v10.0 - style.css（縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包、補給配額與常駐任務追蹤卡樣式） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -231,6 +231,66 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   animation: tutPulse 1.1s infinite ease-in-out;
 }
 @keyframes tutPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+
+/* ── V10.0 常駐任務追蹤卡片（道路委託／裝甲車懸賞即時指路） ── */
+.mission-tracker {
+  position: fixed;
+  top: calc(148px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(92vw, 350px);
+  z-index: 16;
+  background: rgba(8, 15, 28, 0.88);
+  border: 1.5px solid rgba(250, 204, 21, 0.78);
+  border-radius: 13px;
+  padding: 7px 10px 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.58), 0 0 14px rgba(250, 204, 21, 0.18);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+.mission-tracker.is-bounty {
+  border-color: rgba(249, 115, 22, 0.85);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.58), 0 0 14px rgba(249, 115, 22, 0.22);
+}
+.mt-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px;
+}
+.mt-badge {
+  font-size: 10px; font-weight: 800; color: #fde047;
+  background: rgba(250, 204, 21, 0.15); border: 1px solid rgba(250, 204, 21, 0.45);
+  padding: 1.5px 7px; border-radius: 999px; white-space: nowrap;
+}
+.mission-tracker.is-bounty .mt-badge {
+  color: #fed7aa; background: rgba(249, 115, 22, 0.2); border-color: rgba(249, 115, 22, 0.6);
+}
+.mt-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.mt-btn {
+  padding: 2px 7px; border-radius: 7px; font-size: 10px; font-weight: 800;
+  background: rgba(30, 41, 59, 0.92); border: 1px solid rgba(56, 189, 248, 0.45); color: #e0f2fe;
+}
+.mt-btn.danger {
+  background: rgba(127, 29, 29, 0.65); border-color: rgba(248, 113, 113, 0.6); color: #fecaca;
+}
+.mt-title { font-size: 12.5px; font-weight: 900; color: #f8fafc; line-height: 1.25; }
+.mt-hint { font-size: 11px; color: #bae6fd; line-height: 1.35; margin-top: 2px; font-weight: 700; }
+.mt-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin-top: 4px; font-size: 10px;
+}
+.mt-reward { color: #fde68a; opacity: 0.9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-dist {
+  font-size: 11px; font-weight: 900; color: #4ade80;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap;
+}
+.mt-progress {
+  margin-top: 5px; height: 3.5px; border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22); overflow: hidden;
+}
+.mt-progress-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, #38bdf8, #facc15);
+  transition: width 0.25s ease;
+}
 
 .dungeon-banner {
   position: fixed; top: calc(184px + var(--safe-top)); left: 50%; transform: translateX(-50%); z-index: 15;
