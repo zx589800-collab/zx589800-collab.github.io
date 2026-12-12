@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT v10.0 - style.css（縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包與彈藥堆疊樣式） */
+/* GLOBAL AR HUNT v10.0 - style.css（縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包與補給配額樣式） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -466,7 +466,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   .status-bar.compact.center-status-bar { font-size: 8.5px; padding: 2px 4px; }
 }
 
-/* ── V10.0 底部操作區（左右留白 22px 防系統返回手勢 + 縮小按鈕 + 雙層扇形圓弧選單 + 中央重武滑軌） ── */
+/* ── V10.0 底部操作區（左右留白 22px 防系統返回手勢 + 縮小按鈕 + 雙層扇形圓弧選單） ── */
 .hud-bottom {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
   padding: 0 22px calc(10px + var(--safe-bot));
@@ -742,42 +742,6 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .rb-fire { font-size: 13.5px; font-weight: 900; letter-spacing: 0.4px; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
 
-/* ── 中央下方重武器距離調節滑軌 ── */
-.rocket-wheel-panel {
-  width: 100%; max-width: 186px;
-  background: rgba(10, 16, 30, 0.92);
-  border: 1.5px solid rgba(251, 191, 36, 0.78);
-  border-radius: 13px;
-  padding: 6px 8px;
-  display: flex; flex-direction: column; gap: 5px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(10px);
-}
-.rw-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 4px;
-}
-.rw-tag { font-size: 10px; color: #fde68a; font-weight: 800; white-space: nowrap; }
-.rw-readout { font-size: 13px; font-weight: 900; color: #38bdf8; font-family: ui-monospace, monospace; }
-.rw-warn {
-  font-size: 9px; font-weight: 800; color: #fca5a5;
-  background: rgba(239, 68, 68, 0.25); border: 1px solid rgba(239, 68, 68, 0.6);
-  padding: 1px 4px; border-radius: 999px; white-space: nowrap;
-}
-.rw-cancel-btn {
-  padding: 2px 6px; border-radius: 7px;
-  background: rgba(239, 68, 68, 0.24); border: 1px solid rgba(239, 68, 68, 0.55);
-  font-size: 9.5px; font-weight: 800; color: #fecaca; white-space: nowrap;
-}
-.rw-slider-row {
-  display: flex; align-items: center; gap: 5px; width: 100%;
-}
-.rw-step-btn {
-  min-width: 28px; padding: 4px 5px; border-radius: 7px;
-  background: rgba(30, 41, 59, 0.95); border: 1px solid rgba(148, 163, 184, 0.38);
-  font-size: 10px; font-weight: 800; color: #e2e8f0; flex-shrink: 0;
-}
-.rw-range { flex: 1; min-width: 0; accent-color: #f59e0b; height: 22px; touch-action: none; }
-
 /* ── 最底部 3 格質感槍械選擇欄 ── */
 .weapon-strip {
   display: grid;
@@ -877,16 +841,16 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .modal-close { padding: 4px 10px; min-width: 30px; height: 30px; border-radius: 999px; background: rgba(30, 41, 59, 0.9); font-size: 12.5px; font-weight: 700; }
 .modal-body { padding: 12px 14px 16px; overflow-y: auto; flex: 1; min-height: 0; }
 
-/* ── Minecraft 風格整合式背包彈窗（包包／軍械／倉庫內嵌切換） ── */
+/* ── Minecraft 風格整合式背包彈窗（包包／配額／軍械／倉庫內嵌切換） ── */
 .bag-shell { max-width: 460px; padding: 0; }
 .bag-layout { display: flex; width: 100%; height: 100%; max-height: 88vh; }
 .bag-side-tabs {
   width: 54px; flex-shrink: 0; background: rgba(7, 11, 18, 0.95);
-  border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; padding: 10px 4px;
+  border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; padding: 8px 4px;
 }
 .bag-side-tab {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  padding: 9px 2px; border-radius: 10px; font-size: 15px; font-weight: 800; color: var(--muted);
+  padding: 7px 2px; border-radius: 10px; font-size: 15px; font-weight: 800; color: var(--muted);
   background: transparent; border: 1px solid transparent;
 }
 .bag-side-tab span { font-size: 10px; }
@@ -915,6 +879,36 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .mc-appearance-ctrl { display: flex; flex-direction: column; gap: 4px; }
 .mc-appearance-ctrl .btn-mini { padding: 4px 5px; font-size: 10.5px; width: 100%; text-align: center; }
+
+/* ── 補給配額分頁（#bag-view-quota） ── */
+.quota-stage {
+  display: flex; flex-direction: column; gap: 8px;
+  margin-bottom: 10px;
+}
+.quota-topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border-radius: 11px;
+  background: rgba(15, 23, 42, 0.75); border: 1px solid var(--line);
+}
+.quota-section {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 9px 10px; border-radius: 13px;
+  background: rgba(2, 6, 23, 0.72); border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.quota-sec-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 12px; padding-bottom: 4px; margin-bottom: 2px;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.2);
+}
+.quota-cap { font-size: 11.5px; font-weight: 800; color: #fde047; font-family: ui-monospace, monospace; }
+.quota-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 11.5px; padding: 2px 0;
+}
+.quota-lbl { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quota-ctrl { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.quota-ctrl .btn-mini { min-width: 28px; padding: 4px 7px; text-align: center; }
+.quota-num { min-width: 28px; text-align: center; font-size: 12px; font-family: ui-monospace, monospace; color: #f8fafc; }
 
 .bag-cat-tabs { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 8px; }
 .bag-item-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
