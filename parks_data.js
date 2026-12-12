@@ -2,12 +2,12 @@
 // GLOBAL AR HUNT v10.0 - 全台 32 大公園、任意邊界 3m、2km Photon 範圍反查與道路貼邊系統 (parks_data.js)
 // 更新：
 // 1. 中小型公園掃描半徑縮為 2km，據點更集中於步行可達範圍
-// 2. Photon 備援改用 /reverse (radius=2 + osm_tag) 範圍反查＋鎖定 bbox 關鍵字補漏，徹底解決只抓到 1 個據點問題
-// 3. 保留周邊道路快取 (OSRM + Overpass)、60 秒失敗冷卻與大型公園多邊形保護
+// 2. Photon 備援改用 /reverse (radius=2 + osm_tag) 範圍反查＋鎖定 bbox 關鍵字補漏
+// 3. 統一 Photon 與 Overpass 據點 ID 格式 (osm_node/way/relation_xxx)，確保不同資料源玩家難度與共鬥完全同步
 // ==========================================================
 import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v10_2km";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v10_2km_sync";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
 const FAIL_COOLDOWN_MS = 60 * 1000;
@@ -45,6 +45,15 @@ function hashStr(str) {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
+}
+
+// 將 Photon 的 osm_type (N/W/R) 轉成與 Overpass 一致的 node/way/relation
+function normalizePhotonOsmType(t) {
+  const s = String(t || "").trim().toUpperCase();
+  if (s === "N" || s === "NODE") return "node";
+  if (s === "W" || s === "WAY") return "way";
+  if (s === "R" || s === "RELATION") return "relation";
+  return "";
 }
 
 // Overpass 專用順序：south,west,north,east
@@ -387,9 +396,11 @@ async function fetchPhotonFallbackSites(lat, lng, initialLarge) {
     if (!fromTagReverse && (!rawName || PHOTON_NOISE_RE.test(rawName))) return;
     if (fromTagReverse && rawName && PHOTON_NOISE_RE.test(rawName)) return;
 
-    const osmId = props.osm_id ? `${props.osm_type || "P"}_${props.osm_id}` : `${cLat.toFixed(4)}_${cLng.toFixed(4)}`;
-    if (seen.has(osmId)) return;
-    seen.add(osmId);
+    const normType = normalizePhotonOsmType(props.osm_type);
+    const hasOsm = Boolean(normType && props.osm_id != null && String(props.osm_id).trim() !== "");
+    const dedupKey = hasOsm ? `${normType}_${props.osm_id}` : `${cLat.toFixed(4)}_${cLng.toFixed(4)}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
 
     const val = String(props.osm_value || "").toLowerCase();
     const isHall = expectHall || val === "community_centre" || val === "townhall" || COMMUNITY_HALL_RE.test(rawName);
@@ -401,8 +412,9 @@ async function fetchPhotonFallbackSites(lat, lng, initialLarge) {
     if (rawSmall.some((fs) => distMeters(cLat, cLng, fs.lat, fs.lng) < SMALL_DEDUP_M)) return;
 
     const finalName = rawName || (isHall ? "社區活動中心" : "鄰里公園");
+    const siteId = hasOsm ? `osm_${normType}_${props.osm_id}` : `ph_${cLat.toFixed(4)}_${cLng.toFixed(4)}`;
     rawSmall.push({
-      id: `ph_${osmId}`,
+      id: siteId,
       name: finalName,
       category: isHall ? "活動中心/聚會所" : "鄰里公園 (Photon)",
       lat: cLat,
