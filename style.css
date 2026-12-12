@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT v10.0 - style.css（縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包、補給配額、常駐任務卡與橫直屏自適應） */
+/* GLOBAL AR HUNT v10.0 - style.css（3D 雙畫布疊層、縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包、補給配額、常駐任務卡與橫直屏自適應） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -164,14 +164,15 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .footer-links a:hover { text-decoration: underline; }
 .footer-copy { font-size: 11px; color: #64748b; }
 
-#cam-video, #ar-canvas { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-#cam-video { transform: scaleX(1); z-index: 1; }
-#ar-canvas { z-index: 2; pointer-events: none; }
+#cam-video, #ar-3d-canvas, #ar-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+#cam-video { object-fit: cover; transform: scaleX(1); z-index: 1; }
+#ar-3d-canvas { z-index: 2; pointer-events: none; display: block; }
+#ar-canvas { z-index: 3; pointer-events: none; }
 
 .overlay-fx { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.16s ease; }
-#riot-overlay { z-index: 3; background: radial-gradient(circle at 50% 68%, rgba(56, 189, 248, 0.24), rgba(34, 197, 94, 0.08) 55%, transparent 78%); }
+#riot-overlay { z-index: 4; background: radial-gradient(circle at 50% 68%, rgba(56, 189, 248, 0.24), rgba(34, 197, 94, 0.08) 55%, transparent 78%); }
 #smoke-fog-overlay {
-  z-index: 4;
+  z-index: 5;
   background: radial-gradient(circle, rgba(226, 232, 240, 0.84), rgba(148, 163, 184, 0.96));
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
