@@ -68,7 +68,7 @@
           <li><b>組隊共鬥與突圍：</b>中小型公園需走近 <b>5m 內</b>開啟（進出鎖定 <b>4 小時</b>）；≥15 公頃大型公園為 <b>24 小時突圍模式</b>（<b>任一邊界 3m 內或公園內部</b>皆可開啟、進場 30 秒保護）。</li>
           <li><b>V10.0 動態步伐與遮蔽：</b>角色模型即時同步<b>站立／走路／跑步</b>動作；躲入遮蔽物後<b>敵方不可見且免傷</b>，手機鏡頭伸出即視同露頭；雷達探測 <b>1200m</b>。</li>
           <li><b>組隊與配色：</b>全球同圖最多 <b>6 人</b>；<b>隊友藍／敵人紅／護盾綠／副本怪黑／載具橘／NPC紫</b>。隊友槍枝與火箭免傷，閃光彈未背對即致盲。</li>
-          <li><b>安全與補給：</b>時速 <b>40～180 km/h</b> 自動開啟載具保護（<b>&gt;180 km/h</b> 跳點違規 3 次踢出）；投擲物 0 冷卻、快捷欄配置上限 <b>6 顆</b>；手動保護可按射擊鍵快捷解除。</li>
+          <li><b>安全與補給：</b>時速 <b>40～180 km/h</b> 自動開啟載具保護（<b>&gt;180 km/h</b> 跳點違規 3 次踢出）；快捷攜行量可於背包「🧰 配額」自由配置；手動保護可按射擊鍵快捷解除。</li>
         </ul>
       </div>
 
@@ -81,19 +81,19 @@
         <div class="guide-grid">
           <div class="guide-item">
             <b>🔫 槍械合成工坊與 2 主 1 副攜帶</b>
-            <span>新兵配發<strong>步槍</strong>、<strong>衝鋒槍</strong>與<strong>手槍</strong>基礎三槍；狙擊槍最遠基礎射程達 1000m（初始 4x 甜蜜點倍鏡），射手步槍初始 2x，泵動式霰彈槍具真實拉護木上膛動作。</span>
+            <span>新兵配發<strong>步槍</strong>、<strong>衝鋒槍</strong>與<strong>手槍</strong>基礎三槍；狙擊槍最遠基礎射程達 1000m（初始 4x 甜蜜點倍鏡），射手步槍初始 2x，泵動式霰彈槍支援逐發裝填並隨時打斷開火。</span>
           </div>
           <div class="guide-item">
             <b>🛡️ 護甲、頭盔與永久防爆盾</b>
             <span>基礎 100 HP＋200 Armor 護值（軀幹扣 70% 護甲／30% 血量，四肢真傷）；頭盔由副本獲取並防爆頭；防爆盾於積分商店 250 分永久解鎖，破盾 5 分鐘後回復。</span>
           </div>
           <div class="guide-item">
-            <b>💣 雙扇形輪盤與仰角控距投擲</b>
-            <span>手榴彈、閃光彈、煙霧彈皆為 0 冷卻、長按扇形滑選即手持，依鏡頭仰俯角決定距離（2～30m）與拋物線；用品扇形支援腎上腺素 A／B／C 二級滑選施打。</span>
+            <b>💣 雙扇形輪盤與仰角鎖定控距</b>
+            <span>投擲物（2～30m）、40mm 榴彈（10～120m）與反裝甲火箭筒（15～300m）統一以鏡頭仰俯角與目標鎖定控距；用品扇形支援腎上腺素 A／B／C 二級滑選施打。</span>
           </div>
           <div class="guide-item">
-            <b>🎒 整合式背包、外觀紙娃娃與個人倉庫</b>
-            <span>可自訂角色性別、膚色、髮型與服裝並配置頭盔／防彈背心／包包插槽；各口徑彈藥堆疊顯示於戰術物資中，個人倉庫死亡不掉落。</span>
+            <b>🎒 整合式背包、補給配額與個人倉庫</b>
+            <span>內建「包包／配額／槍械／倉庫」四頁籤：可自訂角色外觀、配置快捷戰術用品攜行配額，各口徑彈藥堆疊顯示於戰術物資中，個人倉庫死亡不掉落。</span>
           </div>
         </div>
 
@@ -247,7 +247,7 @@
         <div class="top-right-col">
           <div class="right-edge-dock">
             <!-- 第 1 列：包包 -->
-            <button id="btn-bag-dock" type="button" class="bag-edge-btn wt-green" title="開啟包包／槍械／個人倉庫">
+            <button id="btn-bag-dock" type="button" class="bag-edge-btn wt-green" title="開啟包包／配額／槍械／個人倉庫">
               <span id="hud-weight-pill" class="bag-wt-txt">0.0kg</span>
               <span class="bag-edge-icon">🎒</span>
             </button>
@@ -287,7 +287,7 @@
       <button id="btn-pickup-med" type="button" class="pickup-btn hidden">＋ 拾取醫療包 (+40 HP · +10幣)</button>
       <button id="btn-context-action" type="button" class="dungeon-near-btn hidden">💬 戰術互動</button>
 
-      <!-- V10.0 底部三欄對稱操作區 -->
+      <!-- V10.0 底部三欄對稱操作區（已移除重武距離滑軌，改採仰俯角＋目標鎖定控距） -->
       <div id="controls-grid" class="controls-grid">
         <!-- 左欄：上方「道具」扇形節點 ＋ 下方「防爆盾」 -->
         <div class="ctrl-col ctrl-left-col">
@@ -316,22 +316,8 @@
           </div>
         </div>
 
-        <!-- 中欄：火箭筒／40mm 榴彈槍距離調節滑軌 -->
-        <div class="ctrl-center-col">
-          <aside id="rocket-wheel-panel" class="rocket-wheel-panel hidden" aria-label="重武器距離滑軌">
-            <div class="rw-head">
-              <span id="rw-tag" class="rw-tag">🚀 射距</span>
-              <b id="rw-readout" class="rw-readout">30m</b>
-              <span id="rw-warn" class="rw-warn hidden">⚠️ 自傷</span>
-              <button id="rw-btn-cancel" type="button" class="rw-cancel-btn">收起</button>
-            </div>
-            <div class="rw-slider-row">
-              <button id="rw-btn-down" type="button" class="rw-step-btn" title="減少 1 公尺">−1</button>
-              <input id="rw-range" class="rw-range" type="range" min="0" max="300" step="1" value="30" />
-              <button id="rw-btn-up" type="button" class="rw-step-btn" title="增加 1 公尺">+1</button>
-            </div>
-          </aside>
-        </div>
+        <!-- 中欄保留空白以維持左右對稱 -->
+        <div class="ctrl-center-col"></div>
 
         <!-- 右欄：上方「用品」扇形節點（含腎上腺素 A/B/C 二級展開） ＋ 下方「換彈/倍鏡 + 射擊鍵」 -->
         <div class="ctrl-col ctrl-right-col">
@@ -437,12 +423,13 @@
   </section>
 
   <div id="modal-backdrop" class="modal-backdrop hidden">
-    <!-- V10.0 Minecraft 風格整合式背包／槍械／個人倉庫介面（全內嵌切換，關閉統一退出） -->
+    <!-- V10.0 Minecraft 風格整合式背包／配額／槍械／個人倉庫介面（全內嵌切換，關閉統一退出） -->
     <div id="modal-bag" class="modal bag-shell hidden">
       <div class="bag-layout">
-        <!-- 外側邊頁籤（由上往下：包包 → 槍械 → 個人倉庫） -->
+        <!-- 外側邊頁籤（由上往下：包包 → 配額 → 槍械 → 個人倉庫） -->
         <nav class="bag-side-tabs" aria-label="裝備選單">
           <button type="button" class="bag-side-tab active" data-bag-nav="bag">🎒<span>包包</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="quota">🧰<span>配額</span></button>
           <button type="button" class="bag-side-tab" data-bag-nav="armory">🔫<span>槍械</span></button>
           <button type="button" class="bag-side-tab" data-bag-nav="stash">📦<span>倉庫</span></button>
         </nav>
@@ -498,7 +485,14 @@
             <div id="bag-item-actions" class="bag-item-actions hidden"></div>
           </div>
 
-          <!-- 分頁 2：軍械合成工坊（內嵌於背包中，切換與返回不跳出） -->
+          <!-- 分頁 2：補給配額（快捷攜行量設定，排版比照包包主頁） -->
+          <div id="bag-view-quota" class="modal-body hidden">
+            <div id="quota-stage" class="quota-stage"></div>
+            <div class="muted" style="font-size:11px;margin:6px 0 4px;">🎒 背包現有戰術補給品（點上方 + 裝填至快捷欄）：</div>
+            <div id="quota-bag-grid" class="bag-item-grid"></div>
+          </div>
+
+          <!-- 分頁 3：軍械合成工坊（內嵌於背包中，切換與返回不跳出） -->
           <div id="bag-view-armory" class="modal-body hidden">
             <div class="sound-style-bar">
               <span class="muted">🔊 槍聲風格：</span>
@@ -507,7 +501,7 @@
             <div id="armory-list" class="armory-list"></div>
           </div>
 
-          <!-- 分頁 3：個人倉庫 -->
+          <!-- 分頁 4：個人倉庫 -->
           <div id="bag-view-stash" class="modal-body hidden">
             <div id="stash-lock-banner" class="boot-error hidden"></div>
             <div class="stats-box" style="margin-top:0;">
@@ -638,9 +632,10 @@
           <div class="muted small-note">手動保護時可點射擊鍵快捷解除；副本禁開，PvP 互射鎖 2 分鐘／擊殺鎖 5 分鐘；40~180 km/h 載具自動保護。</div>
         </div>
 
-        <div class="muted small-note" style="padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.14);">
-          🧱 <b>遮蔽物隱蔽與露頭系統</b>：已強制永遠開啟（躲入掩體不可見且免傷，鏡頭伸出視同露頭）
-        </div>
+        <label class="toggle-row">
+          <span>🧱 遮蔽物隱蔽偵測（暗房／夜戰誤判時可關閉）</span>
+          <input id="chk-cover-detect" type="checkbox" checked />
+        </label>
 
         <label class="toggle-row">
           <span>🖥️ 全螢幕模式（隱藏瀏覽器工具列）</span>
