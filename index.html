@@ -66,7 +66,7 @@
 
         <ul class="rule-list">
           <li><b>組隊共鬥與突圍：</b>中小型公園需走近 <b>5m 內</b>開啟（進出鎖定 <b>4 小時</b>）；≥15 公頃大型公園為 <b>24 小時突圍模式</b>（<b>任一邊界 3m 內或公園內部</b>皆可開啟、進場 30 秒保護）。</li>
-          <li><b>V10.0 動態步伐與遮蔽：</b>角色模型即時同步<b>站立／走路／跑步</b>動作；躲入遮蔽物後<b>敵方不可見且免傷</b>，手機鏡頭伸出即視同露頭；雷達探測 <b>1200m</b>。</li>
+          <li><b>V10.0 動態步伐與遮蔽：</b>角色模型即時同步<b>站立／走路／跑步</b>動作；躲入遮蔽物後<b>敵方不可見且免傷</b>，手機鏡頭伸出即視同露頭；雷達即時街道底圖 <b>300m</b>（外圈箭頭 <b>1200m</b>）。</li>
           <li><b>組隊與配色：</b>全球同圖最多 <b>6 人</b>；<b>隊友藍／敵人紅／護盾綠／副本怪黑／載具橘／NPC紫</b>。隊友槍枝與火箭免傷，閃光彈未背對即致盲。</li>
           <li><b>安全與補給：</b>時速 <b>40～180 km/h</b> 自動開啟載具保護（<b>&gt;180 km/h</b> 跳點違規 3 次踢出）；快捷攜行量可於背包「🧰 配額」自由配置；手動保護可按射擊鍵快捷解除。</li>
         </ul>
@@ -148,6 +148,26 @@
       </div>
     </aside>
 
+    <!-- V10.0 常駐任務追蹤卡片（道路委託／裝甲車懸賞即時方向與距離引導） -->
+    <aside id="mission-tracker" class="mission-tracker hidden" aria-live="polite">
+      <div class="mt-head">
+        <span id="mt-badge" class="mt-badge">🎯 任務追蹤</span>
+        <div class="mt-actions">
+          <button id="btn-mt-map" type="button" class="mt-btn">🗺️ 地圖</button>
+          <button id="btn-mt-abandon" type="button" class="mt-btn danger">✕ 放棄</button>
+        </div>
+      </div>
+      <div id="mt-title" class="mt-title">回收任務物資箱 (0/3)</div>
+      <div id="mt-hint" class="mt-hint">正在定位下一個任務目標…</div>
+      <div class="mt-foot">
+        <span id="mt-reward" class="mt-reward">報酬：+140幣 / +25分</span>
+        <span id="mt-dist" class="mt-dist">⬆️ --m</span>
+      </div>
+      <div class="mt-progress">
+        <div id="mt-progress-fill" class="mt-progress-fill"></div>
+      </div>
+    </aside>
+
     <!-- 副本戰鬥狀態橫幅 & Boss 大招警示 -->
     <div id="dungeon-banner" class="dungeon-banner hidden">
       <span id="dg-banner-text">📡 訊號塔守護 · 第 1/2 波 · 剩 4 隻（PvP 保護）</span>
@@ -203,12 +223,12 @@
     <!-- V10.0 頂部三欄 HUD：左(雷達+精簡浮空血條+6人名冊) / 中(定位羅盤傾斜角在線) / 右(包包 / 隊友+地圖 / 樓層+設定) -->
     <header class="hud-top">
       <div class="hud-upper-row hud-3col">
-        <!-- 左欄：圓形雷達 (1200m) + 緊湊純浮空狀態區 -->
+        <!-- 左欄：圓形雷達 (300m 街道底圖) + 緊湊純浮空狀態區 -->
         <div class="top-left-col">
           <div id="radar-wrap" class="radar-wrap" role="button" tabindex="0" title="點擊展開戰術大地圖">
             <canvas id="radar-canvas" width="116" height="116"></canvas>
           </div>
-          <div id="radar-tag" class="radar-tag">RADAR 1200m · 地圖</div>
+          <div id="radar-tag" class="radar-tag">RADAR 300m · 地圖</div>
 
           <div class="player-bare floating-hud compact-hud">
             <div class="player-bare-row">
