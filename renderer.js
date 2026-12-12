@@ -1,8 +1,8 @@
 // ==========================================================
 // renderer.js v10.0 (完整更新版)
-// 1. 左上角雷達疊加暗色真實街道底圖（300m 等比例隨羅盤旋轉，300~1200m 改於邊緣以方向三角提示）
-// 2. NPC 與寶箱 AR 顯示改為 12m 進場 / 15m 離場防閃爍（確保實際 10m 穩定可見），近距縮放防抖並放寬互動至 5m
-// 3. 道路任務目標加入金色高亮標記，並維持狙擊／射手甜蜜點散布、重武仰俯角鎖定與泵動逐發裝填提示
+// 1. 左上角雷達同步為 OpenStreetMap 彩色街道底圖（150m 等比例隨羅盤旋轉）
+// 2. 雷達圖示區分：副本／NPC／寶箱一律以圓點顯示；玩家敵人一律以箭頭顯示（150m 內顯示朝向、150~1200m 貼邊指路）
+// 3. 維持 NPC／寶箱 12m 進場・15m 離場防閃爍、5m 互動、道路任務高亮、狙擊／射手甜蜜點散布與重武仰俯角鎖定
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -19,8 +19,8 @@ import {
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.0";
 
-export const RADAR_RANGE_M = 300;          // 雷達等比例街道底圖半徑 (300m)
-export const RADAR_PLAYER_RANGE_M = 1200;  // 超出 300m 至 1200m 以邊緣方向三角提示
+export const RADAR_RANGE_M = 150;          // 雷達等比例街道底圖半徑 (150m)
+export const RADAR_PLAYER_RANGE_M = 1200;  // 超出 150m 至 1200m 貼雷達邊緣顯示
 export const AR_MAX_RANGE_M = 1000;        // AR 射擊畫面顯示距離
 export const NPC_AR_VISIBLE_M = 12;        // 12m 進場顯示（抵銷 GPS 誤差，確保實際 10m 穩定可見）
 export const NPC_AR_HIDE_M = 15;           // 15m 離場才隱藏（防邊界閃爍）
@@ -31,13 +31,14 @@ export const FOV_H_DEG = 58;
 export const FOV_V_DEG = 46;
 const FRAG_BLAST_M = 10;
 const GROUND_FLOOR_OFFSET = -0.5;          // 眼高約 1.6m，換算樓層單位約 -0.5
-const RADAR_TILE_ZOOM = 16;
+const RADAR_TILE_ZOOM = 17;                // 對應 150m 近景街道與巷弄清晰度
 
 // 記錄目前已進入 AR 視野的 NPC／寶箱 ID（遲滯防閃爍）
 const visibleFieldIds = new Set();
 
-// 雷達街道圖磚快取（最多保留 40 張避免記憶體累積）
+// 雷達街道圖磚快取（最多保留 48 張避免記憶體累積）
 const radarTileCache = new Map();
+let radarTagSynced = false;
 
 const SITE_COLORS = {
   airdropNormal: "#f59e0b",
@@ -78,17 +79,16 @@ function checkHysteresisVisible(id, dist, showM, hideM) {
 }
 
 function getRadarTileImage(z, x, y) {
-  const key = `${z}/${x}/${y}`;
+  const key = `osm_${z}/${x}/${y}`;
   const cached = radarTileCache.get(key);
   if (cached) return cached;
-  if (radarTileCache.size >= 40) {
+  if (radarTileCache.size >= 48) {
     const oldestKey = radarTileCache.keys().next().value;
     if (oldestKey) radarTileCache.delete(oldestKey);
   }
   const img = new Image();
   img.crossOrigin = "anonymous";
-  const sub = ["a", "b", "c"][Math.abs(x + y) % 3];
-  img.src = `https://${sub}.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png`;
+  img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
   radarTileCache.set(key, img);
   return img;
 }
@@ -115,7 +115,7 @@ function drawRadarStreetTiles(ctx, lat, lng, heading, cx, cy, R) {
   ctx.clip();
   ctx.translate(cx, cy);
   ctx.rotate(-toRad(heading || 0));
-  ctx.globalAlpha = 0.68;
+  ctx.globalAlpha = 0.92;
 
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
@@ -346,7 +346,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   return list;
 }
 
-// 做法 A：300m 內完全線性等比例對應真實街道底圖
+// 做法 A：150m 內完全線性等比例對應真實街道底圖
 function mapRadarRadius(distM, R) {
   return clamp(distM / RADAR_RANGE_M, 0, 1) * R;
 }
@@ -354,6 +354,12 @@ function mapRadarRadius(distM, R) {
 export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon = null) {
   const rc = $("radar-canvas");
   if (!rc) return;
+  if (!radarTagSynced) {
+    const tagEl = $("radar-tag");
+    if (tagEl) tagEl.textContent = `RADAR ${RADAR_RANGE_M}m · 地圖`;
+    radarTagSynced = true;
+  }
+
   const ctx = rc.getContext("2d");
   const W = rc.width;
   const H = rc.height;
@@ -363,11 +369,11 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
 
   ctx.clearRect(0, 0, W, H);
 
-  // 1) 疊畫暗色街道圖磚（與 300m 雷達比例尺 1:1 對齊並隨羅盤旋轉）
+  // 1) 疊畫 OpenStreetMap 彩色街道圖磚（與 150m 雷達比例尺 1:1 對齊並隨羅盤旋轉）
   drawRadarStreetTiles(ctx, state.lat, state.lng, state.heading, cx, cy, R);
 
-  // 2) 距離同心圓（100m / 200m / 300m）與十字準線
-  ctx.strokeStyle = "rgba(46,242,184,0.28)";
+  // 2) 距離同心圓（50m / 100m / 150m）與十字準線（深色半透明，在亮色地圖上不刺眼又清晰）
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.34)";
   ctx.lineWidth = 1;
   [0.33, 0.66, 1].forEach((k) => {
     ctx.beginPath();
@@ -382,7 +388,7 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
   ctx.stroke();
 
   // 視野扇形
-  ctx.fillStyle = "rgba(46,242,184,0.16)";
+  ctx.fillStyle = "rgba(16, 185, 129, 0.26)";
   ctx.beginPath();
   ctx.moveTo(cx, cy);
   ctx.arc(cx, cy, R, -Math.PI / 2 - toRad(FOV_H_DEG / 2), -Math.PI / 2 + toRad(FOV_H_DEG / 2));
@@ -390,10 +396,15 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
   ctx.fill();
 
   const nAng = toRad(-state.heading - 90);
-  ctx.fillStyle = "#2ef2b8";
-  ctx.font = "bold 9px sans-serif";
+  const nx = cx + Math.cos(nAng) * (R - 9);
+  const ny = cy + Math.sin(nAng) * (R - 9) + 3;
+  ctx.font = "bold 9.5px sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText("N", cx + Math.cos(nAng) * (R - 9), cy + Math.sin(nAng) * (R - 9) + 3);
+  ctx.lineWidth = 2.6;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.strokeText("N", nx, ny);
+  ctx.fillStyle = "#0f172a";
+  ctx.fillText("N", nx, ny);
 
   if (state.inDungeon && state.dungeon?.site) {
     const s = state.dungeon.site;
@@ -411,8 +422,8 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.clip();
-    ctx.strokeStyle = isOob ? "rgba(255, 77, 94, 0.92)" : "rgba(251, 191, 36, 0.65)";
-    ctx.lineWidth = isOob ? 1.8 : 1.2;
+    ctx.strokeStyle = isOob ? "rgba(220, 38, 38, 0.95)" : "rgba(217, 119, 6, 0.85)";
+    ctx.lineWidth = isOob ? 2.0 : 1.4;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
     ctx.arc(sx, sy, zoneR, 0, Math.PI * 2);
@@ -433,10 +444,10 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     const blastR = Math.max(4, (aimBlast / RADAR_RANGE_M) * R);
     const danger = (!heldThrow || heldThrow === "frag") && aimDist <= aimBlast;
     ctx.save();
-    ctx.strokeStyle = danger ? "#ff4d5e" : (tMeta ? tMeta.color : "#fb923c");
+    ctx.strokeStyle = danger ? "#dc2626" : (tMeta ? tMeta.color : "#ea580c");
     ctx.fillStyle = danger
-      ? "rgba(255,77,94,0.28)"
-      : (heldThrow === "smoke" ? "rgba(203,213,225,0.24)" : (heldThrow === "flash" ? "rgba(253,224,71,0.24)" : "rgba(251,146,60,0.22)"));
+      ? "rgba(239,68,68,0.32)"
+      : (heldThrow === "smoke" ? "rgba(100,116,139,0.3)" : (heldThrow === "flash" ? "rgba(234,179,8,0.32)" : "rgba(249,115,22,0.28)"));
     ctx.setLineDash([2, 2]);
     ctx.beginPath();
     ctx.arc(cx, ry, blastR, 0, Math.PI * 2);
@@ -450,52 +461,63 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     ctx.restore();
   }
 
-  // 300m 內畫等比例圓點；300m ~ maxDistM 貼雷達邊緣畫外指方向小三角
-  const plot = (lat, lng, color, size, strokeCol = null, lineW = 1.3, maxDistM = RADAR_RANGE_M) => {
+  // 圓點繪製器（副本／NPC／寶箱／隊友／副怪／載具／醫療包專用，超出 150m 亦貼邊以圓點顯示）
+  const plotDot = (lat, lng, color, size, strokeCol = "#ffffff", lineW = 1.3, maxDistM = RADAR_RANGE_M) => {
     const d = distMeters(state.lat, state.lng, lat, lng);
     if (d > maxDistM) return;
     const a = toRad(bearingDeg(state.lat, state.lng, lat, lng) - state.heading - 90);
-    if (d <= RADAR_RANGE_M) {
-      const r = (d / RADAR_RANGE_M) * R;
-      const px = cx + Math.cos(a) * r;
-      const py = cy + Math.sin(a) * r;
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(px, py, size, 0, Math.PI * 2);
-      ctx.fill();
-      if (strokeCol) {
-        ctx.strokeStyle = strokeCol;
-        ctx.lineWidth = lineW;
-        ctx.stroke();
-      }
-    } else {
-      const edgeR = R - 2.5;
-      const ex = cx + Math.cos(a) * edgeR;
-      const ey = cy + Math.sin(a) * edgeR;
-      const triSz = clamp(size + 0.6, 3.2, 4.6);
-      ctx.save();
-      ctx.translate(ex, ey);
-      ctx.rotate(a);
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(triSz, 0);
-      ctx.lineTo(-triSz * 0.75, -triSz * 0.75);
-      ctx.lineTo(-triSz * 0.75, triSz * 0.75);
-      ctx.closePath();
-      ctx.fill();
-      if (strokeCol) {
-        ctx.strokeStyle = strokeCol;
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
-      }
-      ctx.restore();
+    const r = d <= RADAR_RANGE_M ? (d / RADAR_RANGE_M) * R : (R - 3.2);
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px, py, size, 0, Math.PI * 2);
+    ctx.fill();
+    if (strokeCol) {
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = lineW;
+      ctx.stroke();
     }
   };
 
+  // 箭頭繪製器（玩家敵人專用：150m 內顯示朝向箭頭，150m ~ 1200m 貼邊外指方向箭頭）
+  const plotEnemyArrow = (lat, lng, color, size, strokeCol = "#ffffff", maxDistM = RADAR_PLAYER_RANGE_M, entityHeading = null) => {
+    const d = distMeters(state.lat, state.lng, lat, lng);
+    if (d > maxDistM) return;
+    const bearRad = toRad(bearingDeg(state.lat, state.lng, lat, lng) - state.heading - 90);
+    const inside = d <= RADAR_RANGE_M;
+    const r = inside ? (d / RADAR_RANGE_M) * R : (R - 3.2);
+    const px = cx + Math.cos(bearRad) * r;
+    const py = cy + Math.sin(bearRad) * r;
+    const rot = (inside && typeof entityHeading === "number" && !Number.isNaN(entityHeading))
+      ? toRad(entityHeading - state.heading - 90)
+      : bearRad;
+    const sz = clamp(size + 0.8, 3.8, 5.2);
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(rot);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(sz * 1.25, 0);
+    ctx.lineTo(-sz * 0.85, -sz * 0.82);
+    ctx.lineTo(-sz * 0.42, 0);
+    ctx.lineTo(-sz * 0.85, sz * 0.82);
+    ctx.closePath();
+    ctx.fill();
+    if (strokeCol) {
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  // 副本與空投：一律以圓點顯示
   const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
   sites.forEach((s) => {
     if (s.isAirdrop) {
-      plot(s.lat, s.lng, s.difficulty === "hard" ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal, 3.2, "#ffffff", 1.2, RADAR_PLAYER_RANGE_M);
+      plotDot(s.lat, s.lng, s.difficulty === "hard" ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal, 3.4, "#ffffff", 1.3, RADAR_PLAYER_RANGE_M);
       return;
     }
     const v = getSiteVariant(s, now);
@@ -504,16 +526,16 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     const pLat = s.isLargePark ? (s.centerLat ?? s.lat) : s.lat;
     const pLng = s.isLargePark ? (s.centerLng ?? s.lng) : s.lng;
     if (st.status === "cooldown") {
-      plot(pLat, pLng, SITE_COLORS.cooldown, 3.0, "#cbd5e1", 1.1, RADAR_PLAYER_RANGE_M);
+      plotDot(pLat, pLng, SITE_COLORS.cooldown, 3.0, "#ffffff", 1.1, RADAR_PLAYER_RANGE_M);
     } else if (st.status === "active") {
-      plot(pLat, pLng, vc.color, 3.5, st.isMine ? SITE_COLORS.activeSelf : SITE_COLORS.active, 1.6, RADAR_PLAYER_RANGE_M);
+      plotDot(pLat, pLng, vc.color, 3.6, st.isMine ? SITE_COLORS.activeSelf : SITE_COLORS.active, 1.6, RADAR_PLAYER_RANGE_M);
     } else {
       const isHell = v.difficulty === "hell";
-      plot(pLat, pLng, vc.color, isHell ? 3.8 : 3.2, vc.stroke, isHell ? 1.6 : 1.2, RADAR_PLAYER_RANGE_M);
+      plotDot(pLat, pLng, vc.color, isHell ? 3.8 : 3.2, "#ffffff", isHell ? 1.5 : 1.2, RADAR_PLAYER_RANGE_M);
     }
   });
 
-  // 寶箱與 NPC 於雷達顯示標點；道路任務目標以金色閃爍標記
+  // 寶箱、NPC、載具：一律以圓點顯示（道路任務目標以金點閃爍）
   const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
   const v9 = getV9SceneEntities?.();
   if (v9) {
@@ -521,22 +543,23 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
       (v9.crates || []).forEach((c) => {
         if (!c || c.opened) return;
         if (c.isRoadQuestItem) {
-          plot(c.lat, c.lng, "#fde047", Math.floor(now / 300) % 2 === 0 ? 4.4 : 3.2, "#ffffff", 1.6, RADAR_PLAYER_RANGE_M);
+          plotDot(c.lat, c.lng, "#f59e0b", Math.floor(now / 300) % 2 === 0 ? 4.4 : 3.2, "#ffffff", 1.6, RADAR_PLAYER_RANGE_M);
         } else {
-          plot(c.lat, c.lng, CRATE_RADAR_COLORS[c.tier] || "#fbbf24", 2.8, "#0f172a", 1, RADAR_RANGE_M);
+          plotDot(c.lat, c.lng, CRATE_RADAR_COLORS[c.tier] || "#f59e0b", 3.0, "#0f172a", 1.1, RADAR_RANGE_M);
         }
       });
     }
     (v9.npcs || []).forEach((n) => {
-      if (n) plot(n.lat, n.lng, PARTY_COLORS.npc || "#a855f7", 3.6, "#ffffff", 1.2, RADAR_RANGE_M);
+      if (n) plotDot(n.lat, n.lng, PARTY_COLORS.npc || "#a855f7", 3.6, "#ffffff", 1.3, RADAR_RANGE_M);
     });
     (v9.vehicles || []).forEach((v) => {
-      if (v && (v.hp ?? 0) > 0) plot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, PARTY_COLORS.vehicle || "#f97316", 4.6, "#fef08a", 1.5, RADAR_PLAYER_RANGE_M);
+      if (v && (v.hp ?? 0) > 0) plotDot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, PARTY_COLORS.vehicle || "#f97316", 4.4, "#ffffff", 1.4, RADAR_PLAYER_RANGE_M);
     });
   }
 
-  state.medkits.forEach((m) => plot(m.lat, m.lng, "#34d399", 2.4, null, 1, RADAR_RANGE_M));
+  state.medkits.forEach((m) => plotDot(m.lat, m.lng, "#10b981", 2.6, "#ffffff", 1.1, RADAR_RANGE_M));
 
+  // 真人玩家：隊友為藍圓點，玩家敵人為箭頭
   state.enemies.forEach((e) => {
     if ((e.deadUntil || 0) > now) return;
     const ally = isAllyPlayer(e, state);
@@ -544,20 +567,31 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     const lat = e.dispLat ?? e.lat;
     const lng = e.dispLng ?? e.lng;
     const shielded = Boolean(e.shieldOn || e.npcSafe || (e.riotActive && (e.riotHp || 0) > 0));
-    if (ally) plot(lat, lng, PARTY_COLORS.ally, 3.8, shielded ? PARTY_COLORS.shield : "#ffffff", 1.3, RADAR_PLAYER_RANGE_M);
-    else plot(lat, lng, shielded ? PARTY_COLORS.shield : PARTY_COLORS.enemy, 3.5, shielded ? PARTY_COLORS.enemy : null, 1.3, RADAR_PLAYER_RANGE_M);
+    if (ally) {
+      plotDot(lat, lng, PARTY_COLORS.ally, 3.8, shielded ? PARTY_COLORS.shield : "#ffffff", 1.4, RADAR_PLAYER_RANGE_M);
+    } else {
+      plotEnemyArrow(
+        lat,
+        lng,
+        shielded ? PARTY_COLORS.shield : PARTY_COLORS.enemy,
+        3.8,
+        shielded ? PARTY_COLORS.enemy : "#ffffff",
+        RADAR_PLAYER_RANGE_M,
+        typeof e.heading === "number" ? e.heading : null
+      );
+    }
   });
 
   if (Array.isArray(state.dungeonEnemies)) {
     state.dungeonEnemies.forEach((mob) => {
       if ((mob.hp ?? 1) <= 0) return;
       const isQuestMob = Boolean(mob.isRoadQuestMob);
-      plot(
+      plotDot(
         mob.dispLat ?? mob.lat,
         mob.dispLng ?? mob.lng,
         isQuestMob ? "#facc15" : PARTY_COLORS.dungeon,
-        mob.isBoss ? 4.8 : (isQuestMob ? 4.2 : 3.6),
-        isQuestMob ? "#ef4444" : "#ffffff",
+        mob.isBoss ? 4.6 : (isQuestMob ? 4.2 : 3.5),
+        isQuestMob ? "#dc2626" : "#ffffff",
         1.4,
         isQuestMob ? RADAR_PLAYER_RANGE_M : RADAR_RANGE_M
       );
@@ -566,17 +600,22 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
   if (state.targetsEnabled) {
     state.targets.forEach((t) => {
       const sh = Boolean(t.riotActive && (t.riotHp || 0) > 0);
-      plot(t.lat, t.lng, sh ? PARTY_COLORS.shield : "#f59e0b", 3, null, 1, RADAR_RANGE_M);
+      plotEnemyArrow(t.lat, t.lng, sh ? PARTY_COLORS.shield : "#f59e0b", 3.5, "#0f172a", RADAR_RANGE_M, null);
     });
   }
   if (Math.floor(now / 150) % 2 === 0) {
-    state.flyingGrenades.forEach((g) => plot(g.lat, g.lng, g.type === "flash" ? PARTY_COLORS.flash : (g.type === "frag" ? "#ef4444" : "#cbd5e1"), 3.5, null, 1, RADAR_RANGE_M));
-    state.flyingRockets.forEach((rk) => plot(rk.lat, rk.lng, "#fb923c", 4, null, 1, RADAR_RANGE_M));
+    state.flyingGrenades.forEach((g) => plotDot(g.lat, g.lng, g.type === "flash" ? PARTY_COLORS.flash : (g.type === "frag" ? "#ef4444" : "#64748b"), 3.4, "#ffffff", 1.1, RADAR_RANGE_M));
+    state.flyingRockets.forEach((rk) => plotDot(rk.lat, rk.lng, "#ea580c", 3.8, "#ffffff", 1.1, RADAR_RANGE_M));
   }
-  ctx.fillStyle = "#fff";
+
+  // 中央自身位置（與戰術大地圖一致的綠色圓點配白框）
+  ctx.fillStyle = "#22c55e";
   ctx.beginPath();
-  ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
   ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
 }
 
 export function renderArFrame({
