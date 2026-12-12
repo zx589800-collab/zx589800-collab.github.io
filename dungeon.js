@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 副本輪替、大型公園任一邊界 3m 突圍、道路貼邊 NPC／寶箱系統 (dungeon.js 瘦身版)
-// 1. 公園資料、多邊形距離算法、Photon 備援與道路貼邊點取樣已拆出至 parks_data.js
-// 2. 隨機 NPC、道路委託目標、路上寶箱與街道空投全面改用 pickRoadsidePoint() 貼道路左右 2.5m 生成
-// 3. 路上隨機寶箱每 6 分鐘生成（T1 65% / T2 30% / T3 5%），並保留大型公園任一邊界 3m 開啟與 NPC 脫戰檢查
+// GLOBAL AR HUNT v10.0 - 副本輪替、大型公園任一邊界 3m 突圍、道路貼邊 NPC／寶箱與任務導引系統 (dungeon.js)
+// 1. 互動距離放寬至 5m（NPC／寶箱），避免 GPS ±4m 漂移導致近距離無法觸發對話
+// 2. NPC 對話改為「目標／路線／報酬」條列式說明，並新增 getActiveMissionTracker() 與 abandonActiveMission()
+// 3. 保留道路貼邊落點、每 6 分鐘隨機寶箱（T1 65% / T2 30% / T3 5%）與大型公園任一邊界 3m 突圍
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -22,8 +22,8 @@ export const EXTRACTION_PARK_RADIUS_M = 180;
 export const AIRDROP_TRIGGER_M = 50;
 export const AIRDROP_LOOT_M = 5;
 export const SPAWN_PROTECTION_MS = 30000;
-export const INTERACT_RANGE_NPC_M = 3;
-export const INTERACT_RANGE_CRATE_M = 3;
+export const INTERACT_RANGE_NPC_M = 5;         // 放寬至 5m 抵銷 GPS 誤差
+export const INTERACT_RANGE_CRATE_M = 5;       // 放寬至 5m 抵銷 GPS 誤差
 export const INTERACT_RANGE_EXTRACT_M = 12;
 
 const ROTATION_MS = 4 * 60 * 60 * 1000;
@@ -48,7 +48,7 @@ export const EVENT_SCHEDULES = [
   {
     id: "evt_black_market", role: "merchant", name: "暗影走私商", roleTag: "黑市走私商",
     zone: "any", daysOfWeek: [], hours: null, dateRange: null, chance: 0.55,
-    greeting: "特勤，這批軍規物資只在這裡停留 15 分鐘。要趁現在把戰利品高價變現，還是補點高級針劑？",
+    greeting: "【服務】限時 15 分鐘黑市交易\n• 高價收購背包戰利品（售價 +15%）\n• 販售特價腎上腺素 A／C 型（85 幣）",
     options: [
       { label: "💰 高價出售背包戰利品 (+15% 幣)", action: "sell_all_loot", bonusMult: 1.15 },
       { label: "🔴 購買腎上腺素 A 型 x1 (85 幣)", action: "buy_supply", itemId: "adrA", costCoins: 85 },
@@ -59,7 +59,7 @@ export const EVENT_SCHEDULES = [
   {
     id: "evt_wounded_rescue", role: "wounded_pmc", name: "負傷特勤「灰狼」", roleTag: "負傷特勤",
     zone: "any", daysOfWeek: [], hours: null, dateRange: null, chance: 0.50,
-    greeting: "咳……我的小隊被巡邏裝甲車伏擊了。如果你有恢復針劑，救我一把，我把藏好的紫金戰利品箱座標交給你！",
+    greeting: "【需求】交付「恢復針劑 x1」救治傷員\n【報酬】立刻於身旁生成 T5 機密珍品箱 ＋ 120 幣 ＋ 15 分",
     options: [
       { label: "💉 交出恢復針劑 x1（換取 T5 珍品箱＋120 幣）", action: "heal_wounded", costItem: "med" },
       { label: "✖ 暫時離開", action: "close" },
@@ -68,7 +68,7 @@ export const EVENT_SCHEDULES = [
   {
     id: "evt_bounty_armor", role: "intel_officer", name: "前線情報官「夜鷹」", roleTag: "戰場情報官",
     zone: "large_park", daysOfWeek: [], hours: null, dateRange: null, chance: 0.45,
-    greeting: "雷達截獲敵方裝甲巡邏車正進入區域。接下這份 180 秒緊急懸賞，擊毀裝甲載具立刻撥發高額獎金與榮譽幣！",
+    greeting: "【目標】180 秒內擊毀附近出現的裝甲巡邏車\n【提示】建議使用穿甲彈匣、手榴彈或反裝甲重武\n【報酬】＋250 幣 ＋ 25 分（外加載具殘骸箱）",
     options: [
       { label: "🎯 接取懸賞：180秒內擊毀裝甲車 (+250 幣 / +25 分)", action: "start_armor_bounty", durationSec: 180, rewardCoins: 250, rewardPts: 25 },
       { label: "✖ 拒絕任務", action: "close" },
@@ -77,7 +77,7 @@ export const EVENT_SCHEDULES = [
   {
     id: "evt_field_engineer", role: "engineer", name: "戰地工程師「扳手」", roleTag: "戰地工程師",
     zone: "any", daysOfWeek: [], hours: null, dateRange: null, chance: 0.45,
-    greeting: "看你的防彈衣與盾牌磨損不少啊。給我一點工本費，我立刻幫你現場焊補到滿耐久並順便處理輕傷。",
+    greeting: "【服務】現場裝備焊補與簡易包紮\n【費用】60 幣\n【效果】防彈衣與防爆盾補滿耐久 ＋ 回復 25 HP",
     options: [
       { label: "🔧 現場補滿防彈衣與防爆盾＋回 25 HP (60 幣)", action: "repair_gear", costCoins: 60 },
       { label: "✖ 不用，謝謝", action: "close" },
@@ -86,7 +86,7 @@ export const EVENT_SCHEDULES = [
   {
     id: "evt_weekend_night_raid", role: "merchant", name: "週末夜行軍火商", roleTag: "限時黑市商",
     zone: "large_park", daysOfWeek: [0, 6], hours: [18, 2], dateRange: null, chance: 0.85,
-    greeting: "週末夜戰特供！我手邊有特價副本鑰匙，也高價收購你搜到的戰利品。",
+    greeting: "【週末限定】夜戰特供黑市\n• 特價副本鑰匙 x1（120 幣）\n• 戰利品超高價收購（售價 +25%）",
     options: [
       { label: "🔑 特價購買副本鑰匙 x1 (120 幣)", action: "buy_supply", itemId: "dungeonKey", costCoins: 120 },
       { label: "💰 週末高價收購戰利品 (+25% 幣)", action: "sell_all_loot", bonusMult: 1.25 },
@@ -215,6 +215,124 @@ const nextV9Id = (p) => `${p}_${Date.now().toString(36)}_${idSeq++}`;
 export function isNpcSafeModeActive() { return Boolean(v9Scene.activeNpc || v9Scene.roadMission); }
 export function hasActiveTestVehicle() { return v9Scene.vehicles.some((v) => v && v.isTestEntity && v.hp > 0); }
 export function clearTestVehicles() { v9Scene.vehicles = v9Scene.vehicles.filter((v) => !v?.isTestEntity); }
+
+function getRelativeDirMeta(targetBearing, playerHeading) {
+  const rel = diffDeg(targetBearing, playerHeading || 0);
+  if (Math.abs(rel) <= 22.5) return { arrow: "⬆️", label: "前方" };
+  if (rel > 22.5 && rel <= 67.5) return { arrow: "↗️", label: "右前" };
+  if (rel > 67.5 && rel <= 112.5) return { arrow: "➡️", label: "右側" };
+  if (rel > 112.5 && rel <= 157.5) return { arrow: "↘️", label: "右後" };
+  if (rel < -22.5 && rel >= -67.5) return { arrow: "↖️", label: "左前" };
+  if (rel < -67.5 && rel >= -112.5) return { arrow: "⬅️", label: "左側" };
+  if (rel < -112.5 && rel >= -157.5) return { arrow: "↙️", label: "左後" };
+  return { arrow: "⬇️", label: "後方" };
+}
+
+function getCardinalZh(deg) {
+  const dirs = ["北", "東北", "東", "東南", "南", "西南", "西", "西北"];
+  return dirs[Math.round(normDeg(deg) / 45) % 8];
+}
+
+// ── 常駐任務追蹤卡片即時導引資料（供 game.js 更新 HUD） ──
+export function getActiveMissionTracker(playerState, now = ctx.now()) {
+  if (!playerState) return null;
+
+  if (v9Scene.roadMission) {
+    const rm = v9Scene.roadMission;
+    let target = null;
+    if (rm.taskType === "collect") {
+      target = (v9Scene.crates || []).find((c) => c && !c.opened && c.isRoadQuestItem) || null;
+    } else {
+      target = (playerState.dungeonEnemies || []).find((m) => m && m.isRoadQuestMob && m.hp > 0) || null;
+    }
+
+    const tLat = target ? (target.dispLat ?? target.lat) : null;
+    const tLng = target ? (target.dispLng ?? target.lng) : null;
+    const distM = tLat != null ? Math.round(distMeters(playerState.lat, playerState.lng, tLat, tLng)) : 0;
+    const bear = tLat != null ? bearingDeg(playerState.lat, playerState.lng, tLat, tLng) : (playerState.heading || 0);
+    const rel = getRelativeDirMeta(bear, playerState.heading || 0);
+    const cardZh = getCardinalZh(bear);
+
+    const isCollect = rm.taskType === "collect";
+    const stepHint = target
+      ? (isCollect
+        ? (distM <= INTERACT_RANGE_CRATE_M
+          ? "已抵達物資箱旁！請點擊下方「🎯 回收任務物資箱」"
+          : `往 ${rel.arrow} ${rel.label}（${cardZh}）走 ${distM}m 回收金標物資箱`)
+        : `往 ${rel.arrow} ${rel.label}（${cardZh}）${distM}m 擊倒「🎯任務·道路游擊兵」`)
+      : "正在產生下一個任務目標…";
+
+    return {
+      kind: "road",
+      badge: "🚶 道路委託（PvP 免傷）",
+      title: isCollect
+        ? `回收任務物資箱 (${rm.done}/${rm.goal})`
+        : `清剿道路游擊兵 (${rm.done}/${rm.goal})`,
+      stepHint,
+      rewardText: `報酬：+${rm.rewardCoins}幣 / +${rm.rewardPts}分 / 零件x2`,
+      distM,
+      arrow: rel.arrow,
+      dirLabel: `${rel.label}·${cardZh}`,
+      remainMs: 0,
+      progressPct: clamp(Math.round((rm.done / Math.max(1, rm.goal)) * 100), 0, 100),
+    };
+  }
+
+  if (v9Scene.bounty && now < v9Scene.bounty.expiresAt) {
+    const b = v9Scene.bounty;
+    let nearestVeh = null, nearestD = Infinity;
+    for (const v of (v9Scene.vehicles || [])) {
+      if (!v || v.hp <= 0) continue;
+      const d = distMeters(playerState.lat, playerState.lng, v.dispLat ?? v.lat, v.dispLng ?? v.lng);
+      if (d < nearestD) { nearestD = d; nearestVeh = v; }
+    }
+    const bear = nearestVeh
+      ? bearingDeg(playerState.lat, playerState.lng, nearestVeh.dispLat ?? nearestVeh.lat, nearestVeh.dispLng ?? nearestVeh.lng)
+      : (playerState.heading || 0);
+    const rel = getRelativeDirMeta(bear, playerState.heading || 0);
+    const cardZh = getCardinalZh(bear);
+    const remainMs = Math.max(0, b.expiresAt - now);
+
+    return {
+      kind: "bounty",
+      badge: `🎯 緊急懸賞 · 剩 ${ctx.fmtMMSS(remainMs)}`,
+      title: "擊毀敵方裝甲載具",
+      stepHint: nearestVeh
+        ? `目標在 ${rel.arrow} ${rel.label}（${cardZh}）${Math.round(nearestD)}m · HP ${Math.round(nearestVeh.hp)}`
+        : "請警戒周圍尋找裝甲巡邏車",
+      rewardText: `報酬：+${b.rewardCoins}幣 / +${b.rewardPts}分`,
+      distM: Number.isFinite(nearestD) ? Math.round(nearestD) : 0,
+      arrow: rel.arrow,
+      dirLabel: `${rel.label}·${cardZh}`,
+      remainMs,
+      progressPct: clamp(Math.round((remainMs / 180000) * 100), 0, 100),
+    };
+  }
+
+  return null;
+}
+
+export function abandonActiveMission(playerState) {
+  if (v9Scene.roadMission) {
+    v9Scene.crates = (v9Scene.crates || []).filter((c) => !c?.isRoadQuestItem);
+    if (Array.isArray(playerState?.dungeonEnemies)) {
+      playerState.dungeonEnemies = playerState.dungeonEnemies.filter((m) => !m?.isRoadQuestMob);
+    }
+    v9Scene.roadMission = null;
+    ctx.showToast?.("✖ 已放棄道路委託任務（已解除任務 PvP 保護）", 2000);
+    ctx.updateHudDom?.();
+    ctx.syncSelf?.(true);
+    return true;
+  }
+  if (v9Scene.bounty) {
+    v9Scene.bounty = null;
+    ctx.showToast?.("✖ 已放棄裝甲車緊急懸賞", 1800);
+    ctx.updateHudDom?.();
+    ctx.syncSelf?.(true);
+    return true;
+  }
+  return false;
+}
 
 function ensureCraftBags(st) {
   if (!st) return;
@@ -475,7 +593,7 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
 
   if (modeId === "road_npc") {
     spawnRoadNpcEvent(playerState.lat, playerState.lng, playerState.heading || 0, true);
-    return { ok: false, error: "已於前方生成「AI 道路隨機 NPC 測試事件」，請走近 3m 內對話接取 500~800m 任務！" };
+    return { ok: false, error: "已於前方生成「AI 道路隨機 NPC 測試事件」，請走近 5m 內點擊對話接取任務！" };
   }
 
   if (site.isTest) {
@@ -948,7 +1066,7 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
     if (isNearMilitaryZone(npcPos.lat, npcPos.lng)) return null;
   }
 
-  const sideLabel = side === "right" ? "右側人行道（僅右轉不跨路口）" : "左側人行道（僅左轉不跨路口）";
+  const sideLabel = side === "right" ? "右側路邊（免跨路口）" : "左側路邊（免跨路口）";
   const shapes = ["L", "U", "O"];
   const shape = shapes[Math.floor(Math.random() * shapes.length)];
   const shapeLabel = shape === "L" ? "L字形" : (shape === "U" ? "ㄇ字形" : "口字形");
@@ -963,10 +1081,10 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
     completed: false, expiresAt: now + NPC_LIFETIME_MS,
     roadMeta: { side, sideLabel, shape, shapeLabel, totalDistM, taskType },
     greeting: taskType === "collect"
-      ? `特勤！沿著${sideLabel}走完 ${totalDistM}m 的${shapeLabel}路線，幫我回收沿途遺落的 3 個物資箱（全程免跨路口、任務期間 PvP 免傷），報酬少不了你！`
-      : `特勤！這條${sideLabel}上有敵軍游擊小隊出沒。沿著 ${totalDistM}m 的${shapeLabel}路線清剿 3 名路上敵人（全程免跨路口、任務期間 PvP 免傷），立刻結算賞金！`,
+      ? `【目標】依序回收 3 個金色任務物資箱\n【路線】沿${sideLabel}・${shapeLabel}約 ${totalDistM}m（上方追蹤欄即時指路）\n【報酬】＋140 幣 / ＋25 分 / 隨機零件x2（全程 PvP 免傷）`
+      : `【目標】依序清剿 3 名道路游擊兵\n【路線】沿${sideLabel}・${shapeLabel}約 ${totalDistM}m（上方追蹤欄即時指路）\n【報酬】＋140 幣 / ＋25 分 / 隨機零件x2（全程 PvP 免傷）`,
     options: [
-      { label: `🚶 接取 ${totalDistM}m ${shapeLabel}道路委託 (+140幣 / +25分)`, action: "start_road_mission" },
+      { label: `🚶 接取委託：${taskType === "collect" ? "回收 3 個物資箱" : "清剿 3 名游擊兵"} (+140幣 / +25分)`, action: "start_road_mission" },
       { label: "✖ 暫不接取", action: "close" },
     ],
   };
@@ -987,7 +1105,7 @@ function startRoadMissionFromNpc(npc, st) {
   };
   npc.completed = true;
   spawnNextRoadMissionTarget(st, v9Scene.roadMission);
-  ctx.showToast?.(`🚶 道路委託啟動！沿${m.sideLabel}走 ${m.totalDistM}m（任務期間 PvP 保護，不可互射）`, 2800);
+  ctx.updateHudDom?.();
   ctx.syncSelf?.(true);
 }
 
@@ -995,14 +1113,22 @@ function spawnNextRoadMissionTarget(st, rm) {
   if (!rm || rm.done >= rm.goal) return;
   const wp = rm.waypoints[Math.min(rm.wpIdx, rm.waypoints.length - 1)];
   const roadPt = pickRoadsidePoint(st.lat, st.lng, 22, 42, wp ? wp.bear : (st.heading || 0));
+  const d = Math.round(distMeters(st.lat, st.lng, roadPt.lat, roadPt.lng));
+  const bear = bearingDeg(st.lat, st.lng, roadPt.lat, roadPt.lng);
+  const rel = getRelativeDirMeta(bear, st.heading || 0);
+  const cardZh = getCardinalZh(bear);
+
   if (rm.taskType === "collect") {
     spawnLootCrate(roadPt.lat, roadPt.lng, 2, "道路委託物資箱", { isRoadQuestItem: true });
+    ctx.showToast?.(`🎯 任務目標 (${rm.done + 1}/${rm.goal})：物資箱位於 ${rel.arrow}${rel.label}(${cardZh}) ${d}m`, 2800);
   } else {
     const mob = createMobFromArchetype(Math.random() < 0.5 ? "grunt" : "flanker", roadPt.lat, roadPt.lng, 1, 1.0, st.floor || 1, ctx.now(), rm.done);
     mob.lat = roadPt.lat; mob.lng = roadPt.lng; mob.dispLat = roadPt.lat; mob.dispLng = roadPt.lng;
     mob.isRoadQuestMob = true; mob.name = "道路游擊兵";
     st.dungeonEnemies.push(mob);
+    ctx.showToast?.(`🎯 任務目標 (${rm.done + 1}/${rm.goal})：游擊兵位於 ${rel.arrow}${rel.label}(${cardZh}) ${d}m`, 2800);
   }
+  ctx.updateHudDom?.();
 }
 
 function checkRoadMissionComplete(st) {
@@ -1135,6 +1261,7 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
   if (v9Scene.bounty && now > v9Scene.bounty.expiresAt) {
     v9Scene.bounty = null;
     ctx.showToast?.("⏳ 裝甲車緊急懸賞已逾時失效", 2000);
+    ctx.updateHudDom?.();
   }
   if (!Array.isArray(v9Scene.vehicles) || v9Scene.vehicles.length === 0) return;
 
@@ -1218,9 +1345,14 @@ function executeNpcOption(npc, opt) {
   }
   if (opt.action === "heal_wounded") {
     const reqId = opt.costItem || "med";
-    if (!st.devTestMode && Number(st.inv?.[reqId] || 0) <= 0) { ctx.showToast?.("💉 背包沒有恢復針劑，請先至商店購買", 1800); return; }
+    const bagCnt = Number(st.inv?.[reqId] || 0);
+    const quickCnt = Number(st.quickSupplies?.[reqId] || 0);
+    if (!st.devTestMode && bagCnt + quickCnt <= 0) { ctx.showToast?.("💉 背包與配額皆沒有恢復針劑，請先至商店購買", 1800); return; }
     if (npc.completed) { ctx.showToast?.("這名特勤已經接受過救治了！", 1500); closeNPCDialog(); return; }
-    if (!st.devTestMode) st.inv[reqId] -= 1;
+    if (!st.devTestMode) {
+      if (bagCnt > 0) st.inv[reqId] -= 1;
+      else st.quickSupplies[reqId] -= 1;
+    }
     st.coins = (st.coins || 0) + 120; st.points = (st.points || 0) + 15; npc.completed = true;
     const cratePos = offsetLatLng(npc.lat, npc.lng, 2.5, st.heading || 0);
     spawnLootCrate(cratePos.lat, cratePos.lng, 5, "灰狼的機密珍品箱");
@@ -1232,7 +1364,7 @@ function executeNpcOption(npc, opt) {
     npc.completed = true;
     if (!v9Scene.vehicles.some((v) => v.hp > 0)) spawnArmoredVehicle("apc", st.lat, st.lng, st.heading || 0, 26);
     ctx.playTone?.("npc"); ctx.showToast?.(`🎯 懸賞啟動！${opt.durationSec || 180} 秒內擊毀裝甲車即領 ＋${v9Scene.bounty.rewardCoins} 幣`, 2600);
-    closeNPCDialog(); return;
+    ctx.updateHudDom?.(); closeNPCDialog(); return;
   }
   if (opt.action === "repair_gear") {
     const cost = st.devTestMode ? 0 : Number(opt.costCoins || 60);
@@ -1264,7 +1396,10 @@ export function openNPCDialog(npc) {
   box.classList.remove("hidden", "under-attack");
   if (roleTag) roleTag.textContent = npc.roleTag || "特勤 NPC";
   if (nameEl) nameEl.textContent = npc.name;
-  if (textEl) textEl.textContent = npc.completed ? "協助已完成，祝你順利撤離！（若仍需交易請直接點選）" : npc.greeting;
+  if (textEl) {
+    textEl.style.whiteSpace = "pre-line";
+    textEl.textContent = npc.completed ? "協助已完成，祝你順利撤離！（若仍需交易請直接點選）" : npc.greeting;
+  }
 
   optsEl.innerHTML = "";
   (npc.options || []).forEach((opt) => {
