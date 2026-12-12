@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT v10.0 - style.css（縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包、補給配額與常駐任務追蹤卡樣式） */
+/* GLOBAL AR HUNT v10.0 - style.css（縮小按鈕、左右留白防返回、雙層腎上腺素扇形選單、整合背包、補給配額、常駐任務卡與橫直屏自適應） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -13,6 +13,8 @@
   --ally: #3b82f6;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bot: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
 }
 
 * {
@@ -46,7 +48,7 @@ html, body {
     radial-gradient(circle at 50% 14%, rgba(56, 189, 248, 0.16), transparent 52%),
     radial-gradient(circle at 80% 78%, rgba(34, 197, 94, 0.10), transparent 45%),
     var(--bg);
-  padding: calc(18px + var(--safe-top)) 16px calc(28px + var(--safe-bot));
+  padding: calc(18px + var(--safe-top)) calc(16px + var(--safe-right)) calc(28px + var(--safe-bot)) calc(16px + var(--safe-left));
 }
 
 .login-stack { width: 100%; max-width: 440px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
@@ -328,7 +330,11 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 
 /* ── 頂部三欄戰術 HUD ── */
-.hud-top { position: fixed; top: 0; left: 0; right: 0; z-index: 10; padding: calc(6px + var(--safe-top)) 6px 0; pointer-events: none; }
+.hud-top {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+  padding: calc(6px + var(--safe-top)) calc(6px + var(--safe-right)) 0 calc(6px + var(--safe-left));
+  pointer-events: none;
+}
 .hud-upper-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; width: 100%; }
 .hud-upper-row.hud-3col {
   display: grid;
@@ -529,7 +535,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 /* ── V10.0 底部操作區（左右留白 22px 防系統返回手勢 + 縮小按鈕 + 雙層扇形圓弧選單） ── */
 .hud-bottom {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
-  padding: 0 22px calc(10px + var(--safe-bot));
+  padding: 0 calc(22px + var(--safe-right)) calc(10px + var(--safe-bot)) calc(22px + var(--safe-left));
   pointer-events: none;
 }
 .hud-bottom > * { pointer-events: auto; }
@@ -841,7 +847,11 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .wp-name { font-size: 11px; font-weight: 800; line-height: 1.2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .wp-range { font-size: 9px; opacity: 0.72; line-height: 1.1; }
 
-.map-overlay { position: fixed; inset: 0; z-index: 30; background: #070b12; display: flex; flex-direction: column; padding-top: var(--safe-top); padding-bottom: var(--safe-bot); }
+.map-overlay {
+  position: fixed; inset: 0; z-index: 30; background: #070b12; display: flex; flex-direction: column;
+  padding-top: var(--safe-top); padding-bottom: var(--safe-bot);
+  padding-left: var(--safe-left); padding-right: var(--safe-right);
+}
 .map-topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: #0f1726; border-bottom: 1px solid var(--line); }
 .map-title-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .map-gps-info { font-size: 11px; color: #93c5fd; }
@@ -878,7 +888,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .ad-overlay {
   position: fixed; inset: 0; z-index: 60; background: radial-gradient(circle at 50% 25%, #172554, #050811 75%);
   display: flex; flex-direction: column; justify-content: space-between;
-  padding: calc(14px + var(--safe-top)) 16px calc(18px + var(--safe-bot));
+  padding: calc(14px + var(--safe-top)) calc(16px + var(--safe-right)) calc(18px + var(--safe-bot)) calc(16px + var(--safe-left));
 }
 .ad-topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ad-badge { font-size: 11px; font-weight: 800; letter-spacing: 0.6px; padding: 4px 10px; border-radius: 999px; background: rgba(245, 158, 11, 0.22); border: 1px solid rgba(251, 191, 36, 0.65); color: #fde68a; }
@@ -1046,4 +1056,115 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .npc-opt-btn {
   width: 100%; padding: 7px 10px; border-radius: 9px; font-size: 11.5px; font-weight: 700;
   text-align: left; background: rgba(30, 41, 59, 0.95); border: 1px solid rgba(56, 189, 248, 0.45); color: #e0f2fe;
+}
+
+/* ══════════════════════════════════════════════════════════
+   V10.0 橫屏自適應排版（確保手機橫拿時不遮擋中央準心、上下不重疊）
+   ══════════════════════════════════════════════════════════ */
+@media (orientation: landscape) and (max-height: 560px) {
+  .hud-top {
+    padding: calc(4px + var(--safe-top)) calc(10px + var(--safe-right)) 0 calc(10px + var(--safe-left));
+  }
+  .top-left-col { max-width: 132px; }
+  .radar-wrap { width: 60px; height: 60px; }
+  .radar-tag { font-size: 8px; padding: 1px 5px; }
+  .player-bare.floating-hud.compact-hud { margin-top: 2px; max-width: 128px; }
+  .player-name { font-size: 10px; }
+  .hud-party-roster { max-height: 76px; overflow-y: auto; }
+
+  .top-right-col { max-width: 165px; gap: 3px; }
+  .right-edge-dock { margin-right: 0; gap: 3px; }
+  .bag-edge-btn {
+    border-radius: 10px; border-right: 1.5px solid rgba(74, 222, 128, 0.8);
+    padding: 4px 8px; font-size: 10px;
+  }
+  .map-edge-btn {
+    border-radius: 9px; border-right: 1px solid rgba(56, 189, 248, 0.5);
+    padding: 4px 8px; font-size: 10px;
+  }
+  .map-edge-btn.settings-edge-btn { border-right: 1px solid rgba(148, 163, 184, 0.55); }
+
+  /* 頂部提示與任務卡收攏於上方中段，完全避開中央準心 */
+  .shield-banner { top: calc(30px + var(--safe-top)); font-size: 10px; padding: 3px 9px; }
+  .cover-banner { top: calc(52px + var(--safe-top)); font-size: 10px; padding: 3px 9px; }
+  .ac-banner { top: calc(74px + var(--safe-top)); font-size: 10px; padding: 3px 10px; }
+  .dungeon-banner { top: calc(30px + var(--safe-top)); font-size: 10.5px; padding: 4px 7px 4px 10px; }
+  .boss-warn-banner { top: calc(58px + var(--safe-top)); font-size: 10.5px; padding: 4px 11px; }
+  .dg-spectate-bar { top: calc(58px + var(--safe-top)); padding: 5px 10px; gap: 4px; }
+
+  .mission-tracker {
+    top: calc(30px + var(--safe-top));
+    width: min(44vw, 310px);
+    padding: 5px 8px 6px;
+  }
+  .mt-title { font-size: 11.5px; }
+  .mt-hint { font-size: 10px; }
+
+  /* 教學框、NPC 對話與 Toast 改置於中下方槍械欄上方，不壓準心 */
+  .tut-box {
+    top: auto;
+    bottom: calc(54px + var(--safe-bot));
+    max-width: min(52vw, 400px);
+    max-height: 48vh;
+    overflow-y: auto;
+    padding: 8px 10px;
+  }
+  .toast-box {
+    top: auto;
+    bottom: calc(56px + var(--safe-bot));
+    max-width: min(50vw, 340px);
+  }
+  .toast { font-size: 11px; padding: 4px 11px; }
+
+  /* 底部操作區精簡尺寸＋安全距＋槍械欄居中收攏 */
+  .hud-bottom {
+    padding: 0 calc(20px + var(--safe-right)) calc(6px + var(--safe-bot)) calc(20px + var(--safe-left));
+  }
+  .dungeon-near-btn, .airdrop-loot-btn, .pickup-btn {
+    margin: 0 auto 4px; padding: 5px 12px; font-size: 11px;
+  }
+  .ctrl-col { gap: 5px; }
+  .ctrl-riot-wrap { min-height: 54px; gap: 2px; }
+  .round-btn { width: 54px; height: 54px; }
+  .fire-btn { width: 62px; height: 62px; }
+  .rb-fire { font-size: 12.5px; }
+  .sub-btn { min-width: 48px; padding: 5px 6px; font-size: 9.5px; }
+
+  .radial-origin { width: 44px; height: 44px; }
+  .ro-icon { font-size: 14px; }
+  .fan-arc .fan-item { width: 44px; height: 44px; }
+  .radial-node[data-side="left"] .fan-arc .fan-item:nth-child(1) { --fx: 4px;  --fy: -74px; }
+  .radial-node[data-side="left"] .fan-arc .fan-item:nth-child(2) { --fx: 48px; --fy: -58px; }
+  .radial-node[data-side="left"] .fan-arc .fan-item:nth-child(3) { --fx: 74px; --fy: -16px; }
+  .radial-node[data-side="left"] .fan-arc .fan-item:nth-child(4) { --fx: 72px; --fy: 30px; }
+  .radial-node[data-side="right"] .fan-arc .fan-item:nth-child(1) { --fx: -4px;  --fy: -74px; }
+  .radial-node[data-side="right"] .fan-arc .fan-item:nth-child(2) { --fx: -48px; --fy: -58px; }
+  .radial-node[data-side="right"] .fan-arc .fan-item:nth-child(3) { --fx: -74px; --fy: -16px; }
+  .radial-node[data-side="right"] .fan-arc .fan-item:nth-child(4) { --fx: -72px; --fy: 30px; }
+  .radial-node[data-side="right"] .radial-adr-subfan { right: 108px; bottom: -6px; }
+  .radial-node[data-side="left"] .radial-adr-subfan { left: 108px; bottom: -6px; }
+
+  .weapon-strip {
+    max-width: 360px;
+    margin: 5px auto 0;
+    gap: 5px;
+  }
+  .w-chip { padding: 4px 4px; }
+  .wp-name { font-size: 10px; }
+  .wp-range { font-size: 8.5px; }
+
+  /* 彈窗、背包與戰術大地圖橫屏優化 */
+  .modal { max-width: min(86vw, 560px); max-height: 92vh; }
+  .modal-head { padding: 8px 14px; }
+  .modal-body { padding: 10px 12px 12px; }
+  .bag-shell { max-width: min(90vw, 620px); }
+  .bag-layout { max-height: 92vh; }
+  .bag-item-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+
+  .tac-map { min-height: 140px; }
+  .map-topbar { padding: 5px 10px; }
+  .map-bottombar { padding: 5px 10px 6px; gap: 4px; }
+  .map-ctrl-btn { padding: 5px 6px; font-size: 11px; }
+  .map-legend { font-size: 9.5px; gap: 3px 8px; }
+  .death-card { max-height: 92vh; overflow-y: auto; padding: 14px 16px; }
 }
