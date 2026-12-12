@@ -1,9 +1,9 @@
 // ==========================================================
 // weapons_fx.js v10.0（3D 雙引擎串接完整版）
-// 1. 優先透過 weapons_3d.js 渲染 Three.js 真 3D 體素槍械、配件紙娃娃與關節雙手換彈
-// 2. 將 3D 槍口與拋殼口座標同步回傳 2D 層，確保彈道與退殼粒子 1:1 對齊
-// 3. 若裝置不支援 WebGL 或 3D 載入失敗，自動無縫退回高精 2D 像素槍械防黑屏
-// 4. 保留泵動式霰彈槍逐發塞彈／拉護木拋殼、補板打針動作特效與三種投擲物手持模型
+// 1. 優先透過 weapons_3d.js 渲染 Three.js 真 3D 體素槍械、配件紙娃娃、ADS 舉槍過渡與分段機械換彈
+// 2. 透傳 dt、reloadStartAt、pumpReloadActive、pumpNextShellAt 與 pumpShellIntervalMs，讓泵動霰彈逐發動作 1:1 對齊
+// 3. 將 3D 槍口與拋殼口座標同步回傳 2D 層，確保彈道與退殼粒子 1:1 對齊
+// 4. 若裝置不支援 WebGL 或 3D 載入失敗，自動無縫退回高精 2D 像素槍械防黑屏
 // ==========================================================
 import { drawFirstPersonActionFx } from "./action_fx.js?v=10.0";
 import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=10.0";
@@ -130,7 +130,7 @@ function drawBlockyLeftHand(g, x = 58, y = -10, zOff = 0) {
   box(g, x - 18, x + 4, y - 28, y - 8, -28 + zOff, -10 + zOff, "#1e293b", "#0f172a", "#020617");
   box(g, x - 12, x + 8, y - 20, y - 4, -22 + zOff, -7 + zOff, "#334155", "#1e293b", "#0f172a");
   box(g, x - 6, x + 16, y - 10, y + 6, -13 + zOff, 6 + zOff, "#475569", "#334155", "#1e293b");
-  box(g, x - 3, x + 13, y + 3, y + 7.5, -13.5 + zOff, -7 + zOff, "#64748b", "#475569", "#334155");
+  box(g, x - 3, x + 13, y + 3, y + 7.5, -13.5 + zOff, -7 + zOff, "#64748b", "#475569", "#1e293b");
   box(g, x + 6, x + 17, y + 4, y + 10, -10 + zOff, -4 + zOff, "#64748b", "#475569", "#334155");
 }
 
@@ -909,7 +909,10 @@ function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scal
   ctx.restore();
 }
 
-function drawDynamicLeftHandAndAction(ctx, modelId, rawWeaponId, spec, scale, reloadProg, isReloading, pumpSlide, now) {
+function drawDynamicLeftHandAndAction(
+  ctx, modelId, rawWeaponId, spec, scale, reloadProg, isReloading, pumpSlide, now,
+  pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480
+) {
   if (THROWABLE_IDS.has(modelId)) return;
   const anchors = getWeaponAnimAnchors(modelId, rawWeaponId);
   const isPumpSg = isPumpShotgunId(modelId, rawWeaponId);
@@ -950,33 +953,28 @@ function drawDynamicLeftHandAndAction(ctx, modelId, rawWeaponId, spec, scale, re
 
   const p = clamp01(reloadProg);
 
-  if (isPumpSg || (modelId === "shotgun" && anchors.noMag)) {
-    if (p < 0.14) {
-      const t = p / 0.14;
-      hx = lerp(rest.x, 22, t);
-      hy = lerp(rest.y, -44, t);
-    } else if (p < 0.78) {
-      const sub = ((now % 480) / 480);
-      if (sub < 0.55) {
-        const t = sub / 0.55;
-        hx = lerp(18, 28, t);
-        hy = lerp(-54, -10, t);
-      } else {
-        const t = (sub - 0.55) / 0.45;
-        hx = lerp(28, 18, t);
-        hy = lerp(-10, -54, t);
-      }
-      showShellInHand = sub < 0.62;
-      shellColor = "#ef4444";
-    } else if (p < 0.94) {
-      const t = Math.sin(((p - 0.78) / 0.16) * Math.PI);
-      hx = rest.x - t * 28;
-      hy = rest.y - t * 3;
+  if (pumpReloadActive || isPumpSg || (modelId === "shotgun" && anchors.noMag)) {
+    const interval = Math.max(150, pumpShellIntervalMs || 480);
+    const sub = pumpNextShellAt > 0
+      ? clamp01(1 - (pumpNextShellAt - now) / interval)
+      : ((now % interval) / interval);
+    if (sub < 0.24) {
+      const t = sub / 0.24;
+      hx = lerp(22, 18, t);
+      hy = lerp(-36, -54, t);
+      showShellInHand = sub > 0.12;
+    } else if (sub < 0.84) {
+      const t = (sub - 0.24) / 0.60;
+      hx = lerp(18, 28, t);
+      hy = lerp(-54, -10, t);
+      showShellInHand = true;
     } else {
-      const t = (p - 0.94) / 0.06;
-      hx = lerp(rest.x, rest.x, t);
-      hy = lerp(rest.y, rest.y, t);
+      const t = (sub - 0.84) / 0.16;
+      hx = lerp(28, 22, t);
+      hy = lerp(-10, -36, t);
+      showShellInHand = false;
     }
+    shellColor = "#ef4444";
   } else if (modelId === "gl" || modelId === "rocket") {
     const m = anchors.magPos;
     if (p < 0.16) {
@@ -1271,7 +1269,9 @@ function drawMuzzleFlash(ctx, x, y, style, seed) {
 
 export function stepAndDrawWeaponFx({
   ctx, cw, ch, dt, now, weaponId, rawWeaponId = "", equippedMods = null, zoom = 1,
-  reloadingUntil = 0, reloadMs = 1500, equipUntil = 0, equipMs = 600,
+  reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
+  pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
+  equipUntil = 0, equipMs = 600,
   actionFx = null, riotActive = false, hidden = false,
   swayMult = 1, leftHand = false,
 }) {
@@ -1310,12 +1310,15 @@ export function stepAndDrawWeaponFx({
   const drawGun = !hidden && zoom <= 1 && actionHide < 0.96;
   const isPumpSg = isPumpShotgunId(modelId, uidKey);
   const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
-  const reloadProg = isReloading ? clamp01(1 - (reloadingUntil - now) / reloadMs) : 0;
+  const totalDur = reloadStartAt > 0 && reloadingUntil > reloadStartAt ? (reloadingUntil - reloadStartAt) : reloadMs;
+  const reloadProg = isReloading
+    ? (reloadStartAt > 0 ? clamp01((now - reloadStartAt) / Math.max(1, totalDur)) : clamp01(1 - (reloadingUntil - now) / Math.max(1, reloadMs)))
+    : 0;
   let pumpSlide = 0;
 
   if (drawGun) {
     if (isReloading) {
-      if (isPumpSg && reloadProg >= 0.78 && reloadProg <= 0.94) {
+      if (isPumpSg && !pumpReloadActive && reloadProg >= 0.78 && reloadProg <= 0.94) {
         pumpSlide = Math.sin(((reloadProg - 0.78) / 0.16) * Math.PI);
       }
     } else if (isPumpSg && fxState.pumpStartMs > 0) {
@@ -1335,12 +1338,14 @@ export function stepAndDrawWeaponFx({
 
   const flashActive = performance.now() < fxState.flashUntil && !THROWABLE_IDS.has(modelId);
 
-  // ── 優先走 Three.js 真 3D 第一人稱武器渲染（含橫直屏透視適配與關節雙手換彈） ──
+  // ── 優先走 Three.js 真 3D 第一人稱武器渲染（含 ADS 舉槍過渡與分段機械換彈） ──
   let rendered3D = false;
   try {
     const res3d = updateAndRenderWeapon3D({
-      cw, ch, now, modelId, rawWeaponId: uidKey, equippedMods, zoom,
-      reloadingUntil, reloadMs, equipUntil, equipMs,
+      cw, ch, dt: safeDt, now, modelId, rawWeaponId: uidKey, equippedMods, zoom,
+      reloadingUntil, reloadMs, reloadStartAt,
+      pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs,
+      equipUntil, equipMs,
       actionHide, riotActive, hidden, swayMult, leftHand,
       recoil: fxState.recoil,
       flashActive, flashStyle: fxState.soundStyle, pumpSlide,
@@ -1420,7 +1425,10 @@ export function stepAndDrawWeaponFx({
         H * tf.scale
       );
       drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, true);
-      drawDynamicLeftHandAndAction(ctx, modelId, uidKey, spec, tf.scale, reloadProg, isReloading, pumpSlide, now);
+      drawDynamicLeftHandAndAction(
+        ctx, modelId, uidKey, spec, tf.scale, reloadProg, isReloading, pumpSlide, now,
+        pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs
+      );
       ctx.restore();
     } else {
       fxState.lastMuzzleWorld = null;
