@@ -1,9 +1,9 @@
 // ==========================================================
-// renderer.js v10.0 (副武 40mm 榴彈同步爆圈準心＋室內 CQB 視覺優先強吸附＋動態撤出口＋副本淨空＋重疊多互動完整版)
-// 1. 副武 40mm 榴彈（P13/P14）比照重武榴彈：AR 橘色 10m 爆傷圈、仰角控距、過近自傷警示與雷達落點爆圈同步
-// 2. 強化室內空間作戰：同樓層 55m 內無視 GPS 飄移方位，鏡頭拍到真人直接強吸附 3D 模型與命中框（含平滑防抖）
+// renderer.js v10.0 (室內／室外 AI 世界座標鎖定防拖曳＋防忽大忽小＋副武 40mm 榴彈爆圈＋動態撤出口完整版)
+// 1. 修復室內與室外 AI 兩大問題：僅於 AI 新辨識幀更新 3D 世界座標（鏡頭轉動不再拖曳模型），並加入邊緣裁切鎖距與距離低通濾波（消除忽大忽小）
+// 2. 副武 40mm 榴彈（P13/P14）比照重武榴彈：AR 橘色 10m 爆傷圈、仰角控距、過近自傷警示與雷達落點爆圈同步
 // 3. 突圍撤出口：雷達 150m 內亮綠脈衝菱形（150m 外貼邊亮綠箭頭），AR 靠近 10m 顯示撤離光柱與撤離鈕
-// 4. 透傳 reloadType 與輪轉／泵動榴彈逐發裝填提示，適配 5 種新敵對生物與武裝悍馬車圖示
+// 4. 透傳 reloadType 與輪轉／泵動榴彈逐發裝填提示，適配全 7 種載具（含高空直升機／低矮 UGV）與 18 種敵軍判定框
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -26,14 +26,14 @@ import {
 import { syncCharacters3D } from "./characters_3d.js?v=10.0";
 import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=10.0";
 
-export const RADAR_RANGE_M = 150;          // 雷達等比例街道底圖半徑 (150m)
-export const RADAR_PLAYER_RANGE_M = 1200;  // 超出 150m 至 1200m 貼雷達邊緣顯示
-export const AR_MAX_RANGE_M = 1000;        // AR 射擊畫面顯示距離
-export const NPC_AR_VISIBLE_M = 12;        // 12m 進場顯示
-export const NPC_AR_HIDE_M = 15;           // 15m 離場才隱藏（防邊界閃爍）
-export const CRATE_AR_VISIBLE_M = 12;      // 寶箱同 NPC：12m 進場、15m 離場
+export const RADAR_RANGE_M = 150;
+export const RADAR_PLAYER_RANGE_M = 1200;
+export const AR_MAX_RANGE_M = 1000;
+export const NPC_AR_VISIBLE_M = 12;
+export const NPC_AR_HIDE_M = 15;
+export const CRATE_AR_VISIBLE_M = 12;
 export const CRATE_AR_HIDE_M = 15;
-export const SITE_OPEN_M = 5;              // 中小型公園副本靠近 5m 內才可開啟
+export const SITE_OPEN_M = 5;
 export const FOV_H_DEG = 58;
 export const FOV_V_DEG = 46;
 export const FOV_H_LANDSCAPE_DEG = 74;
@@ -79,7 +79,7 @@ function estimateVisualDistM(boxHFrac, fovVDeg, zoom) {
     ? getScene3D().worldCamera.fov
     : clamp(fovVDeg / Math.max(1, zoom), 10, 115);
   const tanHalf = Math.max(0.08, Math.tan(toRad(effFovV * 0.5)));
-  return clamp(ASSUMED_HUMAN_HEIGHT_M / (2 * tanHalf * hFrac), 1.6, 55);
+  return clamp(ASSUMED_HUMAN_HEIGHT_M / (2 * tanHalf * hFrac), 1.8, 55);
 }
 
 function unprojectPersonFoot3D(footPxX, footPxY, cw, ch, distM) {
@@ -90,8 +90,21 @@ function unprojectPersonFoot3D(footPxX, footPxY, cw, ch, distM) {
   const ndcY = -(footPxY / ch) * 2 + 1;
   _rayVec.set(ndcX, ndcY, 0.5).unproject(cam);
   if (_rayVec.lengthSq() < 1e-6) return null;
-  _rayVec.normalize().multiplyScalar(clamp(distM, 1.5, 60));
+  _rayVec.normalize().multiplyScalar(clamp(distM, 1.8, 60));
   return { x: _rayVec.x, y: _rayVec.y, z: _rayVec.z };
+}
+
+function projectWorldFootToBox(worldPos, cw, ch, mult = 1) {
+  if (!worldPos || !isScene3DReady()) return null;
+  const top = projectWorldPointToScreen(worldPos.x, worldPos.y + ASSUMED_HUMAN_HEIGHT_M * mult, worldPos.z, cw, ch);
+  const bot = projectWorldPointToScreen(worldPos.x, worldPos.y, worldPos.z, cw, ch);
+  if (!top || !bot || !top.inFront || !bot.inFront) return null;
+  const h = clamp(Math.abs(bot.y - top.y), 24, 280);
+  const w = clamp(h * 0.50, 16, 175);
+  const sx = (top.x + bot.x) * 0.5;
+  const sy = (top.y + bot.y) * 0.5;
+  const visible = sx >= -w && sx <= cw + w && sy >= -h && sy <= ch + h;
+  return { visible, sx, sy, w, h };
 }
 
 const visibleFieldIds = new Set();
@@ -387,7 +400,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 1) 副本與隨機事件敵軍（偵察無人機採用浮空判定框 1.05m~1.90m）
+  // 1) 副本與隨機事件敵軍（支援浮空無人機與低矮機械戰犬判定框）
   if (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.length > 0) {
     state.dungeonEnemies.forEach((mob) => {
       if (!mob || (mob.hp ?? 0) <= 0) return;
@@ -397,11 +410,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const p = projectGeo(state, mLat, mLng, floorDiff, cw, ch, zoom);
       if (p.dist > AR_MAX_RANGE_M) return;
 
-      const isDrone = mob.kind === "drone" || Boolean(mob.isFlying);
-      const bossMult = mob.isBoss ? 1.35 : ((mob.kind === "heavy_mg" || mob.kind === "flamer") ? 1.12 : 1);
+      const isDrone = mob.kind === "drone" || mob.kind === "fpv_drone" || Boolean(mob.isFlying);
+      const isLow = mob.kind === "wardog" || Boolean(mob.isLow);
+      const bossMult = mob.isBoss ? 1.35 : (mob.kind === "juggernaut" ? 1.25 : ((mob.kind === "heavy_mg" || mob.kind === "flamer") ? 1.12 : 1));
       const box3d = isDrone
         ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.25, cw, ch, 22, 150, 20, 120, 1.05)
-        : projectEntityBox3D(state, mLat, mLng, floorDiff, 1.84 * bossMult * sizeBoost, 0.54, cw, ch, 18, 160, 24, 240, 0);
+        : (isLow
+          ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.15, cw, ch, 22, 150, 20, 120, 0)
+          : projectEntityBox3D(state, mLat, mLng, floorDiff, 1.84 * bossMult * sizeBoost, 0.54, cw, ch, 18, 160, 24, 240, 0));
 
       if (box3d) {
         if (!box3d.visible) return;
@@ -410,13 +426,13 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       }
       if (!p.visible) return;
       const sc = clamp(15 / Math.max(p.dist, 2), 0.14, 1.05) * Math.min(zoom, 2.4) * bossMult;
-      const w = clamp((isDrone ? 76 : 82) * sc * sizeBoost, 18, 132);
-      const h = clamp((isDrone ? 56 : 104) * sc * sizeBoost, 20, 152);
+      const w = clamp((isDrone || isLow ? 76 : 82) * sc * sizeBoost, 18, 132);
+      const h = clamp((isDrone || isLow ? 56 : 104) * sc * sizeBoost, 20, 152);
       list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, wallBlocked: false, dead: false });
     });
   }
 
-  // 2) 巡邏武裝悍馬車／裝甲車／主戰坦克
+  // 2) 全 7 種巡邏載具（含高空武裝直升機與低矮無人戰車）
   const v9 = getV9SceneEntities?.();
   if (v9 && Array.isArray(v9.vehicles)) {
     v9.vehicles.forEach((veh) => {
@@ -427,9 +443,12 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const p = projectGeo(state, vLat, vLng, floorDiff, cw, ch, zoom);
       if (p.dist > AR_MAX_RANGE_M) return;
 
-      const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee");
-      const vehH = (veh.isTank ? 2.15 : (isHumvee ? 1.85 : 1.95)) * sizeBoost;
-      const box3d = projectEntityBox3D(state, vLat, vLng, floorDiff, vehH, isHumvee ? 1.38 : 1.55, cw, ch, 30, 240, 22, 180, 0);
+      const isHeli = Boolean(veh.isHeli || veh.kind === "heli");
+      const isUgv = Boolean(veh.isUgv || veh.kind === "ugv");
+      const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee" || veh.kind === "pickup");
+      const vehH = (veh.isTank ? 2.15 : (isHeli ? 2.3 : (isUgv ? 0.95 : (isHumvee ? 1.85 : 1.95)))) * sizeBoost;
+      const altY = isHeli ? (Number(veh.altitudeM) || 14) : 0;
+      const box3d = projectEntityBox3D(state, vLat, vLng, floorDiff, vehH, isHeli ? 1.75 : (isHumvee ? 1.38 : 1.55), cw, ch, 30, 260, 22, 190, altY);
       if (box3d) {
         if (!box3d.visible) return;
         list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, wallBlocked: false, dead: false });
@@ -443,7 +462,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 3) 真人玩家與測試標靶（室內空間作戰模式保留同樓層 55m 內所有玩家進入視覺配對，不受 GPS 飄移背向剔除）
+  // 3) 真人玩家與測試標靶
   const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
   const isIndoor = state.aiMode === "indoor";
   const isOutdoor = state.aiMode === "outdoor";
@@ -529,7 +548,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   state.enemies.forEach((e) => pushPlayerBase(e, false));
   if (state.targetsEnabled) state.targets.forEach((t) => pushPlayerBase(t, true));
 
-  // 4) 室內空間作戰（視覺優先強吸附）& 戶外 3D 真人貼合 AI 視覺配對引擎
+  // 4) 室內／室外 AI 視覺配對引擎（世界座標鎖定防拖曳＋邊緣裁切防縮放）
   if (aiActive) {
     const realPlayers = playerEntries.filter((e) => !e.isTest && !e.dead);
     const aiBoxes = Array.isArray(state.aiBoxes) ? state.aiBoxes : [];
@@ -539,12 +558,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     const pairs = [];
 
     if (isIndoor) {
-      // ── 室內模式：同樓層 55m 內無視 GPS 飄移方位，直接對齊鏡頭內真人 ──
       realPlayers.forEach((ent, pIdx) => {
         if ((ent.raw.floor || 1) !== state.floor || ent.gpsDist > INDOOR_PRESENCE_MAX_M) return;
         const playerMoving = ent.raw.moveState === "walk" || ent.raw.moveState === "run";
         const prevMem = aiTrackMemory.get(ent.raw.uid);
         const hasMem = Boolean(prevMem && (now - prevMem.lastSeenAt) <= 1500);
+        const memProj = (hasMem && prevMem.worldPos) ? projectWorldFootToBox(prevMem.worldPos, cw, ch, ent._mult) : null;
+        const refX = memProj ? memProj.sx : (hasMem ? prevMem.sx : cw * 0.5);
+        const refY = memProj ? memProj.sy : (hasMem ? prevMem.sy : ch * 0.5);
 
         aiBoxes.forEach((b, bIdx) => {
           const bx = (b.x + b.w * 0.5) * cw;
@@ -553,7 +574,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
           const boxMoving = (b.speed || 0) >= 0.065;
 
           let score = hasMem
-            ? Math.hypot(bx - prevMem.sx, by - prevMem.sy) * 0.85
+            ? Math.hypot(bx - refX, by - refY) * 0.85
             : Math.hypot(bx - cw * 0.5, by - ch * 0.5) * 0.35 + (ent.gpsVisible ? Math.hypot(bx - ent.gpsSx, by - ent.sy) * 0.12 : 35);
 
           if (playerMoving !== boxMoving) score += crowdDetected ? 48 : 16;
@@ -564,7 +585,6 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
         });
       });
     } else if (isOutdoor) {
-      // ── 戶外模式：5~45m 方位與測距雙重校核 ──
       const maxPxDist = crowdDetected ? 88 : 140;
       const maxAzDeg = 12;
 
@@ -607,24 +627,58 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 
       const ent = realPlayers[pair.pIdx];
       const prevMem = aiTrackMemory.get(ent.raw.uid);
-      const targetW = clamp(pair.bw * 0.78, 18, 175) * ent._mult;
-      const targetH = clamp(pair.bh * 0.92, 26, 280) * ent._mult;
-      const targetDist = isIndoor ? pair.estDist : (ent.gpsDist * 0.35 + pair.estDist * 0.65);
+      const boxSeenAt = pair.box.seenAt || 0;
+      const isNewDetection = !prevMem || !prevMem.worldPos || (boxSeenAt > 0 && boxSeenAt !== prevMem.boxSeenAt);
 
-      let sx = pair.bx, sy = pair.by, w = targetW, h = targetH, dist = targetDist;
-      if (isIndoor && prevMem && (now - prevMem.lastSeenAt) <= 900 && Math.hypot(pair.bx - prevMem.sx, pair.by - prevMem.sy) < 180) {
-        sx = prevMem.sx + (pair.bx - prevMem.sx) * 0.55;
-        sy = prevMem.sy + (pair.by - prevMem.sy) * 0.55;
-        w = prevMem.w + (targetW - prevMem.w) * 0.55;
-        h = prevMem.h + (targetH - prevMem.h) * 0.55;
-        dist = prevMem.dist + (targetDist - prevMem.dist) * 0.55;
+      let worldPos = prevMem?.worldPos || null;
+      let dist = prevMem?.dist ?? (isIndoor ? pair.estDist : (ent.gpsDist * 0.35 + pair.estDist * 0.65));
+
+      if (isNewDetection) {
+        const isEdgeClipped = pair.box.y <= 0.04 || (pair.box.y + pair.box.h) >= 0.94;
+        const rawDist = isIndoor ? pair.estDist : (ent.gpsDist * 0.35 + pair.estDist * 0.65);
+
+        if (prevMem && (now - prevMem.lastSeenAt) <= 1500) {
+          if (isEdgeClipped) {
+            dist = prevMem.dist;
+          } else {
+            const dDiff = rawDist - prevMem.dist;
+            if (Math.abs(dDiff) >= 0.35) {
+              dist = prevMem.dist + clamp(dDiff, -1.2, 1.2) * 0.22;
+            } else {
+              dist = prevMem.dist;
+            }
+          }
+        } else {
+          dist = rawDist;
+        }
+
+        const footX = pair.bx;
+        const footY = clamp(pair.by + pair.bh * 0.5, ch * 0.18, ch * 0.99);
+        const rawWorldPos = unprojectPersonFoot3D(footX, footY, cw, ch, dist);
+
+        if (rawWorldPos && prevMem?.worldPos && (now - prevMem.lastSeenAt) <= 1200) {
+          const d3d = Math.hypot(rawWorldPos.x - prevMem.worldPos.x, rawWorldPos.z - prevMem.worldPos.z);
+          if (d3d < 4.5) {
+            worldPos = {
+              x: prevMem.worldPos.x + (rawWorldPos.x - prevMem.worldPos.x) * 0.48,
+              y: prevMem.worldPos.y + (rawWorldPos.y - prevMem.worldPos.y) * 0.35,
+              z: prevMem.worldPos.z + (rawWorldPos.z - prevMem.worldPos.z) * 0.48,
+            };
+          } else {
+            worldPos = rawWorldPos;
+          }
+        } else {
+          worldPos = rawWorldPos;
+        }
       }
 
-      const footX = sx;
-      const footY = clamp(sy + pair.bh * 0.5, ch * 0.18, ch * 0.99);
-      const worldPos = unprojectPersonFoot3D(footX, footY, cw, ch, dist);
+      const proj = projectWorldFootToBox(worldPos, cw, ch, ent._mult);
+      const sx = proj ? proj.sx : pair.bx;
+      const sy = proj ? proj.sy : pair.by;
+      const w = proj ? proj.w : clamp(pair.bw * 0.78, 18, 175) * ent._mult;
+      const h = proj ? proj.h : clamp(pair.bh * 0.92, 26, 280) * ent._mult;
 
-      ent.visible = true;
+      ent.visible = proj ? proj.visible : true;
       ent.aiSnapped = true;
       ent.wallBlocked = false;
       ent.aiDistM = dist;
@@ -637,10 +691,10 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 
       aiTrackMemory.set(ent.raw.uid, {
         sx, sy, w, h, dist, aiDistM: dist,
-        worldPos, lastSeenAt: now,
+        worldPos, boxSeenAt, lastSeenAt: now,
       });
 
-      if (isOutdoor && !crowdDetected && ent.gpsDist >= 6) {
+      if (isOutdoor && isNewDetection && !crowdDetected && ent.gpsDist >= 6) {
         const errDeg = ((pair.bx - ent.gpsSx) / Math.max(1, cw)) * (fovH / zoom);
         if (Math.abs(errDeg) >= 1.2 && Math.abs(errDeg) <= 18) {
           state.pendingCompassNudge = -errDeg * 0.04;
@@ -653,13 +707,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       if (usedPlayers.has(pIdx)) return;
       const mem = aiTrackMemory.get(ent.raw.uid);
       if (mem && (now - mem.lastSeenAt) <= graceMs) {
-        ent.visible = true;
+        const proj = projectWorldFootToBox(mem.worldPos, cw, ch, ent._mult);
+        ent.visible = proj ? proj.visible : true;
         ent.aiSnapped = true;
         ent.wallBlocked = false;
-        ent.sx = mem.sx;
-        ent.sy = mem.sy;
-        ent.w = mem.w;
-        ent.h = mem.h;
+        ent.sx = proj ? proj.sx : mem.sx;
+        ent.sy = proj ? proj.sy : mem.sy;
+        ent.w = proj ? proj.w : mem.w;
+        ent.h = proj ? proj.h : mem.h;
         ent.dist = mem.dist;
         ent.aiDistM = mem.aiDistM;
         ent.aiWorldPos = mem.worldPos;
@@ -843,7 +898,6 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     ctx.restore();
   };
 
-  // ── 突圍模式動態撤出口：150m 內顯示「亮綠脈衝菱形」，150m 外貼邊顯示「亮綠導引箭頭」 ──
   if (state.inDungeon && state.dungeon?.modeId === "extraction") {
     const ex = getActiveExtractionPoint();
     if (ex) {
@@ -930,7 +984,7 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     });
     (v9.vehicles || []).forEach((v) => {
       if (!v || (v.hp ?? 0) <= 0) return;
-      const vCol = (v.isHumvee || v.kind === "humvee") ? "#eab308" : (PARTY_COLORS.vehicle || "#f97316");
+      const vCol = (v.isHeli || v.kind === "heli") ? "#38bdf8" : ((v.isHumvee || v.kind === "humvee" || v.kind === "pickup") ? "#eab308" : (PARTY_COLORS.vehicle || "#f97316"));
       plotDot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, vCol, 4.4, "#ffffff", 1.4, RADAR_PLAYER_RANGE_M);
     });
   }
@@ -1053,7 +1107,6 @@ export function renderArFrame({
     ctx.restore();
   }
 
-  // ── 突圍模式撤出口：靠近 10m 內時於 AR 畫面繪製亮綠撤離光柱並顯示撤離按鈕 ──
   const extractBtn = $("btn-extract-now");
   let nearExtract = null;
   if (state.inDungeon && state.dungeon?.modeId === "extraction" && !isSpectating && now >= state.deadUntil) {
@@ -1103,7 +1156,6 @@ export function renderArFrame({
     }
   }
 
-  // ── 掃描可見寶箱與 NPC（進入副本後自動隱藏副本範圍內野外寶箱與 NPC；NPC／寶箱分開追蹤以便重疊並存） ──
   const visibleCrates = [];
   const visibleNpcs = [];
   let nearestNpc = null;
@@ -1183,7 +1235,6 @@ export function renderArFrame({
     }
   }
 
-  // ── 1) 副本與空投靠近按鈕 ──
   const lootBtn = $("btn-open-airdrop");
   const nearBtn = $("btn-near-dungeon");
   if (lootBtn) {
@@ -1242,7 +1293,6 @@ export function renderArFrame({
     }
   }
 
-  // ── 2) 場景實體繪製（寶箱／NPC）與重疊多互動按鈕同步 ──
   if (v9) {
     visibleCrates.forEach(({ raw: c, p }) => {
       const effD = Math.max(p.dist, 3.2);
@@ -1361,7 +1411,6 @@ export function renderArFrame({
     }
   }
 
-  // ── 3) 可射擊目標繪製 ──
   projectedTargets.forEach((t) => {
     if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
     const x = t.sx - t.w / 2;
@@ -1371,7 +1420,8 @@ export function renderArFrame({
     try {
       if (t.isVehicle) {
         const veh = t.raw;
-        const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee");
+        const isHeli = Boolean(veh.isHeli || veh.kind === "heli");
+        const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee" || veh.kind === "pickup");
         const isCharging = Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
         if (!vehCrates3DActive) {
           ctx.save();
@@ -1389,7 +1439,7 @@ export function renderArFrame({
         const barY = y - 10;
         ctx.fillStyle = "rgba(0,0,0,0.78)";
         ctx.fillRect(t.sx - bw / 2, barY, bw, 5.5);
-        ctx.fillStyle = isCharging ? "#fde047" : (isHumvee ? "#eab308" : "#f97316");
+        ctx.fillStyle = isCharging ? "#fde047" : (isHeli ? "#38bdf8" : (isHumvee ? "#eab308" : "#f97316"));
         ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(veh.hp / Math.max(1, veh.maxHp || 1), 0, 1), 5.5);
         if ((veh.maxArmor || 0) > 0) {
           ctx.fillStyle = "#38bdf8";
@@ -1400,10 +1450,10 @@ export function renderArFrame({
         ctx.textAlign = "center";
         ctx.shadowColor = "rgba(0,0,0,0.92)";
         ctx.shadowBlur = 3;
-        ctx.fillStyle = isCharging ? "#fde047" : (isHumvee ? "#fef08a" : "#fed7aa");
+        ctx.fillStyle = isCharging ? "#fde047" : (isHeli ? "#bae6fd" : (isHumvee ? "#fef08a" : "#fed7aa"));
         const tierTag = veh.tier ? `[T${veh.tier}] ` : "";
-        const vIcon = isHumvee ? "🚙" : "🚜";
-        ctx.fillText(`${vIcon} ${tierTag}${veh.name || "裝甲載具"}${isCharging ? " ⚡主砲蓄力!" : ""}`, t.sx, barY - ((veh.maxArmor || 0) > 0 ? 8 : 4));
+        const vIcon = isHeli ? "🚁" : (veh.kind === "pickup" ? "🛻" : (veh.kind === "ugv" ? "🤖" : (isHumvee ? "🚙" : "🚜")));
+        ctx.fillText(`${vIcon} ${tierTag}${veh.name || "裝甲載具"}${isCharging ? " ⚡蓄力!" : ""}`, t.sx, barY - ((veh.maxArmor || 0) > 0 ? 8 : 4));
         ctx.fillStyle = "#e2e8f0";
         ctx.fillText(`${Math.round(t.dist)}m · HP ${Math.round(veh.hp)}`, t.sx, y + t.h + 12);
         return;
@@ -1418,7 +1468,7 @@ export function renderArFrame({
         const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
         const isAiming = !isStunned && (
           (mob.kind === "sniper" && timeToAtk < 1200)
-          || (["shooter", "grunt", "heavy_mg", "flamer", "jammer", "berserker", "drone", "commando"].includes(mob.kind) && timeToAtk < 850)
+          || (["shooter", "grunt", "heavy_mg", "juggernaut", "flamer", "jammer", "berserker", "drone", "commando", "stealth", "wardog"].includes(mob.kind) && timeToAtk < 850)
         );
         const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
         const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
@@ -1461,7 +1511,7 @@ export function renderArFrame({
               : (isEnraged ? "#fca5a5"
                 : (isThrowing ? "#fb923c"
                   : (mob.kind === "jammer" ? "#67e8f9"
-                    : (mob.kind === "flamer" ? "#fdba74"
+                    : (mob.kind === "flamer" || mob.kind === "bomber" ? "#fdba74"
                       : (isAiming ? "#fde047"
                         : (isHealing ? "#4ade80" : "#ffffff"))))))));
         const stateTag = isCharging
@@ -1472,9 +1522,13 @@ export function renderArFrame({
                 : (mob.kind === "flamer" && isAiming ? " 🔥噴火!"
                   : (mob.kind === "jammer" ? " 📡干擾"
                     : (mob.kind === "drone" ? " 🛸浮空"
-                      : (isAiming ? " 🎯瞄準"
-                        : (isHealing ? " ⛑️治療"
-                          : (isDashing ? " 💨突進" : "")))))))));
+                      : (mob.kind === "fpv_drone" ? " 💥自爆機"
+                        : (mob.kind === "bomber" ? " 💣爆衝"
+                          : (mob.kind === "wardog" ? " 🐕戰犬"
+                            : (mob.kind === "stealth" ? " 👻迷彩"
+                              : (isAiming ? " 🎯瞄準"
+                                : (isHealing ? " ⛑️治療"
+                                  : (isDashing ? " 💨突進" : "")))))))))))));
         const tierLabel = mob.tier ? `[T${mob.tier}] ` : "";
         const questPrefix = mob.isRoadQuestMob ? "🎯任務·" : "⬛ ";
         ctx.fillText(`${questPrefix}${tierLabel}${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4));
@@ -1620,7 +1674,6 @@ export function renderArFrame({
     }
   });
 
-  // ── 4) 投擲物、火箭、爆炸、煙霧與彈道繪製 ──
   ctx.save();
   try {
     state.flyingGrenades.forEach((g) => {
@@ -1733,7 +1786,6 @@ export function renderArFrame({
     ctx.restore();
   }
 
-  // ── 5) 強制重設畫布狀態後再繪製第一人稱武器／動作特效與準心 ──
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
