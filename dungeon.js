@@ -1016,7 +1016,9 @@ function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now) {
 
 export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCount = 1, floor = 1, now = ctx.now()) {
   const diffRange = getDifficultyRange(modeId, difficulty);
-  const teamMult = 1 + Math.max(0, teamCount - 1) * 0.45;
+  const extraMembers = Math.max(0, Math.floor(teamCount) - 1);
+  const teamMult = 1 + extraMembers * 0.45;
+  const extraCount = Math.min(4, extraMembers);
   const mobs = [];
 
   if (modeId === "boss") {
@@ -1024,7 +1026,10 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
     const guards = difficulty === "hell"
       ? ["juggernaut", "stealth", "medic", "fpv_drone", "jammer"]
       : (difficulty === "hard" ? ["shield", "wardog", "medic", "bomber"] : ["grunt", "drone", "wardog", "shield"]);
-    guards.forEach((k, i) => mobs.push(createMobFromArchetype(k, siteLat, siteLng, diffRange, teamMult, floor, now, i + 1)));
+    const totalGuards = guards.length + extraCount;
+    for (let i = 0; i < totalGuards; i++) {
+      mobs.push(createMobFromArchetype(guards[i % guards.length], siteLat, siteLng, diffRange, teamMult, floor, now, i + 1));
+    }
     return mobs;
   }
 
@@ -1036,7 +1041,7 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
       ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
       : ["grunt", "rusher", "drone", "wardog", "bomber", "flanker", "berserker", "medic", "shield"];
     v9Scene.extractionZoneTier = isHard ? 4 : 2;
-    const initCount = isHard ? 4 : 3;
+    const initCount = (isHard ? 4 : 3) + extraCount;
     for (let i = 0; i < initCount; i++) {
       const k = pool[Math.floor(Math.random() * pool.length)];
       const mob = createMobFromArchetype(k, siteLat, siteLng, extRange, teamMult, floor, now, i);
@@ -1049,7 +1054,8 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
   const pool = modeId === "airdrop"
     ? (difficulty === "hard" ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "jammer", "medic"] : ["grunt", "wardog", "bomber", "drone", "shield"])
     : (wave === 1 ? ["grunt", "rusher", "drone", "wardog", "bomber"] : ["commando", "stealth", "fpv_drone", "shield", "jammer", "juggernaut"]);
-  const count = modeId === "airdrop" ? (difficulty === "hard" ? 5 : 3) : (difficulty === "hell" ? 6 : (difficulty === "hard" ? 5 : 4));
+  const baseCount = modeId === "airdrop" ? (difficulty === "hard" ? 5 : 3) : (difficulty === "hell" ? 6 : (difficulty === "hard" ? 5 : 4));
+  const count = baseCount + extraCount;
   const waveRange = wave > 1 ? [Math.min(diffRange[1], diffRange[0] + 1), diffRange[1]] : diffRange;
   for (let i = 0; i < count; i++) {
     mobs.push(createMobFromArchetype(pool[i % pool.length], siteLat, siteLng, waveRange, teamMult, floor, now, i));
@@ -1059,8 +1065,10 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
 
 export function buildBossSummonMobs(difficulty, bossLat, bossLng, teamCount = 1, floor = 1, now = ctx.now()) {
   const diffRange = getDifficultyRange("boss", difficulty);
-  const teamMult = 1 + Math.max(0, teamCount - 1) * 0.35;
+  const extraMembers = Math.max(0, Math.floor(teamCount) - 1);
+  const teamMult = 1 + extraMembers * 0.35;
   const picks = difficulty === "hell" ? ["fpv_drone", "stealth", "bomber"] : ["wardog", "fpv_drone"];
+  if (teamCount >= 3) picks.push(difficulty === "hell" ? "commando" : "bomber");
   return picks.map((k, i) => createMobFromArchetype(k, bossLat, bossLng, diffRange, teamMult, floor, now, 80 + i));
 }
 
@@ -1130,10 +1138,8 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   const pref = mob.preferredRange || 18;
 
   if (mob.isSuicide) {
-    // FPV 自殺機與爆裂衝鋒兵直線高速撲向玩家
     moveBearing = bearToTgt;
   } else if (mob.isZigzag) {
-    // 機械戰犬左右蛇行高速逼近
     moveBearing = dist > 6 ? normDeg(bearToTgt + (mob.strafeDir || 1) * 42) : bearToTgt;
   } else if (dist < pref * 0.65) {
     moveBearing = normDeg(bearToTgt + 180 + (mob.strafeDir || 1) * 35);
@@ -1192,7 +1198,7 @@ export function getModeReward(modeId, difficulty, isLeader = true, isTest = fals
   return { coins: r.coins || 0, pts: isLeader ? (r.pts || 0) : (r.memberPts != null ? r.memberPts : (r.pts || 0)), dropMin: r.dropMin || 0, dropMax: r.dropMax || 0 };
 }
 
-// ── V10.0 全 7 種載具生成（悍馬／武裝皮卡／無人戰車UGV／裝甲車／機砲IFV／武裝直升機／主戰坦克） ──
+// ── V10.0 全 7 種載具生成（支援組隊人數動態強化血甲） ──
 export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playerHeading = 0, distM = 28, extra = {}) {
   const now = ctx.now();
   const validKinds = new Set(["humvee", "pickup", "ugv", "apc", "ifv", "heli", "tank"]);
@@ -1201,8 +1207,9 @@ export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playe
   const tier = extra.forcedTier != null ? clamp(extra.forcedTier, 1, 7) : rollTierInRange(vSpec.minTier, vSpec.maxTier, 0.55);
   const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[3];
   const refTm = ENEMY_TIER_MULT[vSpec.refTier] || ENEMY_TIER_MULT[3];
-  const hpScale = tm.hp / refTm.hp;
-  const armScale = tm.armor / refTm.armor;
+  const vehTeamMult = 1 + Math.max(0, Math.floor(Number(extra.teamCount || 1)) - 1) * 0.35;
+  const hpScale = (tm.hp / refTm.hp) * vehTeamMult;
+  const armScale = (tm.armor / refTm.armor) * vehTeamMult;
   const dmgScale = tm.dmg / refTm.dmg;
 
   const PRESETS = {
@@ -1248,7 +1255,7 @@ export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playe
     attackMs: cfg.attackMs,
     nextAttackAt: now + (cfg.rapidFire ? 1600 : 3000),
     chargeEndAt: 0, recoilUntil: 0,
-    rewardCoins: Math.round(cfg.coins * hpScale),
+    rewardCoins: Math.round(cfg.coins * (tm.hp / refTm.hp)),
     rewardPts: Math.max(5, Math.round(cfg.pts * dmgScale)),
     ...extra,
   };
@@ -1587,6 +1594,9 @@ function stepExtractionParkMode(state, now) {
   const dg = state.dungeon;
   const isTest = Boolean(dg.site?.isTest);
   const cyc = getExtractionCycleInfo(now);
+  const teamCount = Math.max(1, Math.floor(Number(dg.teamCount || 1)));
+  const extraMembers = teamCount - 1;
+  const teamMult = 1 + extraMembers * 0.45;
 
   if (v9Scene.extractionRunId !== dg.runId) {
     v9Scene.extractionRunId = dg.runId;
@@ -1675,7 +1685,8 @@ function stepExtractionParkMode(state, now) {
     }
   }
 
-  // 無限回合不定時刷新敵對生物與全 7 種巡邏載具
+  // 無限回合不定時刷新敵對生物與全 7 種巡邏載具（依組隊人數動態上調怪量與血甲）
+  const maxAliveMobs = 5 + Math.min(4, extraMembers);
   if (now >= (state.forcedShieldUntil || 0) && now >= v9Scene.extractionNextAmbushAt) {
     v9Scene.extractionNextAmbushAt = now + (isTest ? 16000 : 18000) + Math.random() * 14000;
     const roll = Math.random();
@@ -1685,21 +1696,21 @@ function stepExtractionParkMode(state, now) {
       if (cyc.isHard) {
         const hardVehs = ["heli", "ifv", "tank", "apc"];
         const vKind = hardVehs[Math.floor(Math.random() * hardVehs.length)];
-        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, vKind === "heli" ? 38 : 30, { isExtractionPatrol: true, isTestEntity: isTest });
+        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, vKind === "heli" ? 38 : 30, { isExtractionPatrol: true, isTestEntity: isTest, teamCount });
       } else {
         const normVehs = ["humvee", "pickup", "ugv", "apc"];
         const vKind = normVehs[Math.floor(Math.random() * normVehs.length)];
-        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, 26, { isExtractionPatrol: true, isTestEntity: isTest });
+        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, 26, { isExtractionPatrol: true, isTestEntity: isTest, teamCount });
       }
-    } else if (aliveMobs < 5) {
+    } else if (aliveMobs < maxAliveMobs) {
       const extRange = cyc.isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
       const pool = cyc.isHard
         ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
         : ["grunt", "rusher", "drone", "wardog", "bomber", "flanker", "berserker", "medic", "shield"];
-      const spawnCnt = Math.min(5 - aliveMobs, 1 + Math.floor(Math.random() * 2));
+      const spawnCnt = Math.min(maxAliveMobs - aliveMobs, 1 + Math.floor(Math.random() * 2) + (teamCount >= 3 ? 1 : 0));
       for (let i = 0; i < spawnCnt; i++) {
         const k = pool[Math.floor(Math.random() * pool.length)];
-        const mob = createMobFromArchetype(k, state.lat, state.lng, extRange, 1.0, state.floor || 1, now, 200 + i);
+        const mob = createMobFromArchetype(k, state.lat, state.lng, extRange, teamMult, state.floor || 1, now, 200 + i);
         mob.isExtractionMob = true;
         state.dungeonEnemies.push(mob);
       }
@@ -1757,7 +1768,6 @@ function stepSpecialMobBehaviors(state, now) {
 
   for (const mob of mobs) {
     if (!mob) continue;
-    // 1) 爆裂衝鋒兵遭擊殺時觸發連鎖範圍爆炸，波及周圍 8m 內敵軍
     if (mob.hp <= 0 && mob.chainBlastM > 0 && !mob._chainBlasted) {
       mob._chainBlasted = true;
       ctx.playTone?.("explosion");
@@ -1774,7 +1784,6 @@ function stepSpecialMobBehaviors(state, now) {
       continue;
     }
 
-    // 2) 自殺單位（FPV 自殺機／爆裂衝鋒兵）衝至玩家身旁自爆
     if (mob.hp > 0 && mob.isSuicide && playerAlive && now >= (mob.stunUntil || 0)) {
       const d = distMeters(mob.lat, mob.lng, state.lat, state.lng);
       if (d <= (mob.range || 5)) {
