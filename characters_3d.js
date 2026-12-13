@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 3D 關節人物建模與骨架動畫系統 (characters_3d.js)
-// 1. 支援室內／戶外 AI 射線反投影貼合（aiWorldPos）與 60 FPS 平滑位置插值，含斜坡自動貼地
-// 2. 室內空間作戰模式下若目標處於牆後遮蔽（wallBlocked），自動隱藏 3D 模型防止穿牆透視
-// 3. 保留雙關節骨架、標準 Low Ready 斜跨持槍、開火抵肩朝前＋3D 槍口火光與實際槍型同步
+// 1. 新增 5 種敵對生物獨立 3D 模型與動畫：偵察無人機(四軸浮空)、噴火重裝兵、重型機槍兵、電磁干擾兵、雙持狂戰士
+// 2. 支援室內／戶外 AI 射線反投影貼合（aiWorldPos）與 60 FPS 平滑位置插值，含斜坡自動貼地
+// 3. 室內空間作戰模式下若目標處於牆後遮蔽（wallBlocked），自動隱藏 3D 模型防止穿牆透視
 // 4. 匯出 applyLowReadyPose 供包包內 3D 展示台共用，確保戰場與包包持槍姿勢 100% 一致
 // ==========================================================
 import {
@@ -23,11 +23,19 @@ const SHOE_PALETTE  = [0x0f172a, 0x451a03, 0x334155, 0x1c1917];
 const MOB_STYLE_MAP = {
   grunt:     { body: 0x334155, vest: 0x1e293b, visor: 0xf87171, helmet: 1, gun: "rifle" },
   shooter:   { body: 0x3f3f46, vest: 0x27272a, visor: 0xfb923c, helmet: 1, gun: "rifle" },
+  flanker:   { body: 0x1f2937, vest: 0x111827, visor: 0xf59e0b, helmet: 1, gun: "smg" },
+  commando:  { body: 0x1e293b, vest: 0x0f172a, visor: 0x38bdf8, helmet: 2, gun: "rifle" },
   sniper:    { body: 0x365314, vest: 0x1a2e05, visor: 0x4ade80, helmet: 1, gun: "sniper" },
   grenadier: { body: 0x7c2d12, vest: 0x431407, visor: 0xfacc15, helmet: 2, gun: "gl" },
   shield:    { body: 0x1e3a8a, vest: 0x172554, visor: 0x38bdf8, helmet: 3, gun: "pistol", hasShield: true },
   medic:     { body: 0xe2e8f0, vest: 0x0f766e, visor: 0x4ade80, helmet: 1, gun: "smg", isMedic: true },
   rusher:    { body: 0x7f1d1d, vest: 0x450a0a, visor: 0xfef08a, helmet: 1, gun: "smg" },
+  // V10.0 新增 5 種敵對生物
+  drone:     { body: 0x334155, vest: 0x1e293b, visor: 0xef4444, helmet: 0, gun: "smg", isDrone: true },
+  flamer:    { body: 0x9a3412, vest: 0x431407, visor: 0xfde047, helmet: 3, gun: "flamer", isFlamer: true },
+  heavy_mg:  { body: 0x27272a, vest: 0x18181b, visor: 0xf97316, helmet: 3, gun: "lmg", isHeavyMg: true },
+  jammer:    { body: 0x164e63, vest: 0x083344, visor: 0x22d3ee, helmet: 2, gun: "smg", isJammer: true },
+  berserker: { body: 0x991b1b, vest: 0x450a0a, visor: 0xfef08a, helmet: 1, gun: "smg", isDualWield: true },
   boss:      { body: 0x18181b, vest: 0x991b1b, visor: 0xfde047, helmet: 3, gun: "lmg", isBoss: true },
 };
 
@@ -54,12 +62,21 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
   const g = new THREE.Group();
   let muzzleZ = -0.60;
   let muzzleY = 0.025;
+  let isFlame = false;
 
   if (gunType === "pistol") {
     addPart(g, 0.045, 0.055, 0.22, 0x334155, [0, 0.02, -0.09], { metalness: 0.65, roughness: 0.35 });
     addPart(g, 0.040, 0.095, 0.055, 0x1e293b, [0, -0.04, 0.0], { roughness: 0.8 });
     muzzleZ = -0.22;
     muzzleY = 0.02;
+  } else if (gunType === "flamer") {
+    isFlame = true;
+    addPart(g, 0.085, 0.095, 0.42, 0x431407, [0, 0.02, -0.14], { metalness: 0.55, roughness: 0.45 });
+    addPart(g, 0.055, 0.055, 0.32, 0x9a3412, [0, 0.03, -0.46], { metalness: 0.65 });
+    addPart(g, 0.070, 0.070, 0.06, 0xf97316, [0, 0.03, -0.62], { metalness: 0.7 });
+    addPart(g, 0.075, 0.075, 0.16, 0xdc2626, [0, -0.06, -0.24], { roughness: 0.5 });
+    muzzleZ = -0.68;
+    muzzleY = 0.03;
   } else if (gunType === "sniper") {
     addPart(g, 0.055, 0.075, 0.42, 0x365314, [0, 0.02, -0.14], { roughness: 0.65 });
     addPart(g, 0.032, 0.032, 0.48, 0x475569, [0, 0.03, -0.52], { metalness: 0.75, roughness: 0.3 });
@@ -93,7 +110,6 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.34;
     muzzleY = 0.02;
   } else {
-    // rifle（預設突擊步槍，含後槍托以便 Low Ready 抵胸）
     addPart(g, 0.052, 0.09, 0.18, 0x1e293b, [0, 0.01, 0.14], { roughness: 0.72 });
     addPart(g, 0.058, 0.078, 0.44, 0x334155, [0, 0.02, -0.16], { metalness: 0.55, roughness: 0.42 });
     addPart(g, 0.030, 0.030, 0.26, 0x475569, [0, 0.025, -0.46], { metalness: 0.72 });
@@ -104,18 +120,26 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleY = 0.025;
   }
 
-  // 3D 槍口開火十字火光（平時隱藏，射擊時點亮並旋轉）
   const muzzleFlash = new THREE.Group();
   muzzleFlash.position.set(0, muzzleY, muzzleZ);
-  addPart(muzzleFlash, 0.24, 0.055, 0.055, 0xfb923c, [0, 0, -0.04], {
-    emissive: 0xf97316, emissiveIntensity: 2.6, opacity: 0.92, transparent: true,
-  });
-  addPart(muzzleFlash, 0.055, 0.24, 0.055, 0xfb923c, [0, 0, -0.04], {
-    emissive: 0xf97316, emissiveIntensity: 2.6, opacity: 0.92, transparent: true,
-  });
-  addPart(muzzleFlash, 0.10, 0.10, 0.14, 0xfef08a, [0, 0, -0.06], {
-    emissive: 0xfef08a, emissiveIntensity: 3.0, opacity: 0.96, transparent: true,
-  });
+  if (isFlame) {
+    addPart(muzzleFlash, 0.22, 0.22, 0.65, 0xf97316, [0, 0, -0.32], {
+      emissive: 0xea580c, emissiveIntensity: 2.8, opacity: 0.85, transparent: true,
+    });
+    addPart(muzzleFlash, 0.12, 0.12, 0.42, 0xfef08a, [0, 0, -0.20], {
+      emissive: 0xfef08a, emissiveIntensity: 3.2, opacity: 0.94, transparent: true,
+    });
+  } else {
+    addPart(muzzleFlash, 0.24, 0.055, 0.055, 0xfb923c, [0, 0, -0.04], {
+      emissive: 0xf97316, emissiveIntensity: 2.6, opacity: 0.92, transparent: true,
+    });
+    addPart(muzzleFlash, 0.055, 0.24, 0.055, 0xfb923c, [0, 0, -0.04], {
+      emissive: 0xf97316, emissiveIntensity: 2.6, opacity: 0.92, transparent: true,
+    });
+    addPart(muzzleFlash, 0.10, 0.10, 0.14, 0xfef08a, [0, 0, -0.06], {
+      emissive: 0xfef08a, emissiveIntensity: 3.0, opacity: 0.96, transparent: true,
+    });
+  }
   muzzleFlash.visible = false;
   g.add(muzzleFlash);
   g.userData.muzzleFlash = muzzleFlash;
@@ -133,8 +157,74 @@ function buildRiotShield3D() {
   return g;
 }
 
+// ── V10.0 新增：四軸偵察無人機 3D 模型（浮空懸停＋旋轉旋翼＋發光紅眼） ──
+function createDroneRig(profile) {
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.set(0, 1.45, 0);
+  root.add(bodyPivot);
+
+  // 核心機身
+  addPart(bodyPivot, 0.42, 0.16, 0.48, 0x1e293b, [0, 0, 0], { metalness: 0.65, roughness: 0.35 });
+  addPart(bodyPivot, 0.34, 0.08, 0.36, 0x334155, [0, 0.10, 0], { metalness: 0.55 });
+  // 前方紅色偵察鏡頭眼
+  addPart(bodyPivot, 0.18, 0.10, 0.08, 0x0f172a, [0, -0.01, -0.25], { metalness: 0.7 });
+  const eyeMesh = addPart(bodyPivot, 0.11, 0.06, 0.04, profile.visorCol || 0xef4444, [0, -0.01, -0.29], {
+    emissive: profile.visorCol || 0xef4444, emissiveIntensity: 1.8,
+  });
+
+  // 機腹微型機槍＋槍口火光
+  addPart(bodyPivot, 0.06, 0.06, 0.26, 0x475569, [0, -0.12, -0.14], { metalness: 0.75 });
+  const muzzleFlash = new THREE.Group();
+  muzzleFlash.position.set(0, -0.12, -0.32);
+  addPart(muzzleFlash, 0.20, 0.05, 0.05, 0xfb923c, [0, 0, -0.03], { emissive: 0xf97316, emissiveIntensity: 2.5, transparent: true, opacity: 0.9 });
+  addPart(muzzleFlash, 0.05, 0.20, 0.05, 0xfb923c, [0, 0, -0.03], { emissive: 0xf97316, emissiveIntensity: 2.5, transparent: true, opacity: 0.9 });
+  muzzleFlash.visible = false;
+  bodyPivot.add(muzzleFlash);
+
+  // 四組斜向機臂與高速旋翼
+  const rotors = [];
+  const armOffsets = [[-0.36, 0.04, -0.34], [0.36, 0.04, -0.34], [-0.36, 0.04, 0.34], [0.36, 0.04, 0.34]];
+  armOffsets.forEach(([ax, ay, az]) => {
+    addPart(bodyPivot, 0.06, 0.04, 0.44, 0x475569, [ax * 0.5, ay - 0.02, az * 0.5], { metalness: 0.6 }, [0, Math.atan2(ax, az), 0]);
+    addPart(bodyPivot, 0.10, 0.09, 0.10, 0x0f172a, [ax, ay, az], { metalness: 0.7 });
+    const rotor = new THREE.Group();
+    rotor.position.set(ax, ay + 0.06, az);
+    addPart(rotor, 0.46, 0.015, 0.045, 0x94a3b8, [0, 0, 0], { metalness: 0.5, opacity: 0.85, transparent: true });
+    addPart(rotor, 0.045, 0.015, 0.46, 0x94a3b8, [0, 0, 0], { metalness: 0.5, opacity: 0.85, transparent: true });
+    bodyPivot.add(rotor);
+    rotors.push(rotor);
+  });
+
+  const stunGroup = new THREE.Group();
+  stunGroup.position.set(0, 1.92, 0);
+  for (let i = 0; i < 3; i++) {
+    const ang = (i / 3) * Math.PI * 2;
+    addPart(stunGroup, 0.08, 0.08, 0.08, 0xfde047, [Math.cos(ang) * 0.24, 0, Math.sin(ang) * 0.24], {
+      emissive: 0xfacc15, emissiveIntensity: 1.4,
+    });
+  }
+  stunGroup.visible = false;
+  root.add(stunGroup);
+
+  return {
+    root,
+    bodyPivot,
+    isDrone: true,
+    rotors,
+    eyeMesh,
+    muzzleFlash,
+    stunGroup,
+    curPos: null,
+    curYaw: null,
+    sig: profile.sig,
+  };
+}
+
 // ── 建立高辨識度雙關節 3D 人物模型（腳底 y=0，身高 ~1.78m，正面朝 -Z） ──
 export function createCharacterRig(profile) {
+  if (profile.isDrone) return createDroneRig(profile);
+
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
@@ -143,6 +233,7 @@ export function createCharacterRig(profile) {
     skinCol, hairCol, shirtCol, pantsCol, shoeCol,
     vestCol, visorCol, helmetTier, hasVest, bagTier,
     gunType, isBoss, isMedic, isNpc, isQuest, isAlly,
+    isFlamer, isHeavyMg, isJammer, isDualWield,
   } = profile;
 
   // 1) 骨盆與戰術腰帶（y = 0.78）
@@ -192,13 +283,29 @@ export function createCharacterRig(profile) {
     }
   }
 
-  if (isBoss) {
-    addPart(torso, 0.18, 0.16, 0.28, 0x991b1b, [-0.30, 0.44, 0], { metalness: 0.55, roughness: 0.35 });
-    addPart(torso, 0.18, 0.16, 0.28, 0x991b1b, [0.30, 0.44, 0], { metalness: 0.55, roughness: 0.35 });
-    addPart(torso, 0.16, 0.08, 0.04, 0xfacc15, [0, 0.37, -0.155], { emissive: 0xca8a04, emissiveIntensity: 0.75, metalness: 0.8 });
+  // Boss 或重型機槍兵專屬厚重肩甲
+  if (isBoss || isHeavyMg) {
+    const padCol = isBoss ? 0x991b1b : 0x3f3f46;
+    addPart(torso, 0.18, 0.16, 0.28, padCol, [-0.30, 0.44, 0], { metalness: 0.55, roughness: 0.35 });
+    addPart(torso, 0.18, 0.16, 0.28, padCol, [0.30, 0.44, 0], { metalness: 0.55, roughness: 0.35 });
+    if (isBoss) {
+      addPart(torso, 0.16, 0.08, 0.04, 0xfacc15, [0, 0.37, -0.155], { emissive: 0xca8a04, emissiveIntensity: 0.75, metalness: 0.8 });
+    }
   }
 
-  if (bagTier > 0) {
+  // 噴火重裝兵：背後雙管高壓橘紅燃料罐
+  if (isFlamer) {
+    addPart(torso, 0.14, 0.44, 0.14, 0xea580c, [-0.10, 0.30, 0.22], { metalness: 0.45, roughness: 0.4 });
+    addPart(torso, 0.14, 0.44, 0.14, 0xea580c, [0.10, 0.30, 0.22], { metalness: 0.45, roughness: 0.4 });
+    addPart(torso, 0.32, 0.05, 0.16, 0xfacc15, [0, 0.38, 0.22], { roughness: 0.5 });
+  } else if (isJammer) {
+    // 電磁干擾兵：背包搭載高聳雙天線與青色發光核
+    addPart(torso, 0.32, 0.36, 0.16, 0x083344, [0, 0.28, 0.21], { metalness: 0.55 });
+    addPart(torso, 0.03, 0.52, 0.03, 0x94a3b8, [-0.11, 0.66, 0.21], { metalness: 0.8 });
+    addPart(torso, 0.03, 0.52, 0.03, 0x94a3b8, [0.11, 0.66, 0.21], { metalness: 0.8 });
+    addPart(torso, 0.07, 0.07, 0.07, 0x22d3ee, [-0.11, 0.92, 0.21], { emissive: 0x22d3ee, emissiveIntensity: 1.8 });
+    addPart(torso, 0.07, 0.07, 0.07, 0x22d3ee, [0.11, 0.92, 0.21], { emissive: 0x22d3ee, emissiveIntensity: 1.8 });
+  } else if (bagTier > 0) {
     const bw = 0.28 + bagTier * 0.03;
     const bh = 0.30 + bagTier * 0.04;
     const bd = 0.11 + bagTier * 0.03;
@@ -216,11 +323,11 @@ export function createCharacterRig(profile) {
   addPart(head, 0.27, 0.27, 0.27, skinCol, [0, 0.17, 0], { roughness: 0.78 });
   addPart(head, 0.285, 0.085, 0.05, 0x0f172a, [0, 0.195, -0.125], { metalness: 0.5 });
   addPart(head, 0.23, 0.056, 0.056, visorCol, [0, 0.195, -0.132], {
-    emissive: visorCol, emissiveIntensity: isNpc || isQuest || isBoss || isAlly ? 0.9 : 0.6, roughness: 0.2,
+    emissive: visorCol, emissiveIntensity: isNpc || isQuest || isBoss || isAlly || isJammer || isFlamer ? 0.95 : 0.6, roughness: 0.2,
   });
 
   if (helmetTier >= 1) {
-    const hCol = isBoss ? 0x7f1d1d : (helmetTier >= 3 ? 0x1e293b : (helmetTier === 2 ? 0x334155 : 0x3f6212));
+    const hCol = isBoss ? 0x7f1d1d : (isFlamer ? 0x9a3412 : (helmetTier >= 3 ? 0x1e293b : (helmetTier === 2 ? 0x334155 : 0x3f6212)));
     addPart(head, 0.31, 0.15, 0.31, hCol, [0, 0.265, 0.005], { metalness: 0.38, roughness: 0.5 });
     addPart(head, 0.30, 0.09, 0.18, hCol, [0, 0.18, 0.075], { metalness: 0.38, roughness: 0.5 });
     if (helmetTier >= 2) {
@@ -236,7 +343,7 @@ export function createCharacterRig(profile) {
     addPart(head, 0.285, 0.15, 0.09, hairCol, [0, 0.20, 0.11], { roughness: 0.9 });
   }
 
-  // 5) 左右雙關節手臂（肩關節上臂＋手肘關節前臂與手套）
+  // 5) 左右雙關節手臂
   const makeArm = (side) => {
     const shoulder = new THREE.Group();
     shoulder.position.set(side * 0.285, 0.44, 0);
@@ -253,19 +360,28 @@ export function createCharacterRig(profile) {
   const leftArmObj = makeArm(-1);
   const rightArmObj = makeArm(1);
 
-  // 防爆盾掛載於左前臂
   const shieldMesh = buildRiotShield3D();
   shieldMesh.position.set(-0.04, -0.18, -0.10);
   shieldMesh.rotation.set(-1.50, -0.18, 0);
   shieldMesh.visible = Boolean(profile.hasShield);
   leftArmObj.forearm.add(shieldMesh);
 
-  // 手持 3D 武器掛載於右前臂手掌
   const weaponGroup = buildHeldWeapon3D(gunType, visorCol);
   weaponGroup.position.set(-0.02, -0.25, -0.02);
   weaponGroup.rotation.set(-Math.PI * 0.5, 0, 0);
   weaponGroup.visible = !isNpc;
   rightArmObj.forearm.add(weaponGroup);
+
+  // 雙持狂戰士左手額外配一把衝鋒槍
+  let leftWeaponGroup = null;
+  let leftMuzzleFlash = null;
+  if (isDualWield) {
+    leftWeaponGroup = buildHeldWeapon3D("smg", visorCol);
+    leftWeaponGroup.position.set(0.02, -0.25, -0.02);
+    leftWeaponGroup.rotation.set(-Math.PI * 0.5, 0, 0);
+    leftArmObj.forearm.add(leftWeaponGroup);
+    leftMuzzleFlash = leftWeaponGroup.userData.muzzleFlash || null;
+  }
 
   // 6) 狀態特效群組
   const stunGroup = new THREE.Group();
@@ -279,10 +395,10 @@ export function createCharacterRig(profile) {
   stunGroup.visible = false;
   root.add(stunGroup);
 
-  const chargeAura = addPart(root, 0.85, 0.08, 0.85, 0xfacc15, [0, 0.06, 0], {
-    emissive: 0xef4444, emissiveIntensity: 1.6, opacity: 0.72, transparent: true,
+  const chargeAura = addPart(root, 0.85, 0.08, 0.85, isJammer ? 0x22d3ee : 0xfacc15, [0, 0.06, 0], {
+    emissive: isJammer ? 0x06b6d4 : 0xef4444, emissiveIntensity: 1.6, opacity: 0.65, transparent: true,
   });
-  chargeAura.visible = false;
+  chargeAura.visible = Boolean(isJammer);
 
   const healCross = new THREE.Group();
   healCross.position.set(0, 2.05, 0);
@@ -306,10 +422,15 @@ export function createCharacterRig(profile) {
     rightShin: rightLegObj.shin,
     shieldMesh,
     weaponGroup,
+    leftWeaponGroup,
     muzzleFlash: weaponGroup.userData.muzzleFlash || null,
+    leftMuzzleFlash,
     stunGroup,
     chargeAura,
     healCross,
+    isDrone: false,
+    isDualWield: Boolean(isDualWield),
+    isJammer: Boolean(isJammer),
     curPos: null,
     curYaw: null,
     sig: profile.sig,
@@ -350,6 +471,7 @@ export function buildProfileForPlayer(p, isAlly = false) {
     bagTier,
     gunType,
     isBoss: false, isMedic: false, isNpc: false, isQuest: false, isAlly, hasShield,
+    isDrone: false, isFlamer: false, isHeavyMg: false, isJammer: false, isDualWield: false,
   };
 }
 
@@ -368,6 +490,7 @@ function buildProfileForEntity(item) {
       vestCol: 0x581c87, visorCol: 0xd8b4fe, helmetTier: 0,
       hasVest: true, bagTier: 2, gunType: "pistol",
       isBoss: false, isMedic: false, isNpc: true, isQuest: false, isAlly: false, hasShield: false,
+      isDrone: false, isFlamer: false, isHeavyMg: false, isJammer: false, isDualWield: false,
     };
   }
 
@@ -392,8 +515,8 @@ function buildProfileForEntity(item) {
       vestCol: st.vest,
       visorCol,
       helmetTier,
-      hasVest: hasArmor || isBoss || hasShield || st.isMedic,
-      bagTier: st.isMedic ? 2 : (isBoss ? 3 : 1),
+      hasVest: hasArmor || isBoss || hasShield || st.isMedic || st.isFlamer || st.isHeavyMg || st.isJammer,
+      bagTier: st.isMedic ? 2 : (isBoss || st.isHeavyMg ? 3 : 1),
       gunType: st.gun,
       isBoss,
       isMedic: Boolean(st.isMedic),
@@ -401,6 +524,11 @@ function buildProfileForEntity(item) {
       isQuest,
       isAlly: false,
       hasShield,
+      isDrone: Boolean(st.isDrone),
+      isFlamer: Boolean(st.isFlamer),
+      isHeavyMg: Boolean(st.isHeavyMg),
+      isJammer: Boolean(st.isJammer),
+      isDualWield: Boolean(st.isDualWield),
     };
   }
 
@@ -411,18 +539,38 @@ function animateCharacterRig(rig, item, now) {
   const raw = item.raw;
   const tSec = now * 0.001;
   const isStunned = item.category === "mob" && now < (raw.stunUntil || 0);
-  const isCharging = item.category === "mob" && Boolean(raw.chargeEndAt && now < raw.chargeEndAt);
-  const isDashing = item.category === "mob" && now < (raw.dashUntil || 0);
-  const isHealing = item.category === "mob" && raw.kind === "medic" && now < (raw.healFxUntil || 0);
   const timeToAtk = (raw.nextAttackAt && raw.nextAttackAt > now) ? (raw.nextAttackAt - now) : Infinity;
 
-  // 對方玩家正在開火（0.75 秒內）或敵軍舉槍瞄準
+  // ── 偵察無人機獨立浮空與旋翼動畫 ──
+  if (rig.isDrone) {
+    rig.stunGroup.visible = isStunned;
+    if (isStunned) {
+      rig.stunGroup.rotation.y = tSec * 5;
+      rig.bodyPivot.position.y = 0.95 + Math.sin(tSec * 14) * 0.08;
+      rig.bodyPivot.rotation.set(Math.sin(tSec * 11) * 0.35, 0, Math.cos(tSec * 9) * 0.35);
+    } else {
+      rig.bodyPivot.position.y = 1.48 + Math.sin(tSec * 4.2) * 0.12;
+      rig.bodyPivot.rotation.set(-0.14, 0, Math.sin(tSec * 2.6) * 0.08);
+    }
+    const rotorSpin = isStunned ? tSec * 6 : tSec * 42;
+    (rig.rotors || []).forEach((r, idx) => { r.rotation.y = (idx % 2 === 0 ? 1 : -1) * rotorSpin; });
+    if (rig.muzzleFlash) {
+      rig.muzzleFlash.visible = !isStunned && timeToAtk < 200;
+      if (rig.muzzleFlash.visible) rig.muzzleFlash.rotation.z = tSec * 36;
+    }
+    return;
+  }
+
+  const isCharging = item.category === "mob" && Boolean(raw.chargeEndAt && now < raw.chargeEndAt);
+  const isDashing = item.category === "mob" && (now < (raw.dashUntil || 0) || raw.kind === "berserker" || raw.kind === "rusher");
+  const isHealing = item.category === "mob" && raw.kind === "medic" && now < (raw.healFxUntil || 0);
+
   const isPlayerFiring = item.category === "player" && (
     now < (raw.localFireUntil || 0) || (raw.lastFireAt && (now - raw.lastFireAt) < 750)
   );
   const isMobAiming = item.category === "mob" && !isStunned && (
     (raw.kind === "sniper" && timeToAtk < 1200) ||
-    ((raw.kind === "shooter" || raw.kind === "grunt") && timeToAtk < 850)
+    ((raw.kind === "shooter" || raw.kind === "grunt" || raw.kind === "heavy_mg" || raw.kind === "flamer" || raw.kind === "jammer" || raw.kind === "berserker" || raw.kind === "commando") && timeToAtk < 850)
   );
   const isThrowing = item.category === "mob" && !isStunned && raw.kind === "grenadier" && timeToAtk < 950;
   const hasShield = Boolean(raw.riotActive && (raw.riotHp || 0) > 0) || (item.category === "mob" && raw.kind === "shield");
@@ -430,25 +578,26 @@ function animateCharacterRig(rig, item, now) {
 
   rig.shieldMesh.visible = hasShield;
   rig.stunGroup.visible = isStunned;
-  rig.chargeAura.visible = isCharging;
+  rig.chargeAura.visible = isCharging || Boolean(rig.isJammer && !isStunned);
   rig.healCross.visible = isHealing;
 
-  // 3D 槍口火光控制（玩家開火或敵軍開火瞬間閃出亮橘十字）
   const showFlash = Boolean(
     (isPlayerFiring && ((now - (raw.localFireTracerAt || 0)) < 180 || Math.floor(now / 85) % 2 === 0))
-    || (isMobAiming && timeToAtk < 160)
+    || (isMobAiming && timeToAtk < (raw.kind === "flamer" ? 420 : 180))
   );
   if (rig.muzzleFlash) {
     rig.muzzleFlash.visible = showFlash && item.category !== "npc";
-    if (rig.muzzleFlash.visible) {
-      rig.muzzleFlash.rotation.z = tSec * 36;
-    }
+    if (rig.muzzleFlash.visible) rig.muzzleFlash.rotation.z = tSec * 36;
+  }
+  if (rig.leftMuzzleFlash) {
+    rig.leftMuzzleFlash.visible = showFlash && rig.isDualWield;
+    if (rig.leftMuzzleFlash.visible) rig.leftMuzzleFlash.rotation.z = -tSec * 36;
   }
 
   if (isStunned) rig.stunGroup.rotation.y = tSec * 4.5;
-  if (isCharging) {
-    const pulse = 1 + Math.sin(tSec * 14) * 0.22;
-    rig.chargeAura.scale.set(0.95 * pulse, 0.08, 0.95 * pulse);
+  if (rig.chargeAura.visible) {
+    const pulse = 1 + Math.sin(tSec * (rig.isJammer ? 6 : 14)) * 0.25;
+    rig.chargeAura.scale.set((rig.isJammer ? 1.25 : 0.95) * pulse, 0.06, (rig.isJammer ? 1.25 : 0.95) * pulse);
   }
   if (isHealing) {
     rig.healCross.position.y = 2.02 + Math.sin(tSec * 6) * 0.08;
@@ -470,7 +619,6 @@ function animateCharacterRig(rig, item, now) {
     return;
   }
 
-  // 雙關節步伐（大腿擺動＋小腿自然向後屈膝）
   let legAmp = 0;
   let kneeAmp = 0;
   let speed = 2.2;
@@ -506,12 +654,20 @@ function animateCharacterRig(rig, item, now) {
   rig.torso.rotation.set(leanX, Math.sin(phase) * (legAmp * 0.14), 0);
   rig.head.rotation.set(-leanX * 0.5, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : 0, 0);
 
-  // 雙關節手臂姿態：區分 NPC、舉盾、開火／瞄準（槍口筆直朝前）與 Low Ready 低姿戒備
   if (item.category === "npc") {
     rig.leftArm.rotation.set(-lSwing * 0.75, 0, -0.08);
     rig.leftForearm.rotation.set(0.22 + Math.max(0, -lSwing) * 0.35, 0, 0);
     rig.rightArm.rotation.set(-rSwing * 0.75, 0, 0.08);
     rig.rightForearm.rotation.set(0.22 + Math.max(0, -rSwing) * 0.35, 0, 0);
+  } else if (rig.isDualWield) {
+    // 雙持狂戰士：雙臂各自朝前舉槍掃射
+    const kick = isMobAiming ? Math.sin(tSec * 32) * 0.12 : Math.sin(phase) * 0.12;
+    rig.rightArm.rotation.set(0.56 + kick, 0.08, -0.06);
+    rig.rightForearm.rotation.set(0.88, 0.04, 0);
+    rig.leftArm.rotation.set(0.56 - kick, -0.08, 0.06);
+    rig.leftForearm.rotation.set(0.88, -0.04, 0);
+    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.06, 0);
+    if (rig.leftWeaponGroup) rig.leftWeaponGroup.rotation.set(-Math.PI * 0.5, 0.06, 0);
   } else if (isCharging) {
     rig.rightArm.rotation.set(0.62, 0.12, -0.08);
     rig.rightForearm.rotation.set(0.95 + Math.sin(tSec * 18) * 0.06, 0.10, 0);
@@ -532,7 +688,6 @@ function animateCharacterRig(rig, item, now) {
     rig.rightForearm.rotation.set(0.96, 0.06, 0);
     if (rig.weaponGroup) rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.12, 0);
   } else if (isPlayerFiring || isMobAiming) {
-    // 雙手抵肩舉槍射擊：槍口筆直朝前 -Z，開火時附帶後座微震
     const kick = isPlayerFiring ? Math.abs(Math.sin(tSec * 36)) * 0.10 : 0;
     rig.rightArm.rotation.set(0.58 + kick, 0.16, -0.06);
     rig.rightForearm.rotation.set(0.98 - kick * 0.4, 0.10, 0);
@@ -542,7 +697,6 @@ function animateCharacterRig(rig, item, now) {
       rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.24, 0);
     }
   } else {
-    // Low Ready 標準戰術斜跨持槍（待機／巡邏／衝刺）
     const sway = Math.sin(phase) * (moveState === "run" ? 0.12 : (moveState === "walk" ? 0.06 : 0.015));
     applyLowReadyPose(rig, sway);
   }
@@ -559,7 +713,6 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
   const items = [];
 
   for (const t of targets) {
-    // 室內隔間防穿牆：wallBlocked 時不顯示 3D 人物，防止透視穿牆
     if (!t || t.dead || t.isVehicle || t.wallBlocked) continue;
     const raw = t.raw;
     const category = t.isMob ? "mob" : (t.isTest ? "test" : "player");
@@ -606,7 +759,6 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       characterPool.set(item.key, rig);
     }
 
-    // 優先使用 AI 射線反投影座標（含斜坡高低差貼地），未鎖定時回退 GPS 世界座標
     const wp = (item.aiSnapped && item.aiWorldPos)
       ? item.aiWorldPos
       : geoToWorldPos(state.lat, state.lng, item.lat, item.lng, item.floorDiff);
@@ -622,7 +774,9 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     }
     rig.root.position.copy(rig.curPos);
 
-    const bossMult = item.category === "mob" && item.raw.isBoss ? 1.35 : 1;
+    const bossMult = item.category === "mob" && item.raw.isBoss
+      ? 1.35
+      : (item.category === "mob" && (item.raw.kind === "heavy_mg" || item.raw.kind === "flamer") ? 1.12 : 1);
     const boostMult = (item.category === "npc" || item.isAlly) ? 1 : sizeBoost;
     const finalScale = bossMult * boostMult;
     rig.root.scale.set(finalScale, finalScale, finalScale);
