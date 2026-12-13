@@ -4,7 +4,8 @@
 // V10.0 升級：
 // 1. 四層物理分層槍聲（高頻破空爆裂＋軟飽和低頻衝擊＋槍機循環金屬聲＋戶外回音尾韻）
 // 2. 新增分段機械換彈音效 playReloadStage（退匣／插匣／拉柄上膛／霰彈逐發塞彈／雙段泵動／切槍／開關鏡）
-// 3. 新增 40mm 榴彈發射器專屬悶響與真實金屬撞針擊空聲
+// 3. 新增彈鏈機槍四段開蓋換彈（lmg_cover_open / lmg_belt_feed / lmg_cover_close / lmg_bolt_rack）
+// 4. 新增 40mm 輪轉與折管榴彈槍換彈音效（gl_open / gl_shell_in / gl_close）並補齊副武與輪轉榴彈 ID 識別
 // ==========================================================
 
 export const SOUND_STYLES = [
@@ -92,6 +93,8 @@ export function setAudioMuted(val) {
   return muted;
 }
 
+const GL_WEAPON_IDS = new Set(["P13", "P14", "R01", "R03", "R06", "R07", "R10"]);
+
 function resolveAudioWeaponId(weaponId) {
   if (!weaponId) return "rifle";
   const raw = String(weaponId).trim();
@@ -102,10 +105,10 @@ function resolveAudioWeaponId(weaponId) {
   if (low === "sg" || low === "shg") return "shotgun";
   if (low === "hg" || low === "sidearm") return "pistol";
   if (low === "mg") return "lmg";
-  if (low === "40mm" || low === "grenade_launcher") return "gl";
+  if (low === "40mm" || low === "grenade_launcher" || low === "revolver_gl" || low === "break_gl") return "gl";
 
   const up = raw.toUpperCase();
-  if (up.startsWith("GL")) return "gl";
+  if (GL_WEAPON_IDS.has(up) || up.startsWith("GL")) return "gl";
   if (up.startsWith("SG")) return "shotgun";
   if (up.startsWith("SN")) return "sniper";
   const ch = up[0];
@@ -119,7 +122,7 @@ function resolveAudioWeaponId(weaponId) {
   return "rifle";
 }
 
-// ── 機械雜訊短脈衝輔助（用於退匣、插匣、拉柄、泵動滑軌聲） ──
+// ── 機械雜訊短脈衝輔助（用於退匣、插匣、拉柄、泵動滑軌、機槍開蓋聲） ──
 function triggerMechNoise(ctx, startAt, dur, filterType, freqStart, freqEnd, q, gainPeak) {
   const src = ctx.createBufferSource();
   src.buffer = getNoiseBuffer(ctx);
@@ -141,7 +144,7 @@ function triggerMechNoise(ctx, startAt, dur, filterType, freqStart, freqEnd, q, 
   src.stop(startAt + dur + 0.02);
 }
 
-// ── 金屬撞擊共振短音（用於卡榫、槍機閉鎖、撞針擊空） ──
+// ── 金屬撞擊共振短音（用於卡榫、槍機閉鎖、撞針擊空、彈鏈與轉輪棘輪） ──
 function triggerMetalClick(ctx, startAt, freqStart, freqEnd, dur, gainPeak, oscType = "triangle") {
   const osc = ctx.createOscillator();
   const g = ctx.createGain();
@@ -251,7 +254,7 @@ export function playGunshot(weaponId = "rifle", styleOverride = null) {
   tailSrc.stop(now + tailDur + 0.02);
 }
 
-// ── V10.0 分段機械換彈／上膛／泵動／開鏡擬真音效 ──
+// ── V10.0 分段機械換彈／上膛／機槍開蓋彈鏈／榴彈轉輪擬真音效 ──
 export function playReloadStage(stage = "mag_in") {
   const ctx = getCtx();
   if (!ctx) return;
@@ -279,6 +282,71 @@ export function playReloadStage(stage = "mag_in") {
     triggerMechNoise(ctx, now + 0.11, 0.065, "bandpass", 1850, 3100, 2.5, 0.24);
     triggerMetalClick(ctx, now + 0.125, 2550, 1280, 0.042, 0.26, "triangle");
     triggerMetalClick(ctx, now + 0.13, 360, 130, 0.05, 0.22, "sine");
+    return;
+  }
+
+  // ── 彈鏈輕機槍四段式換彈音效 ──
+  if (stage === "lmg_cover_open") {
+    // 壓下雙側卡榫「喀」＋重型上匣蓋向上翻開「哐」定點聲
+    triggerMetalClick(ctx, now, 2150, 1080, 0.028, 0.22, "triangle");
+    triggerMechNoise(ctx, now + 0.025, 0.12, "bandpass", 920, 1850, 2.2, 0.20);
+    triggerMetalClick(ctx, now + 0.11, 880, 410, 0.055, 0.24, "sawtooth");
+    triggerMetalClick(ctx, now + 0.12, 310, 125, 0.06, 0.22, "sine");
+    return;
+  }
+
+  if (stage === "lmg_belt_feed") {
+    // 彈藥箱卡入＋黃銅子彈彈鏈拉過進彈槽的連續金屬喀啦聲
+    triggerMetalClick(ctx, now, 260, 95, 0.075, 0.30, "sine");
+    triggerMechNoise(ctx, now + 0.04, 0.24, "bandpass", 2100, 1350, 2.4, 0.18);
+    [0.06, 0.115, 0.17, 0.225].forEach((offset, i) => {
+      const f = 2400 + (i % 2) * 320 + Math.random() * 140;
+      triggerMetalClick(ctx, now + offset, f, f * 0.56, 0.026, 0.17, "triangle");
+    });
+    return;
+  }
+
+  if (stage === "lmg_cover_close") {
+    // 重型上匣蓋向下拍合「砰喀！」雙卡榫鎖死
+    triggerMechNoise(ctx, now, 0.075, "bandpass", 1550, 720, 1.9, 0.24);
+    triggerMetalClick(ctx, now + 0.045, 320, 92, 0.08, 0.36, "sine");
+    triggerMetalClick(ctx, now + 0.05, 1980, 860, 0.04, 0.28, "triangle");
+    triggerMetalClick(ctx, now + 0.078, 2520, 1320, 0.028, 0.22, "triangle");
+    return;
+  }
+
+  if (stage === "lmg_bolt_rack") {
+    // 機槍重型拉機柄後拉掛機＋釋放複進撞擊
+    triggerMechNoise(ctx, now, 0.10, "bandpass", 1850, 1120, 2.3, 0.24);
+    triggerMetalClick(ctx, now + 0.02, 1240, 720, 0.05, 0.22, "sawtooth");
+    triggerMechNoise(ctx, now + 0.145, 0.085, "bandpass", 1550, 2650, 2.2, 0.28);
+    triggerMetalClick(ctx, now + 0.16, 2200, 960, 0.05, 0.28, "triangle");
+    triggerMetalClick(ctx, now + 0.165, 260, 88, 0.07, 0.28, "sine");
+    return;
+  }
+
+  // ── 40mm 輪轉／折管榴彈槍換彈音效 ──
+  if (stage === "gl_open") {
+    // 槍管折開或六發轉輪側擺解鎖＋金屬空殼滑落
+    triggerMetalClick(ctx, now, 1780, 920, 0.032, 0.22, "triangle");
+    triggerMechNoise(ctx, now + 0.02, 0.11, "bandpass", 1150, 680, 2.0, 0.19);
+    triggerMetalClick(ctx, now + 0.10, 620, 280, 0.055, 0.20, "sine");
+    return;
+  }
+
+  if (stage === "gl_shell_in") {
+    // 40mm 粗口徑榴彈滑入彈巢「咚喀」＋轉輪棘輪格進聲
+    triggerMechNoise(ctx, now, 0.06, "bandpass", 920, 1650, 2.1, 0.16);
+    triggerMetalClick(ctx, now + 0.042, 460, 185, 0.055, 0.28, "sine");
+    triggerMetalClick(ctx, now + 0.055, 2050, 1120, 0.026, 0.20, "triangle");
+    return;
+  }
+
+  if (stage === "gl_close") {
+    // 轉輪／折管槍管甩回閉鎖「喀咚！」
+    triggerMechNoise(ctx, now, 0.07, "bandpass", 1320, 760, 1.9, 0.22);
+    triggerMetalClick(ctx, now + 0.045, 380, 120, 0.07, 0.34, "sine");
+    triggerMetalClick(ctx, now + 0.055, 2240, 1080, 0.036, 0.26, "triangle");
     return;
   }
 
