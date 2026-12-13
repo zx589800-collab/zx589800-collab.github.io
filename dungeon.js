@@ -1,9 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 副本輪替、個體階級區間制(T1~T7)、突圍無限波(4h普/2h困)、10分鐘動態撤出口 (dungeon.js)
-// 1. 修復全副本怪物與載具階級機制：每種敵人具備獨立 minTier~maxTier 區間，依副本難度取交集並以遞減權重骰出個體 T 級
-// 2. 突圍模式無限回合不定時刷怪；4h 普通(T1~T4) / 2h 困難(T5~T7) 無縫銜接＋切換前倒數預告
-// 3. 每 10 分鐘於公園內更換撤出口（靠近 10m 顯示撤離），並支援突圍補給品＋非通用專屬配件掉落
-// 4. 保留 5 種新敵對生物、輕裝悍馬車、測試路人 NPC 狀態還原與正式 NPC 結束強制 5s 保護
+// GLOBAL AR HUNT v10.0 - 副本輪替、個體階級區間制(T1~T7)、突圍無限波(4h普/2h困)、10分鐘動態撤出口 (dungeon.js 上半部)
+// 1. 新增 4 種敵軍載具：武裝直升機(高空盤旋)、武裝皮卡(半血放兵)、機砲步戰車(IFV)、履帶無人戰車(UGV)
+// 2. 新增 5 種敵軍單位：機械戰犬(蛇行逼近)、FPV自殺無人機(高速自爆)、重裝巨無霸、光學迷彩特勤、爆裂衝鋒兵(死亡連鎖爆破)
+// 3. 保留個體階級區間制(T1~T7)、突圍無限回合(4h普/2h困)、10 分鐘動態撤出口與道路 NPC 任務
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -77,7 +76,7 @@ export const EVENT_SCHEDULES = [
   {
     id: "evt_bounty_armor", role: "intel_officer", name: "前線情報官「夜鷹」", roleTag: "戰場情報官",
     zone: "large_park", daysOfWeek: [], hours: null, dateRange: null, chance: 0.45,
-    greeting: "【目標】180 秒內擊毀附近出現的敵方巡邏載具\n【提示】普通級為輕裝悍馬車，一般步槍與手榴彈即可有效擊穿\n【報酬】＋250 幣 ＋ 25 分（外加載具殘骸箱）",
+    greeting: "【目標】180 秒內擊毀附近出現的敵方巡邏載具\n【提示】普通級為輕裝悍馬／武裝皮卡，一般步槍與手榴彈即可有效擊穿\n【報酬】＋250 幣 ＋ 25 分（外加載具殘骸箱）",
     options: [
       { label: "🎯 接取懸賞：180秒內擊毀巡邏載具 (+250 幣 / +25 分)", action: "start_armor_bounty", durationSec: 180, rewardCoins: 250, rewardPts: 25 },
       { label: "✖ 拒絕任務", action: "close" },
@@ -192,30 +191,40 @@ const DIFFICULTY_TIER_RANGES = {
   extraction_hard:   [5, 7],
 };
 
-// ── 13 種敵對生物兵種（改採個體階級區間 minTier ~ maxTier，非寫死單一等級） ──
+// ── 18 種敵對生物與兵種（含機械戰犬、FPV自殺機、重裝巨無霸、光學迷彩特勤、爆裂衝鋒兵） ──
 const MOB_ARCHETYPES = {
   // 基礎常態兵：T1 ~ T4
-  grunt:     { kind: "grunt",     code: "突擊", name: "突擊步槍兵",   hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3, range: 65,  attackMs: 1450, riot: false, preferredRange: 24, minTier: 1, maxTier: 4 },
-  rusher:    { kind: "rusher",    code: "衝鋒", name: "衝鋒突擊手",   hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6, range: 26,  attackMs: 1050, riot: false, preferredRange: 8,  minTier: 1, maxTier: 4 },
-  drone:     { kind: "drone",     code: "飛蜂", name: "偵察無人機",   hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4, range: 55,  attackMs: 1150, riot: false, preferredRange: 22, minTier: 1, maxTier: 4, isFlying: true },
-  // 戰術支援兵：T2 ~ T5
-  flanker:   { kind: "flanker",   code: "側襲", name: "側翼獵手",     hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1, range: 35,  attackMs: 1200, riot: false, preferredRange: 14, minTier: 2, maxTier: 5 },
-  medic:     { kind: "medic",     code: "醫護", name: "戰地醫護兵",   hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1, range: 40,  attackMs: 1600, riot: false, preferredRange: 22, minTier: 2, maxTier: 5, nextHealAt: 0 },
-  berserker: { kind: "berserker", code: "狂戰", name: "雙持狂戰士",   hp: 105, armor: 25,  dmg: 17, speedMps: 4.1, range: 18,  attackMs: 850,  riot: false, preferredRange: 6,  minTier: 2, maxTier: 5 },
-  // 特種壓制兵：T3 ~ T6
-  shield:    { kind: "shield",    code: "盾衛", name: "重裝盾衛",     hp: 120, armor: 85,  dmg: 10, speedMps: 1.7, range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,  minTier: 3, maxTier: 6 },
-  grenadier: { kind: "grenadier", code: "擲彈", name: "擲彈兵",       hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9, range: 55,  attackMs: 2400, riot: false, preferredRange: 30, minTier: 3, maxTier: 6, splashM: 9 },
-  jammer:    { kind: "jammer",    code: "干擾", name: "電磁干擾兵",   hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2, range: 48,  attackMs: 1750, riot: false, preferredRange: 24, minTier: 3, maxTier: 6, isJammer: true },
-  // 重裝精銳兵：T4 ~ T7
-  flamer:    { kind: "flamer",    code: "噴火", name: "噴火重裝兵",   hp: 135, armor: 95,  dmg: 20, speedMps: 1.85,range: 20,  attackMs: 1100, riot: false, preferredRange: 8,  minTier: 4, maxTier: 7, isFlamer: true },
-  sniper:    { kind: "sniper",    code: "狙擊", name: "戰術狙擊手",   hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4, range: 110, attackMs: 2600, riot: false, preferredRange: 52, minTier: 4, maxTier: 7 },
-  heavy_mg:  { kind: "heavy_mg",  code: "重機", name: "重型機槍兵",   hp: 155, armor: 120, dmg: 13, speedMps: 1.35,range: 68,  attackMs: 780,  riot: false, preferredRange: 28, minTier: 4, maxTier: 7 },
-  commando:  { kind: "commando",  code: "精銳", name: "精銳突擊兵",   hp: 110, armor: 55,  dmg: 14, speedMps: 2.6, range: 55,  attackMs: 1300, riot: false, preferredRange: 18, minTier: 4, maxTier: 7 },
+  grunt:      { kind: "grunt",      code: "突擊", name: "突擊步槍兵",   hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3,  range: 65,  attackMs: 1450, riot: false, preferredRange: 24, minTier: 1, maxTier: 4 },
+  rusher:     { kind: "rusher",     code: "衝鋒", name: "衝鋒突擊手",   hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6,  range: 26,  attackMs: 1050, riot: false, preferredRange: 8,  minTier: 1, maxTier: 4 },
+  drone:      { kind: "drone",      code: "飛蜂", name: "偵察無人機",   hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4,  range: 55,  attackMs: 1150, riot: false, preferredRange: 22, minTier: 1, maxTier: 4, isFlying: true },
+  // 戰術支援與機動單位：T2 ~ T5
+  flanker:    { kind: "flanker",    code: "側襲", name: "側翼獵手",     hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1,  range: 35,  attackMs: 1200, riot: false, preferredRange: 14, minTier: 2, maxTier: 5 },
+  medic:      { kind: "medic",      code: "醫護", name: "戰地醫護兵",   hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1,  range: 40,  attackMs: 1600, riot: false, preferredRange: 22, minTier: 2, maxTier: 5, nextHealAt: 0 },
+  berserker:  { kind: "berserker",  code: "狂戰", name: "雙持狂戰士",   hp: 105, armor: 25,  dmg: 17, speedMps: 4.1,  range: 18,  attackMs: 850,  riot: false, preferredRange: 6,  minTier: 2, maxTier: 5 },
+  wardog:     { kind: "wardog",     code: "戰犬", name: "機械戰犬",     hp: 75,  armor: 35,  dmg: 15, speedMps: 5.2,  range: 12,  attackMs: 780,  riot: false, preferredRange: 4,  minTier: 2, maxTier: 5, isLow: true, isZigzag: true },
+  bomber:     { kind: "bomber",     code: "爆衝", name: "爆裂衝鋒兵",   hp: 88,  armor: 15,  dmg: 42, speedMps: 4.5,  range: 6,   attackMs: 900,  riot: false, preferredRange: 2,  minTier: 2, maxTier: 5, isSuicide: true, chainBlastM: 8 },
+  // 特種壓制與隱匿單位：T3 ~ T6
+  shield:     { kind: "shield",     code: "盾衛", name: "重裝盾衛",     hp: 120, armor: 85,  dmg: 10, speedMps: 1.7,  range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,  minTier: 3, maxTier: 6 },
+  grenadier:  { kind: "grenadier",  code: "擲彈", name: "擲彈兵",       hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9,  range: 55,  attackMs: 2400, riot: false, preferredRange: 30, minTier: 3, maxTier: 6, splashM: 9 },
+  jammer:     { kind: "jammer",     code: "干擾", name: "電磁干擾兵",   hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2,  range: 48,  attackMs: 1750, riot: false, preferredRange: 24, minTier: 3, maxTier: 6, isJammer: true },
+  fpv_drone:  { kind: "fpv_drone",  code: "自爆機", name: "FPV 自殺無人機", hp: 42, armor: 5, dmg: 38, speedMps: 6.4,  range: 5,   attackMs: 800,  riot: false, preferredRange: 1,  minTier: 2, maxTier: 6, isFlying: true, isSuicide: true, splashM: 6 },
+  stealth:    { kind: "stealth",    code: "隱匿", name: "光學迷彩特勤", hp: 82,  armor: 25,  dmg: 19, speedMps: 3.4,  range: 42,  attackMs: 1150, riot: false, preferredRange: 14, minTier: 3, maxTier: 6, isStealth: true },
+  // 重裝精銳單位：T4 ~ T7
+  flamer:     { kind: "flamer",     code: "噴火", name: "噴火重裝兵",   hp: 135, armor: 95,  dmg: 20, speedMps: 1.85, range: 20,  attackMs: 1100, riot: false, preferredRange: 8,  minTier: 4, maxTier: 7, isFlamer: true },
+  sniper:     { kind: "sniper",     code: "狙擊", name: "戰術狙擊手",   hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4,  range: 110, attackMs: 2600, riot: false, preferredRange: 52, minTier: 4, maxTier: 7 },
+  heavy_mg:   { kind: "heavy_mg",   code: "重機", name: "重型機槍兵",   hp: 155, armor: 120, dmg: 13, speedMps: 1.35, range: 68,  attackMs: 780,  riot: false, preferredRange: 28, minTier: 4, maxTier: 7 },
+  commando:   { kind: "commando",   code: "精銳", name: "精銳突擊兵",   hp: 110, armor: 55,  dmg: 14, speedMps: 2.6,  range: 55,  attackMs: 1300, riot: false, preferredRange: 18, minTier: 4, maxTier: 7 },
+  juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸", hp: 260, armor: 240, dmg: 16, speedMps: 1.15, range: 52,  attackMs: 680,  riot: false, preferredRange: 16, minTier: 5, maxTier: 7, isJuggernaut: true },
 };
 
+// ── 7 種敵軍載具階級區間（地面＋低矮無人戰車＋高空武裝直升機） ──
 const VEHICLE_TIER_RANGES = {
   humvee: { minTier: 2, maxTier: 4, refTier: 3 },
+  pickup: { minTier: 2, maxTier: 4, refTier: 3 },
+  ugv:    { minTier: 3, maxTier: 5, refTier: 4 },
   apc:    { minTier: 4, maxTier: 6, refTier: 5 },
+  ifv:    { minTier: 5, maxTier: 6, refTier: 5 },
+  heli:   { minTier: 5, maxTier: 7, refTier: 6 },
   tank:   { minTier: 6, maxTier: 7, refTier: 7 },
 };
 
@@ -282,7 +291,6 @@ function resolveMobIndividualTier(base, diffRange) {
   const lo = Math.max(bMin, dMin);
   const hi = Math.min(bMax, dMax);
   if (lo <= hi) return rollTierInRange(lo, hi);
-  // 若無交集，則貼近難度區間的兵種邊界
   return dMin > bMax ? bMax : bMin;
 }
 
@@ -947,7 +955,7 @@ export function buildDungeonMapMarkers(playerState, onSelectSite, now = ctx.now(
     };
   });
 }
-
+// ====== 上半部結束（請接續貼上下半部） ======
 function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, teamMult, floor, now, idx = 0, forcedTier = null) {
   const base = MOB_ARCHETYPES[kindKey] || MOB_ARCHETYPES.grunt;
   const tier = forcedTier != null ? clamp(forcedTier, 1, 7) : resolveMobIndividualTier(base, diffRange);
@@ -966,7 +974,10 @@ function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, teamMult, 
     speedMps: base.speedMps, range: base.range, attackMs: base.attackMs,
     riot: Boolean(base.riot), riotActive: Boolean(base.riot), preferredRange: base.preferredRange,
     isFlying: Boolean(base.isFlying), isJammer: Boolean(base.isJammer), isFlamer: Boolean(base.isFlamer),
-    strafeDir: Math.random() < 0.5 ? 1 : -1, nextStrafeAt: now + 2000 + Math.random() * 2500,
+    isLow: Boolean(base.isLow), isZigzag: Boolean(base.isZigzag),
+    isSuicide: Boolean(base.isSuicide), chainBlastM: base.chainBlastM || 0,
+    isStealth: Boolean(base.isStealth), isJuggernaut: Boolean(base.isJuggernaut),
+    strafeDir: Math.random() < 0.5 ? 1 : -1, nextStrafeAt: now + (base.isZigzag ? 750 : 2000) + Math.random() * 1800,
     nextAttackAt: now + 1400 + Math.random() * 1200, splashM: base.splashM || 0,
     stunUntil: 0, aggroUid: "", aggroUntil: 0, isBoss: false,
   };
@@ -974,7 +985,6 @@ function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, teamMult, 
 
 function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now) {
   const isHell = difficulty === "hell", isHard = difficulty === "hard";
-  // 首領自身階級區間為 T5 ~ T7，依難度浮動（越往高階機率越低）
   const tier = isHell ? rollTierInRange(6, 7, 0.55) : (isHard ? rollTierInRange(5, 7, 0.55) : rollTierInRange(5, 6, 0.40));
   const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[5];
   const refTm = ENEMY_TIER_MULT[5];
@@ -1012,8 +1022,8 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
   if (modeId === "boss") {
     mobs.push(createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now));
     const guards = difficulty === "hell"
-      ? ["shield", "medic", "heavy_mg", "jammer", "flamer"]
-      : (difficulty === "hard" ? ["shield", "flanker", "medic", "jammer"] : ["grunt", "drone", "medic", "shield"]);
+      ? ["juggernaut", "stealth", "medic", "fpv_drone", "jammer"]
+      : (difficulty === "hard" ? ["shield", "wardog", "medic", "bomber"] : ["grunt", "drone", "wardog", "shield"]);
     guards.forEach((k, i) => mobs.push(createMobFromArchetype(k, siteLat, siteLng, diffRange, teamMult, floor, now, i + 1)));
     return mobs;
   }
@@ -1022,11 +1032,9 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
     const cyc = getExtractionCycleInfo(now);
     const isHard = cyc.isHard;
     const extRange = isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
-    // 普通突圍(T1~T4)：以基礎常態兵與支援兵為主，混入少量特種兵
-    // 困難突圍(T5~T7)：以重裝精銳兵與高階特種／支援兵為主
     const pool = isHard
-      ? ["heavy_mg", "flamer", "jammer", "berserker", "sniper", "shield", "commando", "grenadier"]
-      : ["grunt", "rusher", "drone", "flanker", "berserker", "medic", "shield", "jammer"];
+      ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
+      : ["grunt", "rusher", "drone", "wardog", "bomber", "flanker", "berserker", "medic", "shield"];
     v9Scene.extractionZoneTier = isHard ? 4 : 2;
     const initCount = isHard ? 4 : 3;
     for (let i = 0; i < initCount; i++) {
@@ -1039,10 +1047,9 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
   }
 
   const pool = modeId === "airdrop"
-    ? (difficulty === "hard" ? ["shield", "heavy_mg", "flamer", "jammer", "sniper", "medic"] : ["grunt", "drone", "berserker", "shield", "flanker"])
-    : (wave === 1 ? ["grunt", "rusher", "drone", "flanker", "berserker"] : ["commando", "shield", "jammer", "medic", "grenadier", "heavy_mg"]);
+    ? (difficulty === "hard" ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "jammer", "medic"] : ["grunt", "wardog", "bomber", "drone", "shield"])
+    : (wave === 1 ? ["grunt", "rusher", "drone", "wardog", "bomber"] : ["commando", "stealth", "fpv_drone", "shield", "jammer", "juggernaut"]);
   const count = modeId === "airdrop" ? (difficulty === "hard" ? 5 : 3) : (difficulty === "hell" ? 6 : (difficulty === "hard" ? 5 : 4));
-  // 第 2 波維持在該難度區間內，僅微幅提高下限 1 級
   const waveRange = wave > 1 ? [Math.min(diffRange[1], diffRange[0] + 1), diffRange[1]] : diffRange;
   for (let i = 0; i < count; i++) {
     mobs.push(createMobFromArchetype(pool[i % pool.length], siteLat, siteLng, waveRange, teamMult, floor, now, i));
@@ -1053,7 +1060,7 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
 export function buildBossSummonMobs(difficulty, bossLat, bossLng, teamCount = 1, floor = 1, now = ctx.now()) {
   const diffRange = getDifficultyRange("boss", difficulty);
   const teamMult = 1 + Math.max(0, teamCount - 1) * 0.35;
-  const picks = difficulty === "hell" ? ["berserker", "jammer", "commando"] : ["rusher", "drone"];
+  const picks = difficulty === "hell" ? ["fpv_drone", "stealth", "bomber"] : ["wardog", "fpv_drone"];
   return picks.map((k, i) => createMobFromArchetype(k, bossLat, bossLng, diffRange, teamMult, floor, now, 80 + i));
 }
 
@@ -1107,23 +1114,34 @@ export function stepMedicHeal(mob, allMobs, now = ctx.now()) {
 export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   if (!mob || !tgt) return;
   const bearToTgt = bearingDeg(mob.lat, mob.lng, tgt.lat, tgt.lng);
-  const turnRate = mob.riot ? 36 : (mob.isFlying ? 150 : 95);
+  const turnRate = mob.riot ? 36 : (mob.isFlying ? 170 : (mob.isZigzag ? 160 : 95));
   const curFacing = typeof mob.heading === "number" ? mob.heading : bearToTgt;
   const nextFacing = normDeg(curFacing + clamp(diffDeg(bearToTgt, curFacing), -turnRate * dt, turnRate * dt));
   mob.heading = nextFacing; mob.facing = nextFacing;
 
   if (now >= (mob.nextStrafeAt || 0)) {
     mob.strafeDir = (mob.strafeDir || 1) * -1;
-    mob.nextStrafeAt = now + 2000 + Math.random() * 2400;
+    mob.nextStrafeAt = now + (mob.isZigzag ? 700 + Math.random() * 600 : 2000 + Math.random() * 2400);
   }
 
   let speed = mob.speedMps || 2.0;
   if (mob.isBoss && mob.enraged) speed *= 1.35;
   let moveBearing = bearToTgt;
   const pref = mob.preferredRange || 18;
-  if (dist < pref * 0.65) moveBearing = normDeg(bearToTgt + 180 + (mob.strafeDir || 1) * 35);
-  else if (dist <= pref * 1.25) { moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 90); speed *= 0.72; }
-  else if (mob.kind === "flanker" || mob.kind === "drone") moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 35);
+
+  if (mob.isSuicide) {
+    // FPV 自殺機與爆裂衝鋒兵直線高速撲向玩家
+    moveBearing = bearToTgt;
+  } else if (mob.isZigzag) {
+    // 機械戰犬左右蛇行高速逼近
+    moveBearing = dist > 6 ? normDeg(bearToTgt + (mob.strafeDir || 1) * 42) : bearToTgt;
+  } else if (dist < pref * 0.65) {
+    moveBearing = normDeg(bearToTgt + 180 + (mob.strafeDir || 1) * 35);
+  } else if (dist <= pref * 1.25) {
+    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 90); speed *= 0.72;
+  } else if (mob.kind === "flanker" || mob.kind === "drone" || mob.isStealth) {
+    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 35);
+  }
 
   const nextPos = offsetLatLng(mob.lat, mob.lng, speed * dt, moveBearing);
   if (!site) { mob.lat = nextPos.lat; mob.lng = nextPos.lng; }
@@ -1174,12 +1192,11 @@ export function getModeReward(modeId, difficulty, isLeader = true, isTest = fals
   return { coins: r.coins || 0, pts: isLeader ? (r.pts || 0) : (r.memberPts != null ? r.memberPts : (r.pts || 0)), dropMin: r.dropMin || 0, dropMax: r.dropMax || 0 };
 }
 
-// ── V10.0 載具生成（悍馬車 T2~T4 / 裝甲車 T4~T6 / 主戰坦克 T6~T7 個體階級浮動） ──
+// ── V10.0 全 7 種載具生成（悍馬／武裝皮卡／無人戰車UGV／裝甲車／機砲IFV／武裝直升機／主戰坦克） ──
 export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playerHeading = 0, distM = 28, extra = {}) {
   const now = ctx.now();
-  const isTank = kind === "tank";
-  const isHumvee = kind === "humvee";
-  const vKey = isTank ? "tank" : (isHumvee ? "humvee" : "apc");
+  const validKinds = new Set(["humvee", "pickup", "ugv", "apc", "ifv", "heli", "tank"]);
+  const vKey = validKinds.has(kind) ? kind : "humvee";
   const vSpec = VEHICLE_TIER_RANGES[vKey] || VEHICLE_TIER_RANGES.humvee;
   const tier = extra.forcedTier != null ? clamp(extra.forcedTier, 1, 7) : rollTierInRange(vSpec.minTier, vSpec.maxTier, 0.55);
   const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[3];
@@ -1188,40 +1205,55 @@ export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playe
   const armScale = tm.armor / refTm.armor;
   const dmgScale = tm.dmg / refTm.dmg;
 
-  const baseHp = isTank ? 1400 : (isHumvee ? 420 : 720);
-  const baseArm = isTank ? 680 : (isHumvee ? 140 : 320);
-  const baseDmg = isTank ? 34 : (isHumvee ? 11 : 18);
-  const baseCoins = isTank ? 240 : (isHumvee ? 90 : 140);
-  const basePts = isTank ? 28 : (isHumvee ? 10 : 16);
+  const PRESETS = {
+    humvee: { name: "武裝悍馬突擊車",   icon: "🚙", hp: 420,  armor: 140, dmg: 11, speedMps: 4.2, range: 68,  attackMs: 950,  coins: 90,  pts: 10, rapidFire: true },
+    pickup: { name: "武裝增援皮卡",     icon: "🛻", hp: 360,  armor: 90,  dmg: 10, speedMps: 4.8, range: 65,  attackMs: 1100, coins: 105, pts: 12, rapidFire: true, canDeployTroops: true },
+    ugv:    { name: "履帶無人戰車(UGV)",icon: "🤖", hp: 520,  armor: 340, dmg: 12, speedMps: 2.8, range: 58,  attackMs: 850,  coins: 125, pts: 15, rapidFire: true, isLow: true },
+    apc:    { name: "裝甲運兵巡邏車",   icon: "🚜", hp: 720,  armor: 320, dmg: 18, speedMps: 3.4, range: 75,  attackMs: 3400, coins: 140, pts: 16, rapidFire: false },
+    ifv:    { name: "機砲步兵戰車(IFV)",icon: "🛡️", hp: 960,  armor: 460, dmg: 14, speedMps: 3.1, range: 85,  attackMs: 750,  coins: 195, pts: 22, rapidFire: true },
+    heli:   { name: "武裝攻擊直升機",   icon: "🚁", hp: 680,  armor: 260, dmg: 16, speedMps: 5.5, range: 110, attackMs: 1800, coins: 260, pts: 30, rapidFire: false, isFlying: true, altitudeM: 18 },
+    tank:   { name: "重型主戰坦克",     icon: "🛡️", hp: 1400, armor: 680, dmg: 34, speedMps: 2.4, range: 95,  attackMs: 5200, coins: 240, pts: 28, rapidFire: false },
+  };
+  const cfg = PRESETS[vKey] || PRESETS.humvee;
 
   const pos = offsetLatLng(playerLat, playerLng, distM, playerHeading);
   const veh = {
     id: nextV9Id(vKey),
     kind: vKey,
-    isTank,
-    isHumvee,
+    isTank: vKey === "tank",
+    isHumvee: vKey === "humvee" || vKey === "pickup",
+    isPickup: vKey === "pickup",
+    isIfv: vKey === "ifv",
+    isUgv: vKey === "ugv",
+    isHeli: vKey === "heli",
+    isFlying: Boolean(cfg.isFlying),
+    isLow: Boolean(cfg.isLow),
+    altitudeM: cfg.altitudeM || 0,
+    rapidFire: Boolean(cfg.rapidFire),
+    canDeployTroops: Boolean(cfg.canDeployTroops),
+    deployedTroops: false,
     tier,
-    name: isTank ? "重型主戰坦克" : (isHumvee ? "武裝悍馬突擊車" : "裝甲運兵巡邏車"),
+    name: cfg.name,
     lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, anchorLat: playerLat, anchorLng: playerLng,
     floor: ctx.getState?.()?.floor || 1,
     heading: normDeg(playerHeading + 90), turretHeading: normDeg(playerHeading + 180),
     orbitDir: Math.random() < 0.5 ? 1 : -1,
-    speedMps: isTank ? 2.4 : (isHumvee ? 4.2 : 3.4),
-    hp: Math.round(baseHp * hpScale),
-    maxHp: Math.round(baseHp * hpScale),
-    armor: Math.round(baseArm * armScale),
-    maxArmor: Math.round(baseArm * armScale),
-    dmg: Math.round(baseDmg * dmgScale),
-    range: isTank ? 95 : (isHumvee ? 68 : 75),
-    attackMs: isTank ? 5200 : (isHumvee ? 950 : 3400),
-    nextAttackAt: now + (isHumvee ? 1600 : 3200),
+    speedMps: cfg.speedMps,
+    hp: Math.round(cfg.hp * hpScale),
+    maxHp: Math.round(cfg.hp * hpScale),
+    armor: Math.round(cfg.armor * armScale),
+    maxArmor: Math.round(cfg.armor * armScale),
+    dmg: Math.round(cfg.dmg * dmgScale),
+    range: cfg.range,
+    attackMs: cfg.attackMs,
+    nextAttackAt: now + (cfg.rapidFire ? 1600 : 3000),
     chargeEndAt: 0, recoilUntil: 0,
-    rewardCoins: Math.round(baseCoins * hpScale),
-    rewardPts: Math.max(5, Math.round(basePts * dmgScale)),
+    rewardCoins: Math.round(cfg.coins * hpScale),
+    rewardPts: Math.max(5, Math.round(cfg.pts * dmgScale)),
     ...extra,
   };
   v9Scene.vehicles.push(veh); v9Scene.active = true;
-  ctx.showToast?.(`${isHumvee ? "🚙" : "🚜"} 警告！[T${veh.tier}] ${veh.name} 已出現在前方 ${Math.round(distM)}m 處！`, 2600);
+  ctx.showToast?.(`${cfg.icon} 警告！[T${veh.tier}] ${veh.name} 已出現在前方 ${Math.round(distM)}m${veh.isHeli ? " 高空" : ""}！`, 2600);
   return veh;
 }
 
@@ -1321,12 +1353,28 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
 
   if ((vehicle.armor || 0) > 0) {
     armored = true;
-    const armorHit = isExplosive ? Math.round(dmg * 1.8) : Math.max(4, Math.round(dmg * (vehicle.isHumvee ? 0.85 : 0.45)));
+    const armorMult = (vehicle.isHumvee || vehicle.isPickup) ? 0.85 : (vehicle.isHeli ? 0.72 : 0.45);
+    const armorHit = isExplosive ? Math.round(dmg * 1.8) : Math.max(4, Math.round(dmg * armorMult));
     vehicle.armor = Math.max(0, vehicle.armor - armorHit);
-    effDmg = isExplosive ? Math.round(dmg * 0.9) : Math.max(2, Math.round(dmg * (vehicle.isHumvee ? 0.65 : 0.25)));
+    effDmg = isExplosive ? Math.round(dmg * 0.9) : Math.max(2, Math.round(dmg * (vehicle.isHumvee || vehicle.isPickup ? 0.65 : 0.25)));
     if (!isExplosive) ctx.playTone?.("ricochet");
   }
   vehicle.hp = Math.max(0, vehicle.hp - effDmg);
+
+  // 武裝皮卡血量降至 50% 以下：煞車開門放下 2 名增援突擊兵
+  if (vehicle.canDeployTroops && !vehicle.deployedTroops && vehicle.hp > 0 && vehicle.hp <= vehicle.maxHp * 0.5) {
+    vehicle.deployedTroops = true;
+    const st = ctx.getState?.();
+    if (st && Array.isArray(st.dungeonEnemies)) {
+      const deployKinds = ["rusher", "grunt"];
+      deployKinds.forEach((k, i) => {
+        const mob = createMobFromArchetype(k, vehicle.lat, vehicle.lng, [Math.max(1, (vehicle.tier || 2) - 1), vehicle.tier || 3], 1.0, st.floor || 1, now, 300 + i);
+        mob.isExtractionMob = Boolean(vehicle.isExtractionPatrol);
+        st.dungeonEnemies.push(mob);
+      });
+      ctx.showToast?.("🛻 武裝皮卡受損！車上放出 2 名增援突擊兵！", 2400);
+    }
+  }
 
   if (vehicle.hp <= 0) {
     const st = ctx.getState?.();
@@ -1558,13 +1606,11 @@ function stepExtractionParkMode(state, now) {
     );
   }
 
-  // 1) 動態撤出口 10 分鐘輪換
   const curExit = getActiveExtractionPoint();
   if (!curExit || now >= curExit.expiresAt) {
     rotateExtractionExit(dg.site, state.lat, state.lng, now, isTest, false);
   }
 
-  // 2) 4h 普通 / 2h 困難無縫輪替＋預告提示（交戰中舊敵人不消失、不突變）
   if (cyc.remainMin <= 15) {
     const mark = cyc.remainMin <= 1 ? 1 : (cyc.remainMin <= 5 ? 5 : (cyc.remainMin <= 10 ? 10 : 15));
     if (v9Scene.extractionLastWarnMin !== mark) {
@@ -1591,7 +1637,6 @@ function stepExtractionParkMode(state, now) {
     );
   }
 
-  // 3) 公園真實邊界檢查
   if (!isTest) {
     const outDist = getDistanceToLargeParkBoundary(state.lat, state.lng, dg.site);
     if (outDist > 12) {
@@ -1608,7 +1653,6 @@ function stepExtractionParkMode(state, now) {
     }
   }
 
-  // 4) 清空區域敵軍時獎勵寶箱
   const aliveMobs = state.dungeonEnemies.filter((m) => m.hp > 0).length;
   if (v9Scene.extractionLastAliveCount > 0 && aliveMobs === 0 && !isTest) {
     const tier = clamp((cyc.isHard ? 3 : 1) + (Math.random() < 0.45 ? 1 : 0) + (Math.random() < 0.2 ? 1 : 0), 1, 5);
@@ -1618,7 +1662,6 @@ function stepExtractionParkMode(state, now) {
   }
   v9Scene.extractionLastAliveCount = aliveMobs;
 
-  // 5) 不定時於公園內刷新戰利品箱
   if (!isTest && now >= v9Scene.extractionNextCrateAt) {
     v9Scene.extractionNextCrateAt = now + 35000 + Math.random() * 25000;
     const extCrates = v9Scene.crates.filter((c) => !c.opened && c.isExtractionDrop);
@@ -1632,25 +1675,27 @@ function stepExtractionParkMode(state, now) {
     }
   }
 
-  // 6) 無限回合不定時刷新敵對生物與巡邏載具（依兵種個體階級區間與當前難度取交集骰點）
+  // 無限回合不定時刷新敵對生物與全 7 種巡邏載具
   if (now >= (state.forcedShieldUntil || 0) && now >= v9Scene.extractionNextAmbushAt) {
     v9Scene.extractionNextAmbushAt = now + (isTest ? 16000 : 18000) + Math.random() * 14000;
     const roll = Math.random();
     const hasVeh = v9Scene.vehicles.some((v) => v.hp > 0);
 
-    if (!hasVeh && roll < (cyc.isHard ? 0.36 : 0.26)) {
+    if (!hasVeh && roll < (cyc.isHard ? 0.38 : 0.28)) {
       if (cyc.isHard) {
-        const vKind = Math.random() < 0.45 ? "tank" : "apc";
-        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, 30, { isExtractionPatrol: true, isTestEntity: isTest });
+        const hardVehs = ["heli", "ifv", "tank", "apc"];
+        const vKind = hardVehs[Math.floor(Math.random() * hardVehs.length)];
+        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, vKind === "heli" ? 38 : 30, { isExtractionPatrol: true, isTestEntity: isTest });
       } else {
-        const vKind = Math.random() < 0.80 ? "humvee" : "apc";
+        const normVehs = ["humvee", "pickup", "ugv", "apc"];
+        const vKind = normVehs[Math.floor(Math.random() * normVehs.length)];
         spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, 26, { isExtractionPatrol: true, isTestEntity: isTest });
       }
     } else if (aliveMobs < 5) {
       const extRange = cyc.isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
       const pool = cyc.isHard
-        ? ["heavy_mg", "flamer", "jammer", "berserker", "sniper", "shield", "commando", "grenadier"]
-        : ["grunt", "rusher", "drone", "flanker", "berserker", "medic", "shield", "jammer"];
+        ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
+        : ["grunt", "rusher", "drone", "wardog", "bomber", "flanker", "berserker", "medic", "shield"];
       const spawnCnt = Math.min(5 - aliveMobs, 1 + Math.floor(Math.random() * 2));
       for (let i = 0; i < spawnCnt; i++) {
         const k = pool[Math.floor(Math.random() * pool.length)];
@@ -1704,10 +1749,49 @@ function stepRandomFieldEvents(state, now) {
   }
 }
 
+// ── 爆裂衝鋒兵死亡連鎖爆破 ＋ FPV 自殺無人機貼臉自爆 ──
+function stepSpecialMobBehaviors(state, now) {
+  const mobs = state.dungeonEnemies;
+  if (!Array.isArray(mobs) || mobs.length === 0) return;
+  const playerAlive = now >= (state.deadUntil || 0) && !(state.inDungeon && state.dungeon?.spectating);
+
+  for (const mob of mobs) {
+    if (!mob) continue;
+    // 1) 爆裂衝鋒兵遭擊殺時觸發連鎖範圍爆炸，波及周圍 8m 內敵軍
+    if (mob.hp <= 0 && mob.chainBlastM > 0 && !mob._chainBlasted) {
+      mob._chainBlasted = true;
+      ctx.playTone?.("explosion");
+      let hitCount = 0;
+      mobs.forEach((other) => {
+        if (!other || other.id === mob.id || other.hp <= 0) return;
+        const d = distMeters(mob.lat, mob.lng, other.lat, other.lng);
+        if (d <= mob.chainBlastM) {
+          other.hp = Math.max(0, other.hp - 65);
+          hitCount += 1;
+        }
+      });
+      if (hitCount > 0) ctx.showToast?.(`💥 爆裂衝鋒兵殉爆！連鎖重創周圍 ${hitCount} 名敵軍！`, 2000);
+      continue;
+    }
+
+    // 2) 自殺單位（FPV 自殺機／爆裂衝鋒兵）衝至玩家身旁自爆
+    if (mob.hp > 0 && mob.isSuicide && playerAlive && now >= (mob.stunUntil || 0)) {
+      const d = distMeters(mob.lat, mob.lng, state.lat, state.lng);
+      if (d <= (mob.range || 5)) {
+        mob.hp = 0;
+        mob._chainBlasted = true;
+        ctx.playTone?.("explosion");
+        ctx.onPlayerHit?.(mob.dmg || 38, `${mob.name}自爆`, "torso", { isExplosive: true, isPve: true });
+      }
+    }
+  }
+}
+
 export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
   if (!state || !state.inGame) return;
   stepExtractionParkMode(state, now);
   stepRandomFieldEvents(state, now);
+  stepSpecialMobBehaviors(state, now);
 
   if (v9Scene.bounty && now > v9Scene.bounty.expiresAt) {
     v9Scene.bounty = null;
@@ -1721,26 +1805,28 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
     if (!veh || veh.hp <= 0) continue;
     const dist = distMeters(veh.lat, veh.lng, state.lat, state.lng);
     const bearToPlayer = bearingDeg(veh.lat, veh.lng, state.lat, state.lng);
-    const targetMoveBear = dist > 42 ? bearToPlayer : (dist < 18 ? normDeg(bearToPlayer + 180) : normDeg(bearToPlayer + (veh.orbitDir || 1) * 85));
-    veh.heading = lerpAngle(veh.heading ?? targetMoveBear, targetMoveBear, Math.min(1, dt * 1.4));
+    const maxOrbitD = veh.isHeli ? 52 : 42;
+    const minOrbitD = veh.isHeli ? 24 : 18;
+    const targetMoveBear = dist > maxOrbitD ? bearToPlayer : (dist < minOrbitD ? normDeg(bearToPlayer + 180) : normDeg(bearToPlayer + (veh.orbitDir || 1) * 85));
+    veh.heading = lerpAngle(veh.heading ?? targetMoveBear, targetMoveBear, Math.min(1, dt * (veh.isHeli ? 1.9 : 1.4)));
     const nextPos = offsetLatLng(veh.lat, veh.lng, (veh.speedMps || 2.8) * dt, veh.heading);
     veh.lat = nextPos.lat; veh.lng = nextPos.lng; veh.dispLat = veh.lat; veh.dispLng = veh.lng;
     veh.turretHeading = lerpAngle(veh.turretHeading ?? veh.heading, bearToPlayer, Math.min(1, dt * 2.6));
 
     if (playerAlive && !state.shieldOn && !state.vehicleShieldOn && now >= (state.forcedShieldUntil || 0) && dist <= (veh.range || 80)) {
-      if (veh.isHumvee) {
+      if (veh.rapidFire) {
         if (now >= (veh.nextAttackAt || 0) && Math.abs(diffDeg(veh.turretHeading, bearToPlayer)) <= 28) {
           veh.recoilUntil = now + 140;
           veh.nextAttackAt = now + (veh.attackMs || 950);
           ctx.playTone?.("hit");
-          ctx.onPlayerHit?.(veh.dmg || 11, veh.name || "武裝悍馬車", "torso", { isExplosive: false, isPve: true, fromTestVehicle: Boolean(veh.isTestEntity) });
+          ctx.onPlayerHit?.(veh.dmg || 11, veh.name || "敵方載具", "torso", { isExplosive: Boolean(veh.isIfv), isPve: true, fromTestVehicle: Boolean(veh.isTestEntity) });
         }
       } else if (veh.chargeEndAt && now >= veh.chargeEndAt) {
         veh.chargeEndAt = 0; veh.recoilUntil = now + 260; veh.nextAttackAt = now + (veh.attackMs || 3800);
         ctx.playTone?.("cannon");
-        ctx.onPlayerHit?.(veh.dmg || 20, veh.name || "裝甲載具", "torso", { isExplosive: Boolean(veh.isTank), isPve: true, fromTestVehicle: Boolean(veh.isTestEntity) });
-      } else if (!veh.chargeEndAt && now >= (veh.nextAttackAt || 0) && Math.abs(diffDeg(veh.turretHeading, bearToPlayer)) <= 22) {
-        veh.chargeEndAt = now + (veh.isTank ? 1600 : 1100);
+        ctx.onPlayerHit?.(veh.dmg || 20, veh.name || "裝甲載具", "torso", { isExplosive: Boolean(veh.isTank || veh.isHeli), isPve: true, fromTestVehicle: Boolean(veh.isTestEntity) });
+      } else if (!veh.chargeEndAt && now >= (veh.nextAttackAt || 0) && Math.abs(diffDeg(veh.turretHeading, bearToPlayer)) <= 24) {
+        veh.chargeEndAt = now + (veh.isTank ? 1600 : (veh.isHeli ? 1300 : 1100));
       }
     } else if (veh.chargeEndAt) {
       veh.chargeEndAt = 0;
@@ -1830,7 +1916,10 @@ function executeNpcOption(npc, opt) {
   if (opt.action === "start_armor_bounty") {
     v9Scene.bounty = { type: "armor", expiresAt: ctx.now() + (opt.durationSec || 180) * 1000, rewardCoins: opt.rewardCoins || 250, rewardPts: opt.rewardPts || 25 };
     npc.completed = true;
-    if (!v9Scene.vehicles.some((v) => v.hp > 0)) spawnArmoredVehicle("humvee", st.lat, st.lng, st.heading || 0, 26);
+    if (!v9Scene.vehicles.some((v) => v.hp > 0)) {
+      const bountyKind = Math.random() < 0.5 ? "humvee" : "pickup";
+      spawnArmoredVehicle(bountyKind, st.lat, st.lng, st.heading || 0, 26);
+    }
     ctx.playTone?.("npc"); ctx.showToast?.(`🎯 懸賞啟動！${opt.durationSec || 180} 秒內擊毀巡邏載具即領 ＋${v9Scene.bounty.rewardCoins} 幣`, 2600);
     ctx.updateHudDom?.(); closeNPCDialog(); return;
   }
