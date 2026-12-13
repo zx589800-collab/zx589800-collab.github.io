@@ -1,12 +1,12 @@
 /**
- * GLOBAL AR HUNT V9.6 - Items, Backpacks, Armor, Supplies, 5-Tier Craft Parts & 50 Loot Database
- * 四階背包 | 抗彈板與 250 MP 防爆盾 | 戰術藥劑 | T1~T5 五級細項零件庫 | 50種白→金戰利品 | 榮譽幣匯率(1:10)與彩券 | 三語支援
+ * GLOBAL AR HUNT v10.0 - Items, Backpacks, Armor, Supplies, 30 Craft Parts & 95 Loot Database (items_data.js)
+ * 四階純重量背包 | 抗彈板與 250 MP 防爆盾 | 30種 T1~T5 細項零件庫 | 95種白→金戰利品 | 突圍補給掉落池 | 三語支援
  */
 (function (global) {
   "use strict";
 
-  const ITEMS_DATA_VERSION = "9.6";
-  const HONOR_TO_COINS_RATE = 10; // 定案：1 榮譽幣 = 10 戰爭信用
+  const ITEMS_DATA_VERSION = "10.0";
+  const HONOR_TO_COINS_RATE = 10; // 1 榮譽幣 = 10 戰爭信用
 
   // =========================================================================
   // 1. 稀有度光譜定義（白 → 綠 → 藍 → 紫 → 金）
@@ -20,13 +20,12 @@
   };
 
   // =========================================================================
-  // 2. 四階負重背包規格（無包 50格/35kg → 大型 120格/70kg）
+  // 2. 四階負重背包規格（統一純重量制，取消格數限制：35kg → 70kg）
   // =========================================================================
   const BACKPACKS_DATA = [
     {
       id: "bp_none",
       tier: 0,
-      slots: 50,
       maxWeight: 35,
       selfWeight: 0,
       priceCR: 0,
@@ -37,7 +36,6 @@
     {
       id: "bp_small",
       tier: 1,
-      slots: 70,
       maxWeight: 45,
       selfWeight: 1.2,
       priceCR: 3500,
@@ -48,7 +46,6 @@
     {
       id: "bp_medium",
       tier: 2,
-      slots: 95,
       maxWeight: 60,
       selfWeight: 2.0,
       priceCR: 9500,
@@ -59,7 +56,6 @@
     {
       id: "bp_large",
       tier: 3,
-      slots: 120,
       maxWeight: 70,
       selfWeight: 2.8,
       priceCR: 18500,
@@ -137,7 +133,7 @@
   };
 
   // =========================================================================
-  // 4. 戰術補給品與特殊材料
+  // 4. 戰術補給品與特殊材料（含單重與堆疊上限）
   // =========================================================================
   const SUPPLIES_DATA = {
     med_stim: {
@@ -146,12 +142,12 @@
       tier: 1,
       radialSlot: "top",
       weight: 0.15,
-      maxStack: 10,
+      maxStack: 15,
       priceCR: 450,
       priceMP: 0,
-      effect: { healHP: 55, useTime: 1.8 },
+      effect: { healHP: 55, useTime: 1.0 },
       name: { zh: "戰術急救針", en: "Med-Stim", ja: "救急アンプル" },
-      desc: { zh: "快速回復 55 點 HP", en: "Restores 55 HP quickly", ja: "HPを55回復" }
+      desc: { zh: "快速回復 55 點 HP（冷卻 3 秒）", en: "Restores 55 HP (3s CD)", ja: "HPを55回復（CD 3秒）" }
     },
     sedative: {
       id: "sedative",
@@ -159,10 +155,10 @@
       tier: 2,
       radialSlot: "right",
       weight: 0.12,
-      maxStack: 10,
+      maxStack: 12,
       priceCR: 650,
       priceMP: 0,
-      effect: { antiShakeSec: 45, swayMult: 0.25, useTime: 1.2 },
+      effect: { antiShakeSec: 45, swayMult: 0.25, useTime: 1.0 },
       name: { zh: "神經鎮靜劑", en: "Sedative", ja: "鎮静剤" },
       desc: { zh: "45 秒內大幅抑制殘血手抖與開鏡晃動", en: "Suppresses hand tremor for 45s", ja: "45秒間、手ブレを大幅に抑制" }
     },
@@ -172,7 +168,7 @@
       tier: 3,
       radialSlot: "left",
       weight: 0.15,
-      maxStack: 8,
+      maxStack: 10,
       priceCR: 900,
       priceMP: 0,
       effect: { cureCripple: true, ignoreOverweightSec: 40, speedBonus: 0.15, useTime: 1.0 },
@@ -185,19 +181,19 @@
       tier: 2,
       radialSlot: "bottom",
       weight: 1.2,
-      maxStack: 4,
+      maxStack: 10,
       priceCR: 850,
       priceMP: 0,
-      effect: { repairArmor: 100, useTime: 2.5 },
+      effect: { repairArmor: 100, useTime: 1.2 },
       name: { zh: "備用抗彈插板", en: "Spare Armor Plate", ja: "予備防弾プレート" },
-      desc: { zh: "局內替換受損插板，回復 100 點抗彈板耐久", en: "Restores 100 armor plate durability", ja: "防弾プレート耐久を100回復" }
+      desc: { zh: "局內替換受損插板，回復 100 點抗彈板耐久（0 秒冷卻）", en: "Restores 100 armor durability (0s CD)", ja: "防弾プレート耐久を100回復（CDなし）" }
     },
     tech_stone: {
       id: "tech_stone",
       cat: "material",
       tier: 4,
       weight: 0.2,
-      maxStack: 50,
+      maxStack: 30,
       priceCR: 0,
       priceMP: 30,
       effect: null,
@@ -220,155 +216,234 @@
       id: "lottery_ticket",
       cat: "special",
       tier: 5,
-      weight: 0,       // 不佔重量
-      slots: 1,        // 佔 1 格
-      maxStack: 1,     // 每人每月限購 1 張
-      priceCoins: 100, // 遊戲幣商店 100 戰爭信用購買
+      weight: 0,
+      maxStack: 1,
+      priceCoins: 100,
       effect: null,
       name: { zh: "月度續獎池彩券", en: "Monthly Jackpot Ticket", ja: "月間ジャックポット抽選券" },
-      desc: { zh: "每月限購 1 張（佔 1 格、0 kg），月底抽出 3 名幸運兒平分交易所抽成續獎池", en: "1 per month (1 slot, 0kg). 3 winners split the exchange tax pool.", ja: "月1枚限定（1枠・0kg）。月末に3名が取引所プールを山分け" }
+      desc: { zh: "每月限購 1 張（0 kg），月底抽出 3 名幸運兒平分交易所抽成續獎池", en: "1 per month (0kg). 3 winners split the exchange tax pool.", ja: "月1枚限定（0kg）。月末に3名が取引所プールを山分け" }
     }
   };
 
+  // 背包消耗品單重與堆疊上限對照表（供 shop.js 與 bag_ui.js 共用）
+  const INV_ITEM_SPECS = {
+    frag:       { weight: 0.42, maxStack: 15 },
+    flash:      { weight: 0.35, maxStack: 15 },
+    smoke:      { weight: 0.38, maxStack: 15 },
+    med:        { weight: 0.15, maxStack: 15 },
+    plate:      { weight: 1.20, maxStack: 10 },
+    sedative:   { weight: 0.12, maxStack: 12 },
+    apAmmo:     { weight: 0.55, maxStack: 10 },
+    adrA:       { weight: 0.15, maxStack: 10 },
+    adrB:       { weight: 0.15, maxStack: 10 },
+    adrC:       { weight: 0.15, maxStack: 10 },
+    dungeonKey: { weight: 0.05, maxStack: 10 },
+    hellKey:    { weight: 0.08, maxStack: 10 },
+  };
+
   // =========================================================================
-  // 5. V9.6 T1~T5 五級細項合成零件庫（每級 3 項，共 15 種，依等級決定掉落率）
+  // 5. V10.0 T1~T5 五級細項合成零件庫（每級 6 項，共 30 種，保留原 15 種 ID）
   // =========================================================================
   function partItem(id, tier, icon, nameZh, nameEn, nameJa, weight, baseCoins, dropWeight, honorTrade = false) {
     return {
       id,
-      tier,               // 1 ~ 5
+      tier,
       icon,
       weight,
-      baseCoins,          // 交易所基準價（戰爭信用），玩家定價限 ±20%
+      maxStack: tier <= 2 ? 30 : (tier === 3 ? 20 : 12),
+      baseCoins,
       baseHonor: honorTrade ? Math.max(1, Math.round(baseCoins / HONOR_TO_COINS_RATE)) : 0,
-      honorTrade,         // T4/T5 支援榮譽幣交易
-      dropWeight,         // 同池抽取權重（等級越高越稀少）
+      honorTrade,
+      dropWeight,
       name: { zh: nameZh, en: nameEn, ja: nameJa }
     };
   }
 
   const CRAFT_PARTS_DATA = [
-    // T1 普通基礎零件（高掉落率）
-    partItem("p1_screw",  1, "🔩", "工業螺絲組",     "Industrial Screws",    "工業ネジセット",     0.12,  18, 36, false),
-    partItem("p1_spring", 1, "🌀", "基礎復進彈簧",   "Recoil Spring",        "基本リコイルバネ",   0.10,  20, 34, false),
-    partItem("p1_steel",  1, "🧱", "冷軋鋼板片",     "Cold-Rolled Steel",    "冷間圧延鋼板",       0.25,  22, 30, false),
+    // T1 普通基礎零件（6 種）
+    partItem("p1_screw",  1, "🔩", "工業螺絲組",     "Industrial Screws",      "工業ネジセット",       0.12,  18, 36, false),
+    partItem("p1_spring", 1, "🌀", "基礎復進彈簧",   "Recoil Spring",          "基本リコイルバネ",     0.10,  20, 34, false),
+    partItem("p1_steel",  1, "🧱", "冷軋鋼板片",     "Cold-Rolled Steel",      "冷間圧延鋼板",         0.25,  22, 30, false),
+    partItem("p1_wire",   1, "➰", "高張力鋼絲",     "High-Tension Wire",      "高張力ワイヤー",       0.14,  19, 32, false),
+    partItem("p1_rubber", 1, "⭕", "耐油橡膠墊圈",   "Oil-Proof O-Rings",      "耐油ゴムパッキン",     0.08,  17, 35, false),
+    partItem("p1_rivet",  1, "📌", "工業強化鉚釘",   "Industrial Rivets",      "強化リベット",         0.16,  21, 31, false),
 
-    // T2 精良戰術零件
-    partItem("p2_carbon", 2, "🥢", "強化碳纖護管",   "Carbon Fiber Tube",    "強化カーボン管",     0.18,  45, 22, false),
-    partItem("p2_bear",   2, "⚙️", "精密鋼珠軸承",   "Precision Bearing",    "精密ベアリング",     0.15,  50, 20, false),
-    partItem("p2_alloy",  2, "🪙", "鋁合金機匣胚料", "Alloy Receiver Blank", "アルミレシーバー材", 0.30,  55, 18, false),
+    // T2 精良戰術零件（6 種）
+    partItem("p2_carbon", 2, "🥢", "強化碳纖護管",   "Carbon Fiber Tube",      "強化カーボン管",       0.18,  45, 22, false),
+    partItem("p2_bear",   2, "⚙️", "精密鋼珠軸承",   "Precision Bearing",      "精密ベアリング",       0.15,  50, 20, false),
+    partItem("p2_alloy",  2, "🪙", "鋁合金機匣胚料", "Alloy Receiver Blank",   "アルミレシーバー材",   0.30,  55, 18, false),
+    partItem("p2_rail",   2, "📏", "戰術魚骨導軌條", "Picatinny Rail Strip",   "ピカティニーレール",   0.22,  48, 21, false),
+    partItem("p2_grip",   2, "🧤", "防滑聚合物握材", "Polymer Grip Mold",      "防滑ポリマー握把材",   0.16,  46, 21, false),
+    partItem("p2_pin",    2, "📍", "淬火固定插銷組", "Hardened Detent Pins",   "焼入れ固定ピン組",     0.12,  52, 19, false),
 
-    // T3 軍規改裝零件
-    partItem("p3_lens",   3, "🔍", "軍規鍍膜鏡片",   "Mil-Spec Coated Lens", "軍規光学レンズ",     0.12, 110, 12, false),
-    partItem("p3_poly",   3, "🧩", "戰術聚合物組件", "Tactical Polymer Kit", "戦術ポリマー部品",   0.22, 120, 11, false),
-    partItem("p3_gas",    3, "🧪", "高壓導氣活塞",   "Gas Piston Assembly",  "高圧ガスピストン",   0.26, 130, 10, false),
+    // T3 軍規改裝零件（6 種）
+    partItem("p3_lens",   3, "🔍", "軍規鍍膜鏡片",   "Mil-Spec Coated Lens",   "軍規光学レンズ",       0.12, 110, 12, false),
+    partItem("p3_poly",   3, "🧩", "戰術聚合物組件", "Tactical Polymer Kit",   "戦術ポリマー部品",     0.22, 120, 11, false),
+    partItem("p3_gas",    3, "🧪", "高壓導氣活塞",   "Gas Piston Assembly",    "高圧ガスピストン",     0.26, 130, 10, false),
+    partItem("p3_trig",   3, "⚡", "雙段式扳機總成", "Two-Stage Trigger Pack", "二段トリガー機構",     0.20, 125, 11, false),
+    partItem("p3_chrome", 3, "🪞", "鍍鉻膛線內襯",   "Chrome-Lined Rifling",   "クロムメッキ銃身内壁", 0.34, 135, 10, false),
+    partItem("p3_optpcb", 3, "📟", "微光瞄具電路板", "Optic Reticle PCB",      "光学照準制御基板",     0.10, 118, 11, false),
 
-    // T4 機密特勤零件（支援榮譽幣交易）
-    partItem("p4_ti",     4, "🛡️", "鈦合金槍機組",   "Titanium Bolt Group",  "チタンボルト組",     0.28, 260,  5, true),
-    partItem("p4_chip",   4, "💾", "熱成像感測晶片", "Thermal Sensor Chip",  "サーマル制御チップ", 0.08, 290,  4, true),
-    partItem("p4_barrel", 4, "🔧", "氮化精密槍管胚", "Nitride Match Barrel", "窒化精密バレル材",   0.45, 310,  4, true),
+    // T4 機密特勤零件（6 種，支援榮譽幣交易）
+    partItem("p4_ti",     4, "🛡️", "鈦合金槍機組",   "Titanium Bolt Group",    "チタンボルト組",       0.28, 260,  5, true),
+    partItem("p4_chip",   4, "💾", "熱成像感測晶片", "Thermal Sensor Chip",    "サーマル制御チップ",   0.08, 290,  4, true),
+    partItem("p4_barrel", 4, "🔧", "氮化精密槍管胚", "Nitride Match Barrel",   "窒化精密バレル材",     0.45, 310,  4, true),
+    partItem("p4_ceram",  4, "🧱", "航太陶瓷隔熱環", "Aero Ceramic Thermal",   "航空セラミック断熱環", 0.24, 275,  4.5, true),
+    partItem("p4_servo",  4, "🎛️", "穩像微調伺服組", "Stabilizer Micro-Servo", "スタビライザーサーボ", 0.18, 285,  4.2, true),
+    partItem("p4_tispr",  4, "🌀", "記憶鈦合金彈簧", "Memory Titanium Spring", "形状記憶チタンバネ",   0.14, 270,  4.8, true),
 
-    // T5 珍品實驗零件（極低掉落率，支援榮譽幣交易）
-    partItem("p5_quant",  5, "💠", "量子校準核心",   "Quantum Calib Core",   "量子較正コア",       0.15, 620,  2, true),
-    partItem("p5_coil",   5, "⚡", "實驗室超導線圈", "Superconductor Coil",  "超電導コイル",       0.32, 680,  1.5, true),
-    partItem("p5_tung",   5, "👑", "航太碳化鎢核心", "Tungsten Carbide Core","航空タングステン核", 0.50, 750,  1, true),
+    // T5 珍品實驗零件（6 種，極低掉落率，支援榮譽幣交易）
+    partItem("p5_quant",  5, "💠", "量子校準核心",   "Quantum Calib Core",     "量子較正コア",         0.15, 620,  2.0, true),
+    partItem("p5_coil",   5, "⚡", "實驗室超導線圈", "Superconductor Coil",    "超電導コイル",         0.32, 680,  1.5, true),
+    partItem("p5_tung",   5, "👑", "航太碳化鎢核心", "Tungsten Carbide Core",  "航空タングステン核",   0.50, 750,  1.0, true),
+    partItem("p5_laser",  5, "🔴", "軍用雷射晶體棒", "Military Laser Crystal", "軍用レーザー結晶",     0.12, 660,  1.6, true),
+    partItem("p5_nano",   5, "🧬", "奈米碳管強化層", "Carbon Nanotube Mesh",   "カーボンナノチューブ", 0.18, 710,  1.3, true),
+    partItem("p5_cap",    5, "🔋", "微型聚變電容組", "Micro-Fusion Capacitor", "超小型核融合コンデンサ",0.28, 790, 0.9, true),
   ];
 
   // =========================================================================
-  // 6. 雲端倉庫規格（150 ~ 400 格，僅限安全區，戰鬥/PVP結束後鎖定 60 秒）
+  // 6. 雲端個人倉庫規格（純重量制 200kg 起，戰鬥受擊鎖定 60 秒）
   // =========================================================================
   const STASH_CONFIG = {
-    baseSlots: 150,
-    maxSlots: 400,
+    baseWeight: 200,
+    maxWeight: 500,
     combatLockCooldownSec: 60,
     upgrades: [
-      { level: 1, slots: 150, costCR: 0,     costMP: 0 },
-      { level: 2, slots: 200, costCR: 15000, costMP: 0 },
-      { level: 3, slots: 250, costCR: 32000, costMP: 20 },
-      { level: 4, slots: 320, costCR: 55000, costMP: 50 },
-      { level: 5, slots: 400, costCR: 90000, costMP: 100 }
+      { level: 1, maxWeight: 200, costCR: 0,     costMP: 0 },
+      { level: 2, maxWeight: 260, costCR: 15000, costMP: 0 },
+      { level: 3, maxWeight: 330, costCR: 32000, costMP: 20 },
+      { level: 4, maxWeight: 410, costCR: 55000, costMP: 50 },
+      { level: 5, maxWeight: 500, costCR: 90000, costMP: 100 }
     ]
   };
 
   // =========================================================================
-  // 7. 50 種白→金全光譜戰利品資料庫（突圍核心物資）
+  // 7. V10.0 95 種白→金全光譜戰利品資料庫（大幅豐富突圍搜刮樂趣）
   // =========================================================================
-  function loot(id, tier, cat, nameZh, nameEn, nameJa, weight, sellCR) {
+  const LOOT_STACK_BY_TIER = { 1: 5, 2: 4, 3: 3, 4: 2, 5: 1 };
+
+  function loot(id, tier, cat, nameZh, nameEn, nameJa, weight, sellCR, icon = "📦") {
     return {
       id,
       tier,
       cat,
-      slots: 1,
+      icon,
       weight,
+      maxStack: LOOT_STACK_BY_TIER[tier] || 3,
       sellCR,
       name: { zh: nameZh, en: nameEn, ja: nameJa }
     };
   }
 
   const LOOT_ITEMS_DATA = [
-    // --- Tier 1 白色普通物資 (15 種: L01 ~ L15) ---
-    loot("L01", 1, "parts",       "戰術絕緣膠帶",   "Insulating Tape",    "絶縁テープ",         0.15,  180),
-    loot("L02", 1, "parts",       "工業螺絲組",     "Screw Pack",         "ネジセット",         0.30,  210),
-    loot("L03", 1, "parts",       "生鏽金屬彈簧",   "Metal Spring",       "金属スプリング",     0.25,  240),
-    loot("L04", 1, "parts",       "尼龍束帶包",     "Zip Ties",           "結束バンド",         0.10,  160),
-    loot("L05", 1, "parts",       "簡易打火機",     "Cricket Lighter",    "ライター",           0.08,  150),
-    loot("L06", 1, "parts",       "傘繩線軸",       "Paracord Spool",     "パラコード",         0.35,  280),
-    loot("L07", 1, "parts",       "舊銅線捲",       "Copper Wire",        "銅線コイル",         0.40,  260),
-    loot("L08", 1, "medical",     "無菌紗布捲",     "Sterile Bandage",    "滅菌包帯",           0.12,  220),
-    loot("L09", 1, "medical",     "碘酒消毒棉片",   "Alcohol Swabs",      "消毒綿",             0.10,  190),
-    loot("L10", 1, "electronics", "鹼性電池組",     "AA Battery Pack",    "乾電池パック",       0.20,  250),
-    loot("L11", 1, "electronics", "破損計算機",     "Old Calculator",     "古い電卓",           0.25,  230),
-    loot("L12", 1, "parts",       "鋁合金水壺",     "Aluminum Canteen",   "アルミ水筒",         0.45,  290),
-    loot("L13", 1, "parts",       "多功能摺疊刀",   "Pocket Knife",       "折り畳みナイフ",     0.22,  320),
-    loot("L14", 1, "parts",       "槍油保養罐",     "Gun Oil Spray",      "ガンオイル",         0.35,  340),
-    loot("L15", 1, "intel",       "過期公園導覽圖", "Old Park Map",       "古い公園地図",       0.05,  170),
+    // --- Tier 1 白色普通物資 (25 種: L01~L15, L51~L60) ---
+    loot("L01", 1, "parts",       "戰術絕緣膠帶",   "Insulating Tape",      "絶縁テープ",           0.15,  180, "📼"),
+    loot("L02", 1, "parts",       "散裝工業螺絲",   "Loose Screw Pack",     "ネジセット",           0.30,  210, "🔩"),
+    loot("L03", 1, "parts",       "生鏽金屬彈簧",   "Rusty Metal Spring",   "金属スプリング",       0.25,  240, "🌀"),
+    loot("L04", 1, "parts",       "尼龍束帶包",     "Zip Ties",             "結束バンド",           0.10,  160, "🧵"),
+    loot("L05", 1, "junk",        "簡易打火機",     "Cricket Lighter",      "ライター",             0.08,  150, "🔥"),
+    loot("L06", 1, "parts",       "傘繩線軸",       "Paracord Spool",       "パラコード",           0.35,  280, "🪢"),
+    loot("L07", 1, "parts",       "舊銅線捲",       "Copper Wire",          "銅線コイル",           0.40,  260, "〰️"),
+    loot("L08", 1, "medical",     "無菌紗布捲",     "Sterile Bandage",      "滅菌包帯",             0.12,  220, "🩹"),
+    loot("L09", 1, "medical",     "碘酒消毒棉片",   "Alcohol Swabs",        "消毒綿",               0.10,  190, "🧻"),
+    loot("L10", 1, "electronics", "鹼性電池組",     "AA Battery Pack",      "乾電池パック",         0.20,  250, "🔋"),
+    loot("L11", 1, "electronics", "破損計算機",     "Old Calculator",       "古い電卓",             0.25,  230, "🧮"),
+    loot("L12", 1, "junk",        "鋁合金水壺",     "Aluminum Canteen",     "アルミ水筒",           0.45,  290, "🍶"),
+    loot("L13", 1, "parts",       "多功能摺疊刀",   "Pocket Knife",         "折り畳みナイフ",       0.22,  320, "🔪"),
+    loot("L14", 1, "parts",       "槍油保養罐",     "Gun Oil Spray",        "ガンオイル",           0.35,  340, "🧴"),
+    loot("L15", 1, "intel",       "過期公園導覽圖", "Old Park Map",         "古い公園地図",         0.05,  170, "🗺️"),
+    loot("L51", 1, "junk",        "即期野戰牛肉罐", "Canned Field Beef",    "野戦牛肉缶詰",         0.48,  200, "🥫"),
+    loot("L52", 1, "junk",        "舊棉布工作手套", "Worn Work Gloves",     "使い古しの軍手",       0.12,  155, "🧤"),
+    loot("L53", 1, "junk",        "生鏽老式鐵鎚",   "Rusty Hammer",         "錆びたハンマー",       0.85,  275, "🔨"),
+    loot("L54", 1, "junk",        "刮花太陽眼鏡",   "Scratched Sunglasses", "傷ついたサングラス",   0.09,  185, "🕶️"),
+    loot("L55", 1, "junk",        "破損有線耳機",   "Broken Earbuds",       "壊れたイヤホン",       0.08,  165, "🎧"),
+    loot("L56", 1, "junk",        "壓縮軍糧餅乾",   "Dry Ration Biscuits",  "乾パン携帯食",         0.30,  215, "🍪"),
+    loot("L57", 1, "junk",        "塑膠密封工具盒", "Plastic Utility Box",  "プラ工具箱",           0.55,  245, "🧰"),
+    loot("L58", 1, "junk",        "舊式金屬門鎖",   "Old Metal Padlock",    "古い南京錠",           0.42,  235, "🔒"),
+    loot("L59", 1, "junk",        "空白防水筆記本", "Waterproof Notebook",  "防水メモ帳",           0.16,  195, "📓"),
+    loot("L60", 1, "junk",        "螢光標記蠟筆組", "Marking Chalk Pack",   "マーキングチョーク",   0.14,  175, "🖍️"),
 
-    // --- Tier 2 綠色精良物資 (12 種: L16 ~ L27) ---
-    loot("L16", 2, "parts",       "強化碳纖管",     "Carbon Tube",        "カーボンパイプ",     0.55,  620),
-    loot("L17", 2, "parts",       "軍用活動扳手",   "Military Wrench",    "軍用レンチ",         0.80,  580),
-    loot("L18", 2, "parts",       "高壓潤滑劑",     "High-Press Lube",    "高圧潤滑剤",         0.40,  640),
-    loot("L19", 2, "medical",     "戰地止血帶",     "CAT Tourniquet",     "止血帯",             0.18,  720),
-    loot("L20", 2, "medical",     "生理食鹽水袋",   "Saline Bag",         "生理食塩水",         0.50,  680),
-    loot("L21", 2, "electronics", "高容量鋰電芯",   "Li-Ion Cell",        "リチウム電池",       0.30,  750),
-    loot("L22", 2, "electronics", "軍規無線電天線", "Radio Antenna",      "無線アンテナ",       0.35,  790),
-    loot("L23", 2, "electronics", "微型電路板",     "Micro PCB",          "小型基板",           0.20,  820),
-    loot("L24", 2, "electronics", "破損測距儀",     "Damaged Rangefinder","破損距離計",         0.45,  880),
-    loot("L25", 2, "intel",       "特勤識別狗牌",   "PMC Dogtag",         "認識票",             0.05,  950),
-    loot("L26", 2, "valuable",    "銀質懷錶",       "Silver Pocket Watch","銀の懐中時計",       0.15,  920),
-    loot("L27", 2, "parts",       "克維拉纖維布",   "Kevlar Fabric",      "ケブラー繊維",       0.60,  860),
+    // --- Tier 2 綠色精良物資 (22 種: L16~L27, L61~L70) ---
+    loot("L16", 2, "parts",       "強化碳纖管",     "Carbon Tube",          "カーボンパイプ",       0.55,  620, "🥢"),
+    loot("L17", 2, "parts",       "軍用活動扳手",   "Military Wrench",      "軍用レンチ",           0.80,  580, "🔧"),
+    loot("L18", 2, "parts",       "高壓潤滑劑",     "High-Press Lube",      "高圧潤滑剤",           0.40,  640, "🛢️"),
+    loot("L19", 2, "medical",     "戰地止血帶",     "CAT Tourniquet",       "止血帯",               0.18,  720, "🩹"),
+    loot("L20", 2, "medical",     "生理食鹽水袋",   "Saline Bag",           "生理食塩水",           0.50,  680, "💧"),
+    loot("L21", 2, "electronics", "高容量鋰電芯",   "Li-Ion Cell",          "リチウム電池",         0.30,  750, "🔋"),
+    loot("L22", 2, "electronics", "軍規無線電天線", "Radio Antenna",        "無線アンテナ",         0.35,  790, "📡"),
+    loot("L23", 2, "electronics", "微型電路板",     "Micro PCB",            "小型基板",             0.20,  820, "📟"),
+    loot("L24", 2, "electronics", "破損測距儀",     "Damaged Rangefinder",  "破損距離計",           0.45,  880, "📐"),
+    loot("L25", 2, "intel",       "特勤識別狗牌",   "PMC Dogtag",           "認識票",               0.05,  950, "🪪"),
+    loot("L26", 2, "valuable",    "銀質懷錶",       "Silver Pocket Watch",  "銀の懐中時計",         0.15,  920, "⏱️"),
+    loot("L27", 2, "parts",       "克維拉纖維布",   "Kevlar Fabric",        "ケブラー繊維",         0.60,  860, "🧵"),
+    loot("L61", 2, "junk",        "LED 露營頭燈",   "LED Camping Headlamp", "LEDヘッドランプ",      0.24,  610, "🔦"),
+    loot("L62", 2, "electronics", "手搖應急發電機", "Hand-Crank Dynamo",    "手回し発電機",         0.95,  760, "⚡"),
+    loot("L63", 2, "intel",       "黃銅軍用指北針", "Brass Field Compass",  "真鍮ミリタリーコンパス",0.22, 810, "🧭"),
+    loot("L64", 2, "junk",        "不鏽鋼戰術保溫瓶","Steel Vacuum Flask",  "ステンレス魔法瓶",     0.65,  670, "🥤"),
+    loot("L65", 2, "valuable",    "刻花防風打火機", "Engraved Wind Lighter","彫刻オイルライター",   0.14,  890, "🔥"),
+    loot("L66", 2, "parts",       "折疊軍用工兵鏟", "Folding Entrench Tool","折りたたみシャベル",   1.25,  780, "⛏️"),
+    loot("L67", 2, "junk",        "老式底片相機",   "Vintage Film Camera",  "クラシックカメラ",     0.62,  940, "📷"),
+    loot("L68", 2, "parts",       "鍛造合金登山扣", "Forged Carabiner Set", "鍛造カラビナ組",       0.28,  650, "🪝"),
+    loot("L69", 2, "medical",     "戰地淨水濾芯",   "Field Water Filter",   "携帯浄水フィルター",   0.32,  730, "🧪"),
+    loot("L70", 2, "valuable",    "復古銀製菸盒",   "Silver Cigarette Case","銀製シガレットケース", 0.20,  910, "🚬"),
 
-    // --- Tier 3 藍色軍規物資 (10 種: L28 ~ L37) ---
-    loot("L28", 3, "electronics", "軍用加密隨身碟", "Encrypted USB",      "暗号化USB",          0.08, 1850),
-    loot("L29", 3, "electronics", "光學鍍膜鏡片",   "Optical Lens",       "光学レンズ",         0.25, 1950),
-    loot("L30", 3, "electronics", "軍用對講機",     "Tactical Radio",     "軍用トランシーバー", 0.65, 2100),
-    loot("L31", 3, "parts",       "精密陀螺儀模組", "Gyro Module",        "ジャイロモジュール", 0.45, 2250),
-    loot("L32", 3, "parts",       "鈦合金槍機組件", "Titanium Bolt Part", "チタンボルト部品",   0.70, 2400),
-    loot("L33", 3, "medical",     "野戰手術工具組", "Field Surgery Kit",  "野戦手術キット",     0.90, 2300),
-    loot("L34", 3, "intel",       "裝甲車巡邏路線圖","APC Patrol Intel",  "装甲車巡回ルート",   0.10, 2600),
-    loot("L35", 3, "electronics", "固態硬碟陣列",   "Military SSD",       "軍用SSD",            0.30, 2500),
-    loot("L36", 3, "valuable",    "紀念金幣",       "Commemorative Coin", "記念金貨",           0.12, 2750),
-    loot("L37", 3, "parts",       "高純度火藥罐",   "Smokeless Powder",   "無煙火薬缶",         1.10, 2200),
+    // --- Tier 3 藍色軍規物資 (20 種: L28~L37, L71~L80) ---
+    loot("L28", 3, "electronics", "軍用加密隨身碟", "Encrypted USB",        "暗号化USB",            0.08, 1850, "💾"),
+    loot("L29", 3, "electronics", "光學鍍膜鏡片",   "Optical Lens",         "光学レンズ",           0.25, 1950, "🔍"),
+    loot("L30", 3, "electronics", "軍用對講機",     "Tactical Radio",       "軍用トランシーバー",   0.65, 2100, "📻"),
+    loot("L31", 3, "parts",       "精密陀螺儀模組", "Gyro Module",          "ジャイロモジュール",   0.45, 2250, "🧭"),
+    loot("L32", 3, "parts",       "鈦合金槍機組件", "Titanium Bolt Part",   "チタンボルト部品",     0.70, 2400, "⚙️"),
+    loot("L33", 3, "medical",     "野戰手術工具組", "Field Surgery Kit",    "野戦手術キット",       0.90, 2300, "🩺"),
+    loot("L34", 3, "intel",       "裝甲車巡邏路線圖","APC Patrol Intel",    "装甲車巡回ルート",     0.10, 2600, "🗺️"),
+    loot("L35", 3, "electronics", "固態硬碟陣列",   "Military SSD",         "軍用SSD",              0.30, 2500, "💿"),
+    loot("L36", 3, "valuable",    "紀念金幣",       "Commemorative Coin",   "記念金貨",             0.12, 2750, "🪙"),
+    loot("L37", 3, "parts",       "高純度火藥罐",   "Smokeless Powder",     "無煙火薬缶",           1.10, 2200, "🧨"),
+    loot("L71", 3, "electronics", "夜視儀光電倍增管","NVG Intensifier Tube","暗視装置増倍管",       0.48, 2450, "🔭"),
+    loot("L72", 3, "parts",       "防毒面具軍規濾罐","CBRN Gas Filter",     "防毒マスク濾過缶",     0.55, 1980, "😷"),
+    loot("L73", 3, "electronics", "雷射水平測距模組","Laser Level Module",  "レーザー水準器",       0.60, 2180, "📏"),
+    loot("L74", 3, "electronics", "軍用掌上 GPS 機","Tactical Handheld GPS","軍用ハンディGPS",      0.38, 2350, "🛰️"),
+    loot("L75", 3, "electronics", "高倍率軍用望遠鏡","Mil-Spec Binoculars", "軍用双眼鏡",           0.88, 2420, "🔭"),
+    loot("L76", 3, "valuable",    "軍規防水潛水錶", "Tactical Dive Watch",  "軍用防水腕時計",       0.18, 2680, "⌚"),
+    loot("L77", 3, "parts",       "精密數位游標卡尺","Digital Caliper",     "デジタルノギス",       0.36, 1920, "📐"),
+    loot("L78", 3, "valuable",    "古董純銀袖扣盒", "Antique Silver Cuffs", "アンティーク銀カフス", 0.22, 2550, "💍"),
+    loot("L79", 3, "intel",       "基地門禁備用晶片","Base Access Chip",    "基地入館チップ",       0.06, 2320, "💳"),
+    loot("L80", 3, "medical",     "冷凍血漿保溫罐", "Cryo Plasma Flask",    "冷凍血漿ボトル",       1.25, 2480, "🧬"),
 
-    // --- Tier 4 紫色機密物資 (8 種: L38 ~ L45) ---
-    loot("L38", 4, "electronics", "熱成像感測核心", "Thermal Sensor",     "サーマルセンサー",   0.60, 5200),
-    loot("L39", 4, "electronics", "軍用衛星通訊器", "SatCom Terminal",    "衛星通信端末",       1.40, 5800),
-    loot("L40", 4, "intel",       "機密實驗室磁卡", "Lab Keycard",        "機密カードキー",     0.05, 6400),
-    loot("L41", 4, "electronics", "無人機飛控晶片", "UAV Flight Chip",    "ドローン制御チップ", 0.25, 5500),
-    loot("L42", 4, "parts",       "裝甲車反應裝甲塊","ERA Armor Brick",   "爆発反応装甲",       3.20, 6100),
-    loot("L43", 4, "medical",     "實驗型再生血清", "Regen Serum",        "実験再生血清",       0.35, 5900),
-    loot("L44", 4, "valuable",    "高階機械潛水錶", "Luxury Diver Watch", "高級ダイバーズ時計", 0.20, 6800),
-    loot("L45", 4, "intel",       "特勤指揮部密碼本","Command Cipher",   "司令部暗号書",       0.40, 6200),
+    // --- Tier 4 紫色機密物資 (16 種: L38~L45, L81~L88) ---
+    loot("L38", 4, "electronics", "熱成像感測核心", "Thermal Sensor",       "サーマルセンサー",     0.60, 5200, "🌡️"),
+    loot("L39", 4, "electronics", "軍用衛星通訊器", "SatCom Terminal",      "衛星通信端末",         1.40, 5800, "📡"),
+    loot("L40", 4, "intel",       "機密實驗室磁卡", "Lab Keycard",          "機密カードキー",       0.05, 6400, "💳"),
+    loot("L41", 4, "electronics", "無人機飛控晶片", "UAV Flight Chip",      "ドローン制御チップ",   0.25, 5500, "🛸"),
+    loot("L42", 4, "parts",       "裝甲車反應裝甲塊","ERA Armor Brick",     "爆発反応装甲",         3.20, 6100, "🛡️"),
+    loot("L43", 4, "medical",     "實驗型再生血清", "Regen Serum",          "実験再生血清",         0.35, 5900, "💉"),
+    loot("L44", 4, "valuable",    "高階機械潛水錶", "Luxury Diver Watch",   "高級ダイバーズ時計",   0.20, 6800, "⌚"),
+    loot("L45", 4, "intel",       "特勤指揮部密碼本","Command Cipher",      "司令部暗号書",         0.40, 6200, "📕"),
+    loot("L81", 4, "electronics", "加密黑金硬碟陣列","Encrypted Black Drive","暗号化HDDアレイ",     0.95, 6050, "💽"),
+    loot("L82", 4, "electronics", "軍用無人機高壓電","UAV High-Volt Pack",  "軍用ドローン電池",     1.35, 5400, "🔋"),
+    loot("L83", 4, "electronics", "光纖慣性陀螺儀", "Fiber Optic Gyro",     "光ファイバジャイロ",   0.78, 5750, "🌀"),
+    loot("L84", 4, "electronics", "旗艦運算顯示核心","Flagship GPU Core",   "ハイエンドGPU基板",    1.15, 6500, "🖥️"),
+    loot("L85", 4, "parts",       "稀土釹磁鐵密封盒","Rare-Earth Magnet Box","希土類磁石ケース",    1.60, 5650, "🧲"),
+    loot("L86", 4, "valuable",    "古董雕花純銀燭台","Antique Silver Stand","銀製アンティーク燭台", 1.10, 6350, "🕯️"),
+    loot("L87", 4, "valuable",    "瑞士精工懷舊懷錶","Swiss Chrono Watch",  "スイス製懐中時計",     0.22, 6950, "🕰️"),
+    loot("L88", 4, "intel",       "機密衛星軌道藍圖","Orbital Relay Plans", "衛星軌道機密図",       0.12, 6150, "🛰️"),
 
-    // --- Tier 5 金色頂級珍品 (5 種: L46 ~ L50) ---
-    loot("L46", 5, "valuable",    "999.9 軍儲金條", "24K Gold Bullion",   "純金インゴット",     1.00, 14500),
-    loot("L47", 5, "electronics", "量子加密伺服器", "Quantum Drive",      "量子暗号ドライブ",   1.80, 16800),
-    loot("L48", 5, "valuable",    "未切割工業紅鑽", "Uncut Red Diamond",  "未研磨レッドダイヤ", 0.15, 18500),
-    loot("L49", 5, "intel",       "黑盒飛航記錄器", "Aircraft Black Box", "ブラックボックス",   3.50, 19200),
-    loot("L50", 5, "valuable",    "特勤金質勳章盒", "Golden Medal Case",  "特勤黄金勲章",       0.60, 22000)
+    // --- Tier 5 金色頂級珍品 (12 種: L46~L50, L89~L95) ---
+    loot("L46", 5, "valuable",    "999.9 軍儲金條", "24K Gold Bullion",     "純金インゴット",       1.00, 14500, "🪙"),
+    loot("L47", 5, "electronics", "量子加密伺服器", "Quantum Drive",        "量子暗号ドライブ",     1.80, 16800, "🖥️"),
+    loot("L48", 5, "valuable",    "未切割工業紅鑽", "Uncut Red Diamond",    "未研磨レッドダイヤ",   0.15, 18500, "💎"),
+    loot("L49", 5, "intel",       "黑盒飛航記錄器", "Aircraft Black Box",   "ブラックボックス",     3.50, 19200, "⬛"),
+    loot("L50", 5, "valuable",    "特勤金質勳章盒", "Golden Medal Case",    "特勤黄金勲章",         0.60, 22000, "🏅"),
+    loot("L89", 5, "valuable",    "古董帝王翡翠印章","Imperial Jade Seal",  "アンティーク翡翠印",   0.85, 17600, "🟢"),
+    loot("L90", 5, "valuable",    "罕見深海藍鑽原石","Raw Blue Diamond",    "ブルーダイヤ原石",     0.18, 20500, "💠"),
+    loot("L91", 5, "intel",       "特勤機密公事包", "Classified Briefcase", "機密アタッシュケース", 2.40, 18800, "💼"),
+    loot("L92", 5, "electronics", "衛星導航量子模組","SatNav Quantum Core", "衛星量子航法コア",     1.10, 16200, "🛰️"),
+    loot("L93", 5, "valuable",    "純金鑲鑽懷錶盒", "Diamond Gold Watch",   "ダイヤ付純金時計",     0.45, 21400, "👑"),
+    loot("L94", 5, "electronics", "實驗室超導儲存槽","Superconduct Vault",  "超電導ストレージ",     2.80, 17900, "⚡"),
+    loot("L95", 5, "valuable",    "軍部榮譽黃金鷹像","Golden Eagle Statue", "黄金の鷲像",           2.20, 23500, "🦅"),
   ];
 
   // =========================================================================
-  // 8. 統一查詢與負重懲罰計算工具（ItemDB）
+  // 8. 統一查詢、配方計算、突圍補給掉落與負重懲罰計算工具（ItemDB）
   // =========================================================================
   const lootMap = Object.create(null);
   LOOT_ITEMS_DATA.forEach((item) => { lootMap[item.id] = item; });
@@ -379,11 +454,22 @@
   const craftPartMap = Object.create(null);
   CRAFT_PARTS_DATA.forEach((pt) => { craftPartMap[pt.id] = pt; });
 
+  function hashStr(str) {
+    const s = String(str || "0");
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
   const ItemDB = {
     version: ITEMS_DATA_VERSION,
     honorToCoinsRate: HONOR_TO_COINS_RATE,
     totalLootCount: LOOT_ITEMS_DATA.length,
     totalCraftPartsCount: CRAFT_PARTS_DATA.length,
+    invSpecs: INV_ITEM_SPECS,
 
     getLoot(id) {
       return lootMap[id] || null;
@@ -409,10 +495,28 @@
       return CRAFT_PARTS_DATA.filter((pt) => pt.tier === tier);
     },
 
+    getItemUnitWeight(kind, id) {
+      if (kind === "inv") return INV_ITEM_SPECS[id]?.weight ?? 0.25;
+      if (kind === "craftPart") return craftPartMap[id]?.weight ?? 0.20;
+      if (kind === "loot") return lootMap[id]?.weight ?? 0.35;
+      if (kind === "bp" || kind === "brokenBp") return 0.05;
+      if (kind === "special") return id === "lottery" ? 0 : (id === "techStones" ? 0.20 : 0.02);
+      return 0.25;
+    },
+
+    getItemStackLimit(kind, idOrTier) {
+      if (kind === "inv") return INV_ITEM_SPECS[idOrTier]?.maxStack ?? 15;
+      if (kind === "craftPart") return craftPartMap[idOrTier]?.maxStack ?? 20;
+      if (kind === "loot") {
+        if (lootMap[idOrTier]) return lootMap[idOrTier].maxStack;
+        return LOOT_STACK_BY_TIER[Number(idOrTier) || 1] || 3;
+      }
+      if (kind === "bp" || kind === "brokenBp") return 20;
+      return 20;
+    },
+
     /**
      * 依等級掉落率抽取細項零件（等級越高權重越低）
-     * @param {number} maxTier 允許掉落的最高階級 (1~5)
-     * @param {number} minTier 允許掉落的最低階級 (1~5)
      */
     rollCraftPart(maxTier = 5, minTier = 1) {
       const lo = Math.max(1, Math.min(5, minTier));
@@ -429,33 +533,105 @@
     },
 
     /**
-     * 依槍枝等級產生對應的 T1~T5 細項零件需求配方
+     * V10.0 槍枝合成細項零件配方（隨 30 種零件擴充，每把槍需 3~4 種材料）
      */
-    getWeaponPartRecipe(tier = 1, isHeavy = false) {
+    getWeaponPartRecipe(tier = 1, isHeavy = false, weaponId = "") {
       const t = Math.max(1, Math.min(5, Number(tier) || 1));
       const partsOfTier = this.getCraftPartsByTier(t);
-      const primary = partsOfTier[0] || CRAFT_PARTS_DATA[0];
-      const secondary = partsOfTier[1] || primary;
+      const len = partsOfTier.length || 1;
+      const h = hashStr(weaponId || `W_${t}_${isHeavy ? 1 : 0}`);
+
+      const pA = partsOfTier[h % len] || CRAFT_PARTS_DATA[0];
+      const pB = partsOfTier[(h + 1) % len] || pA;
+      const pC = partsOfTier[(h + 3) % len] || pB;
+
       const req = [
-        { partId: primary.id, count: isHeavy ? t + 2 : t + 1 },
-        { partId: secondary.id, count: isHeavy ? t + 1 : Math.max(1, t) }
+        { partId: pA.id, count: isHeavy ? t + 3 : t + 2 },
+        { partId: pB.id, count: isHeavy ? t + 2 : t + 1 },
+        { partId: pC.id, count: isHeavy ? Math.max(2, t + 1) : Math.max(1, t) }
       ];
-      // T4 以上重武額外需要 1 個 T5 珍品核心零件
+
+      // T2 以上額外需要一項下階基礎零件作為結構支撐
+      if (t >= 2) {
+        const lowerPool = this.getCraftPartsByTier(t - 1);
+        if (lowerPool.length > 0) {
+          const pLow = lowerPool[(h >>> 3) % lowerPool.length];
+          req.push({ partId: pLow.id, count: isHeavy ? t + 2 : t + 1 });
+        }
+      }
+      // T4 以上重武額外需要 1 個 T5 珍品實驗核心
       if (t >= 4 && isHeavy) {
-        const t5Parts = this.getCraftPartsByTier(5);
-        if (t5Parts[0]) req.push({ partId: t5Parts[0].id, count: 1 });
+        const t5Pool = this.getCraftPartsByTier(5);
+        if (t5Pool.length > 0) {
+          req.push({ partId: t5Pool[(h >>> 5) % t5Pool.length].id, count: 1 });
+        }
       }
       return req;
     },
 
     /**
-     * 依配件等級產生細項零件需求
+     * V10.0 配件合成細項零件配方（每件配件需 2 種同階零件）
      */
-    getAttachmentPartRecipe(tier = 1) {
+    getAttachmentPartRecipe(tier = 1, attId = "") {
       const t = Math.max(1, Math.min(5, Number(tier) || 1));
       const partsOfTier = this.getCraftPartsByTier(t);
-      const picked = partsOfTier[2] || partsOfTier[0] || CRAFT_PARTS_DATA[0];
-      return [{ partId: picked.id, count: Math.max(1, t) }];
+      const len = partsOfTier.length || 1;
+      const h = hashStr(attId || `ATT_${t}`);
+      const pA = partsOfTier[(h + 2) % len] || CRAFT_PARTS_DATA[0];
+      const pB = partsOfTier[(h + 4) % len] || pA;
+      return [
+        { partId: pA.id, count: Math.max(2, t + 1) },
+        { partId: pB.id, count: Math.max(1, t) }
+      ];
+    },
+
+    /**
+     * V10.0 突圍模式專用實戰補給掉落（以戰養戰：醫療針／抗彈板／投擲物／腎上腺素／彈藥）
+     */
+    rollExtractionSupplyDrop(isHard = false) {
+      const r = Math.random();
+      if (r < 0.24) return { kind: "inv", id: "med", count: isHard ? 2 : 1, label: `💉 醫療針劑 x${isHard ? 2 : 1}` };
+      if (r < 0.44) return { kind: "inv", id: "plate", count: isHard ? 2 : 1, label: `🛡️ 抗彈板 x${isHard ? 2 : 1}` };
+      if (r < 0.62) {
+        const gPool = [
+          { id: "frag", label: "💣 破片手榴彈" },
+          { id: "flash", label: "⚡ 戰術閃光彈" },
+          { id: "smoke", label: "💨 戰術煙霧彈" },
+        ];
+        const g = gPool[Math.floor(Math.random() * gPool.length)];
+        return { kind: "inv", id: g.id, count: 1, label: `${g.label} x1` };
+      }
+      if (r < 0.76) {
+        const bPool = isHard
+          ? [
+              { id: "adrA", label: "🔴 腎上腺素A" },
+              { id: "adrB", label: "🟡 腎上腺素B" },
+              { id: "adrC", label: "🔵 腎上腺素C" },
+              { id: "apAmmo", label: "🔥 穿甲彈匣" },
+            ]
+          : [
+              { id: "sedative", label: "🧪 神經鎮靜劑" },
+              { id: "adrB", label: "🟡 腎上腺素B" },
+              { id: "adrC", label: "🔵 腎上腺素C" },
+            ];
+        const b = bPool[Math.floor(Math.random() * bPool.length)];
+        return { kind: "inv", id: b.id, count: 1, label: `${b.label} x1` };
+      }
+      const ammoPool = isHard
+        ? [
+            { cal: "556", qty: 30, label: "🔸 5.56mm 彈藥 x30" },
+            { cal: "762", qty: 20, label: "🟠 7.62mm 彈藥 x20" },
+            { cal: "338", qty: 10, label: "🟡 .338 狙擊彈 x10" },
+            { cal: "12g", qty: 12, label: "🔴 12G 霰彈 x12" },
+          ]
+        : [
+            { cal: "9mm", qty: 30, label: "🔸 9mm 彈藥 x30" },
+            { cal: "556", qty: 30, label: "🔸 5.56mm 彈藥 x30" },
+            { cal: "12g", qty: 8,  label: "🔴 12G 霰彈 x8" },
+            { cal: "762", qty: 15, label: "🟠 7.62mm 彈藥 x15" },
+          ];
+      const a = ammoPool[Math.floor(Math.random() * ammoPool.length)];
+      return { kind: "ammo", id: a.cal, count: a.qty, label: a.label };
     },
 
     getAnyItem(id) {
@@ -466,13 +642,13 @@
       return LOOT_ITEMS_DATA.filter((item) => item.tier === tier);
     },
 
-    rollRandomLoot(playerCount = 1) {
-      const bonus = Math.min(0.18, Math.max(0, playerCount - 1) * 0.03);
+    rollRandomLoot(playerCount = 1, isHard = false) {
+      const bonus = Math.min(0.18, Math.max(0, playerCount - 1) * 0.03) + (isHard ? 0.14 : 0);
       const r = Math.random();
       let tier = 1;
-      if (r < 0.03 + bonus * 0.25)      tier = 5;
-      else if (r < 0.12 + bonus * 0.50) tier = 4;
-      else if (r < 0.30 + bonus * 0.75) tier = 3;
+      if (r < 0.03 + bonus * 0.30)      tier = 5;
+      else if (r < 0.12 + bonus * 0.55) tier = 4;
+      else if (r < 0.30 + bonus * 0.80) tier = 3;
       else if (r < 0.58 + bonus)        tier = 2;
       else                              tier = 1;
 
@@ -523,6 +699,7 @@
   global.BACKPACKS_DATA = BACKPACKS_DATA;
   global.ARMOR_DATA = ARMOR_DATA;
   global.SUPPLIES_DATA = SUPPLIES_DATA;
+  global.INV_ITEM_SPECS = INV_ITEM_SPECS;
   global.CRAFT_PARTS_DATA = CRAFT_PARTS_DATA;
   global.STASH_CONFIG = STASH_CONFIG;
   global.LOOT_ITEMS_DATA = LOOT_ITEMS_DATA;
