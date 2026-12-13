@@ -1272,18 +1272,54 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 }
 
 /* ══════════════════════════════════════════════════════════
-   V10.0 橫屏自適應排版（互動按鈕固定收攏於底部槍械欄正上方，完全不擋中央準心）
+   V10.0 橫屏自適應排版（互動按鈕固定收攏於底部槍械欄正上方，人名血條與小隊移至雷達右側防遮擋）
    ══════════════════════════════════════════════════════════ */
 @media (orientation: landscape) and (max-height: 560px) {
   .hud-top {
     padding: calc(4px + var(--safe-top)) calc(10px + var(--safe-right)) 0 calc(10px + var(--safe-left));
   }
-  .top-left-col { max-width: 132px; }
-  .radar-wrap { width: 60px; height: 60px; }
-  .radar-tag { font-size: 8px; padding: 1px 5px; }
-  .player-bare.floating-hud.compact-hud { margin-top: 2px; max-width: 128px; }
+  .top-left-col {
+    display: grid;
+    grid-template-columns: 64px auto;
+    grid-template-rows: auto auto;
+    align-items: start;
+    column-gap: 8px;
+    row-gap: 2px;
+    max-width: none;
+  }
+  .radar-wrap {
+    grid-column: 1;
+    grid-row: 1;
+    width: 60px;
+    height: 60px;
+  }
+  .radar-tag {
+    grid-column: 1;
+    grid-row: 2;
+    font-size: 8px;
+    padding: 1px 4px;
+    text-align: center;
+  }
+  .player-bare.floating-hud.compact-hud {
+    grid-column: 2;
+    grid-row: 1;
+    margin-top: 0;
+    width: 136px;
+    max-width: 136px;
+  }
   .player-name { font-size: 10px; }
-  .hud-party-roster { max-height: 76px; overflow-y: auto; }
+  .hud-party-roster {
+    grid-column: 2;
+    grid-row: 2;
+    margin-top: 2px;
+    width: auto;
+    max-width: 176px;
+    max-height: 68px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(74px, 1fr));
+    gap: 3px 6px;
+    overflow-y: auto;
+  }
 
   .top-right-col { max-width: 165px; gap: 3px; }
   .right-edge-dock { margin-right: 0; gap: 3px; }
