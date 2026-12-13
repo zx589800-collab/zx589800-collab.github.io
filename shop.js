@@ -1,9 +1,10 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 遊戲幣經濟、商店、四階背包、補給配額消耗、彈藥、積分商店與交易所模組 (shop.js)
-// 增量更新：
-// 1. 戰場使用補給品 (useSupplyItem) 改為消耗 quickSupplies 攜行配額，用完須開背包「🧰 配額」補充
-// 2. 新增 createDefaultQuickSupplies / normalizeQuickSupplies 並將配額內物資納入負重計算
-// 3. 同步商店內「背包／配額」雙數量顯示，並更新榴彈／投擲物仰角控距說明
+// GLOBAL AR HUNT v10.0 - 遊戲幣經濟、商店、純重量負重、補給配額消耗與交易所模組 (shop.js)
+// 更新：
+// 1. 副本與突圍進行中全面鎖定商店開啟、購買、出售與交易所（重中之重）
+// 2. 恢復針劑冷卻縮短為 3 秒、抗彈板改為 0 秒冷卻
+// 3. 改採純重量制（取消格數顯示，保留堆疊上限）；已擁有槍械與配件不計入包包重量，僅副本撿獲品計重
+// 4. 統一所有物資單重常數並匯出給 bag_ui.js 共用，確保負重總數與單項重量 100% 一致
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -22,7 +23,7 @@ export const RIOT_SHIELD_PTS_COST = 250;
 export const TECH_STONE_PTS_COST = 30;
 export const RIOT_BROKEN_RESET_MS = 5 * 60 * 1000;
 export const QUICK_THROWABLE_MAX = 6;
-export const HONOR_TO_COINS_RATE = 10; // 定案：1 榮譽幣 = 10 戰爭信用
+export const HONOR_TO_COINS_RATE = 10; // 1 榮譽幣 = 10 戰爭信用
 export const LOTTERY_TICKET_PRICE = 100;
 export const EXCHANGE_TAX_RATE = 0.10; // 10% 抽成匯入月度續獎池
 
@@ -40,56 +41,57 @@ const LOOT_TIER_STYLE = {
 
 const BP_BASE_COINS = { t1: 80, t2: 180, t3: 360, t4: 750, t5: 1500 };
 
-const AMMO_UNIT_WEIGHT = {
+export const AMMO_UNIT_WEIGHT = {
   "9mm": 0.012,
-  "556": 0.018,
-  "762": 0.026,
+  "556": 0.015,
+  "762": 0.022,
   "12g": 0.045,
-  "338": 0.048,
-  "40mm": 0.30,
+  "338": 0.040,
+  "40mm": 0.25,
+  rocket: 1.40,
 };
 
-const SUPPLY_UNIT_WEIGHT = {
-  plate: 0.8,
+export const SUPPLY_UNIT_WEIGHT = {
+  plate: 1.20,
   med: 0.15,
   sedative: 0.12,
-  apAmmo: 0.35,
+  apAmmo: 0.55,
   adrA: 0.15,
   adrB: 0.15,
   adrC: 0.15,
   dungeonKey: 0.05,
-  hellKey: 0.05,
-  frag: 0.45,
+  hellKey: 0.08,
+  frag: 0.42,
   flash: 0.35,
-  smoke: 0.40,
+  smoke: 0.38,
 };
 
 export const BAG_TIERS = [
-  { tier: 1, name: "無背包（戰術腰包）", maxWeight: 35, slots: 50,  price: 0,    desc: "基礎出勤負重上限 35 kg / 50 格" },
-  { tier: 2, name: "I 級輕型突擊包",     maxWeight: 45, slots: 70,  price: 350,  desc: "擴充至 45 kg / 70 格，減緩高負重晃動" },
-  { tier: 3, name: "II 級野戰行軍包",    maxWeight: 60, slots: 95,  price: 800,  desc: "擴充至 60 kg / 95 格，適合大型公園突圍" },
-  { tier: 4, name: "III 級特勤重裝背囊",  maxWeight: 70, slots: 120, price: 1500, desc: "頂級 70 kg / 120 格，滿載高階戰利品" },
+  { tier: 1, name: "無背包（戰術腰包）", maxWeight: 35, price: 0,    desc: "基礎出勤負重上限 35 kg（已擁有槍械與配件不計重）" },
+  { tier: 2, name: "I 級輕型突擊包",     maxWeight: 45, price: 350,  desc: "擴充至 45 kg，減緩高負重晃動" },
+  { tier: 3, name: "II 級野戰行軍包",    maxWeight: 60, price: 800,  desc: "擴充至 60 kg，適合大型公園突圍搜刮" },
+  { tier: 4, name: "III 級特勤重裝背囊",  maxWeight: 70, price: 1500, desc: "頂級 70 kg，滿載高階戰利品與副本零件" },
 ];
 
 export const THROWABLE_SHOP_ITEMS = [
-  { id: "frag",  name: "破片手榴彈", icon: "💣", weight: 0.45, stackSize: 10, price: 60, cdMs: 0, desc: "0 冷卻 · 0.45 kg/顆（10顆/格）· 仰角控距 2~30m／準心鎖定目標，1 秒引爆高爆傷害" },
-  { id: "flash", name: "戰術閃光彈", icon: "⚡", weight: 0.35, stackSize: 10, price: 45, cdMs: 0, desc: "0 冷卻 · 0.35 kg/顆（10顆/格）· 1 秒引爆，範圍 18m 未背對者致盲 3.5 秒並斷 Boss 招" },
-  { id: "smoke", name: "戰術煙霧彈", icon: "💨", weight: 0.40, stackSize: 10, price: 45, cdMs: 0, desc: "0 冷卻 · 0.40 kg/顆（10顆/格）· 1 秒釋放濃煙持續 15 秒，進入霧區螢幕霧化掩蔽" },
+  { id: "frag",  name: "破片手榴彈", icon: "💣", weight: 0.42, maxStack: 15, price: 60, cdMs: 0, desc: "0 冷卻 · 0.42 kg/顆（上限 15 顆）· 仰角控距 2~30m／準心鎖定目標，1 秒引爆高爆傷害" },
+  { id: "flash", name: "戰術閃光彈", icon: "⚡", weight: 0.35, maxStack: 15, price: 45, cdMs: 0, desc: "0 冷卻 · 0.35 kg/顆（上限 15 顆）· 1 秒引爆，範圍 18m 未背對者致盲 3.5 秒並斷 Boss 招" },
+  { id: "smoke", name: "戰術煙霧彈", icon: "💨", weight: 0.38, maxStack: 15, price: 45, cdMs: 0, desc: "0 冷卻 · 0.38 kg/顆（上限 15 顆）· 1 秒釋放濃煙持續 15 秒，進入霧區螢幕霧化掩蔽" },
 ];
 
 export const AMMO_SHOP_ITEMS = [
-  { id: "9mm",    name: "9mm 戰術彈匣 (+60發)",       weight: 0.72, price: 60,  rounds: 60, desc: "適用手槍與衝鋒槍（9mm 口徑）" },
-  { id: "556",    name: "5.56mm NATO 彈匣 (+60發)",    weight: 1.08, price: 90,  rounds: 60, desc: "適用突擊步槍與輕機槍（5.56mm 口徑）" },
-  { id: "762",    name: "7.62mm 穿甲彈匣 (+40發)",    weight: 1.04, price: 120, rounds: 40, desc: "適用戰鬥步槍、精準射手與狙擊槍（7.62mm 口徑）" },
-  { id: "12g",    name: "12G 霰彈彈藥 (+24發)",       weight: 1.08, price: 85,  rounds: 24, desc: "適用霰彈槍（12 Gauge 口徑）" },
-  { id: "338",    name: ".338 狙擊彈匣 (+20發)",      weight: 0.96, price: 160, rounds: 20, desc: "適用重型狙擊槍（.338 口徑，高穿甲）" },
-  { id: "40mm",   name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.90, price: 140, rounds: 3,  desc: "專用 40mm 榴彈炮／發射器（仰角控距 10~120m／準心鎖定目標）" },
-  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",      weight: 1.80, price: 180, rounds: 1,  desc: "專用反裝甲火箭筒（仰角控距 15~300m／準心鎖定目標，高破甲爆破）" },
+  { id: "9mm",    name: "9mm 戰術彈匣 (+60發)",       weight: 0.72, price: 60,  rounds: 60, maxStack: 360, desc: "適用手槍與衝鋒槍（9mm 口徑 · 上限 360 發）" },
+  { id: "556",    name: "5.56mm NATO 彈匣 (+60發)",    weight: 0.90, price: 90,  rounds: 60, maxStack: 360, desc: "適用突擊步槍與輕機槍（5.56mm 口徑 · 上限 360 發）" },
+  { id: "762",    name: "7.62mm 穿甲彈匣 (+40發)",    weight: 0.88, price: 120, rounds: 40, maxStack: 240, desc: "適用戰鬥步槍、精準射手與狙擊槍（7.62mm 口徑 · 上限 240 發）" },
+  { id: "12g",    name: "12G 霰彈彈藥 (+24發)",       weight: 1.08, price: 85,  rounds: 24, maxStack: 120, desc: "適用霰彈槍（12 Gauge 口徑 · 上限 120 發）" },
+  { id: "338",    name: ".338 狙擊彈匣 (+20發)",      weight: 0.80, price: 160, rounds: 20, maxStack: 100, desc: "適用重型狙擊槍（.338 口徑，高穿甲 · 上限 100 發）" },
+  { id: "40mm",   name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.75, price: 140, rounds: 3,  maxStack: 18,  desc: "專用 40mm 榴彈發射器（仰角控距 10~120m · 上限 18 發）" },
+  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",      weight: 1.40, price: 180, rounds: 1,  maxStack: 8,   desc: "專用反裝甲火箭筒（仰角控距 15~300m · 上限 8 發）" },
 ];
 
 export const SHOP_ITEMS = [
-  { id: "plate",      name: "抗彈板",       shortName: "抗彈板", icon: "🛡️", dot: "cyan",   price: 80,  cdMs: 8 * 1000,               sub: "+100衣甲", desc: "修補基礎防彈衣護值 +100（上限 200；軀幹中彈扣 70% 護值 / 30% HP）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
-  { id: "med",        name: "恢復針劑",     shortName: "急救針", icon: "💉", dot: "green",  price: 80,  cdMs: 8 * 1000,               sub: "+30%血",   desc: "立即回復 +30 HP（基礎上限 100）· 冷卻 8s", inQuickBar: true,  isAdrenaline: false },
+  { id: "plate",      name: "抗彈板",       shortName: "抗彈板", icon: "🛡️", dot: "cyan",   price: 80,  cdMs: 0,                      sub: "+100衣甲", desc: "修補防彈衣護值 +100（1.20 kg/片 · 0 秒冷卻，可連續換板）", inQuickBar: true,  isAdrenaline: false },
+  { id: "med",        name: "恢復針劑",     shortName: "急救針", icon: "💉", dot: "green",  price: 80,  cdMs: 3 * 1000,               sub: "+30%血",   desc: "立即回復 +30 HP（0.15 kg/支 · 冷卻縮短為 3s）", inQuickBar: true,  isAdrenaline: false },
   { id: "sedative",   name: "神經鎮靜劑",   shortName: "鎮靜劑", icon: "🧪", dot: "cyan",   price: 120, cdMs: 15 * 1000, durMs: SEDATIVE_DURATION_MS, sub: "穩槍45s", desc: "45 秒內槍身晃動減半（×0.5），抵銷殘血與高負重手抖 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
   { id: "apAmmo",     name: "穿甲彈匣",     shortName: "穿甲彈", icon: "🔥", dot: "red",    price: 150, cdMs: 15 * 1000, durMs: AP_AMMO_DURATION_MS,  sub: "破甲+50%", desc: "30 秒內對護甲與裝甲車傷害 +50% 並附加破甲 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
   { id: "adrA",       name: "腎上腺素 A 型", shortName: "腎上腺A", buffLabel: "A型", icon: "🔴", dot: "red",    price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "目標+30%", desc: "目標框與命中判定放大 30% · 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
@@ -109,6 +111,14 @@ let unsubExchange = null;
 let unsubLottery = null;
 
 const nowMs = () => (deps?.now ? deps.now() : Date.now());
+
+function isTradeBlockedInDungeon(st) {
+  if (st?.inDungeon) {
+    deps?.showToast?.("🚫 副本與突圍進行中嚴禁購買或販售物品，請先撤離！", 2000);
+    return true;
+  }
+  return false;
+}
 
 export function getTodayKey(ts = nowMs()) {
   const d = new Date(ts);
@@ -188,33 +198,26 @@ export function getBagMeta(tier = 1) {
   return BAG_TIERS.find((b) => b.tier === tier) || BAG_TIERS[0];
 }
 
+// ── V10.0 純重量負重計算：已擁有槍械與配件不計入包包重量，僅副本撿獲品（lootBag）計重 ──
 export function getLootBagSummary(state) {
   const bag = Array.isArray(state?.lootBag) ? state.lootBag : [];
   let totalCoins = 0;
   let totalWeight = 0;
+  let lootCount = 0;
+
   bag.forEach((it) => {
-    totalCoins += Number(it?.sellCoins || 25);
-    totalWeight += Number(it?.weight || 0.25);
+    const qty = Math.max(1, Number(it?.count || 1));
+    lootCount += qty;
+    totalCoins += Number(it?.sellCoins || 25) * qty;
+    totalWeight += Number(it?.weight || 0.25) * qty;
   });
 
-  let usedSlots = bag.length;
-  if (Array.isArray(state?.loadoutIds)) {
-    state.loadoutIds.forEach((wid) => {
-      if (!wid) return;
-      const wData = typeof window !== "undefined" ? window.WeaponDB?.getWeapon?.(wid) : null;
-      totalWeight += Number(wData?.weight || 2.2);
-    });
-  }
   if (state?.inv && typeof state.inv === "object") {
     Object.keys(state.inv).forEach((k) => {
       const cnt = Math.max(0, Number(state.inv[k] || 0));
       if (cnt > 0) {
-        if (k === "frag" || k === "flash" || k === "smoke") {
-          usedSlots += Math.ceil(cnt / 10);
-        } else {
-          usedSlots += 1;
-        }
-        totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.15);
+        const uw = (typeof window !== "undefined" && window.ItemDB?.getItemUnitWeight?.("inv", k)) || SUPPLY_UNIT_WEIGHT[k] || 0.15;
+        totalWeight += cnt * uw;
       }
     });
   }
@@ -234,28 +237,37 @@ export function getLootBagSummary(state) {
     Object.keys(state.craftParts).forEach((pid) => {
       const cnt = Math.max(0, Number(state.craftParts[pid] || 0));
       if (cnt > 0) {
-        usedSlots += Math.ceil(cnt / 20);
         const meta = typeof window !== "undefined" ? window.ItemDB?.getCraftPart?.(pid) : null;
         totalWeight += cnt * Number(meta?.weight || 0.15);
       }
     });
   }
-  if (state?.lotteryTicketMonth === getMonthKey()) {
-    usedSlots += 1;
+  if (state?.tierBlueprints && typeof state.tierBlueprints === "object") {
+    Object.keys(state.tierBlueprints).forEach((k) => {
+      const cnt = Math.max(0, Number(state.tierBlueprints[k] || 0));
+      if (cnt > 0) totalWeight += cnt * 0.05;
+    });
+  }
+  if ((state?.brokenBlueprints || 0) > 0) {
+    totalWeight += Number(state.brokenBlueprints) * 0.03;
+  }
+  if ((state?.techStones || 0) > 0) {
+    totalWeight += Number(state.techStones) * 0.20;
+  }
+  if ((state?.revives || 0) > 0) {
+    totalWeight += Number(state.revives) * 0.02;
   }
   if (state?.ammoReserve && typeof state.ammoReserve === "object") {
     Object.keys(state.ammoReserve).forEach((k) => {
       const rounds = Math.max(0, Number(state.ammoReserve[k] || 0));
       if (rounds > 0) {
-        usedSlots += 1;
-        const unitW = (typeof window !== "undefined" && window.AMMO_DATA?.[k]?.weightPerRound) || AMMO_UNIT_WEIGHT[k] || 0.02;
+        const unitW = AMMO_UNIT_WEIGHT[k] || 0.02;
         totalWeight += rounds * unitW;
       }
     });
   }
   if ((state?.rockets || 0) > 0) {
-    usedSlots += 1;
-    totalWeight += Math.min(10, state.rockets) * 1.8;
+    totalWeight += Math.min(20, state.rockets) * AMMO_UNIT_WEIGHT.rocket;
   }
 
   const bagMeta = getBagMeta(state?.bagTier || 1);
@@ -264,9 +276,7 @@ export function getLootBagSummary(state) {
   return {
     tier: bagMeta.tier,
     bagName: bagMeta.name,
-    count: bag.length,
-    usedSlots,
-    maxSlots: bagMeta.slots,
+    count: lootCount,
     totalCoins: Math.round(totalCoins),
     totalWeight: Number(totalWeight.toFixed(2)),
     maxWeight,
@@ -278,14 +288,15 @@ export function getLootBagSummary(state) {
 export function sellAllLootInShop(bonusMult = 1) {
   if (!deps) return 0;
   const st = deps.getState();
+  if (isTradeBlockedInDungeon(st)) return 0;
   const bag = Array.isArray(st?.lootBag) ? st.lootBag : [];
   if (bag.length === 0) {
     deps.showToast("🎒 背包內目前沒有戰利品可出售", 1500);
     return 0;
   }
-  const baseCoins = bag.reduce((s, it) => s + Number(it?.sellCoins || 25), 0);
+  const baseCoins = bag.reduce((s, it) => s + Number(it?.sellCoins || 25) * Math.max(1, Number(it?.count || 1)), 0);
   const earned = Math.round(baseCoins * bonusMult);
-  const count = bag.length;
+  const count = bag.reduce((s, it) => s + Math.max(1, Number(it?.count || 1)), 0);
   st.lootBag = [];
   if (!st.devTestMode) st.coins = (st.coins || 0) + earned;
   deps.playTone?.("loot");
@@ -298,6 +309,7 @@ export function sellAllLootInShop(bonusMult = 1) {
 
 function upgradeBagTier(targetBag) {
   const st = deps.getState();
+  if (isTradeBlockedInDungeon(st)) return;
   if ((st.bagTier || 1) >= targetBag.tier) return;
   if (!st.devTestMode) {
     if ((st.coins || 0) < targetBag.price) {
@@ -317,6 +329,13 @@ function upgradeBagTier(targetBag) {
 
 function buyThrowableItem(tItem) {
   const st = deps.getState();
+  if (isTradeBlockedInDungeon(st)) return;
+  st.inv = st.inv || createDefaultInv();
+  const maxStack = tItem.maxStack || 15;
+  if (!st.devTestMode && (st.inv[tItem.id] || 0) >= maxStack) {
+    deps.showToast(`⚠️ ${tItem.name} 背包堆疊已達上限 (${maxStack} 顆)`, 1600);
+    return;
+  }
   if (!st.devTestMode) {
     if ((st.coins || 0) < tItem.price) {
       deps.showToast(`🪙 戰爭信用不足（需要 ${tItem.price} 幣）`, 1400);
@@ -324,10 +343,9 @@ function buyThrowableItem(tItem) {
     }
     st.coins -= tItem.price;
   }
-  st.inv = st.inv || createDefaultInv();
   st.inv[tItem.id] = (st.inv[tItem.id] || 0) + 1;
   deps.playTone?.("hit");
-  deps.showToast(`${tItem.icon} 已取得 ${tItem.name} x1（背包持有 ${st.inv[tItem.id]}${st.devTestMode ? " · 測試免費" : ""}）`, 1700);
+  deps.showToast(`${tItem.icon} 已取得 ${tItem.name} x1（背包持有 ${st.inv[tItem.id]}/${maxStack}${st.devTestMode ? " · 測試免費" : ""}）`, 1700);
   renderShopModal();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
@@ -335,6 +353,13 @@ function buyThrowableItem(tItem) {
 
 function buyAmmoPack(ammoItem) {
   const st = deps.getState();
+  if (isTradeBlockedInDungeon(st)) return;
+  const curCnt = ammoItem.id === "rocket" ? Number(st.rockets || 0) : Number(st.ammoReserve?.[ammoItem.id] || 0);
+  const maxStack = ammoItem.maxStack || 360;
+  if (!st.devTestMode && curCnt >= maxStack) {
+    deps.showToast(`⚠️ ${ammoItem.name} 已達堆疊上限 (${maxStack} 發)`, 1600);
+    return;
+  }
   if (!st.devTestMode) {
     if ((st.coins || 0) < ammoItem.price) {
       deps.showToast(`🪙 戰爭信用不足（需要 ${ammoItem.price} 幣）`, 1400);
@@ -343,10 +368,10 @@ function buyAmmoPack(ammoItem) {
     st.coins -= ammoItem.price;
   }
   if (ammoItem.id === "rocket") {
-    st.rockets = (st.rockets || 0) + ammoItem.rounds;
+    st.rockets = Math.min(maxStack, (st.rockets || 0) + ammoItem.rounds);
   } else {
     st.ammoReserve = st.ammoReserve || {};
-    st.ammoReserve[ammoItem.id] = (st.ammoReserve[ammoItem.id] || 0) + ammoItem.rounds;
+    st.ammoReserve[ammoItem.id] = Math.min(maxStack, (st.ammoReserve[ammoItem.id] || 0) + ammoItem.rounds);
   }
   deps.playTone?.("hit");
   deps.showToast(`🔫 已取得 ${ammoItem.name}${st.devTestMode ? "（測試免費）" : ""}`, 1500);
@@ -357,6 +382,7 @@ function buyAmmoPack(ammoItem) {
 
 async function buyMonthlyLotteryTicket() {
   const st = deps.getState();
+  if (isTradeBlockedInDungeon(st)) return;
   const monthKey = getMonthKey();
   if (st.lotteryTicketMonth === monthKey) {
     deps.showToast(`🎟️ 本月 (${monthKey}) 已購買過續獎池彩券（每人每月限購 1 張）`, 1800);
@@ -378,7 +404,7 @@ async function buyMonthlyLotteryTicket() {
   st.lotteryTicketMonth = monthKey;
   await addLotteryPoolTicketAndCoins(monthKey, st.uid, st.codename, LOTTERY_TICKET_PRICE);
   deps.playTone?.("loot");
-  deps.showToast(`🎟️ 已購入 ${monthKey} 月度續獎池彩券！（佔 1 格、0 kg；月底抽出 3 名平分獎池）`, 2600);
+  deps.showToast(`🎟️ 已購入 ${monthKey} 月度續獎池彩券！（0 kg；月底抽出 3 名平分獎池）`, 2600);
   renderShopModal();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
@@ -506,14 +532,15 @@ function getSellableItemsForExchange(st) {
     }
   });
   (st.lootBag || []).forEach((lt, idx) => {
+    if (lt.kind === "raidWeapon" || lt.kind === "raidMod") return;
     out.push({
       key: `loot:${idx}`,
       itemKind: "loot",
       itemId: String(idx),
       tier: Number(lt.tier || 1),
-      icon: "📦",
+      icon: lt.icon || "📦",
       name: lt.name || "戰利品",
-      count: 1,
+      count: Math.max(1, Number(lt.count || 1)),
       baseCoins: Math.max(20, Number(lt.sellCoins || 25)),
       allowHonor: Number(lt.tier || 1) >= 4,
       raw: lt,
@@ -524,7 +551,7 @@ function getSellableItemsForExchange(st) {
 
 async function listItemOnExchange(selItem, currency, rawPrice) {
   const st = deps.getState();
-  if (!selItem) return;
+  if (!selItem || isTradeBlockedInDungeon(st)) return;
   if (st.devTestMode) {
     deps.showToast("🛠️ 測試者模式關閉後再上架正式交易所，以免影響正式經濟", 2000);
     return;
@@ -550,8 +577,10 @@ async function listItemOnExchange(selItem, currency, rawPrice) {
     st.tierBlueprints[selItem.itemId] -= 1;
   } else if (selItem.itemKind === "loot") {
     const idx = Number(selItem.itemId);
-    if (!st.lootBag?.[idx]) return;
-    st.lootBag.splice(idx, 1);
+    const entry = st.lootBag?.[idx];
+    if (!entry) return;
+    if ((entry.count || 1) > 1) entry.count -= 1;
+    else st.lootBag.splice(idx, 1);
   }
 
   const listing = {
@@ -563,7 +592,7 @@ async function listItemOnExchange(selItem, currency, rawPrice) {
     tier: selItem.tier,
     icon: selItem.icon,
     name: selItem.name,
-    raw: selItem.raw || null,
+    raw: selItem.raw ? { ...selItem.raw, count: 1 } : null,
     currency: isHonor ? "honor" : "coins",
     price,
     status: "open",
@@ -593,7 +622,7 @@ async function listItemOnExchange(selItem, currency, rawPrice) {
 
 async function buyExchangeListing(listing) {
   const st = deps.getState();
-  if (!listing || listing.status !== "open") return;
+  if (!listing || listing.status !== "open" || isTradeBlockedInDungeon(st)) return;
   const isHonor = listing.currency === "honor";
 
   if (listing.sellerUid === st.uid) {
@@ -627,7 +656,7 @@ async function buyExchangeListing(listing) {
     st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
   } else if (listing.itemKind === "loot") {
     st.lootBag = st.lootBag || [];
-    st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3 });
+    st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3, count: 1 });
   }
 
   const sellerNet = Math.max(1, Math.floor(listing.price * (1 - EXCHANGE_TAX_RATE)));
@@ -663,7 +692,7 @@ async function buyExchangeListing(listing) {
 
 async function cancelExchangeListing(listing) {
   const st = deps.getState();
-  if (!listing || listing.sellerUid !== st.uid) return;
+  if (!listing || listing.sellerUid !== st.uid || isTradeBlockedInDungeon(st)) return;
 
   if (listing.itemKind === "craftPart") {
     st.craftParts = st.craftParts || {};
@@ -673,7 +702,7 @@ async function cancelExchangeListing(listing) {
     st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
   } else if (listing.itemKind === "loot") {
     st.lootBag = st.lootBag || [];
-    st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3 });
+    st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3, count: 1 });
   }
 
   const db = deps?.getDb?.();
@@ -847,6 +876,7 @@ export function initShopUi(options) {
 
   $("btn-daily-signin")?.addEventListener("click", () => {
     const st = deps.getState();
+    if (isTradeBlockedInDungeon(st)) return;
     const daily = ensureDailyReset(st);
     if (daily.signedIn) { deps.showToast("📅 今日已完成簽到"); return; }
     daily.signedIn = true;
@@ -888,6 +918,8 @@ export function switchShopTab(tab) {
 }
 
 export function openShopModal(defaultTab) {
+  const st = deps?.getState?.();
+  if (isTradeBlockedInDungeon(st)) return;
   if (defaultTab) currentTab = defaultTab;
   switchShopTab(currentTab);
   deps?.openModal?.("modal-shop");
@@ -946,6 +978,7 @@ export function renderShopModal() {
 
     $("btn-buy-tech-stone")?.addEventListener("click", () => {
       const s = deps.getState();
+      if (isTradeBlockedInDungeon(s)) return;
       if (!s.devTestMode) {
         if ((s.points || 0) < TECH_STONE_PTS_COST) {
           deps.showToast(`🏆 榮譽幣不足（需要 ${TECH_STONE_PTS_COST} 分）`, 1400);
@@ -963,6 +996,7 @@ export function renderShopModal() {
 
     $("btn-buy-riot-shield")?.addEventListener("click", () => {
       const s = deps.getState();
+      if (isTradeBlockedInDungeon(s)) return;
       if (s.hasRiotShield) {
         deps.showToast("🛡️ 已永久擁有特勤防爆盾牌", 1400);
         return;
@@ -1004,7 +1038,7 @@ export function renderShopModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // 1) 戰術背包狀態、T1~T5 細項零件總數與戰利品變現卡
+  // 1) 純重量戰術背包狀態、T1~T5 細項零件總數與戰利品變現卡
   const lootSum = getLootBagSummary(st);
   const bag = st.lootBag || [];
   const nextBag = BAG_TIERS.find((b) => b.tier === lootSum.tier + 1) || null;
@@ -1013,8 +1047,9 @@ export function renderShopModal() {
   const previewChips = lootSum.count > 0
     ? bag.slice(0, 6).map((it) => {
         const ts = LOOT_TIER_STYLE[it.tier] || LOOT_TIER_STYLE[1];
-        return `<span style="color:${ts.color};font-weight:700;">[T${it.tier || 1}] ${escHtml(it.name)}</span>`;
-      }).join("、") + (bag.length > 6 ? ` 等 ${bag.length} 件` : "")
+        const qtyTxt = (it.count || 1) > 1 ? `x${it.count}` : "";
+        return `<span style="color:${ts.color};font-weight:700;">[T${it.tier || 1}] ${escHtml(it.name)}${qtyTxt}</span>`;
+      }).join("、") + (bag.length > 6 ? ` 等 ${lootSum.count} 件` : "")
     : "目前尚無戰利品（擊毀裝甲車、開啟戰利品箱可獲得）";
 
   const maxArm = st.maxArmorHp || 200;
@@ -1023,7 +1058,7 @@ export function renderShopModal() {
   bagCard.style.borderColor = lootSum.overweight ? "rgba(239, 68, 68, 0.7)" : "rgba(56, 189, 248, 0.55)";
   bagCard.innerHTML = `
     <div class="shop-item-info">
-      <b>🎒 ${escHtml(lootSum.bagName)}</b>（${lootSum.usedSlots}/${lootSum.maxSlots} 格 · <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · 衣甲 <b>${Math.round(st.armorHp ?? maxArm)}/${maxArm}</b>）
+      <b>🎒 ${escHtml(lootSum.bagName)}</b>（負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · 衣甲 <b>${Math.round(st.armorHp ?? maxArm)}/${maxArm}</b>）
       <div class="muted">🔩 五級細項零件共 <b>${totalPartsCount}</b> 件 · 📜 藍圖 T1:${tb.t1 || 0} T2:${tb.t2 || 0} T3:${tb.t3 || 0} T4:${tb.t4 || 0} T5:${tb.t5 || 0} · 🧩 破碎:${st.brokenBlueprints || 0}</div>
       <div class="muted">${previewChips}</div>
     </div>
@@ -1033,7 +1068,7 @@ export function renderShopModal() {
   bagCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
   list.appendChild(bagCard);
 
-  // 2) 月度續獎池彩券（每人每月限購 1 張、佔 1 格、0 kg）
+  // 2) 月度續獎池彩券（每人每月限購 1 張、0 kg）
   const curMonth = getMonthKey();
   const hasMonthlyTicket = st.lotteryTicketMonth === curMonth;
   const lotCard = document.createElement("div");
@@ -1042,7 +1077,7 @@ export function renderShopModal() {
   lotCard.innerHTML = `
     <div class="shop-item-info">
       <b>🎟️ ${curMonth} 月度續獎池彩券</b>（目前獎池：🪙 <span class="coin-num">${lotteryPoolState.coinsPool || 0}</span>）
-      <div class="muted">每人每月限購 1 張（佔 1 格、0 kg）；交易所 10% 抽成全數匯入，月底抽 3 名幸運兒平分！</div>
+      <div class="muted">每人每月限購 1 張（0 kg）；交易所 10% 抽成全數匯入，月底抽 3 名幸運兒平分！</div>
     </div>
     <button type="button" class="btn-mini gold js-buy-lottery" ${hasMonthlyTicket ? "disabled" : ""}>${hasMonthlyTicket ? "✅ 本月已購" : (isDev ? "免費" : `${LOTTERY_TICKET_PRICE} 幣`)}</button>`;
   const lotBtn = lotCard.querySelector(".js-buy-lottery");
@@ -1050,14 +1085,14 @@ export function renderShopModal() {
   lotBtn?.addEventListener("click", buyMonthlyLotteryTicket);
   list.appendChild(lotCard);
 
-  // 3) 下一階戰術背包升級卡
+  // 3) 下一階戰術背包升級卡（純重量制）
   const upgCard = document.createElement("div");
   upgCard.className = "shop-item";
   upgCard.style.borderColor = "rgba(251, 191, 36, 0.48)";
   if (nextBag) {
     upgCard.innerHTML = `
       <div class="shop-item-info">
-        <b>⬆️ 升級背包：${escHtml(nextBag.name)}</b>（上限 ${nextBag.maxWeight} kg / ${nextBag.slots} 格）
+        <b>⬆️ 升級背包：${escHtml(nextBag.name)}</b>（負重上限 ${nextBag.maxWeight} kg）
         <div class="muted">${nextBag.desc}</div>
       </div>
       <button type="button" class="btn-mini gold js-upg-bag">${isDev ? "免費" : `${nextBag.price} 幣`}</button>`;
@@ -1083,7 +1118,7 @@ export function renderShopModal() {
     row.style.borderColor = "rgba(250, 204, 21, 0.35)";
     row.innerHTML = `
       <div class="shop-item-info">
-        <b>${tItem.icon} ${escHtml(tItem.name)}</b>（背包：<span class="coin-num">${bagCnt}</span> · 配額：${eqCnt}）
+        <b>${tItem.icon} ${escHtml(tItem.name)}</b>（背包：<span class="coin-num">${bagCnt}/${tItem.maxStack}</span> · 配額：${eqCnt}）
         <div class="muted">${tItem.desc}</div>
       </div>
       <button type="button" class="btn-mini gold js-buy-throw">${isDev ? "免費" : `${tItem.price} 幣`}</button>`;
@@ -1096,14 +1131,15 @@ export function renderShopModal() {
   // 5) 戰術消耗品與副本鑰匙清單
   SHOP_ITEMS.forEach((item) => {
     const owned = st.inv[item.id] || 0;
+    const maxStack = (typeof window !== "undefined" && window.ItemDB?.getItemStackLimit?.("inv", item.id)) || 15;
     const eqCnt = item.inQuickBar ? Number(st.quickSupplies?.[item.id] || 0) : 0;
     const hasLimit = Boolean(item.dailyLimit && item.dailyKey);
     const boughtToday = hasLimit ? (daily[item.dailyKey] || 0) : 0;
     const soldOut = !isDev && hasLimit && boughtToday >= item.dailyLimit;
     const limitTag = hasLimit ? ` · 今日 ${boughtToday}/${item.dailyLimit}` : "";
     const countMeta = item.inQuickBar
-      ? `背包：<span class="coin-num">${owned}</span> · 配額：${eqCnt}`
-      : `持有：<span class="coin-num">${owned}</span>${limitTag}`;
+      ? `背包：<span class="coin-num">${owned}/${maxStack}</span> · 配額：${eqCnt}`
+      : `持有：<span class="coin-num">${owned}/${maxStack}</span>${limitTag}`;
 
     const row = document.createElement("div");
     row.className = "shop-item";
@@ -1132,7 +1168,7 @@ export function renderShopModal() {
     row.className = "shop-item";
     row.innerHTML = `
       <div class="shop-item-info">
-        <b>🔫 ${escHtml(ammoItem.name)}</b>（持有：<span class="coin-num">${curCount}</span> · ${ammoItem.weight} kg）
+        <b>🔫 ${escHtml(ammoItem.name)}</b>（持有：<span class="coin-num">${curCount}/${ammoItem.maxStack}</span> · ${ammoItem.weight} kg）
         <div class="muted">${ammoItem.desc}</div>
       </div>
       <button type="button" class="btn-mini gold js-buy-ammo">${isDev ? "免費" : `${ammoItem.price} 幣`}</button>`;
@@ -1145,9 +1181,15 @@ export function renderShopModal() {
 
 function buyCoinItem(item) {
   const st = deps.getState();
+  if (isTradeBlockedInDungeon(st)) return;
   const daily = ensureDailyReset(st);
+  const maxStack = (typeof window !== "undefined" && window.ItemDB?.getItemStackLimit?.("inv", item.id)) || 15;
 
   if (!st.devTestMode) {
+    if ((st.inv?.[item.id] || 0) >= maxStack) {
+      deps.showToast(`⚠️ ${item.name} 背包堆疊已達上限 (${maxStack})`, 1600);
+      return;
+    }
     if (item.dailyLimit && item.dailyKey) {
       const bought = daily[item.dailyKey] || 0;
       if (bought >= item.dailyLimit) {
@@ -1170,7 +1212,7 @@ function buyCoinItem(item) {
   const quotaMsg = (!st.devTestMode && item.dailyLimit && item.dailyKey)
     ? ` · 今日 ${daily[item.dailyKey]}/${item.dailyLimit}`
     : (st.devTestMode ? " · 測試免費" : "");
-  deps.showToast(`✅ 已取得 ${item.name}（背包 ${st.inv[item.id]}${quotaMsg}）`, 1400);
+  deps.showToast(`✅ 已取得 ${item.name}（背包 ${st.inv[item.id]}/${maxStack}${quotaMsg}）`, 1400);
   renderShopModal();
   renderSupplyStrip();
   deps.updateHudDom?.();
@@ -1204,24 +1246,24 @@ export function useSupplyItem(itemId) {
     }
   };
 
+  // 抗彈板：0 秒冷卻（可連續換板）
   if (item.id === "plate") {
     const maxArmor = st.maxArmorHp || 200;
     if ((st.armorHp ?? maxArmor) >= maxArmor) {
       deps.showToast(`🛡️ 防彈衣護值已滿 (${maxArmor}/${maxArmor})`, 1200);
       return;
     }
-    const cdLeft = (st.itemCdUntil.plate || 0) - now;
-    if (cdLeft > 0) { deps.showToast(`⏳ 抗彈板冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
     consumeOne();
     const before = st.armorHp ?? 0;
     st.armorHp = Math.min(maxArmor, before + 100);
-    st.itemCdUntil.plate = now + item.cdMs;
+    st.itemCdUntil.plate = 0;
     deps.playTone?.("hit");
     deps.showToast(`🛡️ 已裝入抗彈板 +${st.armorHp - before} 護值（${st.armorHp}/${maxArmor}）`, 1500);
     renderSupplyStrip(); deps.updateHudDom?.(); deps.syncSelf?.(true);
     return;
   }
 
+  // 恢復針劑：冷卻 3 秒
   if (item.id === "med") {
     if (st.hp >= 100) { deps.showToast("💚 血量已滿 (100/100)", 1200); return; }
     const cdLeft = (st.itemCdUntil.med || 0) - now;
