@@ -1,13 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 全台 32 大公園、任意邊界 3m、2km Photon 範圍反查與道路貼邊系統 (parks_data.js)
+// GLOBAL AR HUNT v10.0 - 全台 32 大公園座標校正、任意邊界 3m、2km Photon 範圍反查與道路貼邊系統 (parks_data.js)
 // 更新：
-// 1. 中小型公園掃描半徑縮為 2km，據點更集中於步行可達範圍
-// 2. Photon 備援改用 /reverse (radius=2 + osm_tag) 範圍反查＋鎖定 bbox 關鍵字補漏
-// 3. 統一 Photon 與 Overpass 據點 ID 格式 (osm_node/way/relation_xxx)，確保不同資料源玩家難度與共鬥完全同步
+// 1. 全面校正全台大型公園突圍座標與安全範圍（修正旗津落海、高雄都會公園蓋交流道、大安／宜蘭／屏東／花蓮等偏移）
+// 2. 新增旋轉角度多邊形，狹長海岸型公園沿陸地貼合不落海，並更新快取鍵立即清除舊座標
+// 3. OSM 真實多邊形覆蓋時同步更新中心點，保留 2km 掃描、Photon 反查與 OSRM 道路貼邊
 // ==========================================================
 import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v10_2km_sync";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v10_parks_fixed2";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
 const FAIL_COOLDOWN_MS = 60 * 1000;
@@ -80,14 +80,21 @@ function makePhotonBboxStr(lat, lng, radiusM) {
   return `${w},${s},${e},${n}`;
 }
 
-// ── 幾何工具：多邊形面積、點在多邊形內、點到任意邊界線段最短距離 ──
-function makeApproxPoly(lat, lng, rxM, ryM) {
+// ── 幾何工具：支援旋轉角之多邊形、面積、點在多邊形內、點到任意邊界線段最短距離 ──
+function makeApproxPoly(lat, lng, rxM, ryM, rotDeg = 0) {
   const pts = [];
   const cosLat = Math.cos((lat * Math.PI) / 180);
+  const rad = (rotDeg * Math.PI) / 180;
+  const cosR = Math.cos(rad);
+  const sinR = Math.sin(rad);
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
-    const dLat = (Math.sin(a) * ryM) / 111320;
-    const dLng = (Math.cos(a) * rxM) / (111320 * cosLat);
+    const lx = Math.cos(a) * rxM;
+    const ly = Math.sin(a) * ryM;
+    const rx = lx * cosR - ly * sinR;
+    const ry = lx * sinR + ly * cosR;
+    const dLat = ry / 111320;
+    const dLng = rx / (111320 * cosLat);
     pts.push([Number((lat + dLat).toFixed(6)), Number((lng + dLng).toFixed(6))]);
   }
   return pts;
@@ -97,10 +104,10 @@ function makeApproxPolyFromBounds(cLat, cLng, bounds, fallbackRadiusM = 240) {
   if (bounds) {
     const rxM = clamp(distMeters(cLat, bounds.minlon, cLat, bounds.maxlon) * 0.44, 150, 450);
     const ryM = clamp(distMeters(bounds.minlat, cLng, bounds.maxlat, cLng) * 0.44, 150, 450);
-    return makeApproxPoly(cLat, cLng, rxM, ryM);
+    return makeApproxPoly(cLat, cLng, rxM, ryM, 0);
   }
   const r = clamp(fallbackRadiusM, 150, 450);
-  return makeApproxPoly(cLat, cLng, r, r);
+  return makeApproxPoly(cLat, cLng, r, r, 0);
 }
 
 function calcPolygonAreaM2(ring) {
@@ -224,8 +231,8 @@ function extractElementPolygon(el) {
   return raw.length >= 3 ? simplifyRing(raw, 48) : [];
 }
 
-function mkLargePark(id, name, cLat, cLng, areaHa, rxM, ryM) {
-  const poly = makeApproxPoly(cLat, cLng, rxM, ryM);
+function mkLargePark(id, name, cLat, cLng, areaHa, rxM, ryM, rotDeg = 0) {
+  const poly = makeApproxPoly(cLat, cLng, rxM, ryM, rotDeg);
   return {
     id,
     name,
@@ -242,40 +249,40 @@ function mkLargePark(id, name, cLat, cLng, areaHa, rxM, ryM) {
   };
 }
 
-// ── 全台 32 處 >=15 公頃免費大型公園內建清單 ──
+// ── 全台 32 處 >=15 公頃免費大型公園內建清單（已全面校正座標與邊界，避開馬路／交流道／水域） ──
 export const FALLBACK_PARKS = [
-  mkLargePark("fb_tp_daan",      "大安森林公園",         25.0330, 121.5354, 26,   280, 300),
-  mkLargePark("fb_tp_youth",     "青年公園",             25.0226, 121.5034, 25,   260, 290),
-  mkLargePark("fb_tp_dajia",     "大佳河濱公園",         25.0736, 121.5361, 42,   380, 260),
-  mkLargePark("fb_nt_metro",     "新北大都會公園",       25.0566, 121.4819, 424,  420, 450),
-  mkLargePark("fb_nt_sunshine",  "陽光運動公園",         24.9788, 121.5198, 20,   250, 260),
+  mkLargePark("fb_tp_daan",      "大安森林公園",         25.0301, 121.5357, 26,   205, 310),
+  mkLargePark("fb_tp_youth",     "青年公園",             25.0228, 121.5055, 25,   220, 240),
+  mkLargePark("fb_tp_dajia",     "大佳河濱公園",         25.0736, 121.5361, 42,   360, 210),
+  mkLargePark("fb_nt_metro",     "新北大都會公園",       25.0560, 121.4782, 424,  200, 420, 15),
+  mkLargePark("fb_nt_sunshine",  "陽光運動公園",         24.9762, 121.5190, 20,   180, 210),
   mkLargePark("fb_ty_hutoushan", "虎頭山公園",           25.0028, 121.3282, 15,   220, 230),
-  mkLargePark("fb_hc_green",     "青青草原",             24.7731, 120.9278, 64,   380, 360),
-  mkLargePark("fb_hc_park",      "新竹公園",             24.8012, 120.9794, 18,   230, 250),
-  mkLargePark("fb_ml_zhunan",    "竹南運動公園",         24.6889, 120.8872, 17,   230, 240),
-  mkLargePark("fb_tc_metro",     "臺中都會公園",         24.2036, 120.5988, 88,   400, 420),
-  mkLargePark("fb_tc_central",   "臺中中央公園",         24.1872, 120.6540, 67,   300, 440),
-  mkLargePark("fb_tc_aofeng",    "鰲峰山運動公園",       24.2673, 120.5839, 60,   360, 380),
-  mkLargePark("fb_ch_xizhou",    "溪州公園",             23.8510, 120.5177, 123,  420, 400),
-  mkLargePark("fb_yl_expo",      "雲林農博生態園區",     23.7295, 120.4150, 18,   240, 240),
-  mkLargePark("fb_cy_beixiang",  "北香湖公園",           23.4945, 120.4314, 25,   280, 280),
-  mkLargePark("fb_cy_park",      "嘉義公園",             23.4828, 120.4638, 23,   270, 270),
-  mkLargePark("fb_tn_metro",     "臺南都會公園",         22.9347, 120.2261, 66,   380, 400),
-  mkLargePark("fb_kh_weiwuying", "衛武營都會公園",       22.6215, 120.3435, 47,   360, 390),
-  mkLargePark("fb_kh_metro",     "高雄都會公園",         22.7248, 120.3210, 95,   420, 440),
-  mkLargePark("fb_kh_cijin",     "旗津海岸公園",         22.5968, 120.2738, 45,   220, 420),
-  mkLargePark("fb_pt_civic",     "屏東縣民公園",         22.6625, 120.4910, 20,   250, 280),
-  mkLargePark("fb_pt_linhou",    "林後四林平地森林園區", 22.5175, 120.5930, 1005, 420, 420),
-  mkLargePark("fb_il_luodong",   "羅東運動公園",         24.6838, 121.7556, 47,   380, 380),
-  mkLargePark("fb_il_yilan",     "宜蘭運動公園",         24.7365, 121.7575, 27,   290, 290),
-  mkLargePark("fb_il_dongshan",  "冬山河親水公園",       24.6725, 121.8128, 24,   280, 270),
-  mkLargePark("fb_hl_meilun",    "美崙山生態公園",       23.9985, 121.6135, 50,   360, 420),
-  mkLargePark("fb_hl_pacific",   "太平洋公園南濱段",     23.9685, 121.6112, 21,   240, 280),
-  mkLargePark("fb_hl_zhikaxuan", "知卡宣綠森林親水公園", 23.9522, 121.5841, 18,   220, 260),
-  mkLargePark("fb_hl_danong",    "大農大富平地森林園區", 23.6062, 121.4048, 1250, 420, 420),
-  mkLargePark("fb_tt_forest",    "臺東森林公園",         22.7652, 121.1583, 280,  400, 400),
-  mkLargePark("fb_km_zhongshan", "中山紀念林",           24.4446, 118.3522, 100,  380, 380),
-  mkLargePark("fb_ph_lintou",    "林投公園",             23.5625, 119.6562, 20,   250, 260),
+  mkLargePark("fb_hc_green",     "青青草原",             24.7731, 120.9278, 64,   360, 340),
+  mkLargePark("fb_hc_park",      "新竹公園",             24.8012, 120.9794, 18,   220, 240),
+  mkLargePark("fb_ml_zhunan",    "竹南運動公園",         24.6889, 120.8872, 17,   220, 230),
+  mkLargePark("fb_tc_metro",     "臺中都會公園",         24.2082, 120.5968, 88,   330, 310),
+  mkLargePark("fb_tc_central",   "臺中中央公園",         24.1872, 120.6540, 67,   260, 420),
+  mkLargePark("fb_tc_aofeng",    "鰲峰山運動公園",       24.2673, 120.5839, 60,   340, 360),
+  mkLargePark("fb_ch_xizhou",    "溪州公園",             23.8403, 120.4990, 123,  320, 280),
+  mkLargePark("fb_yl_expo",      "雲林農博生態園區",     23.7278, 120.4235, 18,   210, 210),
+  mkLargePark("fb_cy_beixiang",  "北香湖公園",           23.4928, 120.4472, 25,   220, 240),
+  mkLargePark("fb_cy_park",      "嘉義公園",             23.4828, 120.4638, 23,   260, 250),
+  mkLargePark("fb_tn_metro",     "臺南都會公園",         22.9347, 120.2261, 66,   360, 380),
+  mkLargePark("fb_kh_weiwuying", "衛武營都會公園",       22.6206, 120.3412, 47,   290, 330),
+  mkLargePark("fb_kh_metro",     "高雄都會公園",         22.7331, 120.3108, 95,   400, 300),
+  mkLargePark("fb_kh_cijin",     "旗津海岸公園",         22.5965, 120.2795, 45,   95,  380, 35),
+  mkLargePark("fb_pt_civic",     "屏東縣民公園",         22.6560, 120.4905, 20,   220, 190),
+  mkLargePark("fb_pt_linhou",    "林後四林平地森林園區", 22.5378, 120.5895, 1005, 380, 360),
+  mkLargePark("fb_il_luodong",   "羅東運動公園",         24.6838, 121.7556, 47,   360, 360),
+  mkLargePark("fb_il_yilan",     "宜蘭運動公園",         24.7385, 121.7528, 27,   250, 230),
+  mkLargePark("fb_il_dongshan",  "冬山河親水公園",       24.6725, 121.8128, 24,   260, 250),
+  mkLargePark("fb_hl_meilun",    "美崙山生態公園",       23.9922, 121.6132, 50,   230, 340),
+  mkLargePark("fb_hl_pacific",   "太平洋公園南濱段",     23.9685, 121.6112, 21,   180, 260, -25),
+  mkLargePark("fb_hl_zhikaxuan", "知卡宣綠森林親水公園", 23.9522, 121.5841, 18,   210, 240),
+  mkLargePark("fb_hl_danong",    "大農大富平地森林園區", 23.6152, 121.4145, 1250, 400, 400),
+  mkLargePark("fb_tt_forest",    "臺東森林公園",         22.7652, 121.1583, 280,  380, 380),
+  mkLargePark("fb_km_zhongshan", "中山紀念林",           24.4446, 118.3522, 100,  360, 360),
+  mkLargePark("fb_ph_lintou",    "林投公園",             23.5625, 119.6562, 20,   240, 220),
 ];
 
 let osmSites = [];
@@ -593,6 +600,13 @@ function getElementCenter(el) {
   return null;
 }
 
+function calcRingCenter(ring) {
+  if (!Array.isArray(ring) || ring.length === 0) return null;
+  let sLat = 0, sLng = 0;
+  for (const p of ring) { sLat += p[0]; sLng += p[1]; }
+  return { lat: Number((sLat / ring.length).toFixed(6)), lng: Number((sLng / ring.length).toFixed(6)) };
+}
+
 async function hydrateLargeParkPolygons(largeSites) {
   const targets = (largeSites || []).filter((s) => s.osmType && s.osmId && !s.hasExactPoly).slice(0, 6);
   if (targets.length === 0) return;
@@ -617,10 +631,17 @@ async function hydrateLargeParkPolygons(largeSites) {
     if (poly.length >= 3) {
       const exactM2 = calcPolygonAreaM2(poly);
       const exactHa = exactM2 > 0 ? Number((exactM2 / 10000).toFixed(1)) : site.areaHa;
+      const rc = calcRingCenter(poly);
       site.polygon = poly;
       site.hasExactPoly = true;
       site.areaHa = Math.max(15, exactHa);
       site.category = `大型公園 (${site.areaHa}公頃·突圍)`;
+      if (rc) {
+        site.lat = rc.lat;
+        site.lng = rc.lng;
+        site.centerLat = rc.lat;
+        site.centerLng = rc.lng;
+      }
     }
   }
 }
@@ -629,14 +650,19 @@ function mergeLargeWithFallbacks(osmLargeList) {
   const out = FALLBACK_PARKS.map((p) => ({ ...p, polygon: p.polygon.slice() }));
   for (const lg of (osmLargeList || [])) {
     const matchIdx = out.findIndex((base) =>
-      distMeters(base.centerLat ?? base.lat, base.centerLng ?? base.lng, lg.centerLat ?? lg.lat, lg.centerLng ?? lg.lng) < 650
+      distMeters(base.centerLat ?? base.lat, base.centerLng ?? base.lng, lg.centerLat ?? lg.lat, lg.centerLng ?? lg.lng) < 850
     );
     if (matchIdx >= 0) {
       if (lg.hasExactPoly && Array.isArray(lg.polygon) && lg.polygon.length >= 3) {
+        const cLat = lg.centerLat ?? lg.lat;
+        const cLng = lg.centerLng ?? lg.lng;
         out[matchIdx] = {
           ...out[matchIdx],
+          lat: cLat, lng: cLng, centerLat: cLat, centerLng: cLng,
           osmType: lg.osmType, osmId: lg.osmId,
-          polygon: lg.polygon, hasExactPoly: true, areaHa: lg.areaHa, category: lg.category,
+          polygon: lg.polygon, hasExactPoly: true, areaHa: lg.areaHa,
+          radiusM: lg.radiusM || out[matchIdx].radiusM,
+          category: lg.category,
         };
       }
     } else {
