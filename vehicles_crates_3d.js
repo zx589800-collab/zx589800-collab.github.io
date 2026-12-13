@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 3D 裝甲載具（悍馬車／裝甲車／主戰坦克）與軍規戰利品箱系統 (vehicles_crates_3d.js)
-// 1. 新增 3D「武裝悍馬突擊車 (Humvee)」：4x4 越野車體、車頂 360° 防彈護盾重機槍塔與連射火光
-// 2. 裝甲運兵車 (APC) 與主戰坦克 (MBT)：車體依行進方向轉向、砲塔獨立鎖定玩家旋轉
+// GLOBAL AR HUNT v10.0 - 3D 全 7 種敵軍載具與軍規戰利品箱系統 (vehicles_crates_3d.js)
+// 1. 完整支援 7 種 3D 載具：悍馬車(humvee)、武裝皮卡(pickup)、無人戰車(ugv)、裝甲車(apc)、機砲步戰車(ifv)、武裝直升機(heli)、主戰坦克(tank)
+// 2. 武裝直升機支援高空盤旋、主／尾旋翼高速旋轉與機鼻武器鎖定；連射型載具（悍馬／皮卡／UGV／IFV）支援槍口十字火光
 // 3. 雙層裝甲視覺連動：外層護甲歸零時自動剝落側面裝甲板；主砲蓄力／機槍連射連動火光與後座
 // 4. 軍規 3D 戰利品箱：依 T1~T5 稀有度顯示邊框與發光燈條，道路任務箱附帶旋轉金色信標
 // ==========================================================
@@ -21,6 +21,9 @@ const CRATE_TIER_STYLES = {
   5: { body: 0x78350f, lid: 0xb45309, trim: 0x451a03, glow: 0xfbbf24 },
 };
 
+const VALID_VEHICLE_KINDS = new Set(["humvee", "pickup", "ugv", "apc", "ifv", "heli", "tank"]);
+const RAPID_FIRE_KINDS = new Set(["humvee", "pickup", "ugv", "ifv"]);
+
 const vehiclePool = new Map();
 const cratePool = new Map();
 
@@ -39,13 +42,23 @@ function lerpAngle(cur, target, alpha) {
   return cur + diff * alpha;
 }
 
-// ── 建立 3D 武裝悍馬突擊車（Humvee，車頭朝 -Z，車底 y=0） ──
+function buildCrossMuzzleFlash(parent, pos, scale = 1.0) {
+  const g = new THREE.Group();
+  g.position.set(pos[0], pos[1], pos[2]);
+  addPart(g, 0.34 * scale, 0.07 * scale, 0.07 * scale, 0xfb923c, [0, 0, -0.04], { emissive: 0xf97316, emissiveIntensity: 2.6, transparent: true, opacity: 0.92 });
+  addPart(g, 0.07 * scale, 0.34 * scale, 0.07 * scale, 0xfb923c, [0, 0, -0.04], { emissive: 0xf97316, emissiveIntensity: 2.6, transparent: true, opacity: 0.92 });
+  addPart(g, 0.14 * scale, 0.14 * scale, 0.18 * scale, 0xfef08a, [0, 0, -0.06], { emissive: 0xfef08a, emissiveIntensity: 3.0, transparent: true, opacity: 0.96 });
+  g.visible = false;
+  parent.add(g);
+  return g;
+}
+
+// ── 1) 建立 3D 武裝悍馬突擊車（Humvee） ──
 function createHumveeRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
-  // 4x4 越野寬輪與金屬輪轂
   const wheelZ = [-1.22, 1.18];
   for (const side of [-1, 1]) {
     for (const wz of wheelZ) {
@@ -54,27 +67,21 @@ function createHumveeRig() {
     }
   }
 
-  // 底盤與寬扁引擎蓋（沙漠戰術黃塗裝）
   addPart(hull, 1.84, 0.56, 3.55, 0xa16207, [0, 0.66, 0], { roughness: 0.72, metalness: 0.18 });
-  // 車頭水箱護罩＋前防撞牛欄＋頭燈
   addPart(hull, 1.56, 0.42, 0.14, 0x1e293b, [0, 0.72, -1.78], { metalness: 0.6 });
   addPart(hull, 1.88, 0.24, 0.18, 0x0f172a, [0, 0.56, -1.88], { metalness: 0.7 });
   addPart(hull, 0.20, 0.14, 0.08, 0xfef08a, [-0.68, 0.74, -1.84], { emissive: 0xfacc15, emissiveIntensity: 1.2 });
   addPart(hull, 0.20, 0.14, 0.08, 0xfef08a, [0.68, 0.74, -1.84], { emissive: 0xfacc15, emissiveIntensity: 1.2 });
 
-  // 乘員座艙與雙片防彈擋風玻璃
   addPart(hull, 1.78, 0.62, 1.72, 0x854d0e, [0, 1.22, 0.16], { roughness: 0.7, metalness: 0.2 });
   addPart(hull, 0.72, 0.34, 0.08, 0x38bdf8, [-0.42, 1.22, -0.71], { emissive: 0x0284c7, emissiveIntensity: 0.65, roughness: 0.2 });
   addPart(hull, 0.72, 0.34, 0.08, 0x38bdf8, [0.42, 1.22, -0.71], { emissive: 0x0284c7, emissiveIntensity: 0.65, roughness: 0.2 });
-  // 兩側車窗
   addPart(hull, 0.06, 0.32, 1.28, 0x1e293b, [-0.90, 1.22, 0.16], { metalness: 0.5 });
   addPart(hull, 0.06, 0.32, 1.28, 0x1e293b, [0.90, 1.22, 0.16], { metalness: 0.5 });
-  // 斜背尾艙蓋＋車尾備胎＋通訊天線
   addPart(hull, 1.74, 0.44, 0.88, 0x854d0e, [0, 1.12, 1.32], { roughness: 0.72 }, [0.38, 0, 0]);
   addPart(hull, 0.56, 0.56, 0.24, 0x111827, [0, 0.78, 1.84], { roughness: 0.92 });
   addPart(hull, 0.025, 1.15, 0.025, 0x94a3b8, [-0.80, 1.78, 1.56], { metalness: 0.8 });
 
-  // 側面附加輕型裝甲板（外層護甲 > 0 時顯示）
   const armorGroup = new THREE.Group();
   for (const side of [-1, 1]) {
     addPart(armorGroup, 0.10, 0.52, 1.62, 0x475569, [side * 0.96, 0.96, 0.16], { metalness: 0.62, roughness: 0.38 });
@@ -82,33 +89,23 @@ function createHumveeRig() {
   addPart(armorGroup, 1.76, 0.18, 0.16, 0x334155, [0, 0.92, -1.86], { metalness: 0.65 });
   hull.add(armorGroup);
 
-  // 車頂 360° 旋轉重機槍塔（含防彈護盾與 .50 重機槍）
   const turret = new THREE.Group();
   turret.position.set(0, 1.54, 0.12);
   hull.add(turret);
 
-  // 槍塔底座環＋前側防彈護盾
   addPart(turret, 0.74, 0.12, 0.74, 0x334155, [0, 0.06, 0], { metalness: 0.65 });
   addPart(turret, 0.64, 0.46, 0.06, 0x475569, [0, 0.34, -0.34], { metalness: 0.65, roughness: 0.35 });
   addPart(turret, 0.06, 0.42, 0.32, 0x334155, [-0.34, 0.32, -0.20], { metalness: 0.6 }, [0, 0.25, 0]);
   addPart(turret, 0.06, 0.42, 0.32, 0x334155, [0.34, 0.32, -0.20], { metalness: 0.6 }, [0, -0.25, 0]);
 
-  // .50 重機槍組（連射時後座震動＋槍口火光）
   const barrelGroup = new THREE.Group();
   barrelGroup.position.set(0, 0.38, -0.32);
   turret.add(barrelGroup);
   addPart(barrelGroup, 0.14, 0.16, 0.46, 0x1e293b, [0, 0, -0.04], { metalness: 0.75 });
-  addPart(barrelGroup, 0.14, 0.18, 0.18, 0x3f6212, [-0.14, -0.04, -0.04], { roughness: 0.75 }); // 彈鏈箱
+  addPart(barrelGroup, 0.14, 0.18, 0.18, 0x3f6212, [-0.14, -0.04, -0.04], { roughness: 0.75 });
   addPart(barrelGroup, 0.065, 0.065, 0.88, 0x475569, [0, 0.02, -0.68], { metalness: 0.8, roughness: 0.25 });
 
-  // 機槍口十字火光（連射瞬間點亮）
-  const chargeGlow = new THREE.Group();
-  chargeGlow.position.set(0, 0.02, -1.16);
-  addPart(chargeGlow, 0.34, 0.07, 0.07, 0xfb923c, [0, 0, -0.04], { emissive: 0xf97316, emissiveIntensity: 2.6, transparent: true, opacity: 0.92 });
-  addPart(chargeGlow, 0.07, 0.34, 0.07, 0xfb923c, [0, 0, -0.04], { emissive: 0xf97316, emissiveIntensity: 2.6, transparent: true, opacity: 0.92 });
-  addPart(chargeGlow, 0.14, 0.14, 0.18, 0xfef08a, [0, 0, -0.06], { emissive: 0xfef08a, emissiveIntensity: 3.0, transparent: true, opacity: 0.96 });
-  chargeGlow.visible = false;
-  barrelGroup.add(chargeGlow);
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.02, -1.16], 1.0);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
@@ -116,7 +113,115 @@ function createHumveeRig() {
   };
 }
 
-// ── 建立 3D 裝甲運兵車（APC，車頭朝 -Z，車底 y=0） ──
+// ── 2) 建立 3D 武裝增援皮卡（Pickup，開放貨斗＋後置重機槍） ──
+function createPickupRig() {
+  const root = new THREE.Group();
+  const hull = new THREE.Group();
+  root.add(hull);
+
+  const wheelZ = [-1.26, 1.16];
+  for (const side of [-1, 1]) {
+    for (const wz of wheelZ) {
+      addPart(hull, 0.30, 0.64, 0.64, 0x111827, [side * 0.88, 0.32, wz], { roughness: 0.92 });
+      addPart(hull, 0.34, 0.28, 0.28, 0x94a3b8, [side * 0.88, 0.32, wz], { metalness: 0.65 });
+    }
+  }
+
+  // 底盤與引擎蓋（深灰綠戰術塗裝）
+  addPart(hull, 1.66, 0.50, 3.65, 0x374151, [0, 0.62, 0], { roughness: 0.72, metalness: 0.22 });
+  addPart(hull, 1.48, 0.36, 0.12, 0x111827, [0, 0.66, -1.84], { metalness: 0.6 });
+  addPart(hull, 0.18, 0.12, 0.08, 0xfef08a, [-0.62, 0.68, -1.88], { emissive: 0xfacc15, emissiveIntensity: 1.2 });
+  addPart(hull, 0.18, 0.12, 0.08, 0xfef08a, [0.62, 0.68, -1.88], { emissive: 0xfacc15, emissiveIntensity: 1.2 });
+
+  // 前座駕駛艙＋擋風玻璃
+  addPart(hull, 1.60, 0.64, 1.18, 0x4b5563, [0, 1.16, -0.32], { roughness: 0.68, metalness: 0.25 });
+  addPart(hull, 1.44, 0.34, 0.08, 0x38bdf8, [0, 1.18, -0.92], { emissive: 0x0284c7, emissiveIntensity: 0.6, roughness: 0.2 });
+
+  // 開放式後貨斗側板＋尾門＋防滾架
+  addPart(hull, 0.10, 0.42, 1.56, 0x374151, [-0.78, 1.06, 1.02], { roughness: 0.72 });
+  addPart(hull, 0.10, 0.42, 1.56, 0x374151, [0.78, 1.06, 1.02], { roughness: 0.72 });
+  addPart(hull, 1.60, 0.42, 0.10, 0x374151, [0, 1.06, 1.78], { roughness: 0.72 });
+  addPart(hull, 0.08, 0.64, 0.08, 0x1f2937, [-0.74, 1.38, 0.32], { metalness: 0.7 });
+  addPart(hull, 0.08, 0.64, 0.08, 0x1f2937, [0.74, 1.38, 0.32], { metalness: 0.7 });
+  addPart(hull, 1.56, 0.08, 0.08, 0x1f2937, [0, 1.68, 0.32], { metalness: 0.7 });
+
+  // 外層改裝鋼板護甲
+  const armorGroup = new THREE.Group();
+  for (const side of [-1, 1]) {
+    addPart(armorGroup, 0.08, 0.48, 1.14, 0x64748b, [side * 0.86, 0.94, -0.32], { metalness: 0.65, roughness: 0.4 });
+  }
+  addPart(armorGroup, 1.68, 0.26, 0.14, 0x475569, [0, 0.56, -1.92], { metalness: 0.7 });
+  hull.add(armorGroup);
+
+  // 後貨斗腳架機槍塔
+  const turret = new THREE.Group();
+  turret.position.set(0, 1.32, 0.98);
+  hull.add(turret);
+  addPart(turret, 0.12, 0.52, 0.12, 0x1e293b, [0, -0.18, 0], { metalness: 0.7 });
+  addPart(turret, 0.52, 0.38, 0.06, 0x475569, [0, 0.24, -0.22], { metalness: 0.65 });
+
+  const barrelGroup = new THREE.Group();
+  barrelGroup.position.set(0, 0.28, -0.22);
+  turret.add(barrelGroup);
+  addPart(barrelGroup, 0.14, 0.16, 0.48, 0x111827, [0, 0, -0.04], { metalness: 0.78 });
+  addPart(barrelGroup, 0.06, 0.06, 0.92, 0x475569, [0, 0.02, -0.68], { metalness: 0.82 });
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.02, -1.18], 0.95);
+
+  return {
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow,
+    curHullYaw: null, curTurretYaw: null, kind: "pickup", barrelBaseZ: -0.22,
+  };
+}
+
+// ── 3) 建立 3D 履帶無人戰車（UGV，低矮厚甲機器人＋遙控機槍） ──
+function createUgvRig() {
+  const root = new THREE.Group();
+  const hull = new THREE.Group();
+  root.add(hull);
+
+  for (const side of [-1, 1]) {
+    addPart(hull, 0.30, 0.38, 1.65, 0x18181b, [side * 0.56, 0.19, 0], { roughness: 0.92, metalness: 0.25 });
+    for (let wz = -0.62; wz <= 0.62; wz += 0.42) {
+      addPart(hull, 0.34, 0.22, 0.22, 0x52525b, [side * 0.56, 0.16, wz], { metalness: 0.7 });
+    }
+  }
+
+  // 低矮主裝甲車身（總高約 0.9m）
+  addPart(hull, 0.88, 0.36, 1.48, 0x334155, [0, 0.36, 0], { metalness: 0.55, roughness: 0.38 });
+  addPart(hull, 0.82, 0.20, 0.32, 0x1e293b, [0, 0.38, -0.82], { metalness: 0.65 }, [0.35, 0, 0]);
+  // 正面紅色光學感測眼
+  addPart(hull, 0.38, 0.09, 0.06, 0xef4444, [0, 0.44, -0.78], { emissive: 0xef4444, emissiveIntensity: 1.8 });
+  addPart(hull, 0.02, 0.68, 0.02, 0x94a3b8, [-0.34, 0.82, 0.62], { metalness: 0.85 });
+
+  // 側面厚甲裙板
+  const armorGroup = new THREE.Group();
+  for (const side of [-1, 1]) {
+    addPart(armorGroup, 0.08, 0.28, 1.52, 0x64748b, [side * 0.74, 0.30, 0], { metalness: 0.65, roughness: 0.35 });
+  }
+  hull.add(armorGroup);
+
+  // 頂部遙控武器站 (RWS)
+  const turret = new THREE.Group();
+  turret.position.set(0, 0.56, -0.06);
+  hull.add(turret);
+  addPart(turret, 0.44, 0.22, 0.48, 0x1e293b, [0, 0.11, 0], { metalness: 0.65 });
+  addPart(turret, 0.18, 0.18, 0.22, 0x0f172a, [0.24, 0.22, -0.06], { metalness: 0.7 });
+  addPart(turret, 0.10, 0.08, 0.04, 0x38bdf8, [0.24, 0.22, -0.18], { emissive: 0x38bdf8, emissiveIntensity: 1.5 });
+
+  const barrelGroup = new THREE.Group();
+  barrelGroup.position.set(-0.08, 0.20, -0.20);
+  turret.add(barrelGroup);
+  addPart(barrelGroup, 0.12, 0.14, 0.38, 0x1e293b, [0, 0, -0.04], { metalness: 0.75 });
+  addPart(barrelGroup, 0.055, 0.055, 0.78, 0x64748b, [0, 0.01, -0.56], { metalness: 0.85 });
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.01, -0.98], 0.8);
+
+  return {
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow,
+    curHullYaw: null, curTurretYaw: null, kind: "ugv", barrelBaseZ: -0.20,
+  };
+}
+
+// ── 4) 建立 3D 裝甲運兵車（APC） ──
 function createApcRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
@@ -177,7 +282,123 @@ function createApcRig() {
   };
 }
 
-// ── 建立 3D 主戰坦克（MBT，車頭朝 -Z，車底 y=0） ──
+// ── 5) 建立 3D 機砲步兵戰車（IFV：履帶＋30mm機砲＋側掛反戰車飛彈箱） ──
+function createIfvRig() {
+  const root = new THREE.Group();
+  const hull = new THREE.Group();
+  root.add(hull);
+
+  for (const side of [-1, 1]) {
+    addPart(hull, 0.48, 0.68, 4.35, 0x18181b, [side * 1.18, 0.34, 0], { roughness: 0.92, metalness: 0.25 });
+    for (let wz = -1.65; wz <= 1.65; wz += 0.66) {
+      addPart(hull, 0.52, 0.38, 0.38, 0x475569, [side * 1.18, 0.28, wz], { metalness: 0.65 });
+    }
+  }
+
+  addPart(hull, 1.98, 0.88, 4.25, 0x475569, [0, 0.82, 0], { roughness: 0.62, metalness: 0.35 });
+  addPart(hull, 1.92, 0.48, 0.84, 0x334155, [0, 0.86, -2.22], { roughness: 0.58, metalness: 0.4 }, [0.38, 0, 0]);
+  addPart(hull, 0.20, 0.14, 0.08, 0xfef08a, [-0.78, 0.88, -2.28], { emissive: 0xfacc15, emissiveIntensity: 1.1 });
+  addPart(hull, 0.20, 0.14, 0.08, 0xfef08a, [0.78, 0.88, -2.28], { emissive: 0xfacc15, emissiveIntensity: 1.1 });
+
+  const armorGroup = new THREE.Group();
+  for (const side of [-1, 1]) {
+    for (let z = -1.60; z <= 1.60; z += 0.80) {
+      addPart(armorGroup, 0.16, 0.50, 0.72, 0x64748b, [side * 1.48, 0.66, z], { metalness: 0.6, roughness: 0.38 });
+    }
+  }
+  hull.add(armorGroup);
+
+  const turret = new THREE.Group();
+  turret.position.set(0, 1.28, 0.05);
+  hull.add(turret);
+  addPart(turret, 1.52, 0.54, 1.75, 0x334155, [0, 0.27, 0], { metalness: 0.45, roughness: 0.45 });
+  // 砲塔右側雙聯裝反戰車飛彈發射箱 (TOW / Kornet)
+  addPart(turret, 0.38, 0.42, 1.05, 0x3f6212, [0.96, 0.34, -0.10], { roughness: 0.65, metalness: 0.3 });
+  addPart(turret, 0.28, 0.26, 0.08, 0xef4444, [0.96, 0.34, -0.64], { emissive: 0xef4444, emissiveIntensity: 0.9 });
+
+  const barrelGroup = new THREE.Group();
+  barrelGroup.position.set(0, 0.30, -0.86);
+  turret.add(barrelGroup);
+  addPart(barrelGroup, 0.28, 0.24, 0.40, 0x1e293b, [0, 0, -0.10], { metalness: 0.75 });
+  addPart(barrelGroup, 0.12, 0.12, 2.05, 0x475569, [0, 0, -1.16], { metalness: 0.82, roughness: 0.25 });
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -2.24], 1.25);
+
+  return {
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow,
+    curHullYaw: null, curTurretYaw: null, kind: "ifv", barrelBaseZ: -0.86,
+  };
+}
+
+// ── 6) 建立 3D 武裝攻擊直升機（Heli：高空盤旋＋高速旋轉主／尾旋翼） ──
+function createHeliRig() {
+  const root = new THREE.Group();
+  const hull = new THREE.Group();
+  root.add(hull);
+
+  // 流線機身與雙座深藍座艙
+  addPart(hull, 1.28, 1.15, 3.85, 0x334155, [0, 0.68, 0], { roughness: 0.55, metalness: 0.42 });
+  addPart(hull, 1.12, 0.72, 1.48, 0x38bdf8, [0, 0.92, -1.78], { emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.2 }, [0.28, 0, 0]);
+  addPart(hull, 0.92, 0.56, 0.78, 0x1e293b, [0, 0.58, -2.42], { metalness: 0.55 });
+
+  // 兩側短翼與多管火箭巢
+  addPart(hull, 3.65, 0.16, 0.82, 0x475569, [0, 0.68, -0.15], { metalness: 0.5 });
+  for (const side of [-1, 1]) {
+    addPart(hull, 0.44, 0.44, 1.12, 0x1e293b, [side * 1.48, 0.44, -0.20], { metalness: 0.65 });
+    addPart(hull, 0.36, 0.36, 0.08, 0xef4444, [side * 1.48, 0.44, -0.78], { emissive: 0xef4444, emissiveIntensity: 1.0 });
+    // 起落架滑橇
+    addPart(hull, 0.10, 0.10, 2.85, 0x1e293b, [side * 0.82, -0.16, -0.10], { metalness: 0.75 });
+    addPart(hull, 0.08, 0.48, 0.08, 0x1e293b, [side * 0.72, 0.08, -0.85], { metalness: 0.75 }, [0, 0, side * 0.25]);
+    addPart(hull, 0.08, 0.48, 0.08, 0x1e293b, [side * 0.72, 0.08, 0.65], { metalness: 0.75 }, [0, 0, side * 0.25]);
+  }
+
+  // 尾桁＋垂直尾翼
+  addPart(hull, 0.48, 0.52, 3.45, 0x334155, [0, 0.88, 3.35], { metalness: 0.45 });
+  addPart(hull, 0.18, 1.38, 0.68, 0x475569, [0, 1.36, 4.92], { metalness: 0.5 }, [-0.22, 0, 0]);
+
+  // 外層複合裝甲板
+  const armorGroup = new THREE.Group();
+  for (const side of [-1, 1]) {
+    addPart(armorGroup, 0.12, 0.62, 2.25, 0x64748b, [side * 0.70, 0.66, -0.25], { metalness: 0.65, roughness: 0.35 });
+  }
+  hull.add(armorGroup);
+
+  // 主旋翼（繞 Y 軸高速旋轉）
+  const mainRotor = new THREE.Group();
+  mainRotor.position.set(0, 1.62, -0.10);
+  addPart(mainRotor, 0.24, 0.48, 0.24, 0x1e293b, [0, -0.22, 0], { metalness: 0.8 });
+  addPart(mainRotor, 6.80, 0.05, 0.24, 0x0f172a, [0, 0.04, 0], { metalness: 0.65 });
+  addPart(mainRotor, 0.24, 0.05, 6.80, 0x0f172a, [0, 0.04, 0], { metalness: 0.65 });
+  hull.add(mainRotor);
+
+  // 尾旋翼（繞 X 軸高速旋轉）
+  const tailRotor = new THREE.Group();
+  tailRotor.position.set(0.24, 1.56, 4.96);
+  addPart(tailRotor, 0.05, 1.35, 0.14, 0x0f172a, [0, 0, 0], { metalness: 0.7 });
+  addPart(tailRotor, 0.05, 0.14, 1.35, 0x0f172a, [0, 0, 0], { metalness: 0.7 });
+  hull.add(tailRotor);
+
+  // 機鼻 30mm 鍊砲塔
+  const turret = new THREE.Group();
+  turret.position.set(0, 0.16, -1.95);
+  hull.add(turret);
+  addPart(turret, 0.34, 0.24, 0.38, 0x1e293b, [0, 0, 0], { metalness: 0.75 });
+
+  const barrelGroup = new THREE.Group();
+  barrelGroup.position.set(0, -0.04, -0.20);
+  turret.add(barrelGroup);
+  addPart(barrelGroup, 0.10, 0.10, 1.25, 0x475569, [0, 0, -0.62], { metalness: 0.82 });
+  const chargeGlow = addPart(barrelGroup, 0.32, 0.32, 0.36, 0xfde047, [0, 0, -1.30], {
+    emissive: 0xf97316, emissiveIntensity: 2.5, opacity: 0.9, transparent: true,
+  });
+  chargeGlow.visible = false;
+
+  return {
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow, mainRotor, tailRotor,
+    curHullYaw: null, curTurretYaw: null, kind: "heli", barrelBaseZ: -0.20,
+  };
+}
+
+// ── 7) 建立 3D 主戰坦克（MBT） ──
 function createTankRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
@@ -239,6 +460,16 @@ function createTankRig() {
   };
 }
 
+function createVehicleRigByKind(kind) {
+  if (kind === "tank") return createTankRig();
+  if (kind === "heli") return createHeliRig();
+  if (kind === "ifv") return createIfvRig();
+  if (kind === "ugv") return createUgvRig();
+  if (kind === "pickup") return createPickupRig();
+  if (kind === "humvee") return createHumveeRig();
+  return createApcRig();
+}
+
 // ── 建立 3D 軍規戰利品箱（底面 y=0，支援 T1~T5 與道路任務金色信標） ──
 function createCrateRig(tier = 1, isQuest = false) {
   const root = new THREE.Group();
@@ -284,20 +515,22 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
   const tSec = now * 0.001;
   const safeDt = Math.min(0.1, Number.isFinite(dt) ? dt : 0.016);
 
-  // 1) 同步 3D 裝甲載具（悍馬車／裝甲車／主戰坦克）
+  // 1) 同步全 7 種 3D 載具
   const activeVehKeys = new Set();
   for (let i = 0; i < vehicles.length; i++) {
     const item = vehicles[i];
     const veh = item?.raw;
     if (!veh || (veh.hp ?? 0) <= 0) continue;
     const key = `veh_${veh.id || i}`;
-    const kind = veh.isTank ? "tank" : ((veh.isHumvee || veh.kind === "humvee") ? "humvee" : "apc");
+    const kind = VALID_VEHICLE_KINDS.has(veh.kind)
+      ? veh.kind
+      : (veh.isTank ? "tank" : (veh.isHeli ? "heli" : (veh.isHumvee ? "humvee" : "apc")));
     activeVehKeys.add(key);
 
     let rig = vehiclePool.get(key);
     if (!rig || rig.kind !== kind) {
       if (rig && rig.root.parent === worldRoot) worldRoot.remove(rig.root);
-      rig = kind === "tank" ? createTankRig() : (kind === "humvee" ? createHumveeRig() : createApcRig());
+      rig = createVehicleRigByKind(kind);
       worldRoot.add(rig.root);
       vehiclePool.set(key, rig);
     }
@@ -307,8 +540,11 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     const floorDiff = (veh.floor || state.floor) - state.floor;
     const wp = geoToWorldPos(state.lat, state.lng, vLat, vLng, floorDiff);
 
-    const engineVib = Math.sin(tSec * 22 + i) * 0.015;
-    rig.root.position.set(wp.x, wp.y + engineVib, wp.z);
+    const isHeli = kind === "heli";
+    const yOffset = isHeli
+      ? (Number(veh.altitudeM) || 14) + Math.sin(tSec * 2.4 + i) * 0.45
+      : Math.sin(tSec * 22 + i) * 0.015;
+    rig.root.position.set(wp.x, wp.y + yOffset, wp.z);
     rig.root.scale.set(sizeBoost, sizeBoost, sizeBoost);
 
     let hullHeading = typeof veh.heading === "number" ? veh.heading : (typeof veh.facing === "number" ? veh.facing : null);
@@ -317,6 +553,13 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     rig.curHullYaw = rig.curHullYaw === null ? targetHullYaw : lerpAngle(rig.curHullYaw, targetHullYaw, Math.min(1, safeDt * 6));
     rig.hull.rotation.y = rig.curHullYaw;
 
+    if (isHeli) {
+      rig.hull.rotation.x = 0.14;
+      rig.hull.rotation.z = Math.sin(tSec * 1.6 + i) * 0.10;
+      if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * 28;
+      if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * 36;
+    }
+
     const relTurretTarget = toPlayerYaw - rig.curHullYaw;
     rig.curTurretYaw = rig.curTurretYaw === null ? relTurretTarget : lerpAngle(rig.curTurretYaw, relTurretTarget, Math.min(1, safeDt * 5.5));
     rig.turret.rotation.y = rig.curTurretYaw;
@@ -324,7 +567,7 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     rig.armorGroup.visible = (veh.armor ?? 0) > 0;
 
     const isCharging = Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
-    const isMgFiring = kind === "humvee" && Boolean(veh.recoilUntil && now < veh.recoilUntil);
+    const isMgFiring = RAPID_FIRE_KINDS.has(kind) && Boolean(veh.recoilUntil && now < veh.recoilUntil);
     rig.chargeGlow.visible = isCharging || isMgFiring;
 
     if (isMgFiring) {
