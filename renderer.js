@@ -1,9 +1,9 @@
 // ==========================================================
-// renderer.js v10.0 (動態撤出口＋副本淨空＋重疊多互動＋室內防穿牆＋戶外 3D 射線貼合完整版)
-// 1. 突圍撤出口：雷達 150m 內亮綠脈衝菱形（150m 外貼邊亮綠箭頭），AR 靠近 10m 顯示撤離光柱與撤離鈕
-// 2. 重疊互動拆分為獨立按鈕（NPC / 寶箱 / 副本並存顯示），進入副本後自動隱藏副本範圍內野外 NPC 與寶箱
-// 3. 適配 5 種新敵對生物（含偵察無人機浮空判定框）與武裝悍馬車圖示，維持 3D/2D 鎖定投影與動態散布
-// 4. 保留室內防穿牆（wallBlocked）、動作權重配對、路人防呆與戶外 3D 射線反投影貼合
+// renderer.js v10.0 (室內 CQB 視覺優先強吸附＋動態撤出口＋副本淨空＋重疊多互動＋戶外 3D 射線貼合完整版)
+// 1. 強化室內空間作戰：同樓層 55m 內無視 GPS 飄移方位，鏡頭拍到真人直接強吸附 3D 模型與命中框（含平滑防抖）
+// 2. 突圍撤出口：雷達 150m 內亮綠脈衝菱形（150m 外貼邊亮綠箭頭），AR 靠近 10m 顯示撤離光柱與撤離鈕
+// 3. 重疊互動拆分為獨立按鈕（NPC / 寶箱 / 副本並存顯示），進入副本後自動隱藏副本範圍內野外 NPC 與寶箱
+// 4. 適配 5 種新敵對生物（含偵察無人機浮空判定框）與武裝悍馬車圖示，維持 3D/2D 鎖定投影與動態散布
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -41,7 +41,9 @@ const FRAG_BLAST_M = 10;
 const GROUND_FLOOR_OFFSET = -0.5;
 const RADAR_TILE_ZOOM = 17;
 const AI_GRACE_MS = 600;
-const INDOOR_WALL_CHECK_MAX_M = 35;
+const INDOOR_AI_GRACE_MS = 750;
+const INDOOR_PRESENCE_MAX_M = 55;
+const INDOOR_WALL_CHECK_MAX_M = 55;
 const ASSUMED_HUMAN_HEIGHT_M = 1.72;
 
 const _rayVec = new THREE.Vector3();
@@ -439,7 +441,11 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 3) 真人玩家與測試標靶
+  // 3) 真人玩家與測試標靶（室內空間作戰模式保留同樓層 55m 內所有玩家進入視覺配對，不受 GPS 飄移背向剔除）
+  const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
+  const isIndoor = state.aiMode === "indoor";
+  const isOutdoor = state.aiMode === "outdoor";
+
   const playerEntries = [];
   const pushPlayerBase = (raw, isTest) => {
     if (!raw) return;
@@ -453,6 +459,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     if (p.dist > AR_MAX_RANGE_M) return;
 
     const mult = isAlly ? 1 : sizeBoost;
+    const isIndoorCandidate = Boolean(aiActive && isIndoor && !isTest && floorDiff === 0 && p.dist <= INDOOR_PRESENCE_MAX_M);
     const box3d = projectEntityBox3D(state, lat, lng, floorDiff, 1.84 * mult, 0.52, cw, ch, isTest ? 22 : 12, 160, isTest ? 32 : 16, 240, 0);
 
     let sx = p.sx;
@@ -462,17 +469,34 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     let visible = p.visible;
 
     if (box3d) {
-      if (!box3d.visible) return;
-      sx = box3d.sx;
-      sy = box3d.sy;
-      w = box3d.w;
-      h = box3d.h;
-      visible = true;
+      if (!box3d.visible && !isIndoorCandidate) return;
+      if (box3d.visible) {
+        sx = box3d.sx;
+        sy = box3d.sy;
+        w = box3d.w;
+        h = box3d.h;
+        visible = true;
+      } else {
+        sx = cw * 0.5;
+        sy = ch * 0.5;
+        w = 64 * mult;
+        h = 110 * mult;
+        visible = false;
+      }
     } else {
-      if (!p.visible) return;
-      const scale = clamp(14 / Math.max(p.dist, 2), 0.08, 1.12) * Math.min(zoom, 2.6);
-      w = clamp((isTest ? 84 : 78) * scale, isTest ? 24 : 9, isTest ? 116 : 104) * mult;
-      h = clamp((isTest ? 108 : 104) * scale, isTest ? 32 : 12, isTest ? 142 : 132) * mult;
+      if (!p.visible && !isIndoorCandidate) return;
+      if (p.visible) {
+        const scale = clamp(14 / Math.max(p.dist, 2), 0.08, 1.12) * Math.min(zoom, 2.6);
+        w = clamp((isTest ? 84 : 78) * scale, isTest ? 24 : 9, isTest ? 116 : 104) * mult;
+        h = clamp((isTest ? 108 : 104) * scale, isTest ? 32 : 12, isTest ? 142 : 132) * mult;
+        visible = true;
+      } else {
+        sx = cw * 0.5;
+        sy = ch * 0.5;
+        w = 64 * mult;
+        h = 110 * mult;
+        visible = false;
+      }
     }
 
     const entry = {
@@ -484,6 +508,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       ...p,
       gpsDist: p.dist,
       gpsSx: sx,
+      gpsVisible: visible,
       visible,
       sx,
       sy,
@@ -497,59 +522,77 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       _mult: mult,
     };
     playerEntries.push(entry);
-    list.push(entry);
   };
 
   state.enemies.forEach((e) => pushPlayerBase(e, false));
   if (state.targetsEnabled) state.targets.forEach((t) => pushPlayerBase(t, true));
 
-  // 4) 室內空間作戰 & 戶外 3D 真人貼合 AI 視覺配對引擎
-  const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
-  const isIndoor = state.aiMode === "indoor";
-  const isOutdoor = state.aiMode === "outdoor";
-
+  // 4) 室內空間作戰（視覺優先強吸附）& 戶外 3D 真人貼合 AI 視覺配對引擎
   if (aiActive) {
     const realPlayers = playerEntries.filter((e) => !e.isTest && !e.dead);
     const aiBoxes = Array.isArray(state.aiBoxes) ? state.aiBoxes : [];
     const crowdDetected = aiBoxes.length > realPlayers.length && aiBoxes.length > 0;
     state.aiCrowdWarn = crowdDetected;
 
-    const maxPxDist = isIndoor ? (crowdDetected ? 95 : 175) : (crowdDetected ? 88 : 140);
-    const maxAzDeg = isIndoor ? 28 : 12;
-
     const pairs = [];
-    realPlayers.forEach((ent, pIdx) => {
-      const eligibleRange = isIndoor
-        ? (ent.gpsDist <= 55 * Math.sqrt(zoom))
-        : (ent.gpsDist >= 2.5 && ent.gpsDist <= 45 * Math.sqrt(zoom));
-      if (!eligibleRange) return;
 
-      const playerMoving = ent.raw.moveState === "walk" || ent.raw.moveState === "run";
+    if (isIndoor) {
+      // ── 室內模式：同樓層 55m 內無視 GPS 飄移方位，直接對齊鏡頭內真人 ──
+      realPlayers.forEach((ent, pIdx) => {
+        if ((ent.raw.floor || 1) !== state.floor || ent.gpsDist > INDOOR_PRESENCE_MAX_M) return;
+        const playerMoving = ent.raw.moveState === "walk" || ent.raw.moveState === "run";
+        const prevMem = aiTrackMemory.get(ent.raw.uid);
+        const hasMem = Boolean(prevMem && (now - prevMem.lastSeenAt) <= 1500);
 
-      aiBoxes.forEach((b, bIdx) => {
-        const bx = (b.x + b.w * 0.5) * cw;
-        const by = (b.y + b.h * 0.5) * ch;
-        const dd = Math.hypot(bx - ent.gpsSx, by - ent.sy);
-        if (dd > maxPxDist) return;
+        aiBoxes.forEach((b, bIdx) => {
+          const bx = (b.x + b.w * 0.5) * cw;
+          const by = (b.y + b.h * 0.5) * ch;
+          const estDist = estimateVisualDistM(b.h, fovV, zoom);
+          const boxMoving = (b.speed || 0) >= 0.065;
 
-        const azErrDeg = Math.abs(((bx - ent.gpsSx) / Math.max(1, cw)) * (fovH / zoom));
-        if (azErrDeg > maxAzDeg) return;
+          let score = hasMem
+            ? Math.hypot(bx - prevMem.sx, by - prevMem.sy) * 0.85
+            : Math.hypot(bx - cw * 0.5, by - ch * 0.5) * 0.35 + (ent.gpsVisible ? Math.hypot(bx - ent.gpsSx, by - ent.sy) * 0.12 : 35);
 
-        const estDist = estimateVisualDistM(b.h, fovV, zoom);
-        if (isOutdoor) {
+          if (playerMoving !== boxMoving) score += crowdDetected ? 48 : 16;
+          else if (playerMoving && boxMoving) score -= 22;
+
+          score -= clamp(b.h * 45, 0, 36);
+          pairs.push({ pIdx, bIdx, score, bx, by, bw: b.w * cw, bh: b.h * ch, estDist, box: b });
+        });
+      });
+    } else if (isOutdoor) {
+      // ── 戶外模式：5~45m 方位與測距雙重校核 ──
+      const maxPxDist = crowdDetected ? 88 : 140;
+      const maxAzDeg = 12;
+
+      realPlayers.forEach((ent, pIdx) => {
+        if (!ent.gpsVisible || ent.gpsDist < 2.5 || ent.gpsDist > 45 * Math.sqrt(zoom)) return;
+        const playerMoving = ent.raw.moveState === "walk" || ent.raw.moveState === "run";
+
+        aiBoxes.forEach((b, bIdx) => {
+          const bx = (b.x + b.w * 0.5) * cw;
+          const by = (b.y + b.h * 0.5) * ch;
+          const dd = Math.hypot(bx - ent.gpsSx, by - ent.sy);
+          if (dd > maxPxDist) return;
+
+          const azErrDeg = Math.abs(((bx - ent.gpsSx) / Math.max(1, cw)) * (fovH / zoom));
+          if (azErrDeg > maxAzDeg) return;
+
+          const estDist = estimateVisualDistM(b.h, fovV, zoom);
           const gpsTolM = Math.max(8, (Number(ent.raw.accuracy) || 15) * 0.65 + (Number(state.accuracy) || 15) * 0.5 + 6);
           if (Math.abs(estDist - ent.gpsDist) > gpsTolM) return;
-        }
 
-        const boxMoving = (b.speed || 0) >= 0.065;
-        let motionPenalty = 0;
-        if (playerMoving !== boxMoving) motionPenalty = crowdDetected ? 58 : 26;
-        else if (playerMoving && boxMoving) motionPenalty = -16;
+          const boxMoving = (b.speed || 0) >= 0.065;
+          let motionPenalty = 0;
+          if (playerMoving !== boxMoving) motionPenalty = crowdDetected ? 58 : 26;
+          else if (playerMoving && boxMoving) motionPenalty = -16;
 
-        const distPenalty = isOutdoor ? Math.abs(estDist - ent.gpsDist) * 2.4 : 0;
-        pairs.push({ pIdx, bIdx, score: dd + motionPenalty + distPenalty, bx, by, bw: b.w * cw, bh: b.h * ch, estDist, box: b });
+          const distPenalty = Math.abs(estDist - ent.gpsDist) * 2.4;
+          pairs.push({ pIdx, bIdx, score: dd + motionPenalty + distPenalty, bx, by, bw: b.w * cw, bh: b.h * ch, estDist, box: b });
+        });
       });
-    });
+    }
 
     pairs.sort((a, b) => a.score - b.score);
     const usedPlayers = new Set();
@@ -561,22 +604,37 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       usedBoxes.add(pair.bIdx);
 
       const ent = realPlayers[pair.pIdx];
-      const footX = pair.bx;
-      const footY = (pair.box.y + pair.box.h) * ch;
-      const worldPos = unprojectPersonFoot3D(footX, footY, cw, ch, pair.estDist);
+      const prevMem = aiTrackMemory.get(ent.raw.uid);
+      const targetW = clamp(pair.bw * 0.78, 18, 175) * ent._mult;
+      const targetH = clamp(pair.bh * 0.92, 26, 280) * ent._mult;
+      const targetDist = isIndoor ? pair.estDist : (ent.gpsDist * 0.35 + pair.estDist * 0.65);
 
+      let sx = pair.bx, sy = pair.by, w = targetW, h = targetH, dist = targetDist;
+      if (isIndoor && prevMem && (now - prevMem.lastSeenAt) <= 900 && Math.hypot(pair.bx - prevMem.sx, pair.by - prevMem.sy) < 180) {
+        sx = prevMem.sx + (pair.bx - prevMem.sx) * 0.55;
+        sy = prevMem.sy + (pair.by - prevMem.sy) * 0.55;
+        w = prevMem.w + (targetW - prevMem.w) * 0.55;
+        h = prevMem.h + (targetH - prevMem.h) * 0.55;
+        dist = prevMem.dist + (targetDist - prevMem.dist) * 0.55;
+      }
+
+      const footX = sx;
+      const footY = clamp(sy + pair.bh * 0.5, ch * 0.18, ch * 0.99);
+      const worldPos = unprojectPersonFoot3D(footX, footY, cw, ch, dist);
+
+      ent.visible = true;
       ent.aiSnapped = true;
-      ent.aiDistM = pair.estDist;
-      ent.dist = isIndoor ? pair.estDist : (ent.gpsDist * 0.35 + pair.estDist * 0.65);
-      ent.sx = pair.bx;
-      ent.sy = pair.by;
-      ent.w = clamp(pair.bw * 0.78, 18, 160) * ent._mult;
-      ent.h = clamp(pair.bh * 0.92, 26, 260) * ent._mult;
+      ent.wallBlocked = false;
+      ent.aiDistM = dist;
+      ent.dist = dist;
+      ent.sx = sx;
+      ent.sy = sy;
+      ent.w = w;
+      ent.h = h;
       ent.aiWorldPos = worldPos;
 
       aiTrackMemory.set(ent.raw.uid, {
-        sx: ent.sx, sy: ent.sy, w: ent.w, h: ent.h,
-        dist: ent.dist, aiDistM: pair.estDist,
+        sx, sy, w, h, dist, aiDistM: dist,
         worldPos, lastSeenAt: now,
       });
 
@@ -588,11 +646,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       }
     }
 
+    const graceMs = isIndoor ? INDOOR_AI_GRACE_MS : AI_GRACE_MS;
     realPlayers.forEach((ent, pIdx) => {
       if (usedPlayers.has(pIdx)) return;
       const mem = aiTrackMemory.get(ent.raw.uid);
-      if (mem && (now - mem.lastSeenAt) <= AI_GRACE_MS) {
+      if (mem && (now - mem.lastSeenAt) <= graceMs) {
+        ent.visible = true;
         ent.aiSnapped = true;
+        ent.wallBlocked = false;
         ent.sx = mem.sx;
         ent.sy = mem.sy;
         ent.w = mem.w;
@@ -611,6 +672,10 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     state.aiCrowdWarn = false;
     if (aiTrackMemory.size > 0) aiTrackMemory.clear();
   }
+
+  playerEntries.forEach((ent) => {
+    if (ent.visible || ent.aiSnapped) list.push(ent);
+  });
 
   return list;
 }
