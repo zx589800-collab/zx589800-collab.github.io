@@ -1,8 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版 - 上半部)
-// 1. 串接 V10.0 全 110 支槍械：支援副武 40mm 榴彈手槍（P13/P14）、六發輪轉榴彈（M32 MGL/RG-6）與彈鏈機槍四段換彈
-// 2. 輪轉／泵動榴彈與泵動霰彈皆支援逐發塞彈與開火打斷，並修復 40mm 榴彈專屬發射音效與轉輪 60° 旋轉同步
-// 3. 保留遊客 Firebase 匿名驗證、分級射擊震動回饋、室內 CQB 視覺優先吸附、四大時機 5 秒保護與測試狀態還原
+// 1. 新增脫戰 5 秒自動回血系統（5 秒未受擊起每秒回復 3 HP 至滿血，副本內外皆生效、受擊立即中斷）
+// 2. 串接 V10.0 全 110 支槍械：支援副武 40mm 榴彈手槍（P13/P14）、六發輪轉榴彈（M32 MGL/RG-6）與彈鏈機槍四段換彈
+// 3. 輪轉／泵動榴彈與泵動霰彈皆支援逐發塞彈與開火打斷，並修復 40mm 榴彈專屬發射音效與轉輪 60° 旋轉同步
+// 4. 保留遊客 Firebase 匿名驗證、分級射擊震動回饋、室內 CQB 視覺優先吸附、四大時機 5 秒保護與測試狀態還原
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -74,6 +75,8 @@ const FIREBASE_CONFIG = {
 const ACTIVE_WINDOW_MS = 180 * 1000;
 const CLOCK_SKEW_GRACE_MS = 10 * 60 * 1000; // 容忍雙機系統時鐘誤差（最多 10 分鐘）
 const FORCE_PROTECT_MS = 5000;              // 四大時機統一強制保護 5 秒
+const HP_REGEN_DELAY_MS = 5000;             // 脫離受擊 5 秒後開始自動回血
+const HP_REGEN_PER_SEC = 3;                 // 每秒緩慢回復 3 HP（只回血量、不回護甲）
 const MEDKIT_PICKUP_M = 8;
 const MEDKIT_HEAL = 40;
 const MAX_HP = 100;
@@ -281,6 +284,7 @@ const state = {
   gpsDropped: 0, syncSkipped: 0, hitBatched: 0, clockOffsetMs: 0, mockChecked: false,
 
   hp: MAX_HP, armorHp: MAX_ARMOR_HP, maxArmorHp: MAX_ARMOR_HP,
+  lastDamagedAt: 0, hpRegenActive: false,
   helmetTier: 0, helmetHp: 0, helmetMaxHp: 0, hasRiotShield: false, crippledUntil: 0,
   kills: 0, deaths: 0, points: 0, coins: 0, starterClaimed: false, starterMigratedV92: true,
   rockets: 1, revives: 0, lotteryTicketMonth: "",
@@ -482,6 +486,7 @@ function restoreTestVehicleSession(won = false) {
   if (state.testVehicleSnapshot) { applyVitalsSnapshot(state.testVehicleSnapshot); state.testVehicleSnapshot = null; }
   else { state.hp = MAX_HP; state.armorHp = state.maxArmorHp || MAX_ARMOR_HP; }
   state.deadUntil = 0; state.firing = false; state.riotActive = false;
+  state.lastDamagedAt = 0; state.hpRegenActive = false;
   $("death-overlay")?.classList.add("hidden");
   playTone("loot");
   showToast(won ? "🧪 測試載具已擊毀：血甲、護盾、彈藥與消耗品已 100% 回復！" : "🧪 測試載具演練結束（陣亡）：已立即復活並回復測試前所有狀態！", 2800);
@@ -511,6 +516,7 @@ function restoreTestRoadSnapshot(completed = true) {
     state.testRoadSnapshot = null;
   }
   state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, nowMs() + FORCE_PROTECT_MS);
+  state.lastDamagedAt = 0; state.hpRegenActive = false;
   playTone("loot");
   showToast(
     completed
@@ -1449,6 +1455,8 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
   }
 
   state.hp = Math.max(0, state.hp - dmg);
+  state.lastDamagedAt = now;
+  state.hpRegenActive = false;
   state.hurtUntil = now + 260;
   if (isTacMapOpen()) showMapAlert(`⚠️ 遭受 ${attackerName} 攻擊 (-${dmg} HP)！點此返回戰場`);
 
@@ -2269,6 +2277,8 @@ function cancelAdRevive() { if (adTimerId) { clearInterval(adTimerId); adTimerId
 function revivePlayer(hp = MAX_HP, riotHp = RIOT_MAX_HP) {
   const now = nowMs();
   state.hp = hp; state.armorHp = Math.max(state.armorHp, 100);
+  state.lastDamagedAt = hp < MAX_HP ? now : 0;
+  state.hpRegenActive = false;
   if (state.hasRiotShield || state.devTestMode) { state.riotHp = riotHp; state.riotBrokenUntil = 0; }
   state.deadUntil = 0;
   // 死亡剛復活強制開啟 5 秒自動保護
@@ -2300,6 +2310,7 @@ function restoreTestVehicleSnapshot(reason = "測試載具結束") {
   applyVitalsSnapshot(s);
   if (typeof s.deaths === "number") state.deaths = s.deaths;
   state.deadUntil = 0; state.firing = false; state.riotActive = false; state.testVehicleSnapshot = null;
+  state.lastDamagedAt = 0; state.hpRegenActive = false;
   $("death-overlay")?.classList.add("hidden"); playTone("loot");
   showToast(`🧪 ${reason}：已立即回復測試前血量、護甲、護盾、彈藥與消耗品！`, 2600);
   updateHudDom();
@@ -2552,7 +2563,7 @@ function updateHudDom() {
   }
 
   const maxArm = state.maxArmorHp || MAX_ARMOR_HP;
-  if ($("hp-num")) $("hp-num").textContent = `${Math.round(state.hp)}/${MAX_HP}`;
+  if ($("hp-num")) $("hp-num").textContent = `${Math.round(state.hp)}/${MAX_HP}${state.hpRegenActive ? " 💚" : ""}`;
   if ($("hp-fill")) $("hp-fill").style.width = `${clamp(state.hp, 0, MAX_HP)}%`;
   if ($("hud-armor-num")) $("hud-armor-num").textContent = `${Math.round(state.armorHp ?? 0)}/${maxArm}`;
   if ($("hud-armor-fill")) $("hud-armor-fill").style.width = `${clamp(((state.armorHp ?? 0) / Math.max(1, maxArm)) * 100, 0, 100)}%`;
@@ -2764,6 +2775,7 @@ async function enterBattlefield(isGoogle = false) {
   state.isDevChen = state.codename.trim().toLowerCase() === "chen";
   state.devTestMode = false; state.devGodMode = false; state.devBackupSnapshot = null; state.testVehicleSnapshot = null; state.testRoadSnapshot = null;
   state.isGoogle = isGoogle; state.sessionId = generateSessionId(); state.loginTs = nowMs(); state.acViolations = 0;
+  state.lastDamagedAt = 0; state.hpRegenActive = false;
   // 剛上線部署強制開啟 5 秒自動保護
   state.forcedShieldUntil = state.loginTs + FORCE_PROTECT_MS;
   coverAmbientMean = null; coverDarkStreak = 0;
@@ -2806,6 +2818,7 @@ async function logoutToLobby(isKicked = false) {
   state.inGame = false; state.firing = false; state.riotActive = false; state.rocketEquipped = false;
   state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null;
   state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiCrowdWarn = false;
+  state.hpRegenActive = false;
   clearReloadState();
   syncAiModeUi();
   clearTutorialHighlight(); clearV9Scene(); closeAllModals(); closeTacMap();
@@ -2829,6 +2842,23 @@ function mainLoop(ts) {
   if (state.devTestMode && state.devGodMode) { state.hp = MAX_HP; state.deadUntil = 0; }
   if (state.testVehicleSnapshot && !state.inDungeon && (state.hp <= 0 || state.deadUntil > now)) restoreTestVehicleSnapshot("測試載具戰敗");
   if (state.actionFx && now >= state.actionFx.endAt) state.actionFx = null;
+
+  // ── 脫戰 5 秒自動回血系統（每秒 +3 HP 至補滿，副本內外皆生效，不回護甲） ──
+  const canRegenHp = state.hp > 0 && state.hp < MAX_HP
+    && now >= state.deadUntil
+    && !(state.inDungeon && state.dungeon?.spectating)
+    && (now - (state.lastDamagedAt || 0) >= HP_REGEN_DELAY_MS);
+  if (canRegenHp) {
+    state.hpRegenActive = true;
+    state.hp = Math.min(MAX_HP, state.hp + HP_REGEN_PER_SEC * dt);
+    if (state.hp >= MAX_HP) {
+      state.hp = MAX_HP;
+      state.hpRegenActive = false;
+      syncSelf(true);
+    }
+  } else {
+    state.hpRegenActive = false;
+  }
 
   sampleCoverCamera(now); stepPersonAiDetection(now);
 
