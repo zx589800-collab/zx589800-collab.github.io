@@ -1,11 +1,15 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 (獨立戰術地圖模組 map.js)
-// 增量更新：
-// 1. 修正 dungeon.js 引入版本號對齊 ?v=10.0，修復戰術地圖無法顯示寶箱／NPC／載具的模組分身 Bug
-// 2. 大型公園「突圍」(≥15公頃) 繪製真實公園多邊形邊界與中心圖釘，文案同步為「任一邊界 3m 開啟」
-// 3. 戰術地圖不限距離顯示所有寶箱與 NPC，點擊事件氣泡 8 秒後自動消失
+// 更新：
+// 1. 突圍模式於戰術地圖標示每 10 分鐘輪換的公園綠色撤出口（10m 撤離圈＋倒數計時＋頂欄距離顯示）
+// 2. 進入副本後自動隱藏該副本範圍內的野外寶箱與路邊 NPC，突圍專屬掉落箱照常顯示
+// 3. 大型公園圖釘同步顯示 4h 普通 / 2h 困難難度輪替狀態；載具圖釘區分悍馬車／裝甲車／坦克
+// 4. 保留事件氣泡 8 秒自動消失、街道／暗黑底圖切換與火箭預覽圈
 // ==========================================================
-import { getV9SceneEntities } from "./dungeon.js?v=10.0";
+import {
+  getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
+  isPointInPolygon, INTERACT_RANGE_EXTRACT_M,
+} from "./dungeon.js?v=10.0";
 
 const TILE_URLS = {
   dark: {
@@ -32,7 +36,9 @@ const COLORS = {
   smoke: "#cbd5e1",
   rocket: "#fb923c",
   vehicle: "#f97316",
+  humvee: "#eab308",
   npc: "#a855f7",
+  extract: "#22c55e",
 };
 
 const CRATE_COLORS = {
@@ -49,7 +55,7 @@ const ROCKET_BLAST_M = 15;
 const SMOKE_RADIUS_M = 12;
 const FOV_H_DEG = 58;
 const UPDATE_INTERVAL_MS = 240;
-const EVENT_TIP_DURATION_MS = 8000; // 事件消息點擊後顯示 8 秒自動消失
+const EVENT_TIP_DURATION_MS = 8000;
 
 let mapInst = null;
 let tileLayer = null;
@@ -72,11 +78,10 @@ let dungeonGroup = null;
 let customTapMarker = null;
 let pendingDungeonItems = [];
 
-// 8 秒自動消失的單一事件訊息氣泡（不受 240ms 圖層重繪影響）
+// 8 秒自動消失的單一事件訊息氣泡
 let activeTipLayer = null;
 let activeTipTimer = null;
 
-// 由 game.js 注入的輔助函式與回呼
 let deps = null;
 
 const $ = (id) => document.getElementById(id);
@@ -94,6 +99,16 @@ function fmtRemainMMSS(ms) {
   const m = String(Math.floor(sec / 60)).padStart(2, "0");
   const s = String(sec % 60).padStart(2, "0");
   return `${m}:${s}`;
+}
+
+function isHiddenByDungeon(state, lat, lng) {
+  if (!state?.inDungeon || !state.dungeon?.site) return false;
+  const s = state.dungeon.site;
+  if (Array.isArray(s.polygon) && s.polygon.length >= 3) {
+    return isPointInPolygon(lat, lng, s.polygon);
+  }
+  const r = s.isAirdrop ? 65 : Math.max(85, s.radiusM || 80);
+  return deps.distMeters(s.centerLat ?? s.lat, s.centerLng ?? s.lng, lat, lng) <= r;
 }
 
 function clearTimedMapTip() {
@@ -151,7 +166,9 @@ function resolveDungeonMarkerColor(item) {
   if (item.status === "cooldown") return "#64748b";
   if (item.status === "joinable") return "#38bdf8";
   const vid = item.variantId || "";
-  if (vid === "extraction_park" || item.isLargePark) return "#10b981";
+  if (vid === "extraction_park" || item.isLargePark) {
+    return item.difficulty === "hard" ? "#f97316" : "#10b981";
+  }
   if (vid === "tower_normal") return "#6366f1";
   if (vid === "tower_hard") return "#a855f7";
   if (vid === "tower_hell") return "#dc2626";
@@ -301,6 +318,7 @@ function renderDungeonMarkers() {
   if (!dungeonGroup || !window.L) return;
   const L = window.L;
   const now = nowMs();
+  const extCyc = getExtractionCycleInfo(now);
   dungeonGroup.clearLayers();
 
   pendingDungeonItems.forEach((item) => {
@@ -310,7 +328,7 @@ function renderDungeonMarkers() {
     const isLargePark = Boolean(item.isLargePark || item.variantId === "extraction_park");
     const col = resolveDungeonMarkerColor(item);
 
-    // 1) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘（任一邊界 3m 開啟）
+    // 1) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘（顯示 4h 普通 / 2h 困難輪替）
     if (isLargePark && Array.isArray(item.polygon) && item.polygon.length >= 3) {
       L.polygon(item.polygon, {
         color: col,
@@ -332,7 +350,8 @@ function renderDungeonMarkers() {
       }).addTo(dungeonGroup);
 
       const areaTxt = item.areaHa ? ` · ${item.areaHa}公頃` : "";
-      const tipText = `🌲 ${item.name} [突圍·24H]${areaTxt} · 任一邊界 3m 開啟`;
+      const diffTxt = extCyc.isHard ? "困難 T5~T7" : "普通 T1~T4";
+      const tipText = `🌲 ${item.name} [突圍·${diffTxt}]${areaTxt} · 任一邊界 3m 開啟（${extCyc.remainMin}分後換難度）`;
       m.on("click", (ev) => {
         L.DomEvent.stopPropagation(ev);
         showTimedMapTip(pinLat, pinLng, tipText, EVENT_TIP_DURATION_MS);
@@ -341,7 +360,7 @@ function renderDungeonMarkers() {
       return;
     }
 
-    // 2) 中小型公園／空投：圓形邊界大小依公園實際面積決定
+    // 2) 中小型公園／空投
     const radiusM = item.radiusM || (!isEnemy ? (isAirdrop ? 50 : 65) : 0);
     if (radiusM) {
       L.circle([item.lat, item.lng], {
@@ -486,11 +505,42 @@ export function updateTacMap(state, force = false) {
     });
   };
 
-  // 1) 戰場隨機事件（戰術地圖顯示不限距離，點擊顯示 8 秒後自動消失）
+  // 0) 突圍模式：每 10 分鐘輪換的公園內動態撤出口標示
+  let extractHudTxt = "";
+  if (state.inDungeon && state.dungeon?.modeId === "extraction") {
+    const ex = getActiveExtractionPoint();
+    if (ex) {
+      const d = Math.round(deps.distMeters(state.lat, state.lng, ex.lat, ex.lng));
+      const remTxt = fmtRemainMMSS((ex.expiresAt || now) - now);
+      extractHudTxt = ` · 🚪撤離 ${d}m(${remTxt})`;
+
+      L.circle([ex.lat, ex.lng], {
+        radius: INTERACT_RANGE_EXTRACT_M,
+        color: COLORS.extract,
+        weight: 2.2,
+        dashArray: "5 4",
+        fillColor: COLORS.extract,
+        fillOpacity: 0.24,
+        interactive: false,
+      }).addTo(entityGroup);
+
+      const exMk = L.circleMarker([ex.lat, ex.lng], {
+        radius: 9.5,
+        color: "#ffffff",
+        weight: 2.8,
+        fillColor: COLORS.extract,
+        fillOpacity: 1,
+      }).addTo(entityGroup);
+      bindClickTip(exMk, ex.lat, ex.lng, `🚪 公園撤離點 · ${d}m · 剩 ${remTxt} 更換地點（靠近 ${INTERACT_RANGE_EXTRACT_M}m 撤離）`);
+    }
+  }
+
+  // 1) 戰場隨機事件（副本進行中自動隱藏副本範圍內的野外寶箱與路邊 NPC）
   const v9 = getV9SceneEntities?.();
   if (v9) {
     (v9.crates || []).forEach((c) => {
       if (!c || c.opened) return;
+      if (state.inDungeon && !c.isExtractionDrop && isHiddenByDungeon(state, c.lat, c.lng)) return;
       const d = Math.round(deps.distMeters(state.lat, state.lng, c.lat, c.lng));
       const cCol = CRATE_COLORS[c.tier] || CRATE_COLORS[3];
       const mk = L.circleMarker([c.lat, c.lng], {
@@ -505,6 +555,7 @@ export function updateTacMap(state, force = false) {
 
     (v9.npcs || []).forEach((npc) => {
       if (!npc) return;
+      if (state.inDungeon && isHiddenByDungeon(state, npc.lat, npc.lng)) return;
       const d = Math.round(deps.distMeters(state.lat, state.lng, npc.lat, npc.lng));
       const remTxt = npc.expiresAt ? ` · 剩 ${fmtRemainMMSS(npc.expiresAt - now)}` : "";
       const mk = L.circleMarker([npc.lat, npc.lng], {
@@ -522,14 +573,15 @@ export function updateTacMap(state, force = false) {
       const vLat = veh.dispLat ?? veh.lat;
       const vLng = veh.dispLng ?? veh.lng;
       const d = Math.round(deps.distMeters(state.lat, state.lng, vLat, vLng));
+      const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee");
       const mk = L.circleMarker([vLat, vLng], {
-        radius: veh.isTank ? 9.5 : 8.5,
+        radius: veh.isTank ? 9.5 : (isHumvee ? 7.5 : 8.5),
         color: "#fef08a",
         weight: 2.4,
-        fillColor: COLORS.vehicle,
+        fillColor: isHumvee ? COLORS.humvee : COLORS.vehicle,
         fillOpacity: 0.98,
       }).addTo(entityGroup);
-      bindClickTip(mk, vLat, vLng, `🚜 ${veh.name} · ${d}m`);
+      bindClickTip(mk, vLat, vLng, `${isHumvee ? "🚙" : "🚜"} [T${veh.tier || 3}] ${veh.name} · ${d}m`);
     });
   }
 
@@ -546,7 +598,7 @@ export function updateTacMap(state, force = false) {
     bindClickTip(mk, m.lat, m.lng, `💚 醫療包 · ${d}m`);
   });
 
-  // 3) 隊友與真人敵人（點擊顯示 8 秒）
+  // 3) 隊友與真人敵人
   let allyCount = 0;
   state.enemies.forEach((e) => {
     const isAlly = checkIsAlly(e, state);
@@ -588,7 +640,7 @@ export function updateTacMap(state, force = false) {
     const allyStr = allyCount > 0 ? ` · 隊友 ${allyCount}` : "";
     const hasAirdrop = pendingDungeonItems.some((it) => it.isAirdrop && (!it.expiresAt || now < it.expiresAt));
     const dropStr = hasAirdrop ? " · 📦空投中" : "";
-    gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · 在線 ${state.enemies.size + 1}${allyStr}${dropStr}`;
+    gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · 在線 ${state.enemies.size + 1}${allyStr}${dropStr}${extractHudTxt}`;
   }
 
   // 4) 副本敵人
