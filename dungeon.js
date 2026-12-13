@@ -1,8 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 副本輪替、大型公園任一邊界 3m 突圍、道路貼邊 NPC／寶箱與任務導引系統 (dungeon.js)
-// 1. 互動距離放寬至 5m（NPC／寶箱），避免 GPS ±4m 漂移導致近距離無法觸發對話
-// 2. NPC 對話改為「目標／路線／報酬」條列式說明，並新增 getActiveMissionTracker() 與 abandonActiveMission()
-// 3. 保留道路貼邊落點、每 6 分鐘隨機寶箱（T1 65% / T2 30% / T3 5%）與大型公園任一邊界 3m 突圍
+// GLOBAL AR HUNT v10.0 - 副本輪替、突圍無限波(4h普/2h困)、10分鐘動態撤出口、5新敵人＋悍馬車 (dungeon.js)
+// 1. 突圍模式無限回合不定時刷怪；4h 普通(T1~T4) / 2h 困難(T5~T7) 無縫銜接＋切換前倒數預告
+// 2. 每 10 分鐘於公園內更換撤出口（靠近 10m 顯示撤離），並支援突圍補給品＋非通用專屬配件掉落
+// 3. 新增 5 種敵對生物（無人機／噴火兵／重機槍兵／電磁干擾兵／雙持狂戰士）＋輕裝悍馬車（普通難度替代重甲）
+// 4. 修復測試隨機路人 NPC 事件（無獎勵、結束／放棄自動移除 NPC 並 100% 回復狀態），正式 NPC 結束強制 5s 保護
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -16,17 +17,20 @@ import {
 export { isPointInPolygon, getDistanceToLargeParkBoundary };
 
 export const SITE_TRIGGER_M = 80;
-export const SITE_OPEN_M = 5;                  // 中小型公園副本開啟距離
-export const EXTRACTION_ENTRANCE_OPEN_M = 3;   // 大型公園突圍：任一邊界 3m 內（或園區內）開啟
+export const SITE_OPEN_M = 5;
+export const EXTRACTION_ENTRANCE_OPEN_M = 3;
 export const EXTRACTION_PARK_RADIUS_M = 180;
 export const AIRDROP_TRIGGER_M = 50;
 export const AIRDROP_LOOT_M = 5;
 export const SPAWN_PROTECTION_MS = 30000;
-export const INTERACT_RANGE_NPC_M = 5;         // 放寬至 5m 抵銷 GPS 誤差
-export const INTERACT_RANGE_CRATE_M = 5;       // 放寬至 5m 抵銷 GPS 誤差
-export const INTERACT_RANGE_EXTRACT_M = 12;
+export const INTERACT_RANGE_NPC_M = 5;
+export const INTERACT_RANGE_CRATE_M = 5;
+export const INTERACT_RANGE_EXTRACT_M = 10;    // 撤出口靠近 10m 顯示並可撤離
 
 const ROTATION_MS = 4 * 60 * 60 * 1000;
+const EXTRACTION_CYCLE_MS = 6 * 60 * 60 * 1000;   // 突圍難度 6 小時一輪（4h 普通 + 2h 困難）
+const EXTRACTION_NORMAL_MS = 4 * 60 * 60 * 1000;
+const EXTRACTION_EXIT_ROTATE_MS = 10 * 60 * 1000; // 撤出口每 10 分鐘更換一次地點
 const TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const SLOT_EXPIRE_MS = 20 * 60 * 1000;
 const SLOT_COOLDOWN_MS = 4 * 60 * 60 * 1000;
@@ -43,6 +47,11 @@ const NPC_MAX_ACTIVE = 3;
 const NPC_SPAWN_MIN_M = 25;
 const NPC_SPAWN_MAX_M = 65;
 const FIELD_CRATE_INTERVAL_MS = 6 * 60 * 1000;
+
+const CAT_LABELS_ZH = {
+  pistol: "手槍", shotgun: "霰彈槍", smg: "衝鋒槍", ar: "突擊步槍",
+  br: "戰鬥步槍", lmg: "輕機槍", dmr: "射手步槍", sniper: "狙擊槍", launcher: "爆裂重武",
+};
 
 export const EVENT_SCHEDULES = [
   {
@@ -68,9 +77,9 @@ export const EVENT_SCHEDULES = [
   {
     id: "evt_bounty_armor", role: "intel_officer", name: "前線情報官「夜鷹」", roleTag: "戰場情報官",
     zone: "large_park", daysOfWeek: [], hours: null, dateRange: null, chance: 0.45,
-    greeting: "【目標】180 秒內擊毀附近出現的裝甲巡邏車\n【提示】建議使用穿甲彈匣、手榴彈或反裝甲重武\n【報酬】＋250 幣 ＋ 25 分（外加載具殘骸箱）",
+    greeting: "【目標】180 秒內擊毀附近出現的敵方巡邏載具\n【提示】普通級為輕裝悍馬車，一般步槍與手榴彈即可有效擊穿\n【報酬】＋250 幣 ＋ 25 分（外加載具殘骸箱）",
     options: [
-      { label: "🎯 接取懸賞：180秒內擊毀裝甲車 (+250 幣 / +25 分)", action: "start_armor_bounty", durationSec: 180, rewardCoins: 250, rewardPts: 25 },
+      { label: "🎯 接取懸賞：180秒內擊毀巡邏載具 (+250 幣 / +25 分)", action: "start_armor_bounty", durationSec: 180, rewardCoins: 250, rewardPts: 25 },
       { label: "✖ 拒絕任務", action: "close" },
     ],
   },
@@ -96,11 +105,11 @@ export const EVENT_SCHEDULES = [
 ];
 
 const FALLBACK_LOOT_TABLE = [
-  { id: "L01", tier: 1, name: "戰術絕緣膠帶", sellCoins: 25, weight: 0.15 },
-  { id: "L16", tier: 2, name: "強化碳纖管", sellCoins: 55, weight: 0.55 },
-  { id: "L28", tier: 3, name: "軍用加密隨身碟", sellCoins: 110, weight: 0.08 },
-  { id: "L38", tier: 4, name: "熱成像感測核心", sellCoins: 210, weight: 0.60 },
-  { id: "L46", tier: 5, name: "999.9 軍儲金條", sellCoins: 420, weight: 1.00 },
+  { id: "L01", tier: 1, icon: "📼", name: "戰術絕緣膠帶", sellCoins: 25, weight: 0.15 },
+  { id: "L16", tier: 2, icon: "🥢", name: "強化碳纖管", sellCoins: 55, weight: 0.55 },
+  { id: "L28", tier: 3, icon: "💾", name: "軍用加密隨身碟", sellCoins: 110, weight: 0.08 },
+  { id: "L38", tier: 4, icon: "🌡️", name: "熱成像感測核心", sellCoins: 210, weight: 0.60 },
+  { id: "L46", tier: 5, icon: "🪙", name: "999.9 軍儲金條", sellCoins: 420, weight: 1.00 },
 ];
 
 export const DUNGEON_MODES = {
@@ -130,11 +139,11 @@ export const DUNGEON_MODES = {
     },
   },
   extraction: {
-    id: "extraction", name: "大型公園突圍", icon: "🌲", waves: 3,
-    desc: "≥15 公頃大型公園 24 小時開放！任一邊界 3m 內（或園區內）皆可開啟，進場 30 秒保護",
+    id: "extraction", name: "大型公園突圍", icon: "🌲", waves: Infinity,
+    desc: "≥15 公頃大型公園 24H 無限回合突圍！4h 普通(T1~T4) / 2h 困難(T5~T7) 輪替，每 10 分鐘更換撤出口",
     rewards: {
       normal: { coins: 130, pts: 35, dropMin: 2, dropMax: 4 },
-      hard:   { coins: 180, pts: 50, dropMin: 3, dropMax: 5 },
+      hard:   { coins: 210, pts: 58, dropMin: 3, dropMax: 5 },
     },
   },
   road_npc: {
@@ -174,15 +183,21 @@ const ENEMY_TIER_MULT = {
   7: { hp: 2.95, armor: 2.85, dmg: 1.95 },
 };
 
+// ── 13 種敵對生物兵種（原 8 種 ＋ 5 種全新兵種） ──
 const MOB_ARCHETYPES = {
-  grunt:     { kind: "grunt",     code: "突擊", name: "突擊步槍兵", hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3, range: 65, attackMs: 1450, riot: false, preferredRange: 24, strafeDir: 1,  nextStrafeAt: 0, baseTier: 1 },
-  rusher:    { kind: "rusher",    code: "衝鋒", name: "衝鋒突擊手", hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6, range: 26, attackMs: 1050, riot: false, preferredRange: 8,  strafeDir: -1, nextStrafeAt: 0, baseTier: 1, dashUntil: 0, nextDashAt: 0 },
-  flanker:   { kind: "flanker",   code: "側襲", name: "側翼獵手",   hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1, range: 35, attackMs: 1200, riot: false, preferredRange: 14, strafeDir: 1,  nextStrafeAt: 0, baseTier: 2, flankSign: 1 },
-  medic:     { kind: "medic",     code: "醫護", name: "戰地醫護兵", hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1, range: 40, attackMs: 1600, riot: false, preferredRange: 22, strafeDir: -1, nextStrafeAt: 0, baseTier: 2, nextHealAt: 0 },
-  shield:    { kind: "shield",    code: "盾衛", name: "重裝盾衛",   hp: 120, armor: 85,  dmg: 10, speedMps: 1.7, range: 22, attackMs: 1550, riot: true,  preferredRange: 7,  strafeDir: 1,  nextStrafeAt: 0, baseTier: 3 },
-  grenadier: { kind: "grenadier", code: "擲彈", name: "擲彈兵",     hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9, range: 55, attackMs: 2400, riot: false, preferredRange: 30, strafeDir: 1,  nextStrafeAt: 0, baseTier: 3, splashM: 9 },
-  sniper:    { kind: "sniper",    code: "狙擊", name: "戰術狙擊手", hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4, range: 110,attackMs: 2600, riot: false, preferredRange: 52, strafeDir: -1, nextStrafeAt: 0, baseTier: 4 },
-  commando:  { kind: "commando",  code: "精銳", name: "精銳突擊兵", hp: 110, armor: 55,  dmg: 14, speedMps: 2.6, range: 55, attackMs: 1300, riot: false, preferredRange: 18, strafeDir: -1, nextStrafeAt: 0, baseTier: 4 },
+  grunt:     { kind: "grunt",     code: "突擊", name: "突擊步槍兵",   hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3, range: 65,  attackMs: 1450, riot: false, preferredRange: 24, baseTier: 1 },
+  rusher:    { kind: "rusher",    code: "衝鋒", name: "衝鋒突擊手",   hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6, range: 26,  attackMs: 1050, riot: false, preferredRange: 8,  baseTier: 1 },
+  drone:     { kind: "drone",     code: "飛蜂", name: "偵察無人機",   hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4, range: 55,  attackMs: 1150, riot: false, preferredRange: 22, baseTier: 1, isFlying: true },
+  flanker:   { kind: "flanker",   code: "側襲", name: "側翼獵手",     hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1, range: 35,  attackMs: 1200, riot: false, preferredRange: 14, baseTier: 2 },
+  medic:     { kind: "medic",     code: "醫護", name: "戰地醫護兵",   hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1, range: 40,  attackMs: 1600, riot: false, preferredRange: 22, baseTier: 2, nextHealAt: 0 },
+  berserker: { kind: "berserker", code: "狂戰", name: "雙持狂戰士",   hp: 105, armor: 25,  dmg: 17, speedMps: 4.1, range: 18,  attackMs: 850,  riot: false, preferredRange: 6,  baseTier: 2 },
+  shield:    { kind: "shield",    code: "盾衛", name: "重裝盾衛",     hp: 120, armor: 85,  dmg: 10, speedMps: 1.7, range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,  baseTier: 3 },
+  grenadier: { kind: "grenadier", code: "擲彈", name: "擲彈兵",       hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9, range: 55,  attackMs: 2400, riot: false, preferredRange: 30, baseTier: 3, splashM: 9 },
+  jammer:    { kind: "jammer",    code: "干擾", name: "電磁干擾兵",   hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2, range: 48,  attackMs: 1750, riot: false, preferredRange: 24, baseTier: 3, isJammer: true },
+  flamer:    { kind: "flamer",    code: "噴火", name: "噴火重裝兵",   hp: 135, armor: 95,  dmg: 20, speedMps: 1.85,range: 20,  attackMs: 1100, riot: false, preferredRange: 8,  baseTier: 4, isFlamer: true },
+  sniper:    { kind: "sniper",    code: "狙擊", name: "戰術狙擊手",   hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4, range: 110, attackMs: 2600, riot: false, preferredRange: 52, baseTier: 4 },
+  heavy_mg:  { kind: "heavy_mg",  code: "重機", name: "重型機槍兵",   hp: 155, armor: 120, dmg: 13, speedMps: 1.35,range: 68,  attackMs: 780,  riot: false, preferredRange: 28, baseTier: 4 },
+  commando:  { kind: "commando",  code: "精銳", name: "精銳突擊兵",   hp: 110, armor: 55,  dmg: 14, speedMps: 2.6, range: 55,  attackMs: 1300, riot: false, preferredRange: 18, baseTier: 4 },
 };
 
 const TEST_SITE_ID = "__test_site_local__";
@@ -196,6 +211,7 @@ let ctx = {
   playTone: null, updateHudDom: null, syncSelf: null, renderSupplyStrip: null,
   onPlayerHit: null, onLootPickup: null, onSellAllLoot: null, onRepairGear: null,
   onTestVehicleFinished: null, onTestVehicleCleared: null,
+  onTestRoadStart: null, onTestRoadFinished: null,
 };
 
 let activeAirdrop = null, nextAirdropAtMs = 0, nextCrateEventMs = 0, nextNpcSpawnMs = 0;
@@ -206,8 +222,10 @@ let v9Scene = {
   active: false, timeLeftSec: 300, spawnProtectionUntil: 0,
   bounty: null, activeNpc: null, activeContext: null,
   vehicles: [], npcs: [], crates: [], extractions: [],
-  extractionRunId: "", extractionNextAmbushAt: 0,
-  extractionLastAliveCount: 0, extractionZoneTier: 2, roadMission: null,
+  extractionRunId: "", extractionNextAmbushAt: 0, extractionNextCrateAt: 0,
+  extractionLastAliveCount: 0, extractionZoneTier: 2,
+  extractionLastDiff: "", extractionLastWarnMin: -1,
+  roadMission: null,
 };
 let idSeq = 1;
 const nextV9Id = (p) => `${p}_${Date.now().toString(36)}_${idSeq++}`;
@@ -215,6 +233,48 @@ const nextV9Id = (p) => `${p}_${Date.now().toString(36)}_${idSeq++}`;
 export function isNpcSafeModeActive() { return Boolean(v9Scene.activeNpc || v9Scene.roadMission); }
 export function hasActiveTestVehicle() { return v9Scene.vehicles.some((v) => v && v.isTestEntity && v.hp > 0); }
 export function clearTestVehicles() { v9Scene.vehicles = v9Scene.vehicles.filter((v) => !v?.isTestEntity); }
+
+// ── V10.0 突圍模式 4h 普通 / 2h 困難循環查詢 ──
+export function getExtractionCycleInfo(now = ctx.now()) {
+  const localMs = now + TZ_OFFSET_MS;
+  const posInCycle = ((localMs % EXTRACTION_CYCLE_MS) + EXTRACTION_CYCLE_MS) % EXTRACTION_CYCLE_MS;
+  const isHard = posInCycle >= EXTRACTION_NORMAL_MS;
+  const remainMs = isHard ? (EXTRACTION_CYCLE_MS - posInCycle) : (EXTRACTION_NORMAL_MS - posInCycle);
+  const remainMin = Math.max(1, Math.ceil(remainMs / 60000));
+  const nextLabel = isHard ? "普通 (T1~T4)" : "困難 (T5~T7)";
+  return {
+    difficulty: isHard ? "hard" : "normal",
+    isHard,
+    label: isHard ? "困難 (T5~T7)" : "普通 (T1~T4)",
+    nextLabel,
+    remainMs,
+    remainMin,
+    warnText: remainMin <= 15 ? `即將在 ${remainMin} 分後更換為${nextLabel}` : "",
+  };
+}
+
+export function getActiveExtractionPoint() {
+  return (v9Scene.extractions && v9Scene.extractions.length > 0) ? v9Scene.extractions[0] : null;
+}
+
+// ── 背包戰利品堆疊寫入工具（遵守各階級堆疊上限） ──
+export function addLootBagItem(st, item) {
+  if (!st || !item) return false;
+  if (!Array.isArray(st.lootBag)) st.lootBag = [];
+  const isRaidGear = item.kind === "raidWeapon" || item.kind === "raidMod";
+  if (isRaidGear) {
+    st.lootBag.push({ ...item, count: 1 });
+    return true;
+  }
+  const maxStack = (typeof window !== "undefined" && window.ItemDB?.getItemStackLimit?.("loot", item.id || item.tier)) || 3;
+  const existing = st.lootBag.find((x) => x && x.id === item.id && x.kind !== "raidWeapon" && x.kind !== "raidMod" && (x.count || 1) < maxStack);
+  if (existing) {
+    existing.count = (existing.count || 1) + 1;
+    return true;
+  }
+  st.lootBag.push({ ...item, count: 1 });
+  return true;
+}
 
 function getRelativeDirMeta(targetBearing, playerHeading) {
   const rel = diffDeg(targetBearing, playerHeading || 0);
@@ -233,7 +293,6 @@ function getCardinalZh(deg) {
   return dirs[Math.round(normDeg(deg) / 45) % 8];
 }
 
-// ── 常駐任務追蹤卡片即時導引資料（供 game.js 更新 HUD） ──
 export function getActiveMissionTracker(playerState, now = ctx.now()) {
   if (!playerState) return null;
 
@@ -264,12 +323,12 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
 
     return {
       kind: "road",
-      badge: "🚶 道路委託（PvP 免傷）",
+      badge: rm.isTest ? "🧪 測試道路委託（無獎勵・結束還原）" : "🚶 道路委託（PvP 免傷）",
       title: isCollect
         ? `回收任務物資箱 (${rm.done}/${rm.goal})`
         : `清剿道路游擊兵 (${rm.done}/${rm.goal})`,
       stepHint,
-      rewardText: `報酬：+${rm.rewardCoins}幣 / +${rm.rewardPts}分 / 零件x2`,
+      rewardText: rm.isTest ? "測試演練模式：結束自動回復狀態" : `報酬：+${rm.rewardCoins}幣 / +${rm.rewardPts}分 / 零件x2`,
       distM,
       arrow: rel.arrow,
       dirLabel: `${rel.label}·${cardZh}`,
@@ -296,10 +355,10 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
     return {
       kind: "bounty",
       badge: `🎯 緊急懸賞 · 剩 ${ctx.fmtMMSS(remainMs)}`,
-      title: "擊毀敵方裝甲載具",
+      title: "擊毀敵方巡邏載具",
       stepHint: nearestVeh
         ? `目標在 ${rel.arrow} ${rel.label}（${cardZh}）${Math.round(nearestD)}m · HP ${Math.round(nearestVeh.hp)}`
-        : "請警戒周圍尋找裝甲巡邏車",
+        : "請警戒周圍尋找敵方巡邏載具",
       rewardText: `報酬：+${b.rewardCoins}幣 / +${b.rewardPts}分`,
       distM: Number.isFinite(nearestD) ? Math.round(nearestD) : 0,
       arrow: rel.arrow,
@@ -314,19 +373,30 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
 
 export function abandonActiveMission(playerState) {
   if (v9Scene.roadMission) {
+    const rm = v9Scene.roadMission;
+    const wasTest = Boolean(rm.isTest);
+    const npcId = rm.npcId;
     v9Scene.crates = (v9Scene.crates || []).filter((c) => !c?.isRoadQuestItem);
     if (Array.isArray(playerState?.dungeonEnemies)) {
       playerState.dungeonEnemies = playerState.dungeonEnemies.filter((m) => !m?.isRoadQuestMob);
     }
+    if (wasTest && npcId) {
+      v9Scene.npcs = (v9Scene.npcs || []).filter((n) => n.id !== npcId && !n.isTestEntity);
+    }
     v9Scene.roadMission = null;
-    ctx.showToast?.("✖ 已放棄道路委託任務（已解除任務 PvP 保護）", 2000);
+    if (wasTest) {
+      ctx.onTestRoadFinished?.(false);
+    } else {
+      if (playerState) playerState.forcedShieldUntil = Math.max(playerState.forcedShieldUntil || 0, ctx.now() + 5000);
+      ctx.showToast?.("✖ 已放棄道路委託任務（強制開啟 5 秒自動保護）", 2000);
+    }
     ctx.updateHudDom?.();
     ctx.syncSelf?.(true);
     return true;
   }
   if (v9Scene.bounty) {
     v9Scene.bounty = null;
-    ctx.showToast?.("✖ 已放棄裝甲車緊急懸賞", 1800);
+    ctx.showToast?.("✖ 已放棄巡邏載具緊急懸賞", 1800);
     ctx.updateHudDom?.();
     ctx.syncSelf?.(true);
     return true;
@@ -352,10 +422,106 @@ export function grantRandomCraftParts(st, count = 2, maxTier = 5, minTier = 1) {
       ? window.ItemDB.rollCraftPart(maxTier, minTier)
       : { id: "p1_screw", icon: "🔩", tier: 1, name: { zh: "工業螺絲組" } };
     if (!pt) continue;
-    st.craftParts[pt.id] = (st.craftParts[pt.id] || 0) + 1;
-    gained.push(`${pt.icon}[T${pt.tier}]${pt.name?.zh || pt.id}`);
+    const cap = (typeof window !== "undefined" && window.ItemDB?.getItemStackLimit?.("craftPart", pt.id)) || 20;
+    if ((st.craftParts[pt.id] || 0) < cap) {
+      st.craftParts[pt.id] = (st.craftParts[pt.id] || 0) + 1;
+      gained.push(`${pt.icon}[T${pt.tier}]${pt.name?.zh || pt.id}`);
+    }
   }
   return gained;
+}
+
+// ── 突圍模式實戰補給掉落寫入 ──
+function grantExtractionSupply(st, isHard = false) {
+  if (!st || !window.ItemDB?.rollExtractionSupplyDrop) return null;
+  const drop = window.ItemDB.rollExtractionSupplyDrop(isHard);
+  if (!drop) return null;
+  if (drop.kind === "inv") {
+    st.inv = st.inv || {};
+    const maxS = window.ItemDB.getItemStackLimit("inv", drop.id) || 15;
+    st.inv[drop.id] = Math.min(maxS, Number(st.inv[drop.id] || 0) + drop.count);
+  } else if (drop.kind === "ammo") {
+    st.ammoReserve = st.ammoReserve || {};
+    st.ammoReserve[drop.id] = Math.min(360, Number(st.ammoReserve[drop.id] || 0) + drop.count);
+  }
+  return drop.label;
+}
+
+// ── 突圍副本掉落「非通用專屬槍械配件」或「副本槍械」（計入包包重量，撤離自動入庫／重複折現） ──
+function rollRaidGearItem(tier = 2, isHard = false) {
+  const weapons = Array.isArray(window.WEAPONS_DATA) ? window.WEAPONS_DATA : [];
+  const atts = Array.isArray(window.ATTACHMENTS_DATA) ? window.ATTACHMENTS_DATA : [];
+  if (weapons.length === 0) return null;
+
+  const targetTier = clamp(isHard ? Math.max(2, tier) : Math.min(3, tier), 1, 4);
+  const wPool = weapons.filter((w) => Number(w.tier || 1) <= targetTier);
+  const wPick = (wPool.length ? wPool : weapons)[Math.floor(Math.random() * (wPool.length ? wPool.length : weapons.length))];
+  const wName = typeof wPick.name === "object" ? (wPick.name.zh || wPick.id) : String(wPick.name || wPick.id);
+  const wCatLabel = CAT_LABELS_ZH[wPick.cat] || "槍械";
+
+  // 70% 機率掉專屬非通用配件、30% 掉整把槍械
+  if (atts.length > 0 && Math.random() < 0.72) {
+    const aPool = atts.filter((a) => Number(a.tier || 1) <= targetTier);
+    const aPick = (aPool.length ? aPool : atts)[Math.floor(Math.random() * (aPool.length ? aPool.length : atts.length))];
+    const mName = typeof aPick.name === "object" ? (aPick.name.zh || aPick.id) : String(aPick.name || aPick.id);
+    const wgt = Number(aPick.weight || 0.28);
+    const eqCoins = Math.max(45, Math.round((Number(aPick.tier || 1) * 55)));
+    return {
+      id: `rmod_${wPick.id}_${aPick.id}_${Date.now().toString(36)}`,
+      kind: "raidMod",
+      tier: Number(aPick.tier || 1),
+      icon: "🔧",
+      weaponId: String(wPick.id),
+      weaponName: wName.split(" ")[0],
+      weaponCatLabel: wCatLabel,
+      modId: String(aPick.id),
+      modName: mName,
+      name: `${wName.split(" ")[0]}/${mName}`,
+      weight: wgt,
+      sellCoins: eqCoins,
+      count: 1,
+    };
+  }
+
+  const wgt = Number(wPick.weight || 2.8);
+  const eqCoins = Math.max(120, Math.round(Number(wPick.tier || 1) * 140));
+  return {
+    id: `rwp_${wPick.id}_${Date.now().toString(36)}`,
+    kind: "raidWeapon",
+    tier: Number(wPick.tier || 1),
+    icon: "🔫",
+    weaponId: String(wPick.id),
+    weaponName: wName.split(" ")[0],
+    weaponCatLabel: wCatLabel,
+    name: wName.split(" ")[0],
+    weight: wgt,
+    sellCoins: eqCoins,
+    count: 1,
+  };
+}
+
+// ── 擊殺突圍敵人掉落（越難的敵人獎勵越豐富，並掉落補給品） ──
+export function grantExtractionMobKillDrop(st, mob) {
+  if (!st || !mob || isInTestDungeon(st)) return;
+  const tier = clamp(Number(mob.tier || 1), 1, 7);
+  const isHard = tier >= 5;
+  const coinReward = Math.round(14 + tier * 11 + (mob.isBoss ? 60 : 0));
+  const ptsReward = Math.max(1, Math.round(tier * 1.2));
+  st.coins = (st.coins || 0) + coinReward;
+  st.points = (st.points || 0) + ptsReward;
+
+  const tags = [`+${coinReward}幣`, `+${ptsReward}分`];
+  if (Math.random() < 0.42 + tier * 0.05) {
+    const supLbl = grantExtractionSupply(st, isHard);
+    if (supLbl) tags.push(supLbl);
+  }
+  if (Math.random() < 0.25 + tier * 0.06) {
+    const maxPartT = clamp(Math.ceil(tier * 0.72), 1, 5);
+    const minPartT = isHard ? Math.max(2, maxPartT - 2) : 1;
+    const pts = grantRandomCraftParts(st, isHard ? 2 : 1, maxPartT, minPartT);
+    if (pts.length) tags.push(pts[0]);
+  }
+  ctx.showToast?.(`💀 擊倒 [T${tier}]${mob.name}：${tags.join(" · ")}`, 2200);
 }
 
 function isInTestDungeon(st) { return Boolean(st?.inDungeon && st?.dungeon?.site?.isTest); }
@@ -496,10 +662,24 @@ export function getSiteVariant(site, now = ctx.now()) {
   }
   if (site?.isTest && site.forcedVariantId) {
     const found = DUNGEON_VARIANTS.find((v) => v.id === site.forcedVariantId);
-    if (found) return found;
+    if (found) {
+      if (found.modeId === "extraction") {
+        const cyc = getExtractionCycleInfo(now);
+        return { ...found, difficulty: cyc.difficulty, label: `大型公園突圍·${cyc.isHard ? "困難" : "普通"}` };
+      }
+      return found;
+    }
   }
   if (site?.isLargePark) {
-    return DUNGEON_VARIANTS.find((v) => v.id === "extraction_park") || DUNGEON_VARIANTS[7];
+    const base = DUNGEON_VARIANTS.find((v) => v.id === "extraction_park") || DUNGEON_VARIANTS[7];
+    const cyc = getExtractionCycleInfo(now);
+    return {
+      ...base,
+      difficulty: cyc.difficulty,
+      label: cyc.isHard ? "大型公園突圍·困難 (T5~T7)" : "大型公園突圍·普通 (T1~T4)",
+      shortTag: cyc.isHard ? "突圍·困" : "突圍·普",
+      color: cyc.isHard ? "#f97316" : "#10b981",
+    };
   }
   const { dayIdx, slotIdx } = getDailyRotationInfo(now);
   const roll = hashSiteSeed(`${site?.id || "site"}_var_${dayIdx}`, slotIdx) % 100;
@@ -593,14 +773,13 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
 
   if (modeId === "road_npc") {
     spawnRoadNpcEvent(playerState.lat, playerState.lng, playerState.heading || 0, true);
-    return { ok: false, error: "已於前方生成「AI 道路隨機 NPC 測試事件」，請走近 5m 內點擊對話接取任務！" };
+    return { ok: false, error: "已於前方生成「測試道路 NPC 事件」（無獎勵・結束後自動消失並還原狀態）！" };
   }
 
   if (site.isTest) {
     return { ok: true, runId: `test_${now}_${Math.random().toString(36).slice(2, 7)}`, consumedKey: false, consumedKeyId: null, prevCooldownUntil: 0 };
   }
 
-  // V10.0：大型公園突圍 24 小時開放，走到「任一邊界 3m 內（或園區內）」即可開啟
   if (site.isLargePark || modeId === "extraction") {
     const dist = getDistanceToLargeParkBoundary(playerState.lat, playerState.lng, site);
     if (dist > EXTRACTION_ENTRANCE_OPEN_M) {
@@ -641,7 +820,8 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
       await fb.setDoc(fb.doc(db, "dungeon_slots", makeSafeDocId(site.id)), {
         siteId: site.id, siteName: site.name, status: "active", runId, mode: modeId, difficulty,
         ownerUid: playerState.uid, ownerName: playerState.codename || "特勤", partyKey: playerState.partyKey || "",
-        wave: 1, maxWaves: DUNGEON_MODES[modeId]?.waves || 1, teamCount: 1, participants: [playerState.uid],
+        wave: 1, maxWaves: DUNGEON_MODES[modeId]?.waves === Infinity ? 999 : (DUNGEON_MODES[modeId]?.waves || 1),
+        teamCount: 1, participants: [playerState.uid],
         startedAt: now, expiresAt: now + SLOT_EXPIRE_MS, updatedAt: now,
       }, { merge: true });
     } catch (_) {}
@@ -663,11 +843,15 @@ export async function releaseSiteSlot(db, fb, site, playerState, cleared, prevCo
   if (!site) return;
 
   const isExtraction = Boolean(site.isLargePark || playerState?.dungeon?.modeId === "extraction");
-  if (isExtraction && !cleared) {
+  if (isExtraction) {
     v9Scene.crates = v9Scene.crates.filter((c) => !c.isExtractionDrop);
     v9Scene.vehicles = v9Scene.vehicles.filter((v) => !v.isExtractionPatrol);
+    v9Scene.extractions = [];
+    v9Scene.extractionRunId = "";
+    v9Scene.extractionLastDiff = "";
+    v9Scene.extractionLastWarnMin = -1;
+    return;
   }
-  if (isExtraction) { v9Scene.extractionRunId = ""; return; }
   if (site.isTest) { v9Scene.vehicles = v9Scene.vehicles.filter((v) => !v.isTestEntity); writeTestCooldown(0); return; }
   if (site.isAirdrop) return;
 
@@ -706,9 +890,24 @@ export function buildDungeonMapMarkers(playerState, onSelectSite, now = ctx.now(
   });
 }
 
-function createMobFromArchetype(kindKey, siteLat, siteLng, tierOffset, teamMult, floor, now, idx = 0) {
+function rollWeightedTier(isHard) {
+  const r = Math.random();
+  if (isHard) {
+    // 困難難度：T5 (52%) / T6 (33%) / T7 (15%)
+    if (r < 0.52) return 5;
+    if (r < 0.85) return 6;
+    return 7;
+  }
+  // 普通難度：T1 (45%) / T2 (30%) / T3 (17%) / T4 (8%)，越困難機率越小
+  if (r < 0.45) return 1;
+  if (r < 0.75) return 2;
+  if (r < 0.92) return 3;
+  return 4;
+}
+
+function createMobFromArchetype(kindKey, siteLat, siteLng, tierOffset, teamMult, floor, now, idx = 0, forcedTier = null) {
   const base = MOB_ARCHETYPES[kindKey] || MOB_ARCHETYPES.grunt;
-  const tier = clamp((base.baseTier || 1) + tierOffset, 1, 7);
+  const tier = forcedTier != null ? clamp(forcedTier, 1, 7) : clamp((base.baseTier || 1) + tierOffset, 1, 7);
   const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[1];
   const dist = clamp(16 + Math.random() * 24, 12, 46);
   const pos = offsetLatLng(siteLat, siteLng, dist, Math.random() * 360);
@@ -723,6 +922,7 @@ function createMobFromArchetype(kindKey, siteLat, siteLng, tierOffset, teamMult,
     hp: maxHp, maxHp, armor: maxArmor, maxArmor, dmg: Math.round(base.dmg * tm.dmg),
     speedMps: base.speedMps, range: base.range, attackMs: base.attackMs,
     riot: Boolean(base.riot), riotActive: Boolean(base.riot), preferredRange: base.preferredRange,
+    isFlying: Boolean(base.isFlying), isJammer: Boolean(base.isJammer), isFlamer: Boolean(base.isFlamer),
     strafeDir: Math.random() < 0.5 ? 1 : -1, nextStrafeAt: now + 2000 + Math.random() * 2500,
     nextAttackAt: now + 1400 + Math.random() * 1200, splashM: base.splashM || 0,
     stunUntil: 0, aggroUid: "", aggroUntil: 0, isBoss: false,
@@ -758,20 +958,32 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
 
   if (modeId === "boss") {
     mobs.push(createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now));
-    const guards = difficulty === "hell" ? ["shield", "medic", "sniper", "grenadier"] : ["shield", "grunt", "medic"];
+    const guards = difficulty === "hell"
+      ? ["shield", "medic", "heavy_mg", "jammer", "flamer"]
+      : ["shield", "grunt", "medic", "drone"];
     guards.forEach((k, i) => mobs.push(createMobFromArchetype(k, siteLat, siteLng, tierOffset, teamMult, floor, now, i + 1)));
     return mobs;
   }
   if (modeId === "extraction") {
-    const pools = [["grunt", "rusher", "flanker"], ["commando", "shield", "medic", "sniper"], ["commando", "shield", "grenadier", "sniper"]];
-    const pool = pools[(wave - 1) % pools.length];
-    v9Scene.extractionZoneTier = clamp(wave + 1, 1, 5);
-    pool.forEach((k, i) => mobs.push(createMobFromArchetype(k, siteLat, siteLng, wave - 1, teamMult, floor, now, i)));
+    const cyc = getExtractionCycleInfo(now);
+    const isHard = cyc.isHard;
+    const pool = isHard
+      ? ["heavy_mg", "flamer", "jammer", "berserker", "sniper", "shield", "commando", "grenadier"]
+      : ["grunt", "rusher", "drone", "flanker", "berserker", "medic", "jammer", "shield"];
+    v9Scene.extractionZoneTier = isHard ? 4 : 2;
+    const initCount = isHard ? 4 : 3;
+    for (let i = 0; i < initCount; i++) {
+      const k = pool[Math.floor(Math.random() * pool.length)];
+      const tier = rollWeightedTier(isHard);
+      const mob = createMobFromArchetype(k, siteLat, siteLng, 0, teamMult, floor, now, i, tier);
+      mob.isExtractionMob = true;
+      mobs.push(mob);
+    }
     return mobs;
   }
   const pool = modeId === "airdrop"
-    ? (difficulty === "hard" ? ["shield", "commando", "grenadier", "sniper", "medic"] : ["grunt", "rusher", "shield", "flanker"])
-    : (wave === 1 ? ["grunt", "rusher", "shield", "flanker"] : ["commando", "shield", "medic", "grenadier", "sniper"]);
+    ? (difficulty === "hard" ? ["shield", "heavy_mg", "flamer", "jammer", "sniper", "medic"] : ["grunt", "drone", "berserker", "shield", "flanker"])
+    : (wave === 1 ? ["grunt", "rusher", "drone", "shield", "berserker"] : ["commando", "heavy_mg", "jammer", "flamer", "medic", "sniper"]);
   const count = modeId === "airdrop" ? (difficulty === "hard" ? 5 : 3) : (difficulty === "hell" ? 6 : (difficulty === "hard" ? 5 : 4));
   for (let i = 0; i < count; i++) {
     mobs.push(createMobFromArchetype(pool[i % pool.length], siteLat, siteLng, tierOffset + (wave > 1 ? 1 : 0), teamMult, floor, now, i));
@@ -782,7 +994,7 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
 export function buildBossSummonMobs(difficulty, bossLat, bossLng, teamCount = 1, floor = 1, now = ctx.now()) {
   const tierOffset = difficulty === "hell" ? 2 : (difficulty === "hard" ? 1 : 0);
   const teamMult = 1 + Math.max(0, teamCount - 1) * 0.35;
-  const picks = difficulty === "hell" ? ["rusher", "flanker", "medic"] : ["rusher", "grunt"];
+  const picks = difficulty === "hell" ? ["berserker", "drone", "jammer"] : ["rusher", "drone"];
   return picks.map((k, i) => createMobFromArchetype(k, bossLat, bossLng, tierOffset, teamMult, floor, now, 80 + i));
 }
 
@@ -836,14 +1048,14 @@ export function stepMedicHeal(mob, allMobs, now = ctx.now()) {
 export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   if (!mob || !tgt) return;
   const bearToTgt = bearingDeg(mob.lat, mob.lng, tgt.lat, tgt.lng);
-  const turnRate = mob.riot ? 36 : 95;
+  const turnRate = mob.riot ? 36 : (mob.isFlying ? 150 : 95);
   const curFacing = typeof mob.heading === "number" ? mob.heading : bearToTgt;
   const nextFacing = normDeg(curFacing + clamp(diffDeg(bearToTgt, curFacing), -turnRate * dt, turnRate * dt));
   mob.heading = nextFacing; mob.facing = nextFacing;
 
   if (now >= (mob.nextStrafeAt || 0)) {
     mob.strafeDir = (mob.strafeDir || 1) * -1;
-    mob.nextStrafeAt = now + 2200 + Math.random() * 2400;
+    mob.nextStrafeAt = now + 2000 + Math.random() * 2400;
   }
 
   let speed = mob.speedMps || 2.0;
@@ -852,7 +1064,7 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   const pref = mob.preferredRange || 18;
   if (dist < pref * 0.65) moveBearing = normDeg(bearToTgt + 180 + (mob.strafeDir || 1) * 35);
   else if (dist <= pref * 1.25) { moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 90); speed *= 0.72; }
-  else if (mob.kind === "flanker") moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 35);
+  else if (mob.kind === "flanker" || mob.kind === "drone") moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 35);
 
   const nextPos = offsetLatLng(mob.lat, mob.lng, speed * dt, moveBearing);
   if (!site) { mob.lat = nextPos.lat; mob.lng = nextPos.lng; }
@@ -903,29 +1115,45 @@ export function getModeReward(modeId, difficulty, isLeader = true, isTest = fals
   return { coins: r.coins || 0, pts: isLeader ? (r.pts || 0) : (r.memberPts != null ? r.memberPts : (r.pts || 0)), dropMin: r.dropMin || 0, dropMax: r.dropMax || 0 };
 }
 
-export function spawnArmoredVehicle(kind = "apc", playerLat, playerLng, playerHeading = 0, distM = 28, extra = {}) {
+// ── V10.0 載具生成（新增輕裝「悍馬車 humvee」，無主砲蓄力、機槍壓制、普通步槍可有效擊穿） ──
+export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playerHeading = 0, distM = 28, extra = {}) {
   const now = ctx.now();
   const isTank = kind === "tank";
+  const isHumvee = kind === "humvee";
   const pos = offsetLatLng(playerLat, playerLng, distM, playerHeading);
   const veh = {
-    id: nextV9Id(isTank ? "tank" : "apc"), kind: isTank ? "tank" : "apc", isTank, tier: isTank ? 7 : 5,
-    name: isTank ? "重型主戰坦克" : "裝甲運兵巡邏車",
+    id: nextV9Id(isTank ? "tank" : (isHumvee ? "humvee" : "apc")),
+    kind: isTank ? "tank" : (isHumvee ? "humvee" : "apc"),
+    isTank,
+    isHumvee,
+    tier: isTank ? 7 : (isHumvee ? 3 : 5),
+    name: isTank ? "重型主戰坦克" : (isHumvee ? "武裝悍馬突擊車" : "裝甲運兵巡邏車"),
     lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, anchorLat: playerLat, anchorLng: playerLng,
-    floor: ctx.getState?.()?.floor || 1, heading: normDeg(playerHeading + 90), turretHeading: normDeg(playerHeading + 180),
-    orbitDir: Math.random() < 0.5 ? 1 : -1, speedMps: isTank ? 2.4 : 3.4,
-    hp: isTank ? 1400 : 720, maxHp: isTank ? 1400 : 720, armor: isTank ? 680 : 320, maxArmor: isTank ? 680 : 320,
-    dmg: isTank ? 34 : 18, range: isTank ? 95 : 75, attackMs: isTank ? 5200 : 3400,
-    nextAttackAt: now + 3200, chargeEndAt: 0, recoilUntil: 0, rewardCoins: isTank ? 260 : 140, rewardPts: isTank ? 30 : 16,
+    floor: ctx.getState?.()?.floor || 1,
+    heading: normDeg(playerHeading + 90), turretHeading: normDeg(playerHeading + 180),
+    orbitDir: Math.random() < 0.5 ? 1 : -1,
+    speedMps: isTank ? 2.4 : (isHumvee ? 4.2 : 3.4),
+    hp: isTank ? 1400 : (isHumvee ? 420 : 720),
+    maxHp: isTank ? 1400 : (isHumvee ? 420 : 720),
+    armor: isTank ? 680 : (isHumvee ? 140 : 320),
+    maxArmor: isTank ? 680 : (isHumvee ? 140 : 320),
+    dmg: isTank ? 34 : (isHumvee ? 11 : 18),
+    range: isTank ? 95 : (isHumvee ? 68 : 75),
+    attackMs: isTank ? 5200 : (isHumvee ? 950 : 3400),
+    nextAttackAt: now + (isHumvee ? 1600 : 3200),
+    chargeEndAt: 0, recoilUntil: 0,
+    rewardCoins: isTank ? 260 : (isHumvee ? 95 : 140),
+    rewardPts: isTank ? 30 : (isHumvee ? 10 : 16),
     ...extra,
   };
   v9Scene.vehicles.push(veh); v9Scene.active = true;
-  ctx.showToast?.(`🚜 警告！[T${veh.tier}] ${veh.name} 已出現在前方 ${Math.round(distM)}m 處！`, 2600);
+  ctx.showToast?.(`${isHumvee ? "🚙" : "🚜"} 警告！[T${veh.tier}] ${veh.name} 已出現在前方 ${Math.round(distM)}m 處！`, 2600);
   return veh;
 }
 
 export function spawnLootCrate(lat, lng, tier = 2, label = "", extra = {}) {
   const st = ctx.getState?.();
-  if (extra.isTestDrop || isInTestDungeon(st)) return null;
+  if ((extra.isTestDrop || isInTestDungeon(st)) && !extra.isRoadQuestItem) return null;
   const crate = { id: nextV9Id("crate"), lat, lng, tier: clamp(Math.round(tier), 1, 5), label: label || `T${clamp(Math.round(tier), 1, 5)} 戰利品箱`, opened: false, ...extra };
   v9Scene.crates.push(crate);
   return crate;
@@ -936,10 +1164,16 @@ function rollLootForCrate(tier) {
     const pool = window.ItemDB.getLootByTier(tier);
     if (Array.isArray(pool) && pool.length > 0) {
       const picked = pool[Math.floor(Math.random() * pool.length)];
-      return { id: picked.id, tier: picked.tier, name: picked.name?.zh || picked.id, sellCoins: Math.max(20, Math.round((picked.sellCR || 200) / 30)), weight: picked.weight || 0.3 };
+      return {
+        id: picked.id, tier: picked.tier, icon: picked.icon || "📦",
+        name: picked.name?.zh || picked.id,
+        sellCoins: Math.max(20, Math.round((picked.sellCR || 200) / 30)),
+        weight: picked.weight || 0.3,
+        count: 1,
+      };
     }
   }
-  return { ...(FALLBACK_LOOT_TABLE.find((it) => it.tier === tier) || FALLBACK_LOOT_TABLE[0]) };
+  return { ...(FALLBACK_LOOT_TABLE.find((it) => it.tier === tier) || FALLBACK_LOOT_TABLE[0]), count: 1 };
 }
 
 export function openLootCrate(crate) {
@@ -948,27 +1182,47 @@ export function openLootCrate(crate) {
   if (!st) return null;
   crate.opened = true;
 
-  if (crate.isTestDrop || isInTestDungeon(st)) {
-    ctx.playTone?.("loot"); ctx.showToast?.("🧪 測試模式不發放實際獎勵", 1800); return null;
-  }
-  ensureCraftBags(st);
   if (crate.isRoadQuestItem && v9Scene.roadMission) {
     v9Scene.roadMission.done += 1;
     ctx.playTone?.("loot");
-    ctx.showToast?.(`📦 已回收道路委託物資 (${v9Scene.roadMission.done}/${v9Scene.roadMission.goal})`, 2200);
+    ctx.showToast?.(
+      v9Scene.roadMission.isTest
+        ? `🧪 [測試] 已回收委託物資 (${v9Scene.roadMission.done}/${v9Scene.roadMission.goal})`
+        : `📦 已回收道路委託物資 (${v9Scene.roadMission.done}/${v9Scene.roadMission.goal})`,
+      2200
+    );
     checkRoadMissionComplete(st);
     return null;
   }
 
+  if (crate.isTestDrop || isInTestDungeon(st)) {
+    ctx.playTone?.("loot"); ctx.showToast?.("🧪 測試模式不發放實際獎勵", 1800); return null;
+  }
+  ensureCraftBags(st);
+
   const tier = clamp(Math.round(crate.tier || 1), 1, 5);
   const loot = rollLootForCrate(tier);
-  if (!Array.isArray(st.lootBag)) st.lootBag = [];
-  st.lootBag.push(loot);
+  addLootBagItem(st, loot);
   const bonusCoins = Math.round(15 * tier);
   st.coins = (st.coins || 0) + bonusCoins;
 
   const gainedParts = grantRandomCraftParts(st, tier >= 4 ? 3 : 2, tier, tier >= 4 ? tier - 1 : 1);
   const tags = [...gainedParts];
+
+  // 突圍寶箱額外掉落實戰補給品（以戰養戰）＋ 機率掉落副本槍械／非通用專屬配件
+  if (crate.isExtractionDrop || (st.inDungeon && st.dungeon?.modeId === "extraction")) {
+    const cyc = getExtractionCycleInfo(ctx.now());
+    const supLbl = grantExtractionSupply(st, cyc.isHard);
+    if (supLbl) tags.push(supLbl);
+    if (Math.random() < (cyc.isHard ? 0.50 : 0.32)) {
+      const gear = rollRaidGearItem(tier, cyc.isHard);
+      if (gear) {
+        addLootBagItem(st, gear);
+        tags.push(gear.kind === "raidMod" ? `🔧${gear.weaponName}/${gear.modName}` : `🔫${gear.weaponName}`);
+      }
+    }
+  }
+
   if (tier === 2 && Math.random() < 0.30) { st.tierBlueprints.t1 += 1; tags.push("📜T1藍圖x1"); }
   else if (tier === 3 && Math.random() < 0.40) { st.tierBlueprints.t2 += 1; tags.push("📜T2藍圖x1"); }
   else if (tier === 4) {
@@ -982,7 +1236,7 @@ export function openLootCrate(crate) {
   }
 
   ctx.playTone?.("loot");
-  ctx.showToast?.(`📦 獲得 T${loot.tier}【${loot.name}】＋${bonusCoins}幣 ${tags.join(" ")}`, 3200);
+  ctx.showToast?.(`📦 獲得 T${loot.tier}【${loot.name}】＋${bonusCoins}幣 ${tags.slice(0, 4).join(" ")}`, 3200);
   ctx.onLootPickup?.(loot, crate); ctx.updateHudDom?.(); ctx.syncSelf?.(true);
   return loot;
 }
@@ -994,9 +1248,10 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
 
   if ((vehicle.armor || 0) > 0) {
     armored = true;
-    const armorHit = isExplosive ? Math.round(dmg * 1.8) : Math.max(4, Math.round(dmg * 0.45));
+    // 輕裝悍馬車：一般步槍／衝鋒槍也能有效破甲與造成傷害
+    const armorHit = isExplosive ? Math.round(dmg * 1.8) : Math.max(4, Math.round(dmg * (vehicle.isHumvee ? 0.85 : 0.45)));
     vehicle.armor = Math.max(0, vehicle.armor - armorHit);
-    effDmg = isExplosive ? Math.round(dmg * 0.9) : Math.max(2, Math.round(dmg * 0.25));
+    effDmg = isExplosive ? Math.round(dmg * 0.9) : Math.max(2, Math.round(dmg * (vehicle.isHumvee ? 0.65 : 0.25)));
     if (!isExplosive) ctx.playTone?.("ricochet");
   }
   vehicle.hp = Math.max(0, vehicle.hp - effDmg);
@@ -1019,15 +1274,18 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
     let bountyCleared = false, totalCoins = vehicle.rewardCoins || 140, totalPts = vehicle.rewardPts || 16;
     if (v9Scene.bounty && v9Scene.bounty.type === "armor" && now <= v9Scene.bounty.expiresAt) {
       bountyCleared = true; totalCoins += v9Scene.bounty.rewardCoins || 250; totalPts += v9Scene.bounty.rewardPts || 25; v9Scene.bounty = null;
+      if (st) st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, now + 5000);
     }
     if (st) {
       ensureCraftBags(st);
       st.coins = (st.coins || 0) + totalCoins; st.points = (st.points || 0) + totalPts;
       if (vehicle.isTank) { grantRandomCraftParts(st, 5, 5, 3); st.techStones = (st.techStones || 0) + 2; }
+      else if (vehicle.isHumvee) { grantRandomCraftParts(st, 2, 3, 1); grantExtractionSupply(st, false); }
       else { grantRandomCraftParts(st, 4, 4, 2); st.techStones = (st.techStones || 0) + 1; }
     }
-    spawnLootCrate(vehicle.lat, vehicle.lng, vehicle.isTank ? 5 : 4, `${vehicle.name}殘骸箱`, { isExtractionDrop: Boolean(vehicle.isExtractionPatrol) });
-    ctx.showToast?.(bountyCleared ? `💥 懸賞完成！擊毀${vehicle.name} ＋${totalCoins} 幣 / ＋${totalPts} 分，掉落高階殘骸箱與細項零件！` : `💥 擊毀${vehicle.name}！＋${totalCoins} 幣 / ＋${totalPts} 分，已掉落高階殘骸箱與細項零件！`, 3200);
+    const crateTier = vehicle.isTank ? 5 : (vehicle.isHumvee ? 3 : 4);
+    spawnLootCrate(vehicle.lat, vehicle.lng, crateTier, `${vehicle.name}殘骸箱`, { isExtractionDrop: Boolean(vehicle.isExtractionPatrol) });
+    ctx.showToast?.(bountyCleared ? `💥 懸賞完成！擊毀${vehicle.name} ＋${totalCoins} 幣 / ＋${totalPts} 分（附 5 秒保護）` : `💥 擊毀${vehicle.name}！＋${totalCoins} 幣 / ＋${totalPts} 分，已掉落 T${crateTier} 殘骸箱！`, 3200);
     ctx.updateHudDom?.(); ctx.syncSelf?.(true);
     return { hit: true, armored, effDmg, destroyed: true, rewardCoins: totalCoins, rewardPts: totalPts, bountyCleared };
   }
@@ -1056,7 +1314,9 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
   let npcPos;
 
   if (forceTest) {
-    const sideOffsetBear = normDeg(playerHeading + (side === "right" ? 40 : -40));
+    // 清除先前的測試 NPC 避免重複堆疊
+    v9Scene.npcs = (v9Scene.npcs || []).filter((n) => !n.isTestEntity);
+    const sideOffsetBear = normDeg(playerHeading + (side === "right" ? 32 : -32));
     npcPos = offsetLatLng(playerLat, playerLng, distM, sideOffsetBear);
   } else {
     const roadPt = pickRoadsidePoint(playerLat, playerLng, NPC_SPAWN_MIN_M, NPC_SPAWN_MAX_M, playerHeading);
@@ -1074,17 +1334,20 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
   const taskType = Math.random() < 0.5 ? "collect" : "eliminate";
   const npcId = nextV9Id("road_npc");
   const roadNames = ["街頭線人「阿凱」", "流浪快遞員「小梅」", "前線偵察兵「老周」", "民間搜救員「阿傑」"];
+  const testNote = forceTest ? "\n【測試模式】無正式獎勵；完成或放棄後自動消失並 100% 回復彈藥與狀態" : "\n【報酬】＋140 幣 / ＋25 分 / 隨機零件x2（全程 PvP 免傷）";
   const npc = {
-    id: npcId, role: "road_npc", name: roadNames[Math.floor(Math.random() * roadNames.length)],
-    roleTag: "道路隨機委託", appearance: generateAppearanceFromSeed(npcId),
+    id: npcId, role: "road_npc", name: (forceTest ? "[測試]" : "") + roadNames[Math.floor(Math.random() * roadNames.length)],
+    roleTag: forceTest ? "測試道路委託" : "道路隨機委託",
+    isTestEntity: Boolean(forceTest),
+    appearance: generateAppearanceFromSeed(npcId),
     lat: npcPos.lat, lng: npcPos.lng, facing: bearingDeg(npcPos.lat, npcPos.lng, playerLat, playerLng),
     completed: false, expiresAt: now + NPC_LIFETIME_MS,
     roadMeta: { side, sideLabel, shape, shapeLabel, totalDistM, taskType },
     greeting: taskType === "collect"
-      ? `【目標】依序回收 3 個金色任務物資箱\n【路線】沿${sideLabel}・${shapeLabel}約 ${totalDistM}m（上方追蹤欄即時指路）\n【報酬】＋140 幣 / ＋25 分 / 隨機零件x2（全程 PvP 免傷）`
-      : `【目標】依序清剿 3 名道路游擊兵\n【路線】沿${sideLabel}・${shapeLabel}約 ${totalDistM}m（上方追蹤欄即時指路）\n【報酬】＋140 幣 / ＋25 分 / 隨機零件x2（全程 PvP 免傷）`,
+      ? `【目標】依序回收 3 個金色任務物資箱\n【路線】沿${sideLabel}・${shapeLabel}約 ${totalDistM}m（上方追蹤欄即時指路）${testNote}`
+      : `【目標】依序清剿 3 名道路游擊兵\n【路線】沿${sideLabel}・${shapeLabel}約 ${totalDistM}m（上方追蹤欄即時指路）${testNote}`,
     options: [
-      { label: `🚶 接取委託：${taskType === "collect" ? "回收 3 個物資箱" : "清剿 3 名游擊兵"} (+140幣 / +25分)`, action: "start_road_mission" },
+      { label: `🚶 接取委託：${taskType === "collect" ? "回收 3 個物資箱" : "清剿 3 名游擊兵"}${forceTest ? "（測試演練）" : " (+140幣 / +25分)"}`, action: "start_road_mission" },
       { label: "✖ 暫不接取", action: "close" },
     ],
   };
@@ -1097,11 +1360,14 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
 function startRoadMissionFromNpc(npc, st) {
   const m = npc.roadMeta;
   if (!m || !st) return;
+  const isTest = Boolean(npc.isTestEntity);
+  if (isTest) ctx.onTestRoadStart?.();
+
   const waypoints = buildNoCrossRoadRoute(st.lat, st.lng, st.heading || 0, m.side, m.totalDistM, m.shape);
   v9Scene.roadMission = {
-    id: nextV9Id("rm"), npcId: npc.id, side: m.side, shape: m.shape, shapeLabel: m.shapeLabel,
+    id: nextV9Id("rm"), npcId: npc.id, isTest, side: m.side, shape: m.shape, shapeLabel: m.shapeLabel,
     totalDistM: m.totalDistM, walkedM: 0, lastLat: st.lat, lastLng: st.lng,
-    waypoints, wpIdx: 0, taskType: m.taskType, goal: 3, done: 0, rewardCoins: 140, rewardPts: 25,
+    waypoints, wpIdx: 0, taskType: m.taskType, goal: 3, done: 0, rewardCoins: isTest ? 0 : 140, rewardPts: isTest ? 0 : 25,
   };
   npc.completed = true;
   spawnNextRoadMissionTarget(st, v9Scene.roadMission);
@@ -1112,19 +1378,21 @@ function startRoadMissionFromNpc(npc, st) {
 function spawnNextRoadMissionTarget(st, rm) {
   if (!rm || rm.done >= rm.goal) return;
   const wp = rm.waypoints[Math.min(rm.wpIdx, rm.waypoints.length - 1)];
-  const roadPt = pickRoadsidePoint(st.lat, st.lng, 22, 42, wp ? wp.bear : (st.heading || 0));
+  const roadPt = rm.isTest
+    ? offsetLatLng(st.lat, st.lng, 4.5, normDeg((st.heading || 0) + (rm.done - 1) * 28))
+    : pickRoadsidePoint(st.lat, st.lng, 22, 42, wp ? wp.bear : (st.heading || 0));
   const d = Math.round(distMeters(st.lat, st.lng, roadPt.lat, roadPt.lng));
   const bear = bearingDeg(st.lat, st.lng, roadPt.lat, roadPt.lng);
   const rel = getRelativeDirMeta(bear, st.heading || 0);
   const cardZh = getCardinalZh(bear);
 
   if (rm.taskType === "collect") {
-    spawnLootCrate(roadPt.lat, roadPt.lng, 2, "道路委託物資箱", { isRoadQuestItem: true });
+    spawnLootCrate(roadPt.lat, roadPt.lng, 2, "道路委託物資箱", { isRoadQuestItem: true, isTestDrop: Boolean(rm.isTest) });
     ctx.showToast?.(`🎯 任務目標 (${rm.done + 1}/${rm.goal})：物資箱位於 ${rel.arrow}${rel.label}(${cardZh}) ${d}m`, 2800);
   } else {
     const mob = createMobFromArchetype(Math.random() < 0.5 ? "grunt" : "flanker", roadPt.lat, roadPt.lng, 1, 1.0, st.floor || 1, ctx.now(), rm.done);
     mob.lat = roadPt.lat; mob.lng = roadPt.lng; mob.dispLat = roadPt.lat; mob.dispLng = roadPt.lng;
-    mob.isRoadQuestMob = true; mob.name = "道路游擊兵";
+    mob.isRoadQuestMob = true; mob.isTestMob = Boolean(rm.isTest); mob.name = rm.isTest ? "[測試]道路游擊兵" : "道路游擊兵";
     st.dungeonEnemies.push(mob);
     ctx.showToast?.(`🎯 任務目標 (${rm.done + 1}/${rm.goal})：游擊兵位於 ${rel.arrow}${rel.label}(${cardZh}) ${d}m`, 2800);
   }
@@ -1135,12 +1403,23 @@ function checkRoadMissionComplete(st) {
   const rm = v9Scene.roadMission;
   if (!rm || !st) return;
   if (rm.done >= rm.goal) {
-    ensureCraftBags(st);
-    st.coins = (st.coins || 0) + rm.rewardCoins; st.points = (st.points || 0) + rm.rewardPts;
-    const gained = grantRandomCraftParts(st, 2, 3, 1);
-    ctx.playTone?.("loot");
-    ctx.showToast?.(`🎉 道路 NPC 委託完成！獲得 ＋${rm.rewardCoins} 幣 / ＋${rm.rewardPts} 分 / ${gained.join(" ")}`, 3200);
+    const wasTest = Boolean(rm.isTest);
+    const npcId = rm.npcId;
     v9Scene.roadMission = null;
+    if (wasTest) {
+      // 測試任務結束：無獎勵、自動移除測試 NPC、100% 回復狀態
+      v9Scene.npcs = (v9Scene.npcs || []).filter((n) => n.id !== npcId && !n.isTestEntity);
+      v9Scene.crates = (v9Scene.crates || []).filter((c) => !c?.isRoadQuestItem);
+      ctx.onTestRoadFinished?.(true);
+    } else {
+      ensureCraftBags(st);
+      st.coins = (st.coins || 0) + rm.rewardCoins; st.points = (st.points || 0) + rm.rewardPts;
+      const gained = grantRandomCraftParts(st, 2, 3, 1);
+      st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
+      v9Scene.npcs = (v9Scene.npcs || []).filter((n) => n.id !== npcId);
+      ctx.playTone?.("loot");
+      ctx.showToast?.(`🎉 道路委託完成！＋${rm.rewardCoins} 幣 / ＋${rm.rewardPts} 分 / ${gained.join(" ")}（附 5 秒保護）`, 3200);
+    }
     ctx.updateHudDom?.(); ctx.syncSelf?.(true);
   } else {
     rm.wpIdx = Math.min(rm.waypoints.length - 1, rm.wpIdx + 1);
@@ -1148,29 +1427,104 @@ function checkRoadMissionComplete(st) {
   }
 }
 
+// ── 在公園多邊形內隨機挑選一個動態撤出口座標 ──
+function pickPointInsidePark(site, playerLat, playerLng, isTest) {
+  if (isTest) {
+    return offsetLatLng(playerLat, playerLng, 14 + Math.random() * 10, Math.random() * 360);
+  }
+  const cLat = site.centerLat ?? site.lat;
+  const cLng = site.centerLng ?? site.lng;
+  const poly = Array.isArray(site.polygon) && site.polygon.length >= 3 ? site.polygon : null;
+  const maxR = clamp(site.radiusM || 140, 45, 220);
+
+  for (let i = 0; i < 24; i++) {
+    const pt = offsetLatLng(cLat, cLng, 20 + Math.random() * (maxR * 0.78), Math.random() * 360);
+    if (!poly || isPointInPolygon(pt.lat, pt.lng, poly)) {
+      if (distMeters(playerLat, playerLng, pt.lat, pt.lng) >= 22 || i > 16) return pt;
+    }
+  }
+  return { lat: cLat, lng: cLng };
+}
+
+function rotateExtractionExit(site, playerLat, playerLng, now, isTest, silent = false) {
+  const pt = pickPointInsidePark(site, playerLat, playerLng, isTest);
+  const ex = {
+    id: nextV9Id("ext_exit"),
+    lat: pt.lat,
+    lng: pt.lng,
+    expiresAt: now + EXTRACTION_EXIT_ROTATE_MS,
+    label: "公園撤離點",
+  };
+  v9Scene.extractions = [ex];
+  ctx.onSitesUpdated?.();
+  if (!silent) {
+    const d = Math.round(distMeters(playerLat, playerLng, ex.lat, ex.lng));
+    ctx.showToast?.(`🚪 撤出口已更換至公園內新位置（距你 ${d}m，10 分鐘後輪換），請看地圖／雷達！`, 3000);
+  }
+  return ex;
+}
+
 function stepExtractionParkMode(state, now) {
   if (!state.inDungeon || state.dungeon?.modeId !== "extraction") return;
   const dg = state.dungeon;
   const isTest = Boolean(dg.site?.isTest);
+  const cyc = getExtractionCycleInfo(now);
 
   if (v9Scene.extractionRunId !== dg.runId) {
     v9Scene.extractionRunId = dg.runId;
+    v9Scene.extractionLastDiff = cyc.difficulty;
+    v9Scene.extractionLastWarnMin = -1;
     const protMs = isTest ? 6000 : SPAWN_PROTECTION_MS;
-    v9Scene.extractionNextAmbushAt = now + protMs + (isTest ? 3000 : 10000);
+    v9Scene.extractionNextAmbushAt = now + protMs + (isTest ? 4000 : 12000);
+    v9Scene.extractionNextCrateAt = now + 18000;
     v9Scene.extractionLastAliveCount = state.dungeonEnemies.filter((m) => m.hp > 0).length;
     state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, now + protMs);
+    rotateExtractionExit(dg.site, state.lat, state.lng, now, isTest, true);
     ctx.showToast?.(
       isTest
-        ? "🧪 測試大型公園突圍！6 秒後將刷出裝甲車／坦克巡邏隊（無獎勵與箱子）"
-        : "🌲 進入大型公園突圍！30 秒強制自動保護啟動，依公園真實邊界自由探索",
-      3000
+        ? `🧪 測試突圍模式 [${cyc.label}]！撤出口每 10 分鐘輪換，靠近 10m 可撤離`
+        : `🌲 進入大型公園突圍 [${cyc.label}]！無限回合搜刮，每 10 分鐘更換撤出口，30 秒強制保護中`,
+      3200
     );
   }
 
+  // 1) 動態撤出口 10 分鐘輪換
+  const curExit = getActiveExtractionPoint();
+  if (!curExit || now >= curExit.expiresAt) {
+    rotateExtractionExit(dg.site, state.lat, state.lng, now, isTest, false);
+  }
+
+  // 2) 4h 普通 / 2h 困難無縫輪替＋預告提示（交戰中舊敵人不消失、不突變）
+  if (cyc.remainMin <= 15) {
+    const mark = cyc.remainMin <= 1 ? 1 : (cyc.remainMin <= 5 ? 5 : (cyc.remainMin <= 10 ? 10 : 15));
+    if (v9Scene.extractionLastWarnMin !== mark) {
+      v9Scene.extractionLastWarnMin = mark;
+      ctx.showToast?.(`⏰ 突圍難度預告：即將在 ${cyc.remainMin} 分後更換為 ${cyc.nextLabel}（不會中斷現有戰鬥）`, 3200);
+    }
+  } else {
+    v9Scene.extractionLastWarnMin = -1;
+  }
+
+  if (v9Scene.extractionLastDiff && v9Scene.extractionLastDiff !== cyc.difficulty) {
+    v9Scene.extractionLastDiff = cyc.difficulty;
+    dg.difficulty = cyc.difficulty;
+    dg.variant = {
+      ...dg.variant,
+      difficulty: cyc.difficulty,
+      label: cyc.isHard ? "大型公園突圍·困難 (T5~T7)" : "大型公園突圍·普通 (T1~T4)",
+    };
+    ctx.showToast?.(
+      cyc.isHard
+        ? "🔥 突圍難度已無縫切換為【困難 T5~T7】！後續新刷敵軍將全面強化、獎勵大幅提升！"
+        : "🌿 突圍難度已無縫切換為【普通 T1~T4】！後續新刷敵軍恢復普通階級。",
+      3400
+    );
+  }
+
+  // 3) 公園真實邊界檢查
   if (!isTest) {
     const outDist = getDistanceToLargeParkBoundary(state.lat, state.lng, dg.site);
-    const outside = outDist > 12;
-    if (outside) {
+    if (outDist > 12) {
       if (!dg.oobUntil) {
         dg.oobUntil = now + 8000;
         ctx.showToast?.("⚠️ 已超出公園突圍邊界！8 秒內返回，否則掉落箱將全數消失！", 2600);
@@ -1184,30 +1538,58 @@ function stepExtractionParkMode(state, now) {
     }
   }
 
+  // 4) 清空區域敵軍時獎勵寶箱
   const aliveMobs = state.dungeonEnemies.filter((m) => m.hp > 0).length;
-  if (v9Scene.extractionLastAliveCount > 0 && aliveMobs === 0) {
-    if (isTest) {
-      ctx.showToast?.("🧪 測試區域敵軍已肅清（測試模式不生成寶箱）", 2000);
-    } else {
-      const tier = clamp(v9Scene.extractionZoneTier + (Math.random() < 0.35 ? 1 : 0), 1, 5);
-      const pos = offsetLatLng(state.lat, state.lng, 8, state.heading || 0);
-      spawnLootCrate(pos.lat, pos.lng, tier, `突圍清區寶箱 T${tier}`, { isExtractionDrop: true });
-      ctx.showToast?.(`📦 區域敵軍已肅清！前方生成 T${tier} 突圍寶箱`, 2400);
-    }
+  if (v9Scene.extractionLastAliveCount > 0 && aliveMobs === 0 && !isTest) {
+    const tier = clamp((cyc.isHard ? 3 : 1) + (Math.random() < 0.45 ? 1 : 0) + (Math.random() < 0.2 ? 1 : 0), 1, 5);
+    const pos = offsetLatLng(state.lat, state.lng, 6, state.heading || 0);
+    spawnLootCrate(pos.lat, pos.lng, tier, `突圍清區寶箱 T${tier}`, { isExtractionDrop: true });
+    ctx.showToast?.(`📦 區域敵軍已肅清！前方生成 T${tier} 突圍寶箱`, 2400);
   }
   v9Scene.extractionLastAliveCount = aliveMobs;
 
+  // 5) 不定時於公園內刷新戰利品箱（讓玩家持續有東西搜刮）
+  if (!isTest && now >= v9Scene.extractionNextCrateAt) {
+    v9Scene.extractionNextCrateAt = now + 35000 + Math.random() * 25000;
+    const extCrates = v9Scene.crates.filter((c) => !c.opened && c.isExtractionDrop);
+    if (extCrates.length < 3) {
+      const cPos = offsetLatLng(state.lat, state.lng, 16 + Math.random() * 26, Math.random() * 360);
+      const r = Math.random();
+      const tier = cyc.isHard
+        ? (r < 0.15 ? 5 : (r < 0.50 ? 4 : 3))
+        : (r < 0.08 ? 4 : (r < 0.30 ? 3 : (r < 0.70 ? 2 : 1)));
+      spawnLootCrate(cPos.lat, cPos.lng, tier, `突圍物資箱 T${tier}`, { isExtractionDrop: true });
+    }
+  }
+
+  // 6) 無限回合不定時刷新敵對生物與巡邏載具（普通優先悍馬車、困難才出裝甲車／坦克）
   if (now >= (state.forcedShieldUntil || 0) && now >= v9Scene.extractionNextAmbushAt) {
-    v9Scene.extractionNextAmbushAt = now + (isTest ? 20000 : 28000) + Math.random() * 15000;
+    v9Scene.extractionNextAmbushAt = now + (isTest ? 16000 : 18000) + Math.random() * 14000;
     const roll = Math.random();
-    if (roll < 0.35 && v9Scene.vehicles.length < 1) {
-      spawnArmoredVehicle("tank", state.lat, state.lng, state.heading || 0, 32, { isExtractionPatrol: true, isTestEntity: isTest });
-    } else if (roll < 0.72 && v9Scene.vehicles.length < 1) {
-      spawnArmoredVehicle("apc", state.lat, state.lng, state.heading || 0, 26, { isExtractionPatrol: true, isTestEntity: isTest });
-    } else if (aliveMobs < 4) {
-      const adds = ["commando", "flanker"].map((k, i) => createMobFromArchetype(k, state.lat, state.lng, 2, 1.0, state.floor || 1, now, 200 + i));
-      state.dungeonEnemies.push(...adds);
-      ctx.showToast?.("⚠️ 公園巡邏小部隊發起突襲！", 2200);
+    const hasVeh = v9Scene.vehicles.some((v) => v.hp > 0);
+
+    if (!hasVeh && roll < (cyc.isHard ? 0.36 : 0.26)) {
+      if (cyc.isHard) {
+        const vKind = Math.random() < 0.45 ? "tank" : "apc";
+        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, 30, { isExtractionPatrol: true, isTestEntity: isTest });
+      } else {
+        // 普通難度大幅以「武裝悍馬車」替代重裝載具，保護初期玩家
+        const vKind = Math.random() < 0.80 ? "humvee" : "apc";
+        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, 26, { isExtractionPatrol: true, isTestEntity: isTest });
+      }
+    } else if (aliveMobs < 5) {
+      const pool = cyc.isHard
+        ? ["heavy_mg", "flamer", "jammer", "berserker", "sniper", "shield", "commando", "grenadier"]
+        : ["grunt", "rusher", "drone", "flanker", "berserker", "medic", "jammer", "shield"];
+      const spawnCnt = Math.min(5 - aliveMobs, 1 + Math.floor(Math.random() * 2));
+      for (let i = 0; i < spawnCnt; i++) {
+        const k = pool[Math.floor(Math.random() * pool.length)];
+        const tier = rollWeightedTier(cyc.isHard);
+        const mob = createMobFromArchetype(k, state.lat, state.lng, 0, 1.0, state.floor || 1, now, 200 + i, tier);
+        mob.isExtractionMob = true;
+        state.dungeonEnemies.push(mob);
+      }
+      ctx.showToast?.(cyc.isHard ? "⚠️ 困難精銳巡邏隊來襲！" : "⚠️ 公園巡邏敵軍接近中！", 2000);
     }
   }
 }
@@ -1260,7 +1642,7 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
 
   if (v9Scene.bounty && now > v9Scene.bounty.expiresAt) {
     v9Scene.bounty = null;
-    ctx.showToast?.("⏳ 裝甲車緊急懸賞已逾時失效", 2000);
+    ctx.showToast?.("⏳ 巡邏載具緊急懸賞已逾時失效", 2000);
     ctx.updateHudDom?.();
   }
   if (!Array.isArray(v9Scene.vehicles) || v9Scene.vehicles.length === 0) return;
@@ -1277,7 +1659,15 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
     veh.turretHeading = lerpAngle(veh.turretHeading ?? veh.heading, bearToPlayer, Math.min(1, dt * 2.6));
 
     if (playerAlive && !state.shieldOn && !state.vehicleShieldOn && now >= (state.forcedShieldUntil || 0) && dist <= (veh.range || 80)) {
-      if (veh.chargeEndAt && now >= veh.chargeEndAt) {
+      if (veh.isHumvee) {
+        // 悍馬車：機槍連續壓制（無主砲蓄力秒殺）
+        if (now >= (veh.nextAttackAt || 0) && Math.abs(diffDeg(veh.turretHeading, bearToPlayer)) <= 28) {
+          veh.recoilUntil = now + 140;
+          veh.nextAttackAt = now + (veh.attackMs || 950);
+          ctx.playTone?.("hit");
+          ctx.onPlayerHit?.(veh.dmg || 11, veh.name || "武裝悍馬車", "torso", { isExplosive: false, isPve: true, fromTestVehicle: Boolean(veh.isTestEntity) });
+        }
+      } else if (veh.chargeEndAt && now >= veh.chargeEndAt) {
         veh.chargeEndAt = 0; veh.recoilUntil = now + 260; veh.nextAttackAt = now + (veh.attackMs || 3800);
         ctx.playTone?.("cannon");
         ctx.onPlayerHit?.(veh.dmg || 20, veh.name || "裝甲載具", "torso", { isExplosive: Boolean(veh.isTank), isPve: true, fromTestVehicle: Boolean(veh.isTestEntity) });
@@ -1322,20 +1712,29 @@ export function spawnNPCByRole(role, playerLat, playerLng, playerHeading = 0, fo
 function executeNpcOption(npc, opt) {
   const st = ctx.getState?.();
   if (!st || !opt) return;
-  if (opt.action === "close") { closeNPCDialog(); return; }
+  if (opt.action === "close") {
+    if (npc.isTestEntity && !v9Scene.roadMission) {
+      v9Scene.npcs = (v9Scene.npcs || []).filter((n) => n.id !== npc.id);
+    }
+    closeNPCDialog();
+    return;
+  }
   if (opt.action === "start_road_mission") {
     if (npc.completed) { ctx.showToast?.("此道路委託已經接取過了！", 1500); closeNPCDialog(); return; }
     startRoadMissionFromNpc(npc, st); closeNPCDialog(); return;
   }
   if (opt.action === "sell_all_loot") {
+    if (st.inDungeon) { ctx.showToast?.("🚫 副本／突圍進行中禁止販售物品", 1800); return; }
     const bag = Array.isArray(st.lootBag) ? st.lootBag : [];
     if (bag.length === 0) { ctx.showToast?.("🎒 背包內目前沒有戰利品可出售", 2000); return; }
-    const earned = Math.round(bag.reduce((s, it) => s + Number(it.sellCoins || 25), 0) * (opt.bonusMult || 1.15));
+    const earned = Math.round(bag.reduce((s, it) => s + Number(it.sellCoins || 25) * Math.max(1, Number(it.count || 1)), 0) * (opt.bonusMult || 1.15));
+    const totalCnt = bag.reduce((s, it) => s + Math.max(1, Number(it.count || 1)), 0);
     st.lootBag = []; st.coins = (st.coins || 0) + earned;
-    ctx.playTone?.("loot"); ctx.showToast?.(`💰 已高價出售 ${bag.length} 件戰利品！獲得 ＋${earned} 戰爭信用`, 2400);
-    ctx.onSellAllLoot?.(earned, bag.length); ctx.updateHudDom?.(); ctx.syncSelf?.(true); closeNPCDialog(); return;
+    ctx.playTone?.("loot"); ctx.showToast?.(`💰 已高價出售 ${totalCnt} 件戰利品！獲得 ＋${earned} 戰爭信用`, 2400);
+    ctx.onSellAllLoot?.(earned, totalCnt); ctx.updateHudDom?.(); ctx.syncSelf?.(true); closeNPCDialog(); return;
   }
   if (opt.action === "buy_supply") {
+    if (st.inDungeon) { ctx.showToast?.("🚫 副本／突圍進行中禁止購買物品", 1800); return; }
     const cost = st.devTestMode ? 0 : Number(opt.costCoins || 85);
     if (!st.devTestMode && (st.coins || 0) < cost) { ctx.showToast?.(`🪙 戰爭信用不足（需要 ${cost} 幣）`, 1600); return; }
     if (!st.devTestMode) st.coins -= cost;
@@ -1354,16 +1753,17 @@ function executeNpcOption(npc, opt) {
       else st.quickSupplies[reqId] -= 1;
     }
     st.coins = (st.coins || 0) + 120; st.points = (st.points || 0) + 15; npc.completed = true;
+    st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
     const cratePos = offsetLatLng(npc.lat, npc.lng, 2.5, st.heading || 0);
     spawnLootCrate(cratePos.lat, cratePos.lng, 5, "灰狼的機密珍品箱");
-    ctx.playTone?.("loot"); ctx.showToast?.("💉 救援成功！獲得 ＋120 幣 / ＋15 分，身旁出現 T5 珍品箱！", 2800);
+    ctx.playTone?.("loot"); ctx.showToast?.("💉 救援成功！＋120 幣 / ＋15 分，身旁出現 T5 珍品箱（附 5 秒保護）", 2800);
     ctx.renderSupplyStrip?.(); ctx.updateHudDom?.(); ctx.syncSelf?.(true); closeNPCDialog(); return;
   }
   if (opt.action === "start_armor_bounty") {
     v9Scene.bounty = { type: "armor", expiresAt: ctx.now() + (opt.durationSec || 180) * 1000, rewardCoins: opt.rewardCoins || 250, rewardPts: opt.rewardPts || 25 };
     npc.completed = true;
-    if (!v9Scene.vehicles.some((v) => v.hp > 0)) spawnArmoredVehicle("apc", st.lat, st.lng, st.heading || 0, 26);
-    ctx.playTone?.("npc"); ctx.showToast?.(`🎯 懸賞啟動！${opt.durationSec || 180} 秒內擊毀裝甲車即領 ＋${v9Scene.bounty.rewardCoins} 幣`, 2600);
+    if (!v9Scene.vehicles.some((v) => v.hp > 0)) spawnArmoredVehicle("humvee", st.lat, st.lng, st.heading || 0, 26);
+    ctx.playTone?.("npc"); ctx.showToast?.(`🎯 懸賞啟動！${opt.durationSec || 180} 秒內擊毀巡邏載具即領 ＋${v9Scene.bounty.rewardCoins} 幣`, 2600);
     ctx.updateHudDom?.(); closeNPCDialog(); return;
   }
   if (opt.action === "repair_gear") {
@@ -1373,7 +1773,8 @@ function executeNpcOption(npc, opt) {
     st.armorHp = st.maxArmorHp || 200;
     if (st.hasRiotShield || st.devTestMode) { st.riotHp = 300; st.riotBrokenUntil = 0; }
     st.hp = Math.min(100, (st.hp || 100) + 25); npc.completed = true;
-    ctx.playTone?.("hit"); ctx.showToast?.("🔧 現場焊補完成！防彈衣與防爆盾已補滿並回復 +25 HP", 2200);
+    st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
+    ctx.playTone?.("hit"); ctx.showToast?.("🔧 現場焊補完成！防彈衣與防爆盾已補滿並回復 +25 HP（附 5 秒保護）", 2200);
     ctx.onRepairGear?.(); ctx.updateHudDom?.(); ctx.syncSelf?.(true); closeNPCDialog();
   }
 }
@@ -1412,8 +1813,13 @@ export function openNPCDialog(npc) {
 }
 
 export function closeNPCDialog() {
+  const wasActive = Boolean(v9Scene.activeNpc);
   document.getElementById("npc-dialog-box")?.classList.add("hidden");
   v9Scene.activeNpc = null;
+  const st = ctx.getState?.();
+  if (wasActive && st && !st.inDungeon) {
+    st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
+  }
   ctx.syncSelf?.(true);
 }
 
