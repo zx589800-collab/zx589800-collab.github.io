@@ -1,9 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版 - 上半部)
-// 1. 修復遊客模式 permission-denied（補上 Firebase 匿名驗證＋Safari 長輪詢自動偵測）
-// 2. 新增分級射擊與戰鬥震動回饋（依槍種、爆裂、受擊、換彈完成區分震動波形）
-// 3. 強化室內空間作戰（CQB）AI 偵測頻率與近距離半身辨識（搭配 renderer.js 視覺優先吸附）
-// 4. 保留四大時機強制 5 秒保護、突圍無限回合、撤離自動歸納與測試狀態還原
+// 1. 串接 V10.0 全 110 支槍械：支援副武 40mm 榴彈手槍（P13/P14）、六發輪轉榴彈（M32 MGL/RG-6）與彈鏈機槍四段換彈
+// 2. 輪轉／泵動榴彈與泵動霰彈皆支援逐發塞彈與開火打斷，並修復 40mm 榴彈專屬發射音效與轉輪 60° 旋轉同步
+// 3. 保留遊客 Firebase 匿名驗證、分級射擊震動回饋、室內 CQB 視覺優先吸附、四大時機 5 秒保護與測試狀態還原
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -90,6 +89,7 @@ const FLASH_BLIND_MS = 3500;
 const SMOKE_RADIUS_M = 10;
 const SMOKE_DURATION_MS = 15000;
 const PUMP_SHELL_RELOAD_MS = 480;
+const GL_SHELL_RELOAD_MS = 620;
 const STASH_COMBAT_LOCK_MS = 60 * 1000;
 const SHIELD_HIT_LOCK_MS = 2 * 60 * 1000;
 const SHIELD_KILL_LOCK_MS = 5 * 60 * 1000;
@@ -138,8 +138,15 @@ const I18N = {
 };
 
 const HEAVY_CATS = new Set(["lmg", "sniper", "launcher"]);
+const MAG_SHOTGUN_IDS = new Set(["SG05", "SG06", "SG07", "SG08", "SG11"]);
 const isHeavyWeapon = (w) => Boolean(w && HEAVY_CATS.has(w.cat));
-const isPumpShotgun = (w) => Boolean(w && w.cat === "shotgun" && !w.auto && String(w.id).toUpperCase() !== "SG06");
+const isLauncherWeapon = (w) => Boolean(w && (w.cat === "launcher" || w.ammo === "40mm"));
+const isPumpShotgun = (w) => Boolean(
+  w && (w.reloadType === "pump" || (w.cat === "shotgun" && !w.auto && !MAG_SHOTGUN_IDS.has(String(w.id).toUpperCase())))
+);
+const isShellByShellWeapon = (w) => Boolean(
+  w && (isPumpShotgun(w) || w.reloadType === "revolver_gl" || w.reloadType === "pump_gl")
+);
 
 const HELMET_TIERS = {
   1: { tier: 1, name: "T1 戰術頭盔", maxHp: 60,  reduce: 0.40 },
@@ -160,12 +167,13 @@ const CAT_META = {
 };
 
 const DEFAULT_WEAPONS = [
-  { id: "A01", cat: "ar",     tier: 1, name: "M4A1 卡賓槍",  shortName: "M4A1",  slot: 0, modelId: "rifle",  range: 420, dmg: 38, rpm: 780, mag: 30, reloadMs: 2200, spread: 1.9, recoil: 1.25, headMult: 2.1, limbMult: 0.75, auto: true,  scopes: [1], ammo: "556", weight: 3.1, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser", "barrel"] },
-  { id: "S01", cat: "smg",    tier: 1, name: "MP5A3 衝鋒槍", shortName: "MP5A3", slot: 1, modelId: "smg",    range: 180, dmg: 29, rpm: 800, mag: 30, reloadMs: 2100, spread: 2.8, recoil: 1.25, headMult: 2.0, limbMult: 0.75, auto: true,  scopes: [1], ammo: "9mm", weight: 2.6, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser"] },
-  { id: "P01", cat: "pistol", tier: 1, name: "M9A3 貝瑞塔",  shortName: "M9A3",  slot: 2, modelId: "pistol", range: 90,  dmg: 28, rpm: 380, mag: 15, reloadMs: 1500, spread: 2.4, recoil: 1.15, headMult: 2.0, limbMult: 0.75, auto: false, scopes: [1], ammo: "9mm", weight: 0.95, attachSlots: ["optic", "muzzle", "mag", "laser"] },
+  { id: "A01", cat: "ar",     tier: 1, name: "M4A1 卡賓槍",  shortName: "M4A1",  slot: 0, modelId: "rifle",  range: 420, dmg: 38, rpm: 780, mag: 30, reloadMs: 2200, reloadType: "mag", spread: 1.9, recoil: 1.25, headMult: 2.1, limbMult: 0.75, auto: true,  scopes: [1], ammo: "556", weight: 3.1, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser", "barrel"] },
+  { id: "S01", cat: "smg",    tier: 1, name: "MP5A3 衝鋒槍", shortName: "MP5A3", slot: 1, modelId: "smg",    range: 180, dmg: 29, rpm: 800, mag: 30, reloadMs: 2100, reloadType: "mag", spread: 2.8, recoil: 1.25, headMult: 2.0, limbMult: 0.75, auto: true,  scopes: [1], ammo: "9mm", weight: 2.6, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser"] },
+  { id: "P01", cat: "pistol", tier: 1, name: "M9A3 貝瑞塔",  shortName: "M9A3",  slot: 2, modelId: "pistol", range: 90,  dmg: 28, rpm: 380, mag: 15, reloadMs: 1500, reloadType: "mag", spread: 2.4, recoil: 1.15, headMult: 2.0, limbMult: 0.75, auto: false, scopes: [1], ammo: "9mm", weight: 0.95, attachSlots: ["optic", "muzzle", "mag", "laser"] },
 ];
 
-const AUTO_OVERRIDE_IDS = new Set(["P07", "SG07", "SG08"]);
+const AUTO_OVERRIDE_IDS = new Set(["P07", "P17", "SG07", "SG08", "SG11"]);
+const GL_ID_SET = new Set(["P13", "P14", "R01", "R03", "R06", "R07", "R10"]);
 
 function buildWeaponCatalog() {
   const rawList = Array.isArray(window.WEAPONS_DATA) ? window.WEAPONS_DATA : [];
@@ -174,7 +182,7 @@ function buildWeaponCatalog() {
     const meta = CAT_META[r.cat] || CAT_META.ar;
     const idStr = String(r.id);
     const upId = idStr.toUpperCase();
-    const isGl = upId.startsWith("GL") || upId.startsWith("G") || r.ammo === "40mm";
+    const isGl = r.ammo === "40mm" || GL_ID_SET.has(upId) || upId.startsWith("GL");
     const fullName = typeof r.name === "object" ? (r.name.zh || r.name.en || idStr) : String(r.name || idStr);
     const shortName = fullName.split(" ")[0].slice(0, 6);
     const tier = clamp(Number(r.tier || 1), 1, 4);
@@ -182,12 +190,13 @@ function buildWeaponCatalog() {
       ? 1.25 : ((r.cat === "sniper" || r.cat === "dmr") ? 1.40 : (r.cat === "shotgun" ? 1.55 : 1.75));
     const baseSpread = Number((Number(r.spread ?? 1.5) * spreadScale).toFixed(2));
     const ammoType = r.cat === "launcher" ? (isGl ? "40mm" : "rocket") : (r.ammo || "556");
-    const range = r.cat === "launcher" ? (isGl ? 120 : 300) : meta.range;
+    const range = Number(r.range) || (r.cat === "launcher" ? (isGl ? 120 : 300) : meta.range);
     return {
       id: idStr, cat: r.cat || "ar", tier, name: fullName, shortName,
       slot: meta.slot, modelId: isGl ? "gl" : meta.modelId, range,
       dmg: Number(r.dmg || 30), rpm: Number(r.rpm || 450), mag: Math.max(1, Number(r.mag || 30)),
-      reloadMs: clamp(Math.round(Number(r.reload || 2.0) * 1000), 800, 4800),
+      reloadMs: clamp(Math.round(Number(r.reload || 2.0) * 1000), 800, 5600),
+      reloadType: r.reloadType || "mag",
       spread: baseSpread, recoil: Number((Number(r.recoil ?? 1.1) * 1.20).toFixed(2)),
       headMult: Number(r.headMult || 2.0), limbMult: Number(r.limbMult || 0.75),
       auto: AUTO_OVERRIDE_IDS.has(idStr) ? true : meta.auto, scopes: meta.scopes.slice(),
@@ -209,7 +218,9 @@ function isAttachmentAllowedForWeapon(baseW, slotKey, att) {
   const aid = String(att.id || "").toLowerCase();
   const aname = String(att.name?.zh || att.name?.en || "").toLowerCase();
   const zoom = Number(att.mods?.zoom || 1);
-  if (cat === "launcher") return slotKey === "laser" || (slotKey === "optic" && zoom <= 1.5);
+  if (cat === "launcher" || (cat === "pistol" && baseW.ammo === "40mm")) {
+    return slotKey === "laser" || (slotKey === "optic" && zoom <= 1.5);
+  }
   if (cat === "pistol") {
     if (slotKey === "optic" && zoom >= 2) return false;
     if (slotKey === "stock" || slotKey === "grip" || slotKey === "barrel") return false;
@@ -799,7 +810,7 @@ function getComputedWeaponStats(weaponId) {
   return {
     ...base,
     dmg: Math.round(base.dmg * dmgMult), mag: Math.max(1, Math.round(base.mag * magMult)),
-    reloadMs: clamp(Math.round(base.reloadMs * reloadMult), 650, 5000),
+    reloadMs: clamp(Math.round(base.reloadMs * reloadMult), 650, 5600),
     spread: Number((base.spread * spreadMult).toFixed(2)), recoil: Number((base.recoil * recoilMult).toFixed(2)),
     range: Math.round(base.range * rangeMult), weight: Number(Math.max(0.5, base.weight + extraWeight).toFixed(2)), scopes,
   };
@@ -1465,15 +1476,17 @@ function getCurrentZoom() {
 
 function syncDistanceWheelPanel() {
   const w = getCurrentWeapon();
-  if (!state.heldThrowable && (state.rocketEquipped || w?.cat === "launcher")) {
-    state.rocketDist = calcPitchLauncherDist(state.pitch, w);
+  if (!state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(w))) {
+    const maxR = Number(w?.range) || 120;
+    state.rocketDist = clamp(calcPitchLauncherDist(state.pitch, w), 10, maxR);
   }
 }
 
 function setActiveWheelDist(val) {
   const w = getCurrentWeapon();
   const meta = getLauncherRangeMeta(w);
-  state.rocketDist = clamp(Math.round(Number(val) || meta.midDist), meta.minDist, meta.maxDist);
+  const maxD = Math.min(meta.maxDist, Number(w?.range) || meta.maxDist);
+  state.rocketDist = clamp(Math.round(Number(val) || meta.midDist), meta.minDist, maxD);
   state.launcherPreviewDist = state.rocketDist;
 }
 
@@ -1501,7 +1514,7 @@ function renderWeaponStrip() {
       btn.innerHTML = `<span class="wp-name">${slotLabels[idx]} ${escHtml(baseName)}</span><span class="wp-range">${w.range}m</span>`;
       btn.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        if (state.riotActive && idx !== 2) { showToast("🛡️ 舉盾狀態下僅能使用副武器（手槍）", 1400); return; }
+        if (state.riotActive && idx !== 2) { showToast("🛡️ 舉盾狀態下僅能使用副武器（手槍／單手榴彈）", 1400); return; }
         const changed = state.weaponIdx !== idx || Boolean(state.heldThrowable) || Boolean(state.rocketEquipped);
         state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
         state.weaponIdx = idx; state.spreadDeg = w.spread;
@@ -1535,8 +1548,10 @@ function startReload() {
   const adrB = getActiveAdrenaline(state, now) === "adrB";
   state.reloadStartAt = now;
 
-  if (isPumpShotgun(w)) {
-    const shellMs = Math.round(PUMP_SHELL_RELOAD_MS * (adrB ? 0.7 : 1));
+  if (isShellByShellWeapon(w)) {
+    const isGlShell = w.reloadType === "revolver_gl" || w.reloadType === "pump_gl";
+    const baseInterval = isGlShell ? GL_SHELL_RELOAD_MS : PUMP_SHELL_RELOAD_MS;
+    const shellMs = Math.round(baseInterval * (adrB ? 0.7 : 1));
     const shellsToLoad = Math.min(need, reserve);
     const totalMs = shellMs * shellsToLoad;
     state.pumpReloadActive = true;
@@ -1544,7 +1559,7 @@ function startReload() {
     state.pumpNextShellAt = now + shellMs;
     state.reloadTotalMs = totalMs;
     state.reloadingUntil = now + totalMs;
-    playReloadStage("pump_start");
+    playReloadStage(w.reloadType === "revolver_gl" ? "gl_open" : "pump_start");
   } else {
     const totalMs = Math.round(w.reloadMs * (adrB ? 0.7 : 1));
     state.pumpReloadActive = false;
@@ -1599,13 +1614,14 @@ function computeThrowSolution(type, now, applyRandomOffset = false) {
 
 function computeLauncherSolution(weapon, now) {
   const meta = getLauncherRangeMeta(weapon);
+  const effMaxDist = Math.min(meta.maxDist, Number(weapon?.range) || meta.maxDist);
   const canvas = $("ar-canvas");
   const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
   const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
   let best = null, bestErr = 98;
   for (const t of projected) {
     if (t.dead || t.isAlly || t.wallBlocked) continue;
-    if (t.dist > meta.maxDist) continue;
+    if (t.dist > effMaxDist) continue;
     const err = Math.hypot(t.sx - cw / 2, t.sy - ch / 2);
     if (err < bestErr) { bestErr = err; best = t; }
   }
@@ -1613,11 +1629,11 @@ function computeLauncherSolution(weapon, now) {
     const tLat = best.raw.dispLat ?? best.raw.lat, tLng = best.raw.dispLng ?? best.raw.lng;
     const lockedName = best.raw.name || best.raw.codename || "目標";
     return {
-      distM: clamp(Math.round(best.dist), meta.minDist, meta.maxDist),
+      distM: clamp(Math.round(best.dist), meta.minDist, effMaxDist),
       lat: tLat, lng: tLng, lockedName, meta,
     };
   }
-  const distM = calcPitchLauncherDist(state.pitch, weapon);
+  const distM = clamp(calcPitchLauncherDist(state.pitch, weapon), meta.minDist, effMaxDist);
   const dest = offsetLatLng(state.lat, state.lng, distM, state.heading);
   return { distM, lat: dest.lat, lng: dest.lng, lockedName: "", meta };
 }
@@ -1663,7 +1679,11 @@ function fireOneShot() {
   }
 
   const w = getCurrentWeapon();
-  if (state.rocketEquipped || w.cat === "launcher") {
+  if (state.rocketEquipped || isLauncherWeapon(w)) {
+    if (state.pumpReloadActive && state.reloadingUntil > now && (state.ammo[state.weaponIdx] || 0) >= 1) {
+      clearReloadState();
+      if (w.reloadType === "revolver_gl") playReloadStage("gl_close");
+    }
     if (now - state.lastShotMs < 60000 / Math.max(16, w.rpm) || state.reloadingUntil > now) return;
     if ((state.ammo[state.weaponIdx] || 0) <= 0) {
       playTone("empty");
@@ -1686,9 +1706,18 @@ function fireOneShot() {
       startMs: now, detonateAt: now + clamp(lSol.distM * 16, 220, 1900),
       isGl: lSol.meta.isGrenadeLauncher,
     });
-    playGunshot("rocket");
+    playGunshot(lSol.meta.isGrenadeLauncher ? "gl" : "rocket");
     triggerHaptic("launcher");
-    triggerWeaponFireFx(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", getSoundStyle());
+    if (w.reloadType === "pump_gl") {
+      setTimeout(() => {
+        if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack");
+      }, 120);
+    }
+    triggerWeaponFireFx(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", getSoundStyle(), {
+      rawWeaponId: w.id,
+      reloadType: w.reloadType || "",
+      isPump: w.reloadType === "pump_gl",
+    });
     if (lSol.lockedName) {
       showToast(`${lSol.meta.icon} 鎖定 ${lSol.lockedName} 落彈 (${lSol.distM}m)`, 1100);
     }
@@ -1727,6 +1756,7 @@ function fireOneShot() {
 
   triggerWeaponFireFx(w.modelId || w.id, getSoundStyle(), {
     rawWeaponId: w.id,
+    reloadType: w.reloadType || "",
     isAuto: Boolean(w.auto),
     isPump,
   });
@@ -2371,7 +2401,7 @@ async function syncSelf(force = false, fastFire = false) {
   lastSyncMs = now;
   const npcSafe = isNpcSafeModeActive();
   const curW = getCurrentWeapon();
-  const weaponModel = state.riotActive ? "pistol" : (curW?.modelId || "rifle");
+  const weaponModel = state.riotActive ? (getSlotWeapon(2)?.modelId || "pistol") : (curW?.modelId || "rifle");
   try {
     const rawPayload = state.devTestMode
       ? {
@@ -2620,7 +2650,7 @@ function updateHudDom() {
 
   updateMissionTrackerDom(now);
 
-  const curW = getCurrentWeapon(), isLauncherMode = !state.heldThrowable && (state.rocketEquipped || curW.cat === "launcher");
+  const curW = getCurrentWeapon(), isLauncherMode = !state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(curW));
   const btnFire = $("btn-fire");
   if (btnFire) {
     btnFire.classList.toggle("shield-unlock-mode", manualUnlock);
@@ -2816,16 +2846,17 @@ function mainLoop(ts) {
     if (now >= state.pumpNextShellAt) {
       const cur = state.ammo[state.weaponIdx] || 0;
       const avail = state.devTestMode ? 9999 : Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
+      const isGlShell = w.reloadType === "revolver_gl" || w.reloadType === "pump_gl";
       if (cur < w.mag && avail > 0) {
         state.ammo[state.weaponIdx] = cur + 1;
         if (!state.devTestMode) state.ammoReserve[w.ammo] = avail - 1;
-        playReloadStage("shell_in");
+        playReloadStage(isGlShell ? "gl_shell_in" : "shell_in");
       }
       const nextCur = state.ammo[state.weaponIdx] || 0;
       const nextAvail = state.devTestMode ? 9999 : Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
       if (nextCur >= w.mag || nextAvail <= 0) {
         clearReloadState();
-        playReloadStage("pump_rack");
+        playReloadStage(w.reloadType === "revolver_gl" ? "gl_close" : "pump_rack");
         triggerHaptic("reload_done");
       } else {
         state.pumpNextShellAt = now + state.pumpShellIntervalMs;
@@ -2858,7 +2889,7 @@ function mainLoop(ts) {
   if (state.heldThrowable) {
     const sol = computeThrowSolution(state.heldThrowable, now, false);
     state.throwPreviewDist = sol.distM; state.throwLockedName = sol.lockedName;
-  } else if (state.rocketEquipped || w.cat === "launcher") {
+  } else if (state.rocketEquipped || isLauncherWeapon(w)) {
     const lSol = computeLauncherSolution(w, now);
     state.launcherPreviewDist = lSol.distM;
     state.launcherLockedName = lSol.lockedName;
