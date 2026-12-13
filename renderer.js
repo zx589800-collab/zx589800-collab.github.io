@@ -1,9 +1,9 @@
 // ==========================================================
-// renderer.js v10.0 (室內 CQB 視覺優先強吸附＋動態撤出口＋副本淨空＋重疊多互動＋戶外 3D 射線貼合完整版)
-// 1. 強化室內空間作戰：同樓層 55m 內無視 GPS 飄移方位，鏡頭拍到真人直接強吸附 3D 模型與命中框（含平滑防抖）
-// 2. 突圍撤出口：雷達 150m 內亮綠脈衝菱形（150m 外貼邊亮綠箭頭），AR 靠近 10m 顯示撤離光柱與撤離鈕
-// 3. 重疊互動拆分為獨立按鈕（NPC / 寶箱 / 副本並存顯示），進入副本後自動隱藏副本範圍內野外 NPC 與寶箱
-// 4. 適配 5 種新敵對生物（含偵察無人機浮空判定框）與武裝悍馬車圖示，維持 3D/2D 鎖定投影與動態散布
+// renderer.js v10.0 (副武 40mm 榴彈同步爆圈準心＋室內 CQB 視覺優先強吸附＋動態撤出口＋副本淨空＋重疊多互動完整版)
+// 1. 副武 40mm 榴彈（P13/P14）比照重武榴彈：AR 橘色 10m 爆傷圈、仰角控距、過近自傷警示與雷達落點爆圈同步
+// 2. 強化室內空間作戰：同樓層 55m 內無視 GPS 飄移方位，鏡頭拍到真人直接強吸附 3D 模型與命中框（含平滑防抖）
+// 3. 突圍撤出口：雷達 150m 內亮綠脈衝菱形（150m 外貼邊亮綠箭頭），AR 靠近 10m 顯示撤離光柱與撤離鈕
+// 4. 透傳 reloadType 與輪轉／泵動榴彈逐發裝填提示，適配 5 種新敵對生物與武裝悍馬車圖示
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -206,7 +206,9 @@ export function getLauncherRangeMeta(weapon) {
     )
   );
   if (isGl) {
-    return { isGrenadeLauncher: true, minDist: 10, maxDist: 120, midDist: 52, blastM: 10, icon: "💥", label: "40mm 榴彈" };
+    const maxDist = Math.min(120, Math.max(30, Number(weapon?.range) || 120));
+    const midDist = Math.round(10 + (maxDist - 10) * 0.42);
+    return { isGrenadeLauncher: true, minDist: 10, maxDist, midDist, blastM: 10, icon: "💥", label: "40mm 榴彈" };
   }
   return { isGrenadeLauncher: false, minDist: 15, maxDist: 300, midDist: 110, blastM: 15, icon: "🚀", label: "反裝甲火箭" };
 }
@@ -762,7 +764,7 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
   }
 
   const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
-  const isLauncher = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher");
+  const isLauncher = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher" || weapon?.ammo === "40mm");
   if (isLauncher || heldThrow) {
     const tMeta = heldThrow ? (THROW_META[heldThrow] || THROW_META.frag) : null;
     const lMeta = isLauncher ? getLauncherRangeMeta(weapon) : null;
@@ -1738,7 +1740,7 @@ export function renderArFrame({
 
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
   const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
-  const isLauncherMode = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher");
+  const isLauncherMode = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher" || weapon?.ammo === "40mm");
   const curMods = (!heldThrow && !state.rocketEquipped && weapon?.id) ? (state.equippedMods?.[weapon.id] || null) : null;
 
   try {
@@ -1746,6 +1748,7 @@ export function renderArFrame({
       ctx, cw, ch, dt, now,
       weaponId: heldThrow || (state.rocketEquipped ? "rocket" : wModelId),
       rawWeaponId: heldThrow || (state.rocketEquipped ? "rocket" : (weapon?.id || wModelId)),
+      reloadType: (!heldThrow && !state.rocketEquipped) ? (weapon?.reloadType || "") : "",
       equippedMods: curMods,
       zoom,
       reloadingUntil: state.reloadingUntil || 0,
@@ -1849,16 +1852,19 @@ export function renderArFrame({
         ? "∞"
         : (lMeta.isGrenadeLauncher ? (state.ammoReserve?.["40mm"] ?? 0) : (state.rockets ?? 0));
       const isReloading = (state.reloadingUntil || 0) > now;
-      const ammoText = isReloading
-        ? `裝填 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`
-        : `${curAmmo}/${reserveAmmo}`;
+      const isShellReloading = Boolean(state.pumpReloadActive && isReloading);
+      const ammoText = isShellReloading
+        ? (curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`)
+        : (isReloading
+          ? `裝填 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`
+          : `${curAmmo}/${reserveAmmo}`);
       ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
       ctx.textAlign = "right";
       ctx.textBaseline = "top";
       ctx.lineWidth = 3;
       ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
       ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
-      ctx.fillStyle = isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa");
+      ctx.fillStyle = isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa"));
       ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
     } else {
       const adrC = getActiveAdrenaline(state, now) === "adrC";
