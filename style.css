@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT v10.0 - style.css（軍規消光金屬瞄準鏡、iOS Safari dvh 彈窗防裁切、3D 雙畫布疊層、雙層扇形選單與橫直屏自適應） */
+/* GLOBAL AR HUNT v10.0 - style.css（軍規消光金屬瞄準鏡、iOS Safari dvh 彈窗防裁切、3D 雙畫布疊層、雙層扇形選單、重疊互動列與橫屏防擋準心） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -180,7 +180,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 #flash-overlay { z-index: 19; background: #ffffff; transition: opacity 0.08s linear; }
 #hurt-overlay { z-index: 6; background: radial-gradient(circle, transparent 42%, rgba(239, 68, 68, 0.58) 100%); }
 
-/* ── V10.0 軍規消光槍鐵光學瞄準鏡（配合 3D 槍身材質與 ADS 舉槍淡入過渡） ── */
+/* ── V10.0 軍規消光槍鐵光學瞄準鏡 ── */
 .scope-overlay {
   position: fixed;
   inset: 0;
@@ -212,7 +212,6 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
     0 0 0 3px #0f172a,
     0 0 0 9999px rgba(4, 8, 16, 0.76);
 }
-/* 頂部高低調整旋鈕（Elevation Turret） */
 .scope-ring::before {
   content: "";
   position: absolute;
@@ -227,7 +226,6 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   border-bottom: none;
   box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.65);
 }
-/* 右側風偏調整旋鈕（Windage Turret） */
 .scope-ring::after {
   content: "";
   position: absolute;
@@ -242,7 +240,6 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   border-left: none;
   box-shadow: 2px 0 10px rgba(0, 0, 0, 0.65);
 }
-/* 密位點十字分化線（鎖定於圓鏡內部，橫直屏皆不溢出） */
 .scope-h {
   position: absolute;
   left: 50%;
@@ -373,7 +370,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 @keyframes tutPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
 
-/* ── V10.0 常駐任務追蹤卡片（道路委託／裝甲車懸賞即時指路） ── */
+/* ── V10.0 常駐任務追蹤卡片 ── */
 .mission-tracker {
   position: fixed;
   top: calc(148px + var(--safe-top));
@@ -675,7 +672,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   .status-bar.compact.center-status-bar { font-size: 8.5px; padding: 2px 4px; }
 }
 
-/* ── V10.0 底部操作區（左右留白 22px 防系統返回手勢 + 縮小按鈕 + 雙層扇形圓弧選單） ── */
+/* ── V10.0 底部操作區 + 重疊多互動橫排容器（.context-dock） ── */
 .hud-bottom {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
   padding: 0 calc(22px + var(--safe-right)) calc(10px + var(--safe-bot)) calc(22px + var(--safe-left));
@@ -683,20 +680,56 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .hud-bottom > * { pointer-events: auto; }
 
+.context-dock {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  margin: 0 auto 6px;
+  width: 100%;
+  pointer-events: none;
+}
+.context-dock > button {
+  pointer-events: auto;
+  margin: 0;
+}
+
 .dungeon-near-btn {
-  display: block; margin: 0 auto 6px; padding: 7px 15px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 7px 14px; border-radius: 999px;
   background: linear-gradient(135deg, #6d28d9, #db2777); border: 1px solid rgba(244, 114, 182, 0.85);
-  color: #fff; font-size: 12px; font-weight: 800; box-shadow: 0 6px 20px rgba(147, 51, 234, 0.45);
+  color: #fff; font-size: 11.5px; font-weight: 800; box-shadow: 0 6px 20px rgba(147, 51, 234, 0.45);
+  white-space: nowrap;
+}
+.crate-near-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 7px 14px; border-radius: 999px;
+  background: linear-gradient(135deg, #b45309, #f59e0b); border: 1px solid #fde68a;
+  color: #090d16; font-size: 11.5px; font-weight: 900; box-shadow: 0 6px 18px rgba(245, 158, 11, 0.48);
+  white-space: nowrap;
+}
+.extract-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 7px 15px; border-radius: 999px;
+  background: linear-gradient(135deg, #15803d, #22c55e); border: 1.5px solid #bbf7d0;
+  color: #ffffff; font-size: 12px; font-weight: 900;
+  box-shadow: 0 6px 20px rgba(34, 197, 94, 0.55);
+  white-space: nowrap;
 }
 .airdrop-loot-btn {
-  display: block; margin: 0 auto 6px; padding: 7px 15px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 7px 14px; border-radius: 999px;
   background: linear-gradient(135deg, #b45309, #f59e0b); border: 1px solid #fde68a;
-  color: #090d16; font-size: 12px; font-weight: 900; box-shadow: 0 6px 20px rgba(245, 158, 11, 0.45);
+  color: #090d16; font-size: 11.5px; font-weight: 900; box-shadow: 0 6px 20px rgba(245, 158, 11, 0.45);
+  white-space: nowrap;
 }
 .pickup-btn {
-  display: block; margin: 0 auto 6px; padding: 6px 13px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 6px 13px; border-radius: 999px;
   background: rgba(22, 163, 74, 0.9); border: 1px solid #86efac; font-size: 11.5px; font-weight: 700;
   box-shadow: 0 6px 18px rgba(22, 163, 74, 0.4);
+  white-space: nowrap;
 }
 
 .controls-grid {
@@ -911,7 +944,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   to { opacity: 1; transform: translate(calc(-50% + var(--fx, 0px)), calc(-50% + var(--fy, 0px))) scale(1); }
 }
 
-/* 右下射擊群組：內側直排換彈/倍鏡 + 外側 70px 射擊圓鈕 */
+/* 右下射擊群組 */
 .fire-cluster {
   display: flex; align-items: flex-end; gap: 6px;
 }
@@ -1047,7 +1080,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .ad-pause-hint { margin-top: 12px; padding: 6px 10px; border-radius: 10px; background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(245, 158, 11, 0.55); color: #fde68a; font-size: 12px; font-weight: 700; }
 .ad-foot { text-align: center; font-size: 11px; color: var(--muted); }
 
-/* ── V10.0 彈窗系統（iOS Safari dvh 動態視窗防裁切＋安全區留白＋底部固定返回列） ── */
+/* ── V10.0 彈窗系統 ── */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1086,7 +1119,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   padding: 10px 14px;
 }
 
-/* ── Minecraft 風格整合式背包彈窗（包包／配額／軍械／倉庫內嵌切換） ── */
+/* ── Minecraft 風格整合式背包彈窗 ── */
 .bag-shell { max-width: 460px; padding: 0; }
 .bag-layout {
   display: flex;
@@ -1131,7 +1164,6 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .mc-appearance-ctrl { display: flex; flex-direction: column; gap: 4px; }
 .mc-appearance-ctrl .btn-mini { padding: 4px 5px; font-size: 10.5px; width: 100%; text-align: center; }
 
-/* ── 補給配額分頁（#bag-view-quota） ── */
 .quota-stage {
   display: flex; flex-direction: column; gap: 8px;
   margin-bottom: 10px;
@@ -1165,7 +1197,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .bag-item-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .bag-item-card {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  padding: 8px 4px; border-radius: 10px; background: rgba(15, 23, 42, 0.88);
+  padding: 7px 4px; border-radius: 10px; background: rgba(15, 23, 42, 0.88);
   border: 1px solid rgba(148, 163, 184, 0.25); text-align: center; cursor: pointer;
 }
 .bag-item-card.ammo-card {
@@ -1173,8 +1205,8 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   background: rgba(30, 26, 16, 0.78);
 }
 .bag-item-card.selected { border-color: #f59e0b; background: rgba(245, 158, 11, 0.16); }
-.bag-item-card b { font-size: 11px; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.bag-item-card span { font-size: 10px; color: var(--muted); }
+.bag-item-card b { font-size: 10.5px; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.bag-item-card span { font-size: 9.5px; color: var(--muted); }
 .bag-item-actions {
   margin-top: 10px; padding: 10px; border-radius: 12px; background: rgba(2, 6, 23, 0.82);
   border: 1px solid rgba(251, 191, 36, 0.45); display: flex; flex-direction: column; gap: 6px;
@@ -1240,7 +1272,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 }
 
 /* ══════════════════════════════════════════════════════════
-   V10.0 橫屏自適應排版（確保手機橫拿時不遮擋中央準心、上下不重疊）
+   V10.0 橫屏自適應排版（互動按鈕固定收攏於底部槍械欄正上方，完全不擋中央準心）
    ══════════════════════════════════════════════════════════ */
 @media (orientation: landscape) and (max-height: 560px) {
   .hud-top {
@@ -1282,25 +1314,40 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
   .tut-box {
     top: auto;
-    bottom: calc(54px + var(--safe-bot));
+    bottom: calc(82px + var(--safe-bot));
     max-width: min(52vw, 400px);
-    max-height: 48vh;
+    max-height: 44vh;
     overflow-y: auto;
     padding: 8px 10px;
   }
   .toast-box {
-    top: auto;
-    bottom: calc(56px + var(--safe-bot));
+    top: calc(58px + var(--safe-top));
+    bottom: auto;
     max-width: min(50vw, 340px);
   }
-  .toast { font-size: 11px; padding: 4px 11px; }
+  .toast { font-size: 10.5px; padding: 4px 11px; }
 
   .hud-bottom {
     padding: 0 calc(20px + var(--safe-right)) calc(6px + var(--safe-bot)) calc(20px + var(--safe-left));
   }
-  .dungeon-near-btn, .airdrop-loot-btn, .pickup-btn {
-    margin: 0 auto 4px; padding: 5px 12px; font-size: 11px;
+
+  /* 橫屏互動按鈕列：鎖定在底部槍械欄正上方（左右避開射擊與道具區），徹底不擋正中央準心 */
+  .context-dock {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(46px + var(--safe-bot));
+    width: auto;
+    max-width: calc(100vw - 260px);
+    margin: 0;
+    gap: 4px;
+    z-index: 15;
   }
+  .dungeon-near-btn, .crate-near-btn, .extract-btn, .airdrop-loot-btn, .pickup-btn {
+    padding: 4px 10px;
+    font-size: 10.5px;
+  }
+
   .ctrl-col { gap: 5px; }
   .ctrl-riot-wrap { min-height: 54px; gap: 2px; }
   .round-btn { width: 54px; height: 54px; }
@@ -1331,7 +1378,6 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .wp-name { font-size: 10px; }
   .wp-range { font-size: 8.5px; }
 
-  /* 彈窗、背包與戰術大地圖橫屏優化 */
   .modal {
     max-width: min(86vw, 560px);
     max-height: 90vh;
