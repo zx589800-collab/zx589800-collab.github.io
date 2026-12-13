@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版 - 上半部)
-// 1. 新增脫戰 5 秒自動回血系統（5 秒未受擊起每秒回復 3 HP 至滿血，副本內外皆生效、受擊立即中斷）
-// 2. 串接 V10.0 全 110 支槍械：支援副武 40mm 榴彈手槍（P13/P14）、六發輪轉榴彈（M32 MGL/RG-6）與彈鏈機槍四段換彈
-// 3. 輪轉／泵動榴彈與泵動霰彈皆支援逐發塞彈與開火打斷，並修復 40mm 榴彈專屬發射音效與轉輪 60° 旋轉同步
+// 1. 新增組隊人數動態副本難度（自動讀取線上同隊人數套用血甲倍率與刷怪增量）與突圍內外位面 PvP 隔離
+// 2. 新增脫戰 5 秒自動回血系統（5 秒未受擊起每秒回復 3 HP 至滿血，副本內外皆生效、受擊立即中斷）
+// 3. 串接 V10.0 全 110 支槍械：副武 40mm 榴彈手槍（P13/P14）、六發輪轉榴彈（M32 MGL/RG-6）與彈鏈機槍四段換彈
 // 4. 保留遊客 Firebase 匿名驗證、分級射擊震動回饋、室內 CQB 視覺優先吸附、四大時機 5 秒保護與測試狀態還原
 // ==========================================================
 import {
@@ -26,7 +26,7 @@ import {
   stepAirdropSpawner, getAllDungeonSites, getSiteById, getNextRotationMs, getSiteVariant,
   getRequiredKeyMeta, getSiteStatus, canJoinActiveSlot, tryClaimSiteSlot,
   releaseSiteSlot, attachDungeonSlotListener, detachDungeonSlotListener,
-  buildDungeonMapMarkers, buildWaveMobs, buildBossSummonMobs,
+  buildDungeonMapMarkers, buildWaveMobs, buildBossSummonMobs, rescaleMobsForTeamCount,
   recordMobAggro, selectMobTarget, stepMedicHeal, stepMobMovement,
   rollRandomDropItems, getModeReward, grantRandomCraftParts, grantExtractionMobKillDrop,
   spawnArmoredVehicle, damageArmoredVehicle, stepV9Scene, openLootCrate,
@@ -341,6 +341,25 @@ let selectedDungeonSite = null, adTimerId = null, adState = null;
 let aiModel = null, aiLoading = false, aiDetectBusy = false, lastAiDetectMs = 0, lastAiResultMs = 0;
 
 const nowMs = () => Date.now() + state.clockOffsetMs;
+
+// ── 取得目前副本組隊人數（含自己＋線上同隊隊友） ──
+function getDungeonTeamCount(now = nowMs()) {
+  if (!state.partyKey) return 1;
+  return Math.max(1, getOnlineAllies(state, ACTIVE_WINDOW_MS, now).length + 1);
+}
+
+// ── 突圍位面隔離判定：未參與突圍者與突圍內玩家無法互射，僅同公園突圍內可 PvP ──
+function isSameExtractionPlane(otherInExt, otherSiteId = "") {
+  const selfInExt = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
+  const targetInExt = Boolean(otherInExt);
+  if (selfInExt !== targetInExt) return false;
+  if (selfInExt && targetInExt) {
+    const selfId = String(state.dungeon?.site?.id || "");
+    const targetId = String(otherSiteId || "");
+    if (selfId && targetId && selfId !== targetId) return false;
+  }
+  return true;
+}
 
 // ── 射擊與戰鬥分級震動回饋（Android 生效，iOS Safari 自動安全略過） ──
 function triggerHaptic(type) {
@@ -1873,6 +1892,7 @@ function fireOneShot() {
         setTimeout(() => { tgt.hp = 100; if (tgt.id === "tgt_2") tgt.riotHp = 180; tgt._resetting = false; }, 2000);
       }
     } else {
+      if (!isSameExtractionPlane(bestHit.raw.inExtraction, bestHit.raw.extractionSiteId)) continue;
       if (isNpcSafeModeActive() || bestHit.raw.npcSafe) { blockedNpcSafeTip = true; continue; }
       if (!playedHitSound) {
         playTone(zone === "head" ? "headshot" : "hit");
@@ -2053,16 +2073,19 @@ async function enterDungeon(useKey = false, isJoin = false) {
   const modeInfo = DUNGEON_MODES[v.modeId] || DUNGEON_MODES.tower;
   const spawnLat = v.modeId === "extraction" ? state.lat : site.lat;
   const spawnLng = v.modeId === "extraction" ? state.lng : site.lng;
+  const teamCount = getDungeonTeamCount(now);
+
   state.inDungeon = true;
   state.dungeon = {
     site, variant: v, modeId: v.modeId, difficulty: v.difficulty, runId: res.runId,
-    wave: 1, maxWaves: modeInfo.waves || 1, isHost: !isJoin,
+    wave: 1, maxWaves: modeInfo.waves || 1, isHost: !isJoin, teamCount,
     prevCooldownUntil: res.prevCooldownUntil || 0, spectating: false, wipeEndAt: 0, lootReady: false,
   };
-  state.dungeonEnemies = buildWaveMobs(v.modeId, v.difficulty, 1, spawnLat, spawnLng, 1, state.floor, now);
+  state.dungeonEnemies = buildWaveMobs(v.modeId, v.difficulty, 1, spawnLat, spawnLng, teamCount, state.floor, now);
 
   closeAllModals(); closeTacMap(); playTone("hit");
-  showToast(`${v.icon} 已進入「${site.name}」${v.label}！${site.isTest ? "（測試模式：結束自動回復狀態）" : "副本中禁止買賣，清剿敵軍！"}`, 2400);
+  const teamTag = teamCount > 1 ? `（${teamCount} 人組隊動態難度）` : "";
+  showToast(`${v.icon} 已進入「${site.name}」${v.label}${teamTag}！${site.isTest ? "（測試模式：結束自動回復狀態）" : "副本中禁止買賣，清剿敵軍！"}`, 2400);
   updateHudDom(); syncSelf(true);
 }
 
@@ -2179,6 +2202,14 @@ function stepDungeonAi(now, dt) {
     return;
   }
 
+  // 動態偵測組隊人數增加：中途有隊友加入時同步強化場上敵軍血甲
+  const curTeamCount = getDungeonTeamCount(now);
+  if (curTeamCount > (dg.teamCount || 1)) {
+    rescaleMobsForTeamCount(state.dungeonEnemies, dg.teamCount || 1, curTeamCount);
+    dg.teamCount = curTeamCount;
+    showToast(`👥 隊伍增至 ${curTeamCount} 人，敵軍強度已動態提升！`, 2000);
+  }
+
   const aliveMobs = state.dungeonEnemies.filter((m) => m.hp > 0);
   if (aliveMobs.length === 0) {
     // 突圍模式為無限回合：清完場上敵人不會退出，等待不定時刷怪與玩家自行撤離
@@ -2186,7 +2217,7 @@ function stepDungeonAi(now, dt) {
 
     if (dg.wave < dg.maxWaves) {
       dg.wave += 1;
-      state.dungeonEnemies = buildWaveMobs(dg.modeId, dg.difficulty, dg.wave, dg.site.lat, dg.site.lng, 1, state.floor, now);
+      state.dungeonEnemies = buildWaveMobs(dg.modeId, dg.difficulty, dg.wave, dg.site.lat, dg.site.lng, dg.teamCount || 1, state.floor, now);
       showToast(`⚔️ 第 ${dg.wave}/${dg.maxWaves} 波敵軍來襲！`, 2200);
       return;
     }
@@ -2211,7 +2242,7 @@ function stepDungeonAi(now, dt) {
       if (mob.hp / Math.max(1, mob.maxHp) <= 0.35 && !mob.enraged) { mob.enraged = true; showToast("🔥 首領進入狂暴狀態！移速與攻速提升！", 2200); }
       if (Array.isArray(mob.summonMarks) && mob.summonMarks.length > 0 && mob.hp / Math.max(1, mob.maxHp) <= mob.summonMarks[0]) {
         mob.summonMarks.shift();
-        state.dungeonEnemies.push(...buildBossSummonMobs(dg.difficulty, mob.lat, mob.lng, 1, state.floor, now));
+        state.dungeonEnemies.push(...buildBossSummonMobs(dg.difficulty, mob.lat, mob.lng, dg.teamCount || 1, state.floor, now));
         showToast("⚠️ 首領召喚了增援部隊！", 2000);
       }
       if (mob.chargeEndAt && now >= mob.chargeEndAt) {
@@ -2402,7 +2433,7 @@ function setupChenTesterPanel() {
 
 function syncDungeonMapPins() { setDungeonMarkers(buildDungeonMapMarkers(state, (site) => openDungeonSiteModal(site), nowMs())); }
 
-// ── 雲端同步（自動過濾 undefined/NaN，徹底解決雙機靜默寫入失敗） ──
+// ── 雲端同步（含突圍位面狀態 inExtraction / extractionSiteId） ──
 async function syncSelf(force = false, fastFire = false) {
   if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return;
   verifyAntiTamperIntegrity();
@@ -2411,6 +2442,8 @@ async function syncSelf(force = false, fastFire = false) {
   if (!force && now - lastSyncMs < minInterval) { state.syncSkipped += 1; return; }
   lastSyncMs = now;
   const npcSafe = isNpcSafeModeActive();
+  const inExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
+  const extractionSiteId = inExtraction ? String(state.dungeon?.site?.id || "") : "";
   const curW = getCurrentWeapon();
   const weaponModel = state.riotActive ? (getSlotWeapon(2)?.modelId || "pistol") : (curW?.modelId || "rifle");
   try {
@@ -2423,7 +2456,8 @@ async function syncSelf(force = false, fastFire = false) {
           helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), bagTier: state.bagTier,
           riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
           weaponModel, lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
-          shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inCover: Boolean(state.inCover), peeking: Boolean(state.peeking),
+          shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId,
+          inCover: Boolean(state.inCover), peeking: Boolean(state.peeking),
           appearance: state.appearance, lastSeenMs: now,
         }
       : {
@@ -2445,7 +2479,8 @@ async function syncSelf(force = false, fastFire = false) {
           craftParts: ensureCraftPartsObj(), parts: state.parts, craftMats: state.craftMats,
           techStones: Math.max(0, Math.floor(state.techStones)),
           weaponModel, lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
-          shieldOn: isProtectionActive(now) || npcSafe, npcSafe, riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
+          shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId,
+          riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking), deadUntil: state.deadUntil,
           partyCode: state.partyCode, partyKey: state.partyKey, partyJoinedAt: state.partyJoinedAt,
           partyLeaderUid: state.partyLeaderUid, partyLeaderUpdatedAt: state.partyLeaderUpdatedAt,
@@ -2460,7 +2495,15 @@ async function syncSelf(force = false, fastFire = false) {
 
 async function sendPvpHitEvent(targetUid, dmg, isHeadshot, hitZone = "torso") {
   if (!db || !fb?.addDoc || !fb?.collection || !targetUid) return;
-  try { await fb.addDoc(fb.collection(db, "hit_events"), { fromUid: state.uid, fromName: state.codename, toUid: targetUid, dmg, headshot: Boolean(isHeadshot), hitZone, ts: nowMs() }); } catch (_) {}
+  const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
+  const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
+  try {
+    await fb.addDoc(fb.collection(db, "hit_events"), {
+      fromUid: state.uid, fromName: state.codename, toUid: targetUid,
+      dmg, headshot: Boolean(isHeadshot), hitZone,
+      fromInExtraction, fromExtractionSiteId, ts: nowMs(),
+    });
+  } catch (_) {}
 }
 
 // ── 雙機在線監聽：容忍 10 分鐘系統時差，並以本機收到快照時間判斷存活 ──
@@ -2502,6 +2545,7 @@ function attachHitEventsListener() {
         handledHitIds.add(chg.doc.id);
         const ev = chg.doc.data() || {};
         if ((ev.ts || 0) < (state.loginTs - CLOCK_SKEW_GRACE_MS) || isNpcSafeModeActive()) return;
+        if (!isSameExtractionPlane(ev.fromInExtraction, ev.fromExtractionSiteId)) return;
         applyPlayerDamage(ev.dmg || 15, ev.fromName || "敵方特勤", ev.hitZone || (ev.headshot ? "head" : "torso"), { isPvp: true });
       });
     }, () => {});
@@ -2701,12 +2745,13 @@ function updateHudDom() {
     dgBanner.classList.toggle("hidden", !(state.inDungeon && state.dungeon));
     if (state.inDungeon && state.dungeon && $("dg-banner-text")) {
       const aliveCnt = state.dungeonEnemies.filter((m) => m.hp > 0).length;
+      const tTag = (state.dungeon.teamCount || 1) > 1 ? ` · 👥${state.dungeon.teamCount}人` : "";
       if (state.dungeon.modeId === "extraction") {
         const cyc = getExtractionCycleInfo(now);
         const warnPart = cyc.warnText ? ` · ⏰ ${cyc.warnText}` : "";
-        $("dg-banner-text").textContent = `${state.dungeon.variant.icon} ${cyc.label} · 無限回合 · 場上 ${aliveCnt} 隻${warnPart}`;
+        $("dg-banner-text").textContent = `${state.dungeon.variant.icon} ${cyc.label}${tTag} · 無限回合 · 場上 ${aliveCnt} 隻${warnPart}`;
       } else {
-        $("dg-banner-text").textContent = `${state.dungeon.variant.icon} ${state.dungeon.variant.label} · 第 ${state.dungeon.wave}/${state.dungeon.maxWaves} 波 · 剩 ${aliveCnt} 隻`;
+        $("dg-banner-text").textContent = `${state.dungeon.variant.icon} ${state.dungeon.variant.label}${tTag} · 第 ${state.dungeon.wave}/${state.dungeon.maxWaves} 波 · 剩 ${aliveCnt} 隻`;
       }
     }
   }
