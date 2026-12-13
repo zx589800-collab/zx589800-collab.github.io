@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 第一人稱真 3D 體素槍械與關節雙手 (weapons_3d.js)
-// 1. 全槍種立體體素建模（魚骨導軌、散熱孔、拋殼窗、動態槍機／滑套、扳機護弓、夜光準星）
-// 2. 新增彈鏈機槍 3D 上匣蓋掀開＋黃銅彈鏈鋪入＋拍蓋＋上膛四段式寫實換彈與分段音效
-// 3. 新增六發輪轉榴彈槍（M32 MGL / RG-6）3D 六孔轉輪彈巢、副武 40mm 折管／側開榴彈手槍與泵動榴彈
-// 4. 保留 3D 舉槍瞄準（ADS）過渡、配件紙娃娃、橫直屏透視適配與左手鏡像
+// GLOBAL AR HUNT v10.0 - 第一人稱真 3D 體素槍械與關節雙手 (weapons_3d.js 全 110 槍外型與握姿校正版)
+// 1. 修正手槍雙手握姿：左手改為標準雙手包覆握把，徹底消除左手浮在滑套後方的問題
+// 2. 取消隨機雜湊外型，改依真實槍械 ID 精準建構：PP-19 野牛下掛圓形螺旋彈筒、P90 上置彈匣、Vector 前傾機匣、
+//    UZI/MP7 握把內置彈匣、AA-12/USAS-12 大彈鼓、巴雷特箭頭制退器、RPG-7V2 錐形彈頭等全數對齊
+// 3. 完整保留彈鏈機槍四段開蓋鋪彈鏈換彈、六發輪轉榴彈 3D 旋轉彈巢、副武折管／側開榴彈與 ADS 舉槍過渡
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -18,6 +18,19 @@ const BREAK_GL_IDS = new Set(["P13", "P14", "R01", "R03"]);
 const PUMP_GL_IDS = new Set(["R10"]);
 const BELT_LMG_IDS = new Set(["L02", "L03", "L05", "L06", "L07", "L08", "L09", "L10", "L11"]);
 const MAG_SHOTGUN_IDS = new Set(["SG05", "SG06", "SG07", "SG08", "SG11"]);
+
+// ── 真實槍型 ID 分類表（取代隨機雜湊） ──
+const REVOLVER_PISTOL_IDS = new Set(["P12", "P16"]);
+const DEAGLE_IDS = new Set(["P10"]);
+const AUTO_PISTOL_IDS = new Set(["P07", "P17"]);
+const GRIP_MAG_SMG_IDS = new Set(["S02", "S05", "S13"]);
+const BULLPUP_RIFLE_IDS = new Set(["A03", "A04", "A17", "B06", "B08"]);
+const AK_RIFLE_IDS = new Set(["A02", "A06", "A15", "B09"]);
+const SCAR_BR_IDS = new Set(["A07", "B01", "B02", "B03", "B04"]);
+const DRUM_SHOTGUN_IDS = new Set(["SG07", "SG11"]);
+const BULLPUP_SHOTGUN_IDS = new Set(["SG09", "SG10"]);
+const WOOD_DMR_SNIPER_IDS = new Set(["D01", "D03", "SN02"]);
+const SILENCED_INTEGRAL_IDS = new Set(["A12", "D07", "S12"]);
 
 const TACTICAL_PALETTES = [
   { body: [0x64748b, 0x334155], furn: [0x4d7c0f, 0x365314], acc: 0x2ef2b8 },
@@ -42,13 +55,8 @@ const MAX_RIG_CACHE = 8;
 let activeCacheKey = "";
 let activeRig = null;
 
-// ADS 舉槍過渡進度（0 = 腰射, 1 = 完全抵肩開鏡）
 let adsBlend = 0;
-
-// 換彈階段音效追蹤（避免重複觸發）
 const reloadAudioState = { key: "", s1: false, s2: false, s3: false, s4: false };
-
-// 泵動霰彈槍／輪轉榴彈裝滿最後一發後的收尾上膛／閉鎖計時
 let wasPumpReloading = false;
 let postPumpRackUntil = 0;
 
@@ -75,8 +83,7 @@ function getWeaponStyle(rawWeaponId, modelId) {
   const pal = TACTICAL_PALETTES[h % TACTICAL_PALETTES.length];
   return {
     pal,
-    arch: (h >>> 3) % 4,
-    barrelDelta: (((h >>> 6) % 9) - 4) * 0.012,
+    barrelDelta: (((h >>> 6) % 7) - 3) * 0.010,
   };
 }
 
@@ -110,6 +117,17 @@ function makeModSignature(equippedMods) {
 // ── 細節幾何小工具（單位：公尺，槍口朝 -Z、上方 +Y、右側 +X） ──
 function addBox(parent, w, h, d, color, pos, opts = null, rot = null) {
   const m = createVoxelBox(w, h, d, color, pos, rot, opts);
+  parent.add(m);
+  return m;
+}
+
+// 圓柱幾何輔助（用於野牛螺旋彈筒、彈鼓、轉輪與消音管）
+function addCylinder(parent, rTop, rBot, len, segs, color, pos, opts = null, rot = null) {
+  const geom = new THREE.CylinderGeometry(rTop, rBot, len, segs);
+  const mat = getVoxelMaterial(color, opts || { metalness: 0.55, roughness: 0.4 });
+  const m = new THREE.Mesh(geom, mat);
+  if (pos) m.position.set(pos[0], pos[1], pos[2]);
+  if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
   parent.add(m);
   return m;
 }
@@ -161,19 +179,19 @@ function buildRightHand(parent, gripX, gripY, gripZ) {
 
 function buildArticulatedLeftHand(parent) {
   const handGroup = new THREE.Group();
-  addBox(handGroup, 0.068, 0.056, 0.076, 0x475569, [0, 0, 0], { roughness: 0.72, metalness: 0.1 });
-  addBox(handGroup, 0.022, 0.022, 0.052, 0x64748b, [-0.028, 0.012, -0.004], { roughness: 0.5, metalness: 0.3 });
-  addBox(handGroup, 0.024, 0.022, 0.042, 0x64748b, [-0.022, 0.032, -0.010], { roughness: 0.68 });
-  addBox(handGroup, 0.070, 0.060, 0.040, 0x334155, [-0.010, -0.012, 0.050], { roughness: 0.8 });
-  addBox(handGroup, 0.012, 0.022, 0.024, 0x0f172a, [-0.042, 0.002, 0.050], { metalness: 0.6 });
-  addBox(handGroup, 0.006, 0.014, 0.016, 0x2ef2b8, [-0.046, 0.002, 0.050], { emissive: 0x2ef2b8, emissiveIntensity: 1.0 });
+  addBox(handGroup, 0.066, 0.054, 0.072, 0x475569, [0, 0, 0], { roughness: 0.72, metalness: 0.1 });
+  addBox(handGroup, 0.022, 0.020, 0.048, 0x64748b, [-0.026, 0.010, -0.004], { roughness: 0.5, metalness: 0.3 });
+  addBox(handGroup, 0.022, 0.020, 0.040, 0x64748b, [-0.020, 0.028, -0.010], { roughness: 0.68 });
+  addBox(handGroup, 0.068, 0.058, 0.038, 0x334155, [-0.010, -0.012, 0.048], { roughness: 0.8 });
+  addBox(handGroup, 0.012, 0.022, 0.024, 0x0f172a, [-0.040, 0.002, 0.048], { metalness: 0.6 });
+  addBox(handGroup, 0.006, 0.014, 0.016, 0x2ef2b8, [-0.044, 0.002, 0.048], { emissive: 0x2ef2b8, emissiveIntensity: 1.0 });
 
   const shellHolder = new THREE.Group();
   shellHolder.visible = false;
   handGroup.add(shellHolder);
 
   const armGroup = new THREE.Group();
-  const sleeve = createVoxelBox(0.082, 0.078, 1, 0x1e293b, [0, 0, 0], null, { roughness: 0.88, metalness: 0.05 });
+  const sleeve = createVoxelBox(0.080, 0.076, 1, 0x1e293b, [0, 0, 0], null, { roughness: 0.88, metalness: 0.05 });
   armGroup.add(sleeve);
 
   parent.add(armGroup);
@@ -191,7 +209,7 @@ function updateLeftForearm(armData, handPos, shoulderPos) {
   armData.sleeve.scale.set(1, 1, len);
 }
 
-// ── 3D 槍口火光（十字體素光束） ──
+// ── 3D 槍口火光 ──
 function buildMuzzleFlash3D() {
   const g = new THREE.Group();
   const matOut = getVoxelMaterial(0xfb923c, { emissive: 0xf97316, emissiveIntensity: 2.2, opacity: 0.88, transparent: true });
@@ -204,10 +222,11 @@ function buildMuzzleFlash3D() {
   return g;
 }
 
-// ── 3D 配件紙娃娃組裝（彈鏈機槍瞄具改掛於上匣蓋，掀蓋時一起翻起） ──
-function addAttachments3D(gunGroup, magGroup, modelId, mods, zTip, topY, opticHost = null) {
-  if (!mods || typeof mods !== "object") return;
-  if (modelId === "rocket" || modelId === "gl" || THROWABLE_IDS.has(modelId)) return;
+// ── 3D 配件紙娃娃組裝 ──
+function addAttachments3D(gunGroup, magGroup, modelId, rawWeaponId, mods, zTip, topY, opticHost = null) {
+  if (!mods || typeof mods !== "object") return zTip;
+  if (modelId === "rocket" || modelId === "gl" || THROWABLE_IDS.has(modelId)) return zTip;
+  const up = String(rawWeaponId || "").toUpperCase();
   const isPistol = modelId === "pistol";
   const isShotgun = modelId === "shotgun";
   const isLmg = modelId === "lmg";
@@ -215,17 +234,16 @@ function addAttachments3D(gunGroup, magGroup, modelId, mods, zTip, topY, opticHo
   const scopeBaseY = opticHost ? 0.016 : topY;
 
   let effTip = zTip;
-  if (mods.barrel && !isPistol) {
+  if (mods.barrel && !isPistol && !SILENCED_INTEGRAL_IDS.has(up)) {
     addBox(gunGroup, 0.026, 0.026, 0.09, 0x334155, [0, 0.018, zTip - 0.035], { metalness: 0.65, roughness: 0.35 });
     effTip -= 0.06;
   }
-  if (mods.muzzle) {
+  if (mods.muzzle && !SILENCED_INTEGRAL_IDS.has(up)) {
     const mStr = String(mods.muzzle).toLowerCase();
     const isSup = mStr.includes("sup") || mStr.includes("sil") || mStr.includes("01") || mStr.includes("02");
     if (isSup) {
       const sLen = isPistol ? 0.11 : 0.14;
-      addBox(gunGroup, 0.032, 0.032, sLen, 0x1e293b, [0, 0.018, effTip - sLen * 0.5], { metalness: 0.55, roughness: 0.45 });
-      addBox(gunGroup, 0.036, 0.036, 0.018, 0x475569, [0, 0.018, effTip - 0.018], { metalness: 0.65 });
+      addCylinder(gunGroup, 0.017, 0.017, sLen, 10, 0x1e293b, [0, 0.020, effTip - sLen * 0.5], { metalness: 0.55, roughness: 0.45 }, [Math.PI / 2, 0, 0]);
       effTip -= sLen;
     } else {
       addMuzzleBrake(gunGroup, effTip, 0.018, 0.020);
@@ -240,16 +258,15 @@ function addAttachments3D(gunGroup, magGroup, modelId, mods, zTip, topY, opticHo
     if (isHigh && !isPistol && !isShotgun && !isLmg) {
       addBox(scopeParent, 0.024, 0.022, 0.022, 0x1e293b, [0, scopeBaseY + 0.016, -0.02 + zShift], { metalness: 0.6 });
       addBox(scopeParent, 0.024, 0.022, 0.022, 0x1e293b, [0, scopeBaseY + 0.016, -0.14 + zShift], { metalness: 0.6 });
-      addBox(scopeParent, 0.042, 0.042, 0.24, 0x334155, [0, scopeBaseY + 0.042, -0.09 + zShift], { metalness: 0.55, roughness: 0.35 });
-      addBox(scopeParent, 0.054, 0.054, 0.072, 0x475569, [0, scopeBaseY + 0.042, -0.22 + zShift], { metalness: 0.6 });
-      addBox(scopeParent, 0.022, 0.016, 0.022, 0x64748b, [0, scopeBaseY + 0.068, -0.08 + zShift], { metalness: 0.7 });
-      addBox(scopeParent, 0.032, 0.032, 0.008, 0x38bdf8, [0, scopeBaseY + 0.042, 0.032 + zShift], { emissive: 0x0284c7, emissiveIntensity: 0.9, roughness: 0.15 });
+      addCylinder(scopeParent, 0.021, 0.021, 0.24, 10, 0x334155, [0, scopeBaseY + 0.042, -0.09 + zShift], { metalness: 0.55, roughness: 0.35 }, [Math.PI / 2, 0, 0]);
+      addCylinder(scopeParent, 0.028, 0.022, 0.072, 10, 0x475569, [0, scopeBaseY + 0.042, -0.22 + zShift], { metalness: 0.6 }, [Math.PI / 2, 0, 0]);
+      addBox(scopeParent, 0.030, 0.030, 0.008, 0x38bdf8, [0, scopeBaseY + 0.042, 0.032 + zShift], { emissive: 0x0284c7, emissiveIntensity: 0.9, roughness: 0.15 });
     } else if (isMid && !isPistol && !isShotgun) {
       addBox(scopeParent, 0.026, 0.016, 0.085, 0x1e293b, [0, scopeBaseY + 0.014, -0.07 + zShift], { metalness: 0.6 });
-      addBox(scopeParent, 0.044, 0.044, 0.15, 0x475569, [0, scopeBaseY + 0.040, -0.08 + zShift], { metalness: 0.55, roughness: 0.35 });
-      addBox(scopeParent, 0.032, 0.032, 0.008, 0x38bdf8, [0, scopeBaseY + 0.040, -0.002 + zShift], { emissive: 0x0284c7, emissiveIntensity: 0.85, roughness: 0.15 });
+      addCylinder(scopeParent, 0.022, 0.022, 0.15, 10, 0x475569, [0, scopeBaseY + 0.040, -0.08 + zShift], { metalness: 0.55, roughness: 0.35 }, [Math.PI / 2, 0, 0]);
+      addBox(scopeParent, 0.030, 0.030, 0.008, 0x38bdf8, [0, scopeBaseY + 0.040, -0.002 + zShift], { emissive: 0x0284c7, emissiveIntensity: 0.85, roughness: 0.15 });
     } else {
-      const zOpt = (isPistol ? 0.01 : -0.06) + zShift;
+      const zOpt = (isPistol ? -0.01 : -0.06) + zShift;
       addBox(scopeParent, 0.036, 0.014, 0.066, 0x1e293b, [0, scopeBaseY + 0.012, zOpt], { metalness: 0.6 });
       addBox(scopeParent, 0.008, 0.030, 0.054, 0x334155, [-0.017, scopeBaseY + 0.032, zOpt], { metalness: 0.55 });
       addBox(scopeParent, 0.008, 0.030, 0.054, 0x334155, [0.017, scopeBaseY + 0.032, zOpt], { metalness: 0.55 });
@@ -257,7 +274,7 @@ function addAttachments3D(gunGroup, magGroup, modelId, mods, zTip, topY, opticHo
       addGlowSight(scopeParent, 0, scopeBaseY + 0.030, zOpt, 0xef4444);
     }
   }
-  if (mods.grip && !isPistol) {
+  if (mods.grip && !isPistol && up !== "S10") {
     addBox(gunGroup, 0.026, 0.072, 0.028, 0x1e293b, [0, -0.062, -0.25], { roughness: 0.8 });
     addBox(gunGroup, 0.032, 0.012, 0.032, 0x334155, [0, -0.096, -0.25], { roughness: 0.7 });
   }
@@ -271,10 +288,10 @@ function addAttachments3D(gunGroup, magGroup, modelId, mods, zTip, topY, opticHo
     addBox(gunGroup, 0.024, 0.024, 0.078, 0x1e293b, [0.040, yLas, zLas], { metalness: 0.55 });
     addGlowSight(gunGroup, 0.040, yLas, zLas - 0.040, 0x22c55e);
   }
-  if (mods.mag && magGroup && !isShotgun && !isLmg) {
+  if (mods.mag && magGroup && !isShotgun && !isLmg && up !== "S06" && up !== "S10") {
     const mStr = String(mods.mag).toLowerCase();
     if (!isPistol && (mStr.includes("drum") || mStr.includes("03") || mStr.includes("04"))) {
-      addBox(magGroup, 0.11, 0.092, 0.074, 0x1e293b, [0, -0.036, 0], { metalness: 0.45, roughness: 0.55 });
+      addCylinder(magGroup, 0.056, 0.056, 0.062, 12, 0x1e293b, [0, -0.036, 0], { metalness: 0.45, roughness: 0.55 }, [Math.PI / 2, 0, 0]);
     } else {
       addBox(magGroup, 0.030, 0.048, 0.048, 0x1e293b, [0, -0.088, 0], { metalness: 0.4 });
     }
@@ -282,7 +299,7 @@ function addAttachments3D(gunGroup, magGroup, modelId, mods, zTip, topY, opticHo
   return effTip;
 }
 
-// ── 建立單一把 3D 武器與關節手部 Rig ──
+// ── 建立單一把 3D 武器與關節手部 Rig（全 110 槍精準分型） ──
 function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const root = new THREE.Group();
   const gunGroup = new THREE.Group();
@@ -295,7 +312,6 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const dL = st.barrelDelta;
   const up = String(rawWeaponId || "").toUpperCase();
   const rt = resolveReloadType(modelId, rawWeaponId, reloadType);
-  const arch = st.arch;
 
   const magGroup = new THREE.Group();
   const pumpGroup = new THREE.Group();
@@ -330,90 +346,140 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(gunGroup, 0.018, 0.082, 0.020, 0x94a3b8, [0.048, 0.04, -0.06], { metalness: 0.75 });
       addBox(gunGroup, 0.032, 0.032, 0.008, 0xe2e8f0, [-0.038, 0.086, -0.06], { metalness: 0.85 });
     } else if (modelId === "smoke") {
-      addBox(gunGroup, 0.068, 0.145, 0.068, 0x64748b, [0, 0.02, -0.06], { metalness: 0.45 });
-      addBox(gunGroup, 0.072, 0.028, 0.072, 0xf8fafc, [0, 0.04, -0.06], { roughness: 0.5 });
-      addBox(gunGroup, 0.072, 0.014, 0.072, 0x38bdf8, [0, 0.066, -0.06], { emissive: 0x0284c7, emissiveIntensity: 0.4 });
+      addCylinder(gunGroup, 0.034, 0.034, 0.145, 10, 0x64748b, [0, 0.02, -0.06], { metalness: 0.45 });
+      addCylinder(gunGroup, 0.036, 0.036, 0.028, 10, 0xf8fafc, [0, 0.04, -0.06], { roughness: 0.5 });
+      addCylinder(gunGroup, 0.036, 0.036, 0.014, 10, 0x38bdf8, [0, 0.066, -0.06], { emissive: 0x0284c7, emissiveIntensity: 0.4 });
       addBox(gunGroup, 0.034, 0.030, 0.034, 0x94a3b8, [0, 0.105, -0.06], { metalness: 0.7 });
-      addBox(gunGroup, 0.016, 0.078, 0.018, 0xcbd5e1, [0.040, 0.058, -0.06], { metalness: 0.75 });
     } else {
-      addBox(gunGroup, 0.064, 0.135, 0.064, 0xcbd5e1, [0, 0.02, -0.06], { metalness: 0.55 });
-      addBox(gunGroup, 0.068, 0.022, 0.068, 0xfde047, [0, 0.058, -0.06], { emissive: 0xca8a04, emissiveIntensity: 0.5 });
-      addBox(gunGroup, 0.068, 0.018, 0.068, 0x38bdf8, [0, -0.015, -0.06], { metalness: 0.4 });
+      addCylinder(gunGroup, 0.032, 0.032, 0.135, 10, 0xcbd5e1, [0, 0.02, -0.06], { metalness: 0.55 });
+      addCylinder(gunGroup, 0.034, 0.034, 0.022, 10, 0xfde047, [0, 0.058, -0.06], { emissive: 0xca8a04, emissiveIntensity: 0.5 });
       addBox(gunGroup, 0.034, 0.030, 0.034, 0x475569, [0, 0.100, -0.06], { metalness: 0.7 });
     }
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
     muzzleAnchor.position.set(0, 0.03, zTip);
     ejectAnchor.position.set(0.05, 0.04, -0.04);
   } else if (modelId === "pistol") {
-    const isRevolver = up === "P12" || up === "P16" || arch === 1;
-    const isDeagle = up === "P10" || arch === 2;
-    const isAuto = up === "P07" || up === "P17" || arch === 3;
+    const isRevolver = REVOLVER_PISTOL_IDS.has(up);
+    const isDeagle = DEAGLE_IDS.has(up);
+    const isAuto = AUTO_PISTOL_IDS.has(up);
+    const isGlock = up === "P05" || up === "P07";
     topY = isDeagle ? 0.058 : 0.048;
-    zTip = isDeagle ? -0.30 : (isRevolver ? -0.31 : -0.25 + dL * 0.5);
-    gripPos = [0, -0.062, 0.02];
-    restHand.set(-0.046, -0.058, -0.01);
+    zTip = isDeagle ? -0.30 : (isRevolver ? -0.31 : (isAuto ? -0.27 : -0.24));
+    gripPos = [0, -0.064, 0.02];
+    // 修正：左手緊貼右手握把左側包覆（P17 93R 握持前折疊握把），不再浮在滑套後方
+    restHand.set(up === "P17" ? -0.018 : -0.020, -0.072, up === "P17" ? -0.11 : 0.016);
     magAnchor.set(0, -0.065, 0.02);
-    boltAnchor.set(-0.026, 0.036, -0.04);
+    boltAnchor.set(-0.024, 0.036, -0.05);
     hasMag = !isRevolver;
 
-    addBox(gunGroup, 0.034, 0.105, 0.056, isRevolver ? 0x78350f : fDark, [0, -0.052, 0.02], { roughness: 0.8 }, [0.18, 0, 0]);
+    const gripCol = isRevolver ? 0x78350f : (isGlock ? 0x1e293b : fDark);
+    addBox(gunGroup, 0.034, 0.105, 0.054, gripCol, [0, -0.054, 0.02], { roughness: 0.8 }, [0.20, 0, 0]);
     addTriggerGuard(gunGroup, -0.042, -0.008);
-    addBox(gunGroup, 0.038, 0.026, Math.abs(zTip) + 0.03, bDark, [0, 0.004, zTip * 0.5 + 0.015], { metalness: 0.55 });
+    addBox(gunGroup, 0.036, 0.024, Math.abs(zTip) + 0.02, isGlock ? 0x1e293b : bDark, [0, 0.004, zTip * 0.5 + 0.012], { metalness: 0.52 });
 
     if (isRevolver) {
-      addBox(gunGroup, 0.062, 0.058, 0.072, 0x94a3b8, [0, 0.026, -0.075], { metalness: 0.75, roughness: 0.25 });
-      addBox(gunGroup, 0.026, 0.030, Math.abs(zTip) - 0.10, bMain, [0, 0.032, (zTip - 0.11) * 0.5], { metalness: 0.7, roughness: 0.3 });
+      addCylinder(gunGroup, 0.030, 0.030, 0.072, 10, 0x94a3b8, [0, 0.026, -0.075], { metalness: 0.78, roughness: 0.22 }, [Math.PI / 2, 0, 0]);
+      addBox(gunGroup, 0.024, 0.030, Math.abs(zTip) - 0.10, 0xcbd5e1, [0, 0.032, (zTip - 0.11) * 0.5], { metalness: 0.75, roughness: 0.25 });
       addGlowSight(gunGroup, 0, 0.052, zTip + 0.018, acc);
     } else {
-      const slideLen = Math.abs(zTip) + 0.04;
-      const slideCol = isDeagle ? 0xdbeafe : bMain;
-      addBox(boltGroup, isDeagle ? 0.048 : 0.040, isDeagle ? 0.042 : 0.034, slideLen, slideCol, [0, 0.032, zTip * 0.5 + 0.02], { metalness: 0.7, roughness: 0.28 });
-      addBox(boltGroup, 0.010, 0.020, 0.044, 0x0f172a, [0.018, 0.038, -0.065]);
-      addBox(boltGroup, 0.022, 0.022, 0.052, 0xcbd5e1, [0.004, 0.032, -0.068], { metalness: 0.85, roughness: 0.2 });
-      addGlowSight(boltGroup, -0.010, topY + 0.006, 0.032, acc);
-      addGlowSight(boltGroup, 0.010, topY + 0.006, 0.032, acc);
-      addGlowSight(boltGroup, 0, topY + 0.006, zTip + 0.016, acc);
+      const slideLen = Math.abs(zTip) + 0.035;
+      const slideCol = isDeagle ? 0xdbeafe : (isGlock ? 0x334155 : bMain);
+      addBox(boltGroup, isDeagle ? 0.048 : 0.038, isDeagle ? 0.042 : 0.034, slideLen, slideCol, [0, 0.031, zTip * 0.5 + 0.016], { metalness: 0.68, roughness: 0.28 });
+      addBox(boltGroup, 0.010, 0.020, 0.044, 0x0f172a, [0.017, 0.037, -0.065]);
+      addBox(boltGroup, 0.020, 0.020, 0.050, 0xcbd5e1, [0.004, 0.031, -0.068], { metalness: 0.85, roughness: 0.2 });
+      addGlowSight(boltGroup, -0.010, topY + 0.005, 0.028, acc);
+      addGlowSight(boltGroup, 0.010, topY + 0.005, 0.028, acc);
+      addGlowSight(boltGroup, 0, topY + 0.005, zTip + 0.016, acc);
       gunGroup.add(boltGroup);
-      addBox(gunGroup, 0.020, 0.020, 0.05, 0x475569, [0, 0.028, zTip - 0.008], { metalness: 0.75 });
-      addBox(magGroup, 0.026, isAuto ? 0.125 : 0.096, 0.040, 0x334155, [0, -0.012, 0], { metalness: 0.55 }, [0.18, 0, 0]);
-      addBox(magGroup, 0.032, 0.014, 0.048, 0x475569, [0, isAuto ? -0.072 : -0.056, 0.010], { metalness: 0.6 }, [0.18, 0, 0]);
+      if (up === "P17") {
+        addBox(gunGroup, 0.020, 0.064, 0.022, 0x1e293b, [0, -0.042, -0.11], { roughness: 0.82 }, [-0.22, 0, 0]);
+      }
+      addBox(gunGroup, 0.020, 0.020, 0.045, 0x475569, [0, 0.028, zTip - 0.008], { metalness: 0.75 });
+      addBox(magGroup, 0.026, isAuto ? 0.132 : 0.094, 0.038, 0x334155, [0, -0.012, 0], { metalness: 0.55 }, [0.20, 0, 0]);
+      addBox(magGroup, 0.030, 0.014, 0.046, 0x475569, [0, isAuto ? -0.078 : -0.054, 0.010], { metalness: 0.6 }, [0.20, 0, 0]);
       magGroup.position.copy(magAnchor);
       gunGroup.add(magGroup);
     }
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
     ejectAnchor.position.set(0.032, 0.042, -0.065);
   } else if (modelId === "smg") {
-    topY = arch === 1 ? 0.064 : 0.056;
-    zTip = (arch === 1 ? -0.34 : -0.40) + dL;
+    const isP90 = up === "S06";
+    const isBizon = up === "S10";
+    const isVector = up === "S07";
+    const isGripMag = GRIP_MAG_SMG_IDS.has(up);
+    const isMp5sd = up === "S12";
+
+    topY = isP90 ? 0.064 : 0.056;
+    zTip = (isP90 ? -0.34 : (isGripMag ? -0.33 : (isMp5sd ? -0.46 : -0.40))) + dL;
     gripPos = [0, -0.072, 0.04];
-    restHand.set(-0.024, -0.036, -0.22);
+    restHand.set(-0.024, isBizon ? -0.050 : -0.036, isGripMag ? -0.16 : -0.23);
     boltAnchor.set(-0.036, 0.034, -0.14);
 
-    addBox(gunGroup, 0.052, 0.076, 0.28, bMain, [0, 0.016, -0.06], { metalness: 0.5, roughness: 0.42 });
-    addBox(gunGroup, 0.046, 0.060, 0.15, fMain, [0, 0.010, -0.25], { roughness: 0.68 });
-    addHandguardVents(gunGroup, -0.31, -0.19, 0.014, 0.024);
-    addRail(gunGroup, -0.30, 0.06, 0.054, 0.022);
-    addBox(gunGroup, 0.022, 0.022, Math.abs(zTip) - 0.30, 0x334155, [0, 0.018, (zTip - 0.31) * 0.5], { metalness: 0.7 });
-    addMuzzleBrake(gunGroup, zTip, 0.018, 0.015);
-    addBox(gunGroup, 0.036, 0.066, 0.11, fDark, [0, 0.008, 0.14], { roughness: 0.78 });
+    if (isP90) {
+      // FN P90：無托流線機身＋上方水平半透明彈匣
+      addBox(gunGroup, 0.056, 0.088, 0.36, 0x334155, [0, 0.008, -0.06], { roughness: 0.65 });
+      addBox(gunGroup, 0.048, 0.062, 0.14, 0x1e293b, [0, -0.008, 0.14], { roughness: 0.78 });
+      addBox(gunGroup, 0.024, 0.024, 0.10, 0x475569, [0, 0.020, -0.28], { metalness: 0.7 });
+      topMag = true;
+      magAnchor.set(0, 0.062, -0.11);
+      addBox(magGroup, 0.042, 0.022, 0.24, 0xfacc15, [0, 0, 0], { opacity: 0.82, transparent: true, roughness: 0.3 });
+    } else if (isBizon) {
+      // PP-19 野牛：AK 系機匣＋下掛圓形桶狀螺旋彈筒（絕非垂直彈匣）
+      addBox(gunGroup, 0.052, 0.072, 0.27, bMain, [0, 0.018, -0.05], { metalness: 0.55, roughness: 0.42 });
+      addBox(gunGroup, 0.044, 0.046, 0.16, 0x1e293b, [0, 0.024, -0.24], { roughness: 0.72 });
+      addRail(gunGroup, -0.16, 0.06, 0.054, 0.022);
+      addBox(gunGroup, 0.024, 0.024, 0.14, 0x334155, [0, 0.024, -0.37], { metalness: 0.72 });
+      addMuzzleBrake(gunGroup, zTip, 0.024, 0.016);
+      addBox(gunGroup, 0.036, 0.066, 0.11, fDark, [0, 0.008, 0.14], { roughness: 0.78 });
+      // 下掛圓形桶狀螺旋彈筒
+      magAnchor.set(0, -0.032, -0.24);
+      addCylinder(magGroup, 0.034, 0.034, 0.24, 14, 0x1e293b, [0, 0, 0], { metalness: 0.58, roughness: 0.38 }, [Math.PI / 2, 0, 0]);
+      addCylinder(magGroup, 0.036, 0.036, 0.018, 14, 0x475569, [0, 0, -0.11], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
+      addCylinder(magGroup, 0.036, 0.036, 0.018, 14, 0x475569, [0, 0, 0.11], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
+    } else if (isVector) {
+      // KRISS Vector：前傾厚重 Super-V 下機匣＋前斜長彈匣
+      addBox(gunGroup, 0.052, 0.072, 0.28, bMain, [0, 0.020, -0.06], { metalness: 0.5 });
+      addBox(gunGroup, 0.050, 0.105, 0.13, fMain, [0, -0.034, -0.19], { roughness: 0.68 }, [0.22, 0, 0]);
+      addRail(gunGroup, -0.28, 0.06, 0.056, 0.024);
+      addBox(gunGroup, 0.022, 0.022, 0.14, 0x334155, [0, 0.002, -0.33], { metalness: 0.72 });
+      addBox(gunGroup, 0.034, 0.058, 0.11, fDark, [0, 0.016, 0.14], { roughness: 0.78 });
+      magAnchor.set(0, -0.095, -0.18);
+      addBox(magGroup, 0.028, 0.165, 0.040, 0x1e293b, [0, -0.01, 0], { metalness: 0.45 }, [0.22, 0, 0]);
+    } else if (isGripMag) {
+      // UZI / MP7 / SR-2M：緊湊握把內置彈匣構型
+      addBox(gunGroup, 0.048, 0.068, 0.26, bMain, [0, 0.018, -0.08], { metalness: 0.55 });
+      addRail(gunGroup, -0.20, 0.04, 0.052, 0.022);
+      addBox(gunGroup, 0.022, 0.022, 0.12, 0x334155, [0, 0.020, -0.26], { metalness: 0.72 });
+      addMuzzleBrake(gunGroup, zTip, 0.020, 0.015);
+      addBox(gunGroup, 0.028, 0.042, 0.10, 0x334155, [0, 0.016, 0.10], { metalness: 0.6 });
+      magAnchor.set(0, -0.082, 0.035);
+      addBox(magGroup, 0.026, 0.155, 0.038, 0x1e293b, [0, -0.015, 0], { metalness: 0.5 }, [0.16, 0, 0]);
+    } else {
+      // 標準衝鋒槍（MP5 / UMP45 / MPX / APC9K / EVO 3）
+      addBox(gunGroup, 0.052, 0.076, 0.28, bMain, [0, 0.016, -0.06], { metalness: 0.5, roughness: 0.42 });
+      addBox(gunGroup, 0.046, 0.060, 0.15, fMain, [0, 0.010, -0.25], { roughness: 0.68 });
+      addHandguardVents(gunGroup, -0.31, -0.19, 0.014, 0.024);
+      addRail(gunGroup, -0.30, 0.06, 0.054, 0.022);
+      if (isMp5sd) {
+        addCylinder(gunGroup, 0.022, 0.022, 0.18, 12, 0x1e293b, [0, 0.018, -0.38], { metalness: 0.55, roughness: 0.48 }, [Math.PI / 2, 0, 0]);
+      } else {
+        addBox(gunGroup, 0.022, 0.022, Math.abs(zTip) - 0.30, 0x334155, [0, 0.018, (zTip - 0.31) * 0.5], { metalness: 0.7 });
+        addMuzzleBrake(gunGroup, zTip, 0.018, 0.015);
+      }
+      addBox(gunGroup, 0.036, 0.066, 0.11, fDark, [0, 0.008, 0.14], { roughness: 0.78 });
+      magAnchor.set(0, -0.088, -0.15);
+      addBox(magGroup, 0.028, 0.145, 0.042, 0x1e293b, [0, -0.01, 0], { metalness: 0.45 }, [-0.10, 0, 0]);
+      addBox(magGroup, 0.032, 0.016, 0.048, 0x475569, [0, -0.080, -0.008], { metalness: 0.55 });
+    }
+
     addBox(gunGroup, 0.034, 0.098, 0.050, 0x1e293b, [0, -0.062, 0.04], { roughness: 0.8 }, [0.16, 0, 0]);
     addTriggerGuard(gunGroup, -0.015, -0.020);
     addBox(boltGroup, 0.014, 0.022, 0.052, 0xcbd5e1, [0.023, 0.026, -0.075], { metalness: 0.85, roughness: 0.2 });
     addBox(boltGroup, 0.024, 0.010, 0.014, 0x94a3b8, [-0.034, 0.034, -0.14], { metalness: 0.75 });
     gunGroup.add(boltGroup);
     if (!equippedMods?.optic) {
-      addBox(gunGroup, 0.024, 0.022, 0.018, 0x334155, [0, 0.072, 0.03]);
-      addGlowSight(gunGroup, 0, 0.078, -0.29, acc);
-    }
-
-    if (arch === 1) {
-      topMag = true;
-      magAnchor.set(0, 0.064, -0.12);
-      addBox(magGroup, 0.040, 0.022, 0.24, 0xfacc15, [0, 0, 0], { opacity: 0.82, transparent: true, roughness: 0.3 });
-    } else {
-      magAnchor.set(0, -0.088, -0.15);
-      addBox(magGroup, 0.028, 0.145, 0.042, 0x1e293b, [0, -0.01, 0], { metalness: 0.45 }, [-0.10, 0, 0]);
-      addBox(magGroup, 0.032, 0.016, 0.048, 0x475569, [0, -0.080, -0.008], { metalness: 0.55 });
+      addBox(gunGroup, 0.024, 0.022, 0.018, 0x334155, [0, topY + 0.016, 0.03]);
+      addGlowSight(gunGroup, 0, topY + 0.020, isGripMag ? -0.20 : -0.29, acc);
     }
     magGroup.position.copy(magAnchor);
     gunGroup.add(magGroup);
@@ -421,39 +487,50 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     ejectAnchor.position.set(0.038, 0.028, -0.075);
   } else if (modelId === "shotgun") {
     const isMagSg = rt === "mag" || MAG_SHOTGUN_IDS.has(up);
+    const isDrumSg = DRUM_SHOTGUN_IDS.has(up);
+    const isBullpupSg = BULLPUP_SHOTGUN_IDS.has(up);
     const isPump = !isMagSg;
     topY = 0.056;
-    zTip = -0.54 + dL;
+    zTip = (isBullpupSg ? -0.44 : -0.54) + dL;
     gripPos = [0, -0.072, 0.05];
-    restHand.set(-0.024, -0.038, -0.28);
+    restHand.set(-0.024, -0.038, isBullpupSg ? -0.22 : -0.28);
     magAnchor.set(0, -0.078, -0.13);
     boltAnchor.set(0.034, 0.026, -0.08);
     hasMag = isMagSg;
 
-    addBox(gunGroup, 0.056, 0.074, 0.26, bMain, [0, 0.014, -0.05], { metalness: 0.55, roughness: 0.4 });
-    addBox(gunGroup, 0.042, 0.072, 0.16, fDark, [0, -0.010, 0.16], { roughness: 0.8 }, [-0.08, 0, 0]);
+    addBox(gunGroup, 0.056, 0.074, isBullpupSg ? 0.34 : 0.26, bMain, [0, 0.014, -0.05], { metalness: 0.55, roughness: 0.4 });
+    if (!isBullpupSg) addBox(gunGroup, 0.042, 0.072, 0.16, fDark, [0, -0.010, 0.16], { roughness: 0.8 }, [-0.08, 0, 0]);
     addBox(gunGroup, 0.036, 0.095, 0.052, 0x1e293b, [0, -0.062, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
     addTriggerGuard(gunGroup, -0.008, -0.022);
 
-    addBox(gunGroup, 0.030, 0.030, 0.38, bDark, [0, 0.032, -0.36], { metalness: 0.7, roughness: 0.3 });
-    addBox(gunGroup, 0.026, 0.026, 0.34, 0x334155, [0, 0.002, -0.34], { metalness: 0.65, roughness: 0.35 });
-    addRail(gunGroup, -0.16, 0.06, 0.051, 0.024);
-    for (let i = 0; i < 4; i++) {
-      addBox(gunGroup, 0.014, 0.036, 0.014, 0xef4444, [-0.034, 0.012, -0.02 - i * 0.024], { roughness: 0.45 });
-      addBox(gunGroup, 0.015, 0.012, 0.015, 0xfacc15, [-0.034, -0.006, -0.02 - i * 0.024], { metalness: 0.8 });
+    if (isBullpupSg) {
+      addBox(gunGroup, 0.048, 0.028, 0.28, bDark, [0, 0.030, -0.29], { metalness: 0.7 });
+      addBox(gunGroup, 0.052, 0.028, 0.26, 0x334155, [0, 0.000, -0.28], { metalness: 0.65 });
+      addRail(gunGroup, -0.36, 0.08, 0.051, 0.026);
+    } else {
+      addBox(gunGroup, 0.030, 0.030, 0.38, bDark, [0, 0.032, -0.36], { metalness: 0.7, roughness: 0.3 });
+      addBox(gunGroup, 0.026, 0.026, 0.34, 0x334155, [0, 0.002, -0.34], { metalness: 0.65, roughness: 0.35 });
+      addRail(gunGroup, -0.16, 0.06, 0.051, 0.024);
+      for (let i = 0; i < 4; i++) {
+        addBox(gunGroup, 0.014, 0.036, 0.014, 0xef4444, [-0.034, 0.012, -0.02 - i * 0.024], { roughness: 0.45 });
+        addBox(gunGroup, 0.015, 0.012, 0.015, 0xfacc15, [-0.034, -0.006, -0.02 - i * 0.024], { metalness: 0.8 });
+      }
     }
     addBox(boltGroup, 0.014, 0.024, 0.068, 0xe2e8f0, [0.025, 0.024, -0.075], { metalness: 0.85, roughness: 0.2 });
     gunGroup.add(boltGroup);
 
     if (isPump) {
-      addBox(pumpGroup, 0.052, 0.044, 0.15, fMain, [0, -0.004, -0.28], { roughness: 0.75 });
-      for (let z = -0.34; z <= -0.22; z += 0.024) {
-        addBox(pumpGroup, 0.056, 0.032, 0.008, 0x0f172a, [0, -0.004, z]);
-      }
+      addBox(pumpGroup, 0.054, 0.044, 0.14, fMain, [0, -0.004, isBullpupSg ? -0.22 : -0.28], { roughness: 0.75 });
       gunGroup.add(pumpGroup);
     } else {
       addBox(gunGroup, 0.050, 0.054, 0.18, fMain, [0, 0.014, -0.26], { roughness: 0.7 });
-      addBox(magGroup, 0.042, 0.14, 0.074, 0x1e293b, [0, -0.01, 0], { metalness: 0.4 });
+      if (isDrumSg) {
+        // AA-12 / USAS-12：大型圓形 20 發彈鼓
+        addCylinder(magGroup, 0.068, 0.068, 0.068, 14, 0x1e293b, [0, -0.024, 0], { metalness: 0.45, roughness: 0.5 }, [Math.PI / 2, 0, 0]);
+        addCylinder(magGroup, 0.030, 0.030, 0.072, 10, 0x475569, [0, -0.024, 0], { metalness: 0.6 }, [Math.PI / 2, 0, 0]);
+      } else {
+        addBox(magGroup, 0.042, 0.14, 0.074, 0x1e293b, [0, -0.01, 0], { metalness: 0.4 });
+      }
       magGroup.position.copy(magAnchor);
       gunGroup.add(magGroup);
     }
@@ -463,22 +540,20 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     ejectAnchor.position.set(0.040, 0.026, -0.075);
   } else if (modelId === "lmg") {
     const isBeltLmg = rt === "belt_lmg";
+    const isMg36 = up === "L04";
     topY = 0.074;
     zTip = -0.56 + dL;
     gripPos = [0, -0.078, 0.05];
     restHand.set(-0.032, -0.046, -0.28);
-    magAnchor.set(-0.012, -0.084, -0.14);
+    magAnchor.set(isBeltLmg ? -0.012 : 0, -0.084, -0.14);
     boltAnchor.set(-0.044, 0.042, -0.08);
 
-    // 機匣主體（彈鏈式留出上方進彈槽，由可掀式上匣蓋覆蓋）
     addBox(gunGroup, 0.072, isBeltLmg ? 0.078 : 0.094, 0.30, bMain, [0, isBeltLmg ? 0.012 : 0.020, -0.06], { metalness: 0.55, roughness: 0.42 });
 
     if (isBeltLmg) {
-      // 進彈槽內部深色金屬床與進彈齒
       addBox(gunGroup, 0.058, 0.010, 0.18, 0x090d16, [0, 0.052, -0.08], { roughness: 0.85 });
       addBox(gunGroup, 0.064, 0.010, 0.036, 0x334155, [0, 0.054, -0.12], { metalness: 0.7 });
 
-      // 動態黃銅子彈彈鏈（6 枚 7.62/5.56 黃銅彈殼＋銅尖彈頭＋金屬串聯環）
       beltGroup = new THREE.Group();
       for (let i = 0; i < 6; i++) {
         const bx = -0.040 + i * 0.015;
@@ -488,18 +563,28 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       }
       gunGroup.add(beltGroup);
 
-      // 可掀式上匣蓋樞軸（樞軸位於前端 z = -0.19, y = 0.054；rot.x < 0 時向正上方翻開）
       topCoverPivot = new THREE.Group();
       topCoverPivot.position.set(0, 0.054, -0.19);
       addBox(topCoverPivot, 0.070, 0.018, 0.26, bMain, [0, 0.009, 0.13], { metalness: 0.58, roughness: 0.38 });
       addBox(topCoverPivot, 0.076, 0.012, 0.022, 0x1e293b, [0, 0.006, 0.245], { metalness: 0.7 });
       addRail(topCoverPivot, 0.02, 0.23, 0.018, 0.028);
-      if (!equippedMods?.optic) {
-        addBox(topCoverPivot, 0.026, 0.018, 0.018, 0x334155, [0, 0.034, 0.21], { metalness: 0.6 });
-      }
+      if (!equippedMods?.optic) addBox(topCoverPivot, 0.026, 0.018, 0.018, 0x334155, [0, 0.034, 0.21], { metalness: 0.6 });
       gunGroup.add(topCoverPivot);
-    } else {
+
+      addBox(magGroup, 0.108, 0.112, 0.118, fMain, [0, -0.01, 0], { roughness: 0.72 });
+      for (let i = -2; i <= 2; i++) {
+        addBox(magGroup, 0.012, 0.036, 0.012, 0xfde047, [-0.042, 0.060, i * 0.020], { metalness: 0.85, roughness: 0.2 });
+      }
+    } else if (isMg36) {
+      // HK MG36：雙圓 C-Mag 100 發彈鼓
       addRail(gunGroup, -0.19, 0.07, 0.067, 0.028);
+      addCylinder(magGroup, 0.052, 0.052, 0.056, 12, 0x1e293b, [-0.048, -0.024, 0], { metalness: 0.5 }, [Math.PI / 2, 0, 0]);
+      addCylinder(magGroup, 0.052, 0.052, 0.056, 12, 0x1e293b, [0.048, -0.024, 0], { metalness: 0.5 }, [Math.PI / 2, 0, 0]);
+      addBox(magGroup, 0.040, 0.080, 0.052, 0x334155, [0, 0.01, 0], { metalness: 0.5 });
+    } else {
+      // RPK-74M：加長 45 發香蕉彈匣
+      addRail(gunGroup, -0.19, 0.07, 0.067, 0.028);
+      addBox(magGroup, 0.034, 0.185, 0.064, 0x78350f, [0, -0.03, 0], { roughness: 0.68 }, [-0.16, 0, 0]);
     }
 
     addBox(gunGroup, 0.064, 0.072, 0.20, bDark, [0, 0.014, -0.29], { metalness: 0.5 });
@@ -512,45 +597,57 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     addBox(boltGroup, 0.016, 0.026, 0.064, 0xcbd5e1, [0.034, 0.036, -0.07], { metalness: 0.85 });
     addBox(boltGroup, 0.028, 0.012, 0.016, 0x94a3b8, [-0.044, 0.042, -0.08], { metalness: 0.75 });
     gunGroup.add(boltGroup);
-    addBox(magGroup, 0.108, 0.112, 0.118, fMain, [0, -0.01, 0], { roughness: 0.72 });
-    for (let i = -2; i <= 2; i++) {
-      addBox(magGroup, 0.012, 0.036, 0.012, 0xfde047, [-0.042, 0.060, i * 0.020], { metalness: 0.85, roughness: 0.2 });
-    }
     magGroup.position.copy(magAnchor);
     gunGroup.add(magGroup);
     if (!equippedMods?.optic) addGlowSight(gunGroup, 0, 0.086, -0.37, acc);
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
     ejectAnchor.position.set(0.048, 0.036, -0.07);
   } else if (modelId === "sniper") {
-    topY = 0.054;
-    zTip = -0.66 + dL;
+    const isBarrett = up === "SN07";
+    const isBullpupSn = up === "SN10";
+    const isVss = up === "D07";
+    const isWood = WOOD_DMR_SNIPER_IDS.has(up);
+
+    topY = isBarrett ? 0.062 : 0.054;
+    zTip = (isBarrett ? -0.72 : (isBullpupSn ? -0.56 : -0.66)) + dL;
     gripPos = [0, -0.074, 0.05];
     restHand.set(-0.024, -0.042, -0.26);
-    magAnchor.set(0, -0.074, -0.11);
+    magAnchor.set(0, -0.074, isBullpupSn ? 0.11 : -0.11);
     boltAnchor.set(0.036, 0.028, -0.01);
 
-    addBox(gunGroup, 0.052, 0.072, 0.28, fMain, [0, 0.014, -0.05], { roughness: 0.62 });
-    addBox(gunGroup, 0.046, 0.056, 0.22, fDark, [0, 0.012, -0.28], { roughness: 0.68 });
+    const bodyCol = isWood ? 0x78350f : (isBarrett ? 0x334155 : fMain);
+    const guardCol = isWood ? 0x92400e : fDark;
+    addBox(gunGroup, isBarrett ? 0.066 : 0.052, isBarrett ? 0.086 : 0.072, isBullpupSn ? 0.42 : 0.28, bodyCol, [0, 0.014, -0.05], { roughness: 0.62 });
+    addBox(gunGroup, 0.046, 0.056, 0.22, guardCol, [0, 0.012, -0.28], { roughness: 0.68 });
     addHandguardVents(gunGroup, -0.37, -0.19, 0.016, 0.024);
-    addRail(gunGroup, -0.36, 0.06, 0.049, 0.024);
-    addBox(gunGroup, 0.024, 0.024, 0.28, bMain, [0, 0.022, -0.52], { metalness: 0.75, roughness: 0.28 });
-    addMuzzleBrake(gunGroup, zTip, 0.022, 0.022);
+    addRail(gunGroup, -0.36, 0.06, topY - 0.004, 0.024);
+
+    if (isVss) {
+      addCylinder(gunGroup, 0.022, 0.022, 0.30, 12, 0x1e293b, [0, 0.022, -0.46], { metalness: 0.55, roughness: 0.45 }, [Math.PI / 2, 0, 0]);
+    } else {
+      addBox(gunGroup, isBarrett ? 0.032 : 0.024, isBarrett ? 0.032 : 0.024, 0.28, bMain, [0, 0.022, -0.52], { metalness: 0.75, roughness: 0.28 });
+      if (isBarrett) {
+        // 巴雷特 M82A1：超寬箭頭型雙室制退器
+        addBox(gunGroup, 0.088, 0.048, 0.078, 0x1e293b, [0, 0.022, zTip - 0.02], { metalness: 0.7 });
+      } else {
+        addMuzzleBrake(gunGroup, zTip, 0.022, 0.022);
+      }
+    }
+
     addBox(gunGroup, 0.056, 0.020, 0.09, 0x1e293b, [0, -0.024, -0.38], { metalness: 0.6 });
-    addBox(gunGroup, 0.042, 0.084, 0.16, fDark, [0, -0.004, 0.16], { roughness: 0.76 });
+    if (!isBullpupSn) addBox(gunGroup, 0.042, 0.084, 0.16, isWood || isVss ? 0x78350f : fDark, [0, -0.004, 0.16], { roughness: 0.76 });
     addBox(gunGroup, 0.034, 0.095, 0.050, 0x1e293b, [0, -0.064, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
     addTriggerGuard(gunGroup, -0.010, -0.022);
     addBox(boltGroup, 0.016, 0.022, 0.054, 0xe2e8f0, [0.024, 0.024, -0.06], { metalness: 0.85, roughness: 0.2 });
     addBox(boltGroup, 0.036, 0.012, 0.012, 0xcbd5e1, [0.034, 0.026, -0.01], { metalness: 0.85 });
-    addBox(boltGroup, 0.018, 0.018, 0.018, 0x94a3b8, [0.052, 0.024, -0.01], { metalness: 0.85 });
     gunGroup.add(boltGroup);
     if (!equippedMods?.optic) {
-      addBox(gunGroup, 0.024, 0.022, 0.020, 0x1e293b, [0, 0.066, -0.01], { metalness: 0.6 });
-      addBox(gunGroup, 0.024, 0.022, 0.020, 0x1e293b, [0, 0.066, -0.14], { metalness: 0.6 });
-      addBox(gunGroup, 0.042, 0.042, 0.24, 0x334155, [0, 0.092, -0.09], { metalness: 0.55, roughness: 0.35 });
-      addBox(gunGroup, 0.054, 0.054, 0.072, 0x475569, [0, 0.092, -0.22], { metalness: 0.6 });
-      addBox(gunGroup, 0.032, 0.032, 0.008, 0x38bdf8, [0, 0.092, 0.032], { emissive: 0x0284c7, emissiveIntensity: 0.9, roughness: 0.15 });
+      addBox(gunGroup, 0.024, 0.022, 0.020, 0x1e293b, [0, topY + 0.012, -0.01], { metalness: 0.6 });
+      addBox(gunGroup, 0.024, 0.022, 0.020, 0x1e293b, [0, topY + 0.012, -0.14], { metalness: 0.6 });
+      addCylinder(gunGroup, 0.021, 0.021, 0.24, 10, 0x334155, [0, topY + 0.038, -0.09], { metalness: 0.55, roughness: 0.35 }, [Math.PI / 2, 0, 0]);
+      addBox(gunGroup, 0.030, 0.030, 0.008, 0x38bdf8, [0, topY + 0.038, 0.032], { emissive: 0x0284c7, emissiveIntensity: 0.9, roughness: 0.15 });
     }
-    addBox(magGroup, 0.034, 0.096, 0.068, 0x1e293b, [0, -0.01, 0], { metalness: 0.5 });
+    addBox(magGroup, isBarrett ? 0.044 : 0.034, isBarrett ? 0.125 : 0.096, isBarrett ? 0.095 : 0.068, 0x1e293b, [0, -0.01, 0], { metalness: 0.5 });
     magGroup.position.copy(magAnchor);
     gunGroup.add(magGroup);
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
@@ -562,12 +659,11 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     hasMag = false;
 
     if (isSidearmGl) {
-      // ── 副武單手 40mm 榴彈手槍（P13 M79 截短海盜型 / P14 M320 單手戰術型） ──
       const isWood = up === "P13";
       topY = 0.064;
       zTip = -0.32;
       gripPos = [0, -0.064, 0.03];
-      restHand.set(-0.038, -0.054, -0.14);
+      restHand.set(-0.022, -0.068, -0.09);
       magAnchor.set(-0.02, 0.016, -0.12);
       boltAnchor.set(-0.03, 0.03, -0.10);
 
@@ -575,22 +671,17 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(gunGroup, 0.038, 0.096, 0.054, isWood ? 0x78350f : 0x1e293b, [0, -0.054, 0.035], { roughness: 0.82 }, [0.24, 0, 0]);
       addTriggerGuard(gunGroup, -0.022, -0.018);
 
-      // 折管／側開式短槍管樞軸
       glBarrelPivot = new THREE.Group();
       glBarrelPivot.position.set(0, 0.004, -0.06);
-      addBox(glBarrelPivot, 0.058, 0.058, 0.24, 0x475569, [0, 0.022, -0.12], { metalness: 0.68, roughness: 0.32 });
-      addBox(glBarrelPivot, 0.064, 0.064, 0.022, 0x1e293b, [0, 0.022, -0.235], { metalness: 0.72 });
+      addCylinder(glBarrelPivot, 0.030, 0.030, 0.24, 12, 0x475569, [0, 0.022, -0.12], { metalness: 0.68, roughness: 0.32 }, [Math.PI / 2, 0, 0]);
       addBox(glBarrelPivot, 0.054, 0.034, 0.14, isWood ? 0x92400e : 0x334155, [0, -0.014, -0.09], { roughness: 0.78 });
-      if (!isWood) {
-        addBox(glBarrelPivot, 0.024, 0.068, 0.026, 0x1e293b, [0, -0.056, -0.14], { roughness: 0.82 });
-      }
+      if (!isWood) addBox(glBarrelPivot, 0.024, 0.068, 0.026, 0x1e293b, [0, -0.056, -0.14], { roughness: 0.82 });
       addGlowSight(glBarrelPivot, 0, 0.058, -0.22, 0xfacc15);
       gunGroup.add(glBarrelPivot);
 
       buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
       ejectAnchor.position.set(0.045, 0.026, -0.07);
     } else if (isRevolverGl) {
-      // ── 六發輪轉榴彈槍（R06 M32 MGL / R07 RG-6） ──
       topY = 0.098;
       zTip = -0.48;
       gripPos = [0, -0.074, 0.05];
@@ -603,28 +694,21 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(gunGroup, 0.036, 0.095, 0.052, 0x1e293b, [0, -0.064, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
       addTriggerGuard(gunGroup, -0.008, -0.022);
 
-      // 轉輪側擺外框樞軸（換彈時繞前方樞軸向左擺開）
       glCylinderPivot = new THREE.Group();
       glCylinderPivot.position.set(0, 0.016, -0.14);
-
-      // 旋轉六孔轉輪本體（隨開火每次轉動 60°）
       glCylinderGroup = new THREE.Group();
-      addBox(glCylinderGroup, 0.036, 0.036, 0.145, 0x1e293b, [0, 0, 0], { metalness: 0.65 });
+      addCylinder(glCylinderGroup, 0.018, 0.018, 0.145, 10, 0x1e293b, [0, 0, 0], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2;
         const cx = Math.cos(ang) * 0.042;
         const cy = Math.sin(ang) * 0.042;
-        // 彈巢外筒
-        addBox(glCylinderGroup, 0.044, 0.044, 0.142, 0x334155, [cx, cy, 0], { metalness: 0.58, roughness: 0.38 }, [0, 0, ang]);
-        // 40mm 金色榴彈彈頭
-        addBox(glCylinderGroup, 0.030, 0.030, 0.150, 0xeab308, [cx, cy, -0.004], { metalness: 0.75, roughness: 0.25 }, [0, 0, ang]);
+        addCylinder(glCylinderGroup, 0.022, 0.022, 0.142, 10, 0x334155, [cx, cy, 0], { metalness: 0.58, roughness: 0.38 }, [Math.PI / 2, 0, 0]);
+        addCylinder(glCylinderGroup, 0.015, 0.015, 0.150, 10, 0xeab308, [cx, cy, -0.004], { metalness: 0.75, roughness: 0.25 }, [Math.PI / 2, 0, 0]);
       }
       glCylinderPivot.add(glCylinderGroup);
       gunGroup.add(glCylinderPivot);
 
-      // 前段粗管＋魚骨導軌＋垂直前握把
-      addBox(gunGroup, 0.060, 0.060, 0.24, 0x475569, [0, 0.026, -0.35], { metalness: 0.65 });
-      addBox(gunGroup, 0.066, 0.066, 0.024, 0x1e293b, [0, 0.026, -0.465], { metalness: 0.7 });
+      addCylinder(gunGroup, 0.031, 0.031, 0.24, 12, 0x475569, [0, 0.026, -0.35], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
       addRail(gunGroup, -0.44, -0.24, 0.056, 0.032);
       addBox(gunGroup, 0.028, 0.084, 0.032, 0x1e293b, [0, -0.050, -0.29], { roughness: 0.82 });
       addBox(gunGroup, 0.040, 0.036, 0.085, 0x475569, [0, 0.102, -0.14], { metalness: 0.55 });
@@ -633,7 +717,6 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
       ejectAnchor.position.set(0.072, 0.020, -0.14);
     } else {
-      // ── 主武單管折管／泵動榴彈（R01 M79 / R03 M320 / R10 GM-94） ──
       topY = 0.082;
       zTip = -0.46;
       gripPos = [0, -0.072, 0.05];
@@ -647,15 +730,14 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addTriggerGuard(gunGroup, -0.008, -0.022);
 
       if (isPumpGl) {
-        addBox(gunGroup, 0.056, 0.056, 0.34, 0x475569, [0, 0.024, -0.26], { metalness: 0.65 });
-        addBox(gunGroup, 0.048, 0.048, 0.30, 0x334155, [0, 0.072, -0.24], { metalness: 0.55 });
+        addCylinder(gunGroup, 0.028, 0.028, 0.34, 12, 0x475569, [0, 0.024, -0.26], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
+        addCylinder(gunGroup, 0.024, 0.024, 0.30, 12, 0x334155, [0, 0.072, -0.24], { metalness: 0.55 }, [Math.PI / 2, 0, 0]);
         addBox(pumpGroup, 0.066, 0.052, 0.14, fDark, [0, -0.010, -0.28], { roughness: 0.78 });
         gunGroup.add(pumpGroup);
       } else {
         glBarrelPivot = new THREE.Group();
         glBarrelPivot.position.set(0, 0.006, -0.06);
-        addBox(glBarrelPivot, 0.060, 0.060, 0.36, 0x475569, [0, 0.020, -0.19], { metalness: 0.65 });
-        addBox(glBarrelPivot, 0.066, 0.066, 0.024, 0x1e293b, [0, 0.020, -0.365], { metalness: 0.7 });
+        addCylinder(glBarrelPivot, 0.031, 0.031, 0.36, 12, 0x475569, [0, 0.020, -0.19], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
         addBox(glBarrelPivot, 0.054, 0.036, 0.18, up === "R01" ? 0x92400e : 0x334155, [0, -0.016, -0.16], { roughness: 0.78 });
         addBox(glBarrelPivot, 0.028, 0.076, 0.032, 0x1e293b, [0, -0.054, -0.22], { roughness: 0.8 });
         addGlowSight(glBarrelPivot, 0, 0.060, -0.34, 0xef4444);
@@ -666,6 +748,8 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       ejectAnchor.position.set(0.068, 0.020, -0.14);
     }
   } else if (modelId === "rocket") {
+    const isRpg = up === "R02";
+    const isJavelin = up === "R05" || up === "R09";
     topY = 0.072;
     zTip = -0.54;
     gripPos = [0, -0.078, 0.04];
@@ -674,22 +758,28 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     boltAnchor.set(-0.05, 0.03, -0.10);
     hasMag = false;
 
-    addBox(gunGroup, 0.096, 0.096, 0.66, fMain, [0, 0.026, -0.12], { roughness: 0.65, metalness: 0.25 });
-    addBox(gunGroup, 0.112, 0.112, 0.062, bMain, [0, 0.026, -0.44], { metalness: 0.55 });
-    addBox(gunGroup, 0.112, 0.112, 0.056, bDark, [0, 0.026, 0.21], { metalness: 0.55 });
-    addBox(gunGroup, 0.072, 0.072, 0.096, 0xdc2626, [0, 0.026, -0.50], { roughness: 0.4, metalness: 0.3 });
-    addBox(gunGroup, 0.076, 0.076, 0.018, 0xfde047, [0, 0.026, -0.49], { roughness: 0.35 });
-    addBox(gunGroup, 0.036, 0.052, 0.11, 0x334155, [-0.068, 0.044, -0.12], { metalness: 0.6 });
-    addBox(gunGroup, 0.024, 0.032, 0.008, 0x38bdf8, [-0.068, 0.044, -0.062], { emissive: 0x0284c7, emissiveIntensity: 0.9 });
+    if (isRpg) {
+      // RPG-7V2：瘦長金屬管＋木紋護熱套＋前端錐形高爆彈頭
+      addCylinder(gunGroup, 0.032, 0.032, 0.66, 12, 0x475569, [0, 0.026, -0.12], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
+      addCylinder(gunGroup, 0.040, 0.040, 0.24, 12, 0x92400e, [0, 0.026, -0.10], { roughness: 0.8 }, [Math.PI / 2, 0, 0]);
+      addCylinder(gunGroup, 0.012, 0.052, 0.14, 12, 0x3f6212, [0, 0.026, -0.52], { roughness: 0.55 }, [-Math.PI / 2, 0, 0]);
+    } else {
+      addCylinder(gunGroup, isJavelin ? 0.056 : 0.048, isJavelin ? 0.056 : 0.048, 0.66, 12, 0x4d7c0f, [0, 0.026, -0.12], { roughness: 0.65 }, [Math.PI / 2, 0, 0]);
+      addBox(gunGroup, isJavelin ? 0.135 : 0.112, isJavelin ? 0.135 : 0.112, 0.062, bMain, [0, 0.026, -0.44], { metalness: 0.55 });
+      addBox(gunGroup, isJavelin ? 0.135 : 0.112, isJavelin ? 0.135 : 0.112, 0.056, bDark, [0, 0.026, 0.21], { metalness: 0.55 });
+      addBox(gunGroup, 0.042, 0.056, 0.12, 0x334155, [-0.072, 0.044, -0.12], { metalness: 0.6 });
+      addBox(gunGroup, 0.026, 0.034, 0.008, 0x38bdf8, [-0.072, 0.044, -0.058], { emissive: 0x0284c7, emissiveIntensity: 0.9 });
+    }
     addBox(gunGroup, 0.034, 0.088, 0.046, 0x1e293b, [0, -0.056, -0.18], { roughness: 0.82 });
     addBox(gunGroup, 0.036, 0.092, 0.048, 0x1e293b, [0, -0.058, 0.04], { roughness: 0.82 }, [0.16, 0, 0]);
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
     ejectAnchor.position.set(0, 0.026, 0.25);
   } else {
-    // rifle（M4A1 / T91 / AK / Bullpup / SCAR）
-    const isAk = up === "A02" || up === "A06" || up === "A15" || arch === 1;
-    const isBullpup = up === "A03" || up === "A04" || up === "A17" || up === "B08" || arch === 2;
-    const isScar = up.startsWith("B") || up === "A07" || arch === 3;
+    // 突擊步槍 / 戰鬥步槍（精準依型號分型）
+    const isAk = AK_RIFLE_IDS.has(up);
+    const isBullpup = BULLPUP_RIFLE_IDS.has(up);
+    const isScar = SCAR_BR_IDS.has(up);
+    const isAsVal = up === "A12";
     topY = isScar ? 0.068 : 0.058;
     zTip = (isBullpup ? -0.48 : -0.54) + dL;
     gripPos = isBullpup ? [0, -0.072, -0.04] : [0, -0.074, 0.05];
@@ -697,14 +787,18 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     magAnchor.set(0, -0.082, isBullpup ? 0.12 : -0.14);
     boltAnchor.set(-0.036, 0.036, isBullpup ? -0.14 : -0.05);
 
-    if (isAk) {
+    if (isAk || isAsVal) {
       addBox(gunGroup, 0.052, 0.072, 0.27, bMain, [0, 0.014, -0.05], { metalness: 0.55, roughness: 0.42 });
-      addBox(gunGroup, 0.048, 0.054, 0.19, 0x92400e, [0, 0.010, -0.28], { roughness: 0.78 });
-      addBox(gunGroup, 0.024, 0.024, 0.18, 0x475569, [0, 0.044, -0.29], { metalness: 0.65 });
-      addBox(gunGroup, 0.022, 0.022, 0.18, 0x334155, [0, 0.018, -0.46], { metalness: 0.72 });
-      addMuzzleBrake(gunGroup, zTip, 0.018, 0.016);
-      addBox(gunGroup, 0.042, 0.074, 0.15, 0x78350f, [0, -0.008, 0.15], { roughness: 0.8 }, [-0.08, 0, 0]);
-      addBox(gunGroup, 0.034, 0.095, 0.048, 0x5c2808, [0, -0.064, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
+      addBox(gunGroup, 0.048, 0.054, 0.19, isAsVal ? 0x1e293b : 0x92400e, [0, 0.010, -0.28], { roughness: 0.78 });
+      if (isAsVal) {
+        addCylinder(gunGroup, 0.022, 0.022, 0.26, 12, 0x1e293b, [0, 0.020, -0.44], { metalness: 0.55, roughness: 0.45 }, [Math.PI / 2, 0, 0]);
+      } else {
+        addBox(gunGroup, 0.024, 0.024, 0.18, 0x475569, [0, 0.044, -0.29], { metalness: 0.65 });
+        addBox(gunGroup, 0.022, 0.022, 0.18, 0x334155, [0, 0.018, -0.46], { metalness: 0.72 });
+        addMuzzleBrake(gunGroup, zTip, 0.018, 0.016);
+      }
+      addBox(gunGroup, 0.042, 0.074, 0.15, isAsVal ? 0x334155 : 0x78350f, [0, -0.008, 0.15], { roughness: 0.8 }, [-0.08, 0, 0]);
+      addBox(gunGroup, 0.034, 0.095, 0.048, isAsVal ? 0x1e293b : 0x5c2808, [0, -0.064, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
     } else if (isBullpup) {
       addBox(gunGroup, 0.058, 0.086, 0.50, fMain, [0, 0.014, -0.08], { roughness: 0.64 });
       addHandguardVents(gunGroup, -0.31, -0.16, 0.018, 0.030);
@@ -713,12 +807,12 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addMuzzleBrake(gunGroup, zTip, 0.022, 0.016);
       addBox(gunGroup, 0.034, 0.095, 0.048, 0x1e293b, [0, -0.064, -0.04], { roughness: 0.82 }, [0.16, 0, 0]);
     } else {
-      addBox(gunGroup, 0.056, 0.046, 0.27, bMain, [0, 0.030, -0.05], { metalness: 0.55, roughness: 0.38 });
+      addBox(gunGroup, 0.056, isScar ? 0.056 : 0.046, 0.27, bMain, [0, 0.030, -0.05], { metalness: 0.55, roughness: 0.38 });
       addBox(gunGroup, 0.050, 0.036, 0.25, bDark, [0, -0.010, -0.05], { metalness: 0.45, roughness: 0.5 });
       addBox(gunGroup, 0.044, 0.030, 0.074, bDark, [0, -0.034, -0.14], { metalness: 0.45 });
       addBox(gunGroup, 0.048, 0.060, 0.20, fMain, [0, 0.018, -0.28], { roughness: 0.62 });
       addHandguardVents(gunGroup, -0.37, -0.20, 0.020, 0.025);
-      addRail(gunGroup, -0.37, 0.07, isScar ? 0.055 : 0.052, 0.024);
+      addRail(gunGroup, -0.37, 0.07, isScar ? 0.058 : 0.052, 0.024);
       addBox(gunGroup, 0.022, 0.022, 0.17, 0x334155, [0, 0.020, -0.46], { metalness: 0.72 });
       addMuzzleBrake(gunGroup, zTip, 0.020, 0.016);
       addBox(gunGroup, 0.028, 0.028, 0.14, 0x334155, [0, 0.024, 0.14], { metalness: 0.6 });
@@ -738,8 +832,8 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     }
 
     const magCol = isAk ? 0x78350f : 0x334155;
-    addBox(magGroup, 0.032, 0.140, 0.062, magCol, [0, -0.012, 0], { roughness: 0.62, metalness: 0.35 }, [-0.14, 0, 0]);
-    addBox(magGroup, 0.036, 0.016, 0.068, 0x475569, [0, -0.082, -0.012], { metalness: 0.5 });
+    addBox(magGroup, 0.032, isScar ? 0.118 : 0.140, 0.062, magCol, [0, -0.012, 0], { roughness: 0.62, metalness: 0.35 }, [isScar ? 0 : -0.14, 0, 0]);
+    addBox(magGroup, 0.036, 0.016, 0.068, 0x475569, [0, isScar ? -0.072 : -0.082, isScar ? 0 : -0.012], { metalness: 0.5 });
     magGroup.position.copy(magAnchor);
     gunGroup.add(magGroup);
 
@@ -747,7 +841,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     ejectAnchor.position.set(0.040, 0.030, -0.075);
   }
 
-  const finalTip = addAttachments3D(gunGroup, magGroup, modelId, equippedMods, zTip, topY, topCoverPivot) ?? zTip;
+  const finalTip = addAttachments3D(gunGroup, magGroup, modelId, rawWeaponId, equippedMods, zTip, topY, topCoverPivot) ?? zTip;
   muzzleAnchor.position.set(0, 0.022, finalTip - 0.02);
   flashMesh.position.copy(muzzleAnchor.position);
   gunGroup.add(muzzleAnchor);
@@ -759,10 +853,9 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     addBox(leftHandData.shellHolder, 0.018, 0.018, 0.048, 0xef4444, [0, 0.024, -0.015], { roughness: 0.4 });
     addBox(leftHandData.shellHolder, 0.019, 0.019, 0.016, 0xfacc15, [0, 0.024, 0.016], { metalness: 0.85 });
   } else if (modelId === "gl") {
-    addBox(leftHandData.shellHolder, 0.036, 0.036, 0.072, 0xeab308, [0, 0.026, -0.01], { metalness: 0.65 });
-    addBox(leftHandData.shellHolder, 0.038, 0.038, 0.022, 0x475569, [0, 0.026, 0.030], { metalness: 0.7 });
+    addCylinder(leftHandData.shellHolder, 0.018, 0.018, 0.072, 10, 0xeab308, [0, 0.026, -0.01], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
   } else if (modelId === "rocket") {
-    addBox(leftHandData.shellHolder, 0.056, 0.056, 0.14, 0xdc2626, [0, 0.026, -0.02], { roughness: 0.4 });
+    addCylinder(leftHandData.shellHolder, 0.028, 0.028, 0.14, 10, 0xdc2626, [0, 0.026, -0.02], { roughness: 0.4 }, [Math.PI / 2, 0, 0]);
   }
 
   const shoulderPos = new THREE.Vector3(-0.34, -0.34, 0.28);
@@ -794,7 +887,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v10fix_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
@@ -806,9 +899,8 @@ function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   return { key, rig };
 }
 
-// ── 分階段機械換彈音效觸發（含彈鏈機槍四段開蓋、榴彈折管／轉輪） ──
 function triggerStagedReloadAudio(rig, prog, reloadSessionKey, pumpReloadActive) {
-  if (pumpReloadActive) return; // 泵動霰彈與輪轉榴彈逐發由 game.js 依塞彈節奏精準觸發
+  if (pumpReloadActive) return;
   if (reloadAudioState.key !== reloadSessionKey) {
     reloadAudioState.key = reloadSessionKey;
     reloadAudioState.s1 = false;
@@ -855,7 +947,6 @@ function triggerStagedReloadAudio(rig, prog, reloadSessionKey, pumpReloadActive)
   }
 }
 
-// ── 完整分段換彈動畫（雙手關節＋彈鏈機槍開蓋鋪鏈＋六發轉輪側開＋折管榴彈＋泵動逐發） ──
 function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
   const {
     gunGroup, magGroup, pumpGroup, boltGroup, topCoverPivot, beltGroup,
@@ -893,7 +984,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
   let hx = rest.x, hy = rest.y, hz = rest.z;
 
   if (reloadType === "belt_lmg" && topCoverPivot) {
-    // ── 彈鏈輕機槍四段式換彈：0~22% 掀上匣蓋 → 22~58% 換箱鋪彈鏈 → 58~78% 拍合上匣蓋 → 78~100% 拉柄上膛 ──
     const hold = p < 0.12 ? p / 0.12 : (p > 0.90 ? (1 - p) / 0.10 : 1);
     const slamKick = (p >= 0.72 && p <= 0.80) ? Math.sin(((p - 0.72) / 0.08) * Math.PI) : 0;
     const rackKick = (p >= 0.82 && p <= 0.94) ? Math.sin(((p - 0.82) / 0.12) * Math.PI) : 0;
@@ -903,14 +993,12 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
     gunRotZ = hold * 0.24 - rackKick * 0.08;
     gunRotY = hold * 0.16;
 
-    // 1) 上匣蓋翻開角度（負 X 旋轉讓後方蓋體向上掀開 ~68°）
     let coverOpen = 0;
     if (p < 0.22) coverOpen = clamp01((p - 0.04) / 0.16);
     else if (p < 0.60) coverOpen = 1;
     else if (p < 0.76) coverOpen = 1 - Math.pow(clamp01((p - 0.60) / 0.16), 2);
     topCoverPivot.rotation.x = -coverOpen * 1.18;
 
-    // 2) 彈藥箱拆裝（22%~36% 卸箱, 36%~50% 裝新箱）
     if (p >= 0.22 && p < 0.34) {
       const t = (p - 0.22) / 0.12;
       magGroup.position.set(magA.x, magA.y - t * 0.24, magA.z);
@@ -921,7 +1009,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       magGroup.position.set(magA.x, magA.y - (1 - t) * 0.24, magA.z);
     }
 
-    // 3) 黃銅彈鏈拉上進彈槽鋪平（42%~60%）
     if (beltGroup) {
       if (p < 0.42) {
         beltGroup.visible = p < 0.24;
@@ -935,7 +1022,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       }
     }
 
-    // 4) 左手四段協作路徑
     if (p < 0.22) {
       const t = p / 0.22;
       hx = lerp(rest.x, -0.02, t);
@@ -969,7 +1055,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       hz = lerp(boltA.z, rest.z, t);
     }
   } else if (reloadType === "revolver_gl" && glCylinderPivot) {
-    // ── 六發輪轉榴彈槍：轉輪側擺掀開＋逐發塞入 40mm 榴彈＋轉輪步進旋轉 ──
     const elapsed = reloadStartAt > 0 ? Math.max(0, now - reloadStartAt) : 260;
     const openAmt = clamp01(elapsed / 160);
     const interval = Math.max(200, pumpShellIntervalMs || 620);
@@ -983,12 +1068,9 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
     gunRotZ = openAmt * 0.34;
     gunRotY = openAmt * 0.22;
 
-    // 轉輪向左側擺開方便塞彈
     glCylinderPivot.position.set(-openAmt * 0.068, 0.012 - openAmt * 0.012, -0.14);
     glCylinderPivot.rotation.y = openAmt * 0.42;
-    if (glCylinderGroup) {
-      glCylinderGroup.rotation.z = glCylinderAngle + sub * (Math.PI / 3);
-    }
+    if (glCylinderGroup) glCylinderGroup.rotation.z = glCylinderAngle + sub * (Math.PI / 3);
 
     if (sub < 0.26) {
       const t = sub / 0.26;
@@ -1010,7 +1092,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       leftHandData.shellHolder.visible = false;
     }
   } else if (reloadType === "break_gl" && glBarrelPivot) {
-    // ── 折管／側開式 40mm 單發榴彈槍（M79 截短／M320 單手／主武 M79 & M320） ──
     const wave = Math.sin(p * Math.PI);
     const snap = (p >= 0.78 && p <= 0.92) ? Math.sin(((p - 0.78) / 0.14) * Math.PI) : 0;
     gunDipY = -wave * 0.05 + snap * 0.02;
@@ -1023,13 +1104,8 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
     else if (p < 0.76) openAmt = 1;
     else if (p < 0.90) openAmt = 1 - (p - 0.76) / 0.14;
 
-    if (rig.isSideOpenGl) {
-      // M320：槍管向左側擺開
-      glBarrelPivot.rotation.y = openAmt * 0.72;
-    } else {
-      // M79：槍管向下折開
-      glBarrelPivot.rotation.x = -openAmt * 0.68;
-    }
+    if (rig.isSideOpenGl) glBarrelPivot.rotation.y = openAmt * 0.72;
+    else glBarrelPivot.rotation.x = -openAmt * 0.68;
 
     if (p < 0.24) {
       const t = p / 0.24;
@@ -1055,14 +1131,12 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       hz = lerp(-0.08, rest.z, t);
     }
   } else if (pumpReloadActive || isPump || (modelId === "shotgun" && !anchors.hasMag)) {
-    // ── 泵動霰彈槍／GM-94 泵動榴彈逐發裝填：1:1 鎖定 pumpNextShellAt ──
     const elapsed = reloadStartAt > 0 ? Math.max(0, now - reloadStartAt) : 240;
     const tiltIn = clamp01(elapsed / 140);
     const interval = Math.max(150, pumpShellIntervalMs || 480);
     const sub = pumpNextShellAt > 0
       ? clamp01(1 - (pumpNextShellAt - now) / interval)
       : ((now % interval) / interval);
-
     const insertKick = sub >= 0.80 ? Math.sin(((sub - 0.80) / 0.20) * Math.PI) * 0.016 : 0;
 
     gunDipY = -tiltIn * 0.045 + insertKick;
@@ -1118,7 +1192,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       hz = lerp(magA.z, rest.z, t);
     }
   } else {
-    // 彈匣槍械（步槍／衝鋒／狙擊／彈匣機槍／手槍／自動霰彈）
     const wave = Math.sin(p * Math.PI);
     const slapKick = (p >= 0.66 && p <= 0.74) ? Math.sin(((p - 0.66) / 0.08) * Math.PI) : 0;
     const boltKick = (p >= 0.78 && p <= 0.92) ? Math.sin(((p - 0.78) / 0.14) * Math.PI) : 0;
@@ -1186,7 +1259,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
   updateLeftForearm(leftHandData, lh.position, anchors.shoulderPos);
 }
 
-// ── 每幀更新並渲染 3D 第一人稱武器 ──
 export function updateAndRenderWeapon3D({
   cw, ch, dt = 0.016, now, modelId, rawWeaponId = "", reloadType = "", equippedMods = null, zoom = 1,
   reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
@@ -1206,13 +1278,11 @@ export function updateAndRenderWeapon3D({
   const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
   const isEquipping = equipUntil > now && equipMs > 0;
 
-  // 偵測泵動霰彈槍／泵動榴彈剛完成裝填：觸發一次拉護木上膛視覺動作
   if (wasPumpReloading && !pumpReloadActive && (modelId === "shotgun" || reloadType === "pump_gl")) {
     postPumpRackUntil = now + 260;
   }
   wasPumpReloading = Boolean(pumpReloadActive && isReloading);
 
-  // ADS 舉槍瞄準平滑過渡（開鏡時將 3D 槍抬升至眼位，抵達後淡入瞄準鏡）
   const wantAds = !hidden && zoom > 1 && !isReloading && !isEquipping && actionHide < 0.2
     && !THROWABLE_IDS.has(modelId) && !riotActive;
   const adsSpeed = wantAds ? 11.5 : 13.5;
