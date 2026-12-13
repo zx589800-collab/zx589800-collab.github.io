@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版 - 上半部)
-// 1. 修復雙機 Firestore 同步：自動清除 undefined/NaN 並加入時差容錯，徹底解決「在線 1 看不到彼此」
-// 2. 四大時機統一強制 5 秒保護（剛上線／剛復活／副本結束／NPC 結束），副本中嚴禁買賣
-// 3. 支援突圍無限回合、擊殺補給掉落、撤離自動歸納槍械／非通用配件（重複折現）與測試道路 NPC 狀態還原
-// 4. 保留室內作戰與遮蔽偵測互斥、戶外 3D 射線貼合、iPhone 陀螺儀同步授權與霰彈逐發節奏
+// 1. 修復遊客模式 permission-denied（補上 Firebase 匿名驗證＋Safari 長輪詢自動偵測）
+// 2. 新增分級射擊與戰鬥震動回饋（依槍種、爆裂、受擊、換彈完成區分震動波形）
+// 3. 強化室內空間作戰（CQB）AI 偵測頻率與近距離半身辨識（搭配 renderer.js 視覺優先吸附）
+// 4. 保留四大時機強制 5 秒保護、突圍無限回合、撤離自動歸納與測試狀態還原
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -104,6 +104,7 @@ const DEVICE_LOCK_KEY = "ar_device_login_lock_v1";
 const LEFT_HAND_KEY = "ar_left_hand_v1";
 const SWAP_RADIALS_KEY = "ar_swap_radials_v1";
 const COVER_DETECT_KEY = "ar_cover_detect_v1";
+const HAPTIC_KEY = "ar_haptic_v1";
 const ORIENTATION_MODE_KEY = "ar_orientation_mode_v1";
 const LANG_KEY = "ar_lang_v1";
 const COMPASS_OFFSET_KEY = "ar_compass_offset_v1";
@@ -277,6 +278,7 @@ const state = {
   quickSupplies: createDefaultQuickSupplies(),
   shieldOn: false, forcedShieldUntil: 0, shieldLockUntil: 0, deadUntil: 0,
   coverSystemEnabled: localStorage.getItem(COVER_DETECT_KEY) !== "0",
+  hapticEnabled: localStorage.getItem(HAPTIC_KEY) !== "0",
   inCover: false, peeking: false, peekUntil: 0,
 
   leftHand: localStorage.getItem(LEFT_HAND_KEY) === "1",
@@ -324,6 +326,32 @@ let selectedDungeonSite = null, adTimerId = null, adState = null;
 let aiModel = null, aiLoading = false, aiDetectBusy = false, lastAiDetectMs = 0, lastAiResultMs = 0;
 
 const nowMs = () => Date.now() + state.clockOffsetMs;
+
+// ── 射擊與戰鬥分級震動回饋（Android 生效，iOS Safari 自動安全略過） ──
+function triggerHaptic(type) {
+  if (!state.hapticEnabled || typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
+  const patterns = {
+    pistol: [15],
+    smg: [15],
+    ar: [22],
+    lmg: [22],
+    br: [35],
+    dmr: [35],
+    shotgun: [55, 20, 25],
+    sniper: [55, 20, 25],
+    launcher: [85, 30, 60],
+    explosion: [85, 30, 60],
+    hurt: [40, 25, 40],
+    shield_hit: [35, 20, 35],
+    reload_done: [15, 28, 15],
+    headshot: [15, 28, 15],
+    kill: [20, 25, 20],
+    throw: [18],
+  };
+  try {
+    navigator.vibrate(patterns[type] || [18]);
+  } catch (_) {}
+}
 
 function getScreenOrientationAngle() {
   if (typeof screen?.orientation?.angle === "number") return screen.orientation.angle;
@@ -603,7 +631,7 @@ function syncAiModeUi() {
     if (aiLoading) {
       statusEl.textContent = "狀態：正在下載純本機人形辨識模型（首次約 5~10 秒）…";
     } else if (state.aiMode === "indoor") {
-      statusEl.textContent = "狀態：🏠 室內空間作戰運行中（已停用遮蔽偵測 · 防穿牆＋視覺測距＋3D 貼合）";
+      statusEl.textContent = "狀態：🏠 室內空間作戰運行中（視覺優先強貼合＋防穿牆＋已停用遮蔽偵測）";
     } else if (state.aiMode === "outdoor") {
       statusEl.textContent = "狀態：🌲 戶外 AI 貼合運行中（5~45m 3D 模型自動貼合真人＋羅盤微調）";
     } else {
@@ -639,7 +667,7 @@ async function setAiVisionMode(targetMode) {
     syncAiModeUi();
     showToast(
       mode === "indoor"
-        ? "🏠 室內空間作戰系統已啟動（已自動關閉遮蔽偵測，隔間防穿牆生效）"
+        ? "🏠 室內空間作戰已啟動（視覺優先強吸附，面對面無視 GPS 飄移）"
         : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
       2200
     );
@@ -659,7 +687,7 @@ async function setAiVisionMode(targetMode) {
     syncAiModeUi();
     showToast(
       mode === "indoor"
-        ? "🏠 室內空間作戰系統已啟動（防穿牆＋視覺測距＋3D 貼合）"
+        ? "🏠 室內空間作戰已啟動（視覺優先強吸附＋隔間防穿牆）"
         : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
       2200
     );
@@ -680,13 +708,16 @@ function stepPersonAiDetection(now) {
     if (!state.aiEnabled) { state.aiBoxes = []; state.aiCrowdWarn = false; }
     return;
   }
-  if (now - lastAiDetectMs < 220) return;
+  const isIndoor = state.aiMode === "indoor";
+  const detectInterval = isIndoor ? 160 : 220;
+  if (now - lastAiDetectMs < detectInterval) return;
   const video = $("cam-video");
   if (!video || video.readyState < 2 || !video.videoWidth) return;
   lastAiDetectMs = now;
   aiDetectBusy = true;
 
-  aiModel.detect(video, 6, 0.44)
+  const minScore = isIndoor ? 0.36 : 0.44;
+  aiModel.detect(video, 6, minScore)
     .then((preds) => {
       const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
       const doneNow = nowMs();
@@ -701,7 +732,7 @@ function stepPersonAiDetection(now) {
         if (p.class !== "person") return;
         const x = p.bbox[0] / vw, y = p.bbox[1] / vh, w = p.bbox[2] / vw, h = p.bbox[3] / vh;
         const cx = x + w * 0.5, cy = y + h * 0.5;
-        let bestIdx = -1, bestD = 0.18;
+        let bestIdx = -1, bestD = 0.22;
         for (let i = 0; i < prevBoxes.length; i++) {
           if (usedPrev.has(i)) continue;
           const d = Math.hypot(cx - prevBoxes[i].cx, cy - prevBoxes[i].cy);
@@ -715,7 +746,13 @@ function stepPersonAiDetection(now) {
         nextBoxes.push({ x, y, w, h, cx, cy, speed, score: p.score || 0.5, seenAt: doneNow });
       });
 
-      state.aiBoxes = nextBoxes;
+      // 室內模式短暫掉幀緩衝（450ms 內保留上一幀框避免 3D 模型閃爍）
+      if (isIndoor && nextBoxes.length === 0 && prevBoxes.length > 0) {
+        const kept = prevBoxes.filter((b) => doneNow - (b.seenAt || 0) <= 450);
+        state.aiBoxes = kept;
+      } else {
+        state.aiBoxes = nextBoxes;
+      }
     })
     .catch(() => {})
     .finally(() => { aiDetectBusy = false; });
@@ -886,7 +923,13 @@ async function initFirebase() {
       import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js"),
     ]);
     const app = appMod.initializeApp(FIREBASE_CONFIG);
-    auth = authMod.getAuth(app); db = fsMod.getFirestore(app); fb = { ...authMod, ...fsMod };
+    auth = authMod.getAuth(app);
+    try {
+      db = fsMod.initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+    } catch (_) {
+      db = fsMod.getFirestore(app);
+    }
+    fb = { ...authMod, ...fsMod };
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
     if (pillText) pillText.textContent = "GLOBAL SERVER v10.0 3D · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
@@ -1369,7 +1412,7 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
   let dmg = Math.max(1, Math.round(rawDmg));
   if (state.riotActive && state.riotHp > 0 && now >= state.riotBrokenUntil) {
     const blocked = Math.min(state.riotHp, Math.round(dmg * 0.85));
-    state.riotHp -= blocked; dmg = Math.max(1, dmg - blocked); playTone("ricochet");
+    state.riotHp -= blocked; dmg = Math.max(1, dmg - blocked); playTone("ricochet"); triggerHaptic("shield_hit");
     if (state.riotHp <= 0) {
       state.riotHp = 0; state.riotActive = false; state.riotBrokenUntil = now + RIOT_BROKEN_CD_MS;
       showToast("💥 防爆盾已破盾！須等 5 分鐘後才自動回復", 2600);
@@ -1378,20 +1421,20 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
     if (state.helmetHp > 0 && state.helmetTier > 0) {
       const hMeta = HELMET_TIERS[state.helmetTier] || HELMET_TIERS[1];
       const hAbsorb = Math.min(state.helmetHp, Math.round(dmg * hMeta.reduce));
-      state.helmetHp -= hAbsorb; dmg = Math.max(1, dmg - hAbsorb); playTone("ricochet");
+      state.helmetHp -= hAbsorb; dmg = Math.max(1, dmg - hAbsorb); playTone("ricochet"); triggerHaptic("shield_hit");
       if (state.helmetHp <= 0) { state.helmetHp = 0; state.helmetTier = 0; showToast("🪖 頭盔已破碎！後續爆頭將造成真實傷害", 2200); }
-    } else { dmg = Math.round(dmg * 2.0); playTone("hurt"); }
+    } else { dmg = Math.round(dmg * 2.0); playTone("hurt"); triggerHaptic("hurt"); }
   } else if (hitZone === "limb") {
     dmg = Math.max(1, Math.round(dmg * 0.85));
-    state.crippledUntil = Math.max(state.crippledUntil || 0, now + 4000); playTone("hurt");
+    state.crippledUntil = Math.max(state.crippledUntil || 0, now + 4000); playTone("hurt"); triggerHaptic("hurt");
   } else if ((state.armorHp || 0) > 0) {
     const armorNeed = Math.round(dmg * 0.7);
     const armorLost = Math.min(state.armorHp, armorNeed);
     state.armorHp -= armorLost;
     dmg = Math.max(1, Math.round(dmg * 0.3) + (armorNeed - armorLost));
-    playTone("ricochet");
+    playTone("ricochet"); triggerHaptic("shield_hit");
   } else {
-    playTone("hurt");
+    playTone("hurt"); triggerHaptic("hurt");
   }
 
   state.hp = Math.max(0, state.hp - dmg);
@@ -1595,7 +1638,7 @@ function throwGrenade(type) {
     type, fromLat: state.lat, fromLng: state.lng, lat: sol.lat, lng: sol.lng,
     pitch: state.pitch, startMs: now, detonateAt: now + THROW_FUSE_MS,
   });
-  playTone("hit");
+  playTone("hit"); triggerHaptic("throw");
   showToast(sol.lockedName ? `${labelMap[type]}投向 ${sol.lockedName} (${sol.distM}m · 1s引爆)` : `${labelMap[type]}投出 (${sol.distM}m · 1s引爆)`, 1200);
   updateHudDom(); syncSelf(true);
   return true;
@@ -1644,6 +1687,7 @@ function fireOneShot() {
       isGl: lSol.meta.isGrenadeLauncher,
     });
     playGunshot("rocket");
+    triggerHaptic("launcher");
     triggerWeaponFireFx(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", getSoundStyle());
     if (lSol.lockedName) {
       showToast(`${lSol.meta.icon} 鎖定 ${lSol.lockedName} 落彈 (${lSol.distM}m)`, 1100);
@@ -1670,6 +1714,7 @@ function fireOneShot() {
 
   const isPump = isPumpShotgun(w);
   playGunshot(w.modelId || w.id);
+  triggerHaptic(w.cat || "ar");
   if (isPump) {
     setTimeout(() => {
       if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack");
@@ -1756,11 +1801,15 @@ function fireOneShot() {
         const armorDmg = Math.round(dmg * apBoost), absorb = Math.min(mob.armor, Math.round(armorDmg * 0.7));
         mob.armor -= absorb; eff = Math.max(1, armorDmg - absorb);
         if (!playedHitSound) { playTone("ricochet"); playedHitSound = true; }
-      } else if (!playedHitSound) { playTone(zone === "head" ? "headshot" : "hit"); playedHitSound = true; }
+      } else if (!playedHitSound) {
+        playTone(zone === "head" ? "headshot" : "hit");
+        if (zone === "head") triggerHaptic("headshot");
+        playedHitSound = true;
+      }
       mob.hp = Math.max(0, mob.hp - eff);
       state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
       if (mob.hp <= 0) {
-        playTone("kill");
+        playTone("kill"); triggerHaptic("kill");
         if (!state.dungeon?.site?.isTest) {
           state.kills += 1;
           if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, mob);
@@ -1773,17 +1822,25 @@ function fireOneShot() {
         const absorb = Math.min(tgt.riotHp, Math.round(dmg * apBoost));
         tgt.riotHp -= absorb; eff = Math.max(1, dmg - absorb);
         if (!playedHitSound) { playTone("ricochet"); playedHitSound = true; }
-      } else if (!playedHitSound) { playTone(zone === "head" ? "headshot" : "hit"); playedHitSound = true; }
+      } else if (!playedHitSound) {
+        playTone(zone === "head" ? "headshot" : "hit");
+        if (zone === "head") triggerHaptic("headshot");
+        playedHitSound = true;
+      }
       tgt.hp = Math.max(0, tgt.hp - eff);
       state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
       if (tgt.hp <= 0 && !tgt._resetting) {
-        tgt._resetting = true; playTone("kill");
+        tgt._resetting = true; playTone("kill"); triggerHaptic("kill");
         showToast(`🎯 擊倒 ${tgt.codename}！2 秒後重置標靶`, 1400);
         setTimeout(() => { tgt.hp = 100; if (tgt.id === "tgt_2") tgt.riotHp = 180; tgt._resetting = false; }, 2000);
       }
     } else {
       if (isNpcSafeModeActive() || bestHit.raw.npcSafe) { blockedNpcSafeTip = true; continue; }
-      if (!playedHitSound) { playTone(zone === "head" ? "headshot" : "hit"); playedHitSound = true; }
+      if (!playedHitSound) {
+        playTone(zone === "head" ? "headshot" : "hit");
+        if (zone === "head") triggerHaptic("headshot");
+        playedHitSound = true;
+      }
       state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: zone === "head" ? "#facc15" : "#ff4d5e", label: isShotgun ? `-${dmg}` : `${zoneTag} -${dmg}`, endMs: now + 240 });
       const prev = pvpBatch.get(bestHit.raw.uid) || { dmg: 0, head: false, zone, hpEst: Number(bestHit.raw.hp ?? 100) };
       prev.dmg += dmg; if (zone === "head") { prev.head = true; prev.zone = "head"; }
@@ -1814,7 +1871,7 @@ function stepProjectiles(now) {
     if (g.type === "smoke") {
       state.smokes.push({ lat: g.lat, lng: g.lng, endAt: now + SMOKE_DURATION_MS }); playTone("smoke");
     } else if (g.type === "frag") {
-      state.explosions.push({ lat: g.lat, lng: g.lng, startMs: now, endMs: now + 540 }); playTone("explosion");
+      state.explosions.push({ lat: g.lat, lng: g.lng, startMs: now, endMs: now + 540 }); playTone("explosion"); triggerHaptic("explosion");
       const v9 = getV9SceneEntities();
       (v9.vehicles || []).slice().forEach((veh) => {
         const dmg = calcRocketDamage(distMeters(g.lat, g.lng, veh.lat, veh.lng), FRAG_BLAST_M, 85, 30);
@@ -1856,7 +1913,7 @@ function stepProjectiles(now) {
     const rk = state.flyingRockets[i];
     if (now < rk.detonateAt) continue;
     state.flyingRockets.splice(i, 1);
-    state.explosions.push({ lat: rk.lat, lng: rk.lng, startMs: now, endMs: now + 620 }); playTone("explosion");
+    state.explosions.push({ lat: rk.lat, lng: rk.lng, startMs: now, endMs: now + 620 }); playTone("explosion"); triggerHaptic("explosion");
     const blastR = rk.isGl ? 10 : ROCKET_BLAST_M, vehMax = rk.isGl ? 110 : 185, mobMax = rk.isGl ? 105 : 130;
     const v9 = getV9SceneEntities();
     (v9.vehicles || []).slice().forEach((veh) => {
@@ -2647,8 +2704,23 @@ async function enterBattlefield(isGoogle = false) {
 
   if (!isGoogle) {
     let guestUid = "";
-    try { guestUid = localStorage.getItem(GUEST_UID_KEY) || ""; } catch (_) {}
-    if (!guestUid) { guestUid = `g_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`; try { localStorage.setItem(GUEST_UID_KEY, guestUid); } catch (_) {} }
+    if (auth && fb?.signInAnonymously) {
+      try {
+        if (auth.currentUser && auth.currentUser.isAnonymous) {
+          guestUid = auth.currentUser.uid;
+        } else {
+          const cred = await fb.signInAnonymously(auth);
+          guestUid = cred?.user?.uid || "";
+        }
+      } catch (err) {
+        showToast(`⚠️ 匿名雲端驗證失敗（${err?.code || "連線異常"}），將暫用本機代號`, 2600);
+      }
+    }
+    if (!guestUid) {
+      try { guestUid = localStorage.getItem(GUEST_UID_KEY) || ""; } catch (_) {}
+      if (!guestUid) guestUid = `g_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+    try { localStorage.setItem(GUEST_UID_KEY, guestUid); } catch (_) {}
     state.uid = guestUid;
   }
   const lockCheck = checkDeviceLoginLock(isGoogle, state.uid, candidateName);
@@ -2754,6 +2826,7 @@ function mainLoop(ts) {
       if (nextCur >= w.mag || nextAvail <= 0) {
         clearReloadState();
         playReloadStage("pump_rack");
+        triggerHaptic("reload_done");
       } else {
         state.pumpNextShellAt = now + state.pumpShellIntervalMs;
         state.reloadingUntil = now + state.pumpShellIntervalMs * Math.min(w.mag - nextCur, nextAvail);
@@ -2761,6 +2834,7 @@ function mainLoop(ts) {
     }
   } else if (state.reloadingUntil > 0 && now >= state.reloadingUntil) {
     clearReloadState();
+    triggerHaptic("reload_done");
     if (state.devTestMode) {
       state.ammo[state.weaponIdx] = w.mag;
     } else if (w.ammo === "rocket") {
@@ -3195,6 +3269,17 @@ function bindUiEvents() {
       }
       updateHudDom(); syncSelf(true);
       showToast(state.coverSystemEnabled ? "🧱 已開啟遮蔽物隱蔽偵測" : "🌙 已關閉遮蔽物隱蔽偵測（暗房／夜戰模式）", 1600);
+    });
+  }
+
+  const chkHaptic = $("chk-haptic");
+  if (chkHaptic) {
+    chkHaptic.checked = state.hapticEnabled;
+    chkHaptic.addEventListener("change", (e) => {
+      state.hapticEnabled = Boolean(e.target.checked);
+      try { localStorage.setItem(HAPTIC_KEY, state.hapticEnabled ? "1" : "0"); } catch (_) {}
+      if (state.hapticEnabled) triggerHaptic("ar");
+      showToast(state.hapticEnabled ? "📳 已開啟射擊與戰鬥震動回饋" : "🔇 已關閉震動回饋", 1500);
     });
   }
 
