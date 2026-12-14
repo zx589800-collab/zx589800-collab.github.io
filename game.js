@@ -1,6 +1,6 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版 - 上半部)
-// 1. 新增室內空間作戰（CQB）內外位面 PvP 隔離：開啟室內 CQB 與室外未開啟者無法互見與互射
+// 1. 新增室內空間作戰（CQB）內外位面 PvP 隔離與戰鬥鎖定期間禁止切換防濫用機制
 // 2. 串接大型公園突圍各自錯開輪替（4h普/2h困 依 site.id 獨立倒數）與組隊人數動態副本難度
 // 3. 新增脫戰 5 秒自動回血系統（5 秒未受擊起每秒回復 3 HP 至滿血，副本內外皆生效、受擊立即中斷）
 // 4. 串接 V10.0 全 110 支槍械、遊客 Firebase 匿名驗證、分級射擊震動回饋、四大時機 5 秒保護與測試狀態還原
@@ -683,6 +683,14 @@ function syncAiModeUi() {
 
 async function setAiVisionMode(targetMode) {
   const mode = (targetMode === "indoor" || targetMode === "outdoor") ? targetMode : "off";
+  const now = nowMs();
+  // 防濫用：戰鬥鎖定期間禁止開啟或關閉「室內空間作戰」，避免殘血切位面隱形躲傷害
+  if ((mode === "indoor" || state.aiMode === "indoor") && mode !== state.aiMode && now < (state.shieldLockUntil || 0)) {
+    syncAiModeUi();
+    showToast(`🔒 戰鬥未脫離（剩 ${fmtMMSS(state.shieldLockUntil - now)}），禁止切換室內空間作戰模式`, 2200);
+    return false;
+  }
+
   if (mode === "off") {
     state.aiMode = "off";
     state.aiEnabled = false;
@@ -3379,6 +3387,14 @@ function bindUiEvents() {
       } else {
         coverAmbientMean = null; coverDarkStreak = 0;
         if (state.aiMode === "indoor") {
+          const now = nowMs();
+          if (now < (state.shieldLockUntil || 0)) {
+            state.coverSystemEnabled = false;
+            try { localStorage.setItem(COVER_DETECT_KEY, "0"); } catch (_) {}
+            e.target.checked = false;
+            showToast(`🔒 戰鬥未脫離（剩 ${fmtMMSS(state.shieldLockUntil - now)}），禁止切換室內空間作戰模式`, 2200);
+            return;
+          }
           setAiVisionMode("off");
           showToast("🧱 已開啟遮蔽物隱蔽偵測（已自動關閉室內空間作戰模式）", 2000);
           updateHudDom(); syncSelf(true);
