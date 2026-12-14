@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版 - 上半部)
-// 1. 串接大型公園突圍各自錯開輪替（4h普/2h困 依 site.id 獨立倒數）與組隊人數動態副本難度
-// 2. 新增脫戰 5 秒自動回血系統（5 秒未受擊起每秒回復 3 HP 至滿血，副本內外皆生效、受擊立即中斷）
-// 3. 串接 V10.0 全 110 支槍械：副武 40mm 榴彈手槍（P13/P14）、六發輪轉榴彈（M32 MGL/RG-6）與彈鏈機槍四段換彈
-// 4. 保留遊客 Firebase 匿名驗證、分級射擊震動回饋、室內 CQB 視覺優先吸附、四大時機 5 秒保護與測試狀態還原
+// 1. 新增室內空間作戰（CQB）內外位面 PvP 隔離：開啟室內 CQB 與室外未開啟者無法互見與互射
+// 2. 串接大型公園突圍各自錯開輪替（4h普/2h困 依 site.id 獨立倒數）與組隊人數動態副本難度
+// 3. 新增脫戰 5 秒自動回血系統（5 秒未受擊起每秒回復 3 HP 至滿血，副本內外皆生效、受擊立即中斷）
+// 4. 串接 V10.0 全 110 支槍械、遊客 Firebase 匿名驗證、分級射擊震動回饋、四大時機 5 秒保護與測試狀態還原
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -361,6 +361,11 @@ function isSameExtractionPlane(otherInExt, otherSiteId = "") {
   return true;
 }
 
+// ── 室內空間作戰位面隔離判定：開啟室內 CQB 與室外未開啟者無法互射 ──
+function isSameIndoorCqbPlane(otherInIndoor) {
+  return (state.aiMode === "indoor") === Boolean(otherInIndoor);
+}
+
 // ── 射擊與戰鬥分級震動回饋（Android 生效，iOS Safari 自動安全略過） ──
 function triggerHaptic(type) {
   if (!state.hapticEnabled || typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
@@ -667,7 +672,7 @@ function syncAiModeUi() {
     if (aiLoading) {
       statusEl.textContent = "狀態：正在下載純本機人形辨識模型（首次約 5~10 秒）…";
     } else if (state.aiMode === "indoor") {
-      statusEl.textContent = "狀態：🏠 室內空間作戰運行中（視覺優先強貼合＋防穿牆＋已停用遮蔽偵測）";
+      statusEl.textContent = "狀態：🏠 室內空間作戰運行中（視覺優先強貼合＋防穿牆＋室內外隔離）";
     } else if (state.aiMode === "outdoor") {
       statusEl.textContent = "狀態：🌲 戶外 AI 貼合運行中（5~45m 3D 模型自動貼合真人＋羅盤微調）";
     } else {
@@ -684,6 +689,7 @@ async function setAiVisionMode(targetMode) {
     state.aiBoxes = [];
     state.aiCrowdWarn = false;
     syncAiModeUi();
+    syncSelf(true);
     return true;
   }
 
@@ -694,16 +700,16 @@ async function setAiVisionMode(targetMode) {
     coverDarkStreak = 0;
     try { localStorage.setItem(COVER_DETECT_KEY, "0"); } catch (_) {}
     if ($("chk-cover-detect")) $("chk-cover-detect").checked = false;
-    syncSelf(true);
   }
 
   if (aiModel) {
     state.aiMode = mode;
     state.aiEnabled = true;
     syncAiModeUi();
+    syncSelf(true);
     showToast(
       mode === "indoor"
-        ? "🏠 室內空間作戰已啟動（視覺優先強吸附，面對面無視 GPS 飄移）"
+        ? "🏠 室內空間作戰已啟動（視覺優先強吸附＋室內外位面隔離）"
         : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
       2200
     );
@@ -721,9 +727,10 @@ async function setAiVisionMode(targetMode) {
     state.aiMode = mode;
     state.aiEnabled = true;
     syncAiModeUi();
+    syncSelf(true);
     showToast(
       mode === "indoor"
-        ? "🏠 室內空間作戰已啟動（視覺優先強吸附＋隔間防穿牆）"
+        ? "🏠 室內空間作戰已啟動（視覺優先強吸附＋隔間防穿牆＋室內外隔離）"
         : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
       2200
     );
@@ -734,6 +741,7 @@ async function setAiVisionMode(targetMode) {
     state.aiEnabled = false;
     state.aiBoxes = [];
     syncAiModeUi();
+    syncSelf(true);
     showToast("⚠️ 人形 AI 模型載入失敗，請檢查網路連線", 2200);
     return false;
   }
@@ -1893,6 +1901,7 @@ function fireOneShot() {
       }
     } else {
       if (!isSameExtractionPlane(bestHit.raw.inExtraction, bestHit.raw.extractionSiteId)) continue;
+      if (!isSameIndoorCqbPlane(bestHit.raw.inIndoorCqb)) continue;
       if (isNpcSafeModeActive() || bestHit.raw.npcSafe) { blockedNpcSafeTip = true; continue; }
       if (!playedHitSound) {
         playTone(zone === "head" ? "headshot" : "hit");
@@ -2433,7 +2442,7 @@ function setupChenTesterPanel() {
 
 function syncDungeonMapPins() { setDungeonMarkers(buildDungeonMapMarkers(state, (site) => openDungeonSiteModal(site), nowMs())); }
 
-// ── 雲端同步（含突圍位面狀態 inExtraction / extractionSiteId） ──
+// ── 雲端同步（含突圍位面狀態 inExtraction / extractionSiteId 與室內 CQB 位面 inIndoorCqb） ──
 async function syncSelf(force = false, fastFire = false) {
   if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return;
   verifyAntiTamperIntegrity();
@@ -2444,6 +2453,7 @@ async function syncSelf(force = false, fastFire = false) {
   const npcSafe = isNpcSafeModeActive();
   const inExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const extractionSiteId = inExtraction ? String(state.dungeon?.site?.id || "") : "";
+  const inIndoorCqb = state.aiMode === "indoor";
   const curW = getCurrentWeapon();
   const weaponModel = state.riotActive ? (getSlotWeapon(2)?.modelId || "pistol") : (curW?.modelId || "rifle");
   try {
@@ -2456,7 +2466,7 @@ async function syncSelf(force = false, fastFire = false) {
           helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), bagTier: state.bagTier,
           riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
           weaponModel, lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
-          shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId,
+          shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId, inIndoorCqb,
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking),
           appearance: state.appearance, lastSeenMs: now,
         }
@@ -2479,7 +2489,7 @@ async function syncSelf(force = false, fastFire = false) {
           craftParts: ensureCraftPartsObj(), parts: state.parts, craftMats: state.craftMats,
           techStones: Math.max(0, Math.floor(state.techStones)),
           weaponModel, lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
-          shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId,
+          shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId, inIndoorCqb,
           riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking), deadUntil: state.deadUntil,
           partyCode: state.partyCode, partyKey: state.partyKey, partyJoinedAt: state.partyJoinedAt,
@@ -2497,11 +2507,12 @@ async function sendPvpHitEvent(targetUid, dmg, isHeadshot, hitZone = "torso") {
   if (!db || !fb?.addDoc || !fb?.collection || !targetUid) return;
   const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
+  const fromInIndoorCqb = state.aiMode === "indoor";
   try {
     await fb.addDoc(fb.collection(db, "hit_events"), {
       fromUid: state.uid, fromName: state.codename, toUid: targetUid,
       dmg, headshot: Boolean(isHeadshot), hitZone,
-      fromInExtraction, fromExtractionSiteId, ts: nowMs(),
+      fromInExtraction, fromExtractionSiteId, fromInIndoorCqb, ts: nowMs(),
     });
   } catch (_) {}
 }
@@ -2546,6 +2557,7 @@ function attachHitEventsListener() {
         const ev = chg.doc.data() || {};
         if ((ev.ts || 0) < (state.loginTs - CLOCK_SKEW_GRACE_MS) || isNpcSafeModeActive()) return;
         if (!isSameExtractionPlane(ev.fromInExtraction, ev.fromExtractionSiteId)) return;
+        if (!isSameIndoorCqbPlane(ev.fromInIndoorCqb)) return;
         applyPlayerDamage(ev.dmg || 15, ev.fromName || "敵方特勤", ev.hitZone || (ev.headshot ? "head" : "torso"), { isPvp: true });
       });
     }, () => {});
