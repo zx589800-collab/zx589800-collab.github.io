@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 第一人稱真 3D 體素槍械與關節雙手 (weapons_3d.js 火箭筒與榴彈獨立實槍模型版)
-// 1. 全 5 款火箭筒獨立實槍外型：RPG-7V2(喇叭尾噴＋可消失彈頭)、卡爾古斯塔夫 M3(大尾噴＋提把)、標槍(防撞框＋CLU熱像儀)、AT4(黃黑警示環)、NLAW(沙綠斜切護框)
-// 2. 全 7 款榴彈槍獨立實槍外型：M32 MGL(伸縮托長管導軌) 與 RG-6(俄式無長管短頭＋骨架托) 徹底區分，M79/M320/GM-94 各具特徵
+// 1. 補齊 R07 RG-6 現實短版 40mm 槍管、槍口護環與折疊表尺（與長管導軌的 R06 M32 MGL 做出明確區隔）
+// 2. 全 5 款火箭筒獨立實槍外型：RPG-7V2(喇叭尾噴＋可消失彈頭)、卡爾古斯塔夫 M3(大尾噴＋提把)、標槍(防撞框＋CLU熱像儀)、AT4(黃黑警示環)、NLAW(沙綠斜切護框)
 // 3. 保留前後裝彈方向判定、全 110 槍握姿校正、彈鏈機槍四段開蓋換彈與 ADS 舉槍過渡
 // ==========================================================
 import {
@@ -651,7 +651,6 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     hasMag = false;
 
     if (isSidearmGl) {
-      // P13 截短 M79 (木柄中折) vs P14 M320 (聚合物側開＋前小握把)
       const isWood = up === "P13";
       topY = 0.064;
       zTip = -0.32;
@@ -677,25 +676,28 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     } else if (isRevolverGl) {
       const isRg6 = up === "R07";
       topY = isRg6 ? 0.090 : 0.102;
-      zTip = isRg6 ? -0.32 : -0.49;
+      zTip = isRg6 ? -0.41 : -0.49;
       gripPos = [0, -0.074, 0.05];
-      restHand.set(-0.024, -0.058, isRg6 ? -0.18 : -0.29);
+      restHand.set(-0.024, -0.058, isRg6 ? -0.27 : -0.29);
       magAnchor.set(-0.045, 0.012, -0.14);
       boltAnchor.set(-0.05, 0.04, -0.14);
 
       if (isRg6) {
-        // R07 RG-6 (俄軍 6G30)：無長槍管短頭設計＋金屬折疊骨架托＋前斜握把
+        // R07 RG-6 (俄軍 6G30)：短版 40mm 槍管＋槍口護環＋金屬折疊骨架托＋俄式折疊表尺
         addBox(gunGroup, 0.054, 0.074, 0.14, 0x334155, [0, 0.012, 0.02], { metalness: 0.6 });
         // 俄式金屬折疊骨架槍托
         addBox(gunGroup, 0.018, 0.018, 0.18, 0x475569, [0, 0.030, 0.17], { metalness: 0.72 });
         addBox(gunGroup, 0.018, 0.018, 0.18, 0x475569, [0, -0.022, 0.17], { metalness: 0.72 });
         addBox(gunGroup, 0.036, 0.088, 0.022, 0x1e293b, [0, 0.004, 0.26], { roughness: 0.85 });
-        // 頂部連接樑＋折疊表尺（無延伸長槍管）
-        addBox(gunGroup, 0.034, 0.022, 0.22, 0x334155, [0, 0.084, -0.14], { metalness: 0.65 });
-        addBox(gunGroup, 0.026, 0.044, 0.014, 0x475569, [0, 0.108, -0.22], { metalness: 0.7 });
-        addGlowSight(gunGroup, 0, 0.124, -0.22, 0x22c55e);
-        // 轉輪下方短前握把
-        addBox(gunGroup, 0.026, 0.078, 0.030, 0x1e293b, [0, -0.068, -0.18], { roughness: 0.82 }, [-0.18, 0, 0]);
+        // 短版 40mm 發射槍管＋槍口護環
+        addCylinder(gunGroup, 0.032, 0.032, 0.17, 12, 0x334155, [0, 0.026, -0.31], { metalness: 0.68, roughness: 0.35 }, [Math.PI / 2, 0, 0]);
+        addCylinder(gunGroup, 0.036, 0.036, 0.022, 12, 0x1e293b, [0, 0.026, -0.39], { metalness: 0.72 }, [Math.PI / 2, 0, 0]);
+        // 頂部連接樑＋立起折疊表尺
+        addBox(gunGroup, 0.034, 0.020, 0.24, 0x334155, [0, 0.084, -0.15], { metalness: 0.65 });
+        addBox(gunGroup, 0.024, 0.044, 0.014, 0x475569, [0, 0.074, -0.34], { metalness: 0.7 });
+        addGlowSight(gunGroup, 0, 0.096, -0.34, 0x22c55e);
+        // 短管下方垂直前握把
+        addBox(gunGroup, 0.026, 0.082, 0.030, 0x1e293b, [0, -0.052, -0.27], { roughness: 0.82 }, [-0.14, 0, 0]);
       } else {
         // R06 M32 MGL (美軍)：伸縮槍托＋長槍管＋頂部全導軌＋垂直前握把＋紅點瞄具
         addBox(gunGroup, 0.058, 0.078, 0.16, 0x27272a, [0, 0.012, 0.02], { roughness: 0.65 });
@@ -713,11 +715,11 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(gunGroup, 0.036, 0.095, 0.052, 0x1e293b, [0, -0.064, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
       addTriggerGuard(gunGroup, -0.008, -0.022);
 
-      // 6 發輪轉彈巢（RG-6 較長且為深鋼灰，M32 較粗且配金銅彈底）
+      // 6 發輪轉彈巢（RG-6 為深鋼灰＋橄欖綠彈底，M32 為消光黑＋金銅彈底）
       glCylinderPivot = new THREE.Group();
       glCylinderPivot.position.set(0, 0.016, -0.14);
       glCylinderGroup = new THREE.Group();
-      const cylLen = isRg6 ? 0.175 : 0.145;
+      const cylLen = isRg6 ? 0.165 : 0.145;
       addCylinder(glCylinderGroup, 0.018, 0.018, cylLen, 10, 0x1e293b, [0, 0, 0], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2;
@@ -732,7 +734,6 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
       ejectAnchor.position.set(0.072, 0.020, -0.14);
     } else if (isPumpGl) {
-      // R10 GM-94：上置管狀彈倉＋下置砲管＋泵動護木＋頂部折疊托
       topY = 0.094;
       zTip = -0.46;
       gripPos = [0, -0.072, 0.05];
@@ -743,10 +744,8 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(gunGroup, 0.058, 0.088, 0.18, 0x334155, [0, 0.022, 0.01], { metalness: 0.58 });
       addBox(gunGroup, 0.036, 0.095, 0.052, 0x1e293b, [0, -0.062, 0.05], { roughness: 0.82 }, [0.18, 0, 0]);
       addTriggerGuard(gunGroup, -0.008, -0.022);
-      // 折疊式鋼管肩托
       addBox(gunGroup, 0.020, 0.020, 0.16, 0x475569, [0, 0.046, 0.17], { metalness: 0.75 });
       addBox(gunGroup, 0.040, 0.082, 0.024, 0x1e293b, [0, 0.014, 0.25], { roughness: 0.85 });
-      // 上彈倉（粗）＋下發射管
       addCylinder(gunGroup, 0.028, 0.028, 0.34, 12, 0x475569, [0, 0.072, -0.25], { metalness: 0.6 }, [Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.026, 0.026, 0.36, 12, 0x1e293b, [0, 0.022, -0.27], { metalness: 0.68 }, [Math.PI / 2, 0, 0]);
       addBox(pumpGroup, 0.068, 0.052, 0.15, 0x4b5563, [0, -0.012, -0.28], { roughness: 0.78 });
@@ -756,7 +755,6 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
       ejectAnchor.position.set(0.068, 0.020, -0.14);
     } else {
-      // R01 M79 (全木托經典單發中折) vs R03 M320 GLM (伸縮托＋前握把＋側開)
       const isM79 = up === "R01";
       topY = 0.082;
       zTip = -0.46;
@@ -781,7 +779,6 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addCylinder(glBarrelPivot, 0.031, 0.031, 0.36, 12, 0x475569, [0, 0.020, -0.19], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
       addBox(glBarrelPivot, 0.054, 0.036, 0.18, isM79 ? 0x92400e : 0x334155, [0, -0.016, -0.16], { roughness: 0.78 });
       if (isM79) {
-        // M79 經典立起式階梯表尺
         addBox(glBarrelPivot, 0.034, 0.068, 0.012, 0x334155, [0, 0.072, -0.14], { metalness: 0.7 });
         addGlowSight(glBarrelPivot, 0, 0.060, -0.35, 0xfacc15);
       } else {
@@ -804,35 +801,28 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     hasMag = false;
 
     if (up === "R02") {
-      // R02 RPG-7V2：瘦長鋼管＋木紋護熱套＋後端喇叭尾噴口＋前端可消失綠色錐形彈頭
       addCylinder(gunGroup, 0.030, 0.030, 0.64, 12, 0x475569, [0, 0.026, -0.12], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.039, 0.039, 0.24, 12, 0x92400e, [0, 0.026, -0.10], { roughness: 0.8 }, [Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.048, 0.030, 0.12, 12, 0x334155, [0, 0.026, 0.24], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
       addBox(gunGroup, 0.014, 0.042, 0.014, 0x1e293b, [0, 0.068, -0.40], { metalness: 0.7 });
       warheadMesh = addCylinder(gunGroup, 0.012, 0.052, 0.14, 12, 0x3f6212, [0, 0.026, -0.51], { roughness: 0.55 }, [-Math.PI / 2, 0, 0]);
     } else if (up === "R04") {
-      // R04 卡爾古斯塔夫 M3：消光黑碳纖管＋超大喇叭狀尾噴口＋頂部提把＋左側光學瞄具
       addCylinder(gunGroup, 0.044, 0.044, 0.64, 12, 0x1e293b, [0, 0.026, -0.12], { metalness: 0.55, roughness: 0.45 }, [Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.072, 0.044, 0.16, 12, 0x334155, [0, 0.026, 0.26], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.048, 0.048, 0.04, 12, 0x475569, [0, 0.026, -0.44], { metalness: 0.7 }, [Math.PI / 2, 0, 0]);
-      // 頂部提把
       addBox(gunGroup, 0.024, 0.048, 0.020, 0x334155, [0, 0.088, -0.22], { metalness: 0.6 });
       addBox(gunGroup, 0.024, 0.048, 0.020, 0x334155, [0, 0.088, -0.02], { metalness: 0.6 });
       addBox(gunGroup, 0.026, 0.020, 0.22, 0x1e293b, [0, 0.112, -0.12], { roughness: 0.75 });
-      // 左側伸縮光學鏡
       addCylinder(gunGroup, 0.022, 0.022, 0.16, 10, 0x334155, [-0.068, 0.046, -0.12], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
       addGlowSight(gunGroup, -0.068, 0.046, -0.038, 0x38bdf8);
     } else if (up === "R05") {
-      // R05 FGM-148 標槍：粗橄欖綠管＋前後超大防撞泡棉方框＋左側大型 CLU 熱像儀
       addCylinder(gunGroup, 0.056, 0.056, 0.66, 12, 0x4d7c0f, [0, 0.026, -0.12], { roughness: 0.65 }, [Math.PI / 2, 0, 0]);
       addBox(gunGroup, 0.145, 0.145, 0.072, 0x1e293b, [0, 0.026, -0.44], { roughness: 0.85 });
       addBox(gunGroup, 0.145, 0.145, 0.068, 0x1e293b, [0, 0.026, 0.22], { roughness: 0.85 });
-      // 左側大型 CLU 指令發射單元（雙鏡頭熱像儀）
       addBox(gunGroup, 0.088, 0.096, 0.18, 0x334155, [-0.095, 0.032, -0.12], { metalness: 0.45, roughness: 0.55 });
       addBox(gunGroup, 0.042, 0.042, 0.012, 0x38bdf8, [-0.095, 0.050, -0.212], { emissive: 0x0284c7, emissiveIntensity: 1.0 });
       addBox(gunGroup, 0.036, 0.028, 0.012, 0x22c55e, [-0.095, 0.008, -0.212], { emissive: 0x16a34a, emissiveIntensity: 0.9 });
     } else if (up === "R09") {
-      // R09 NLAW：沙綠雙色複合外殼＋前段斜切防撞框＋緊湊側掛光學鏡＋黃黑警示條
       addCylinder(gunGroup, 0.052, 0.052, 0.62, 12, 0x3f6212, [0, 0.026, -0.11], { roughness: 0.62 }, [Math.PI / 2, 0, 0]);
       addBox(gunGroup, 0.132, 0.128, 0.13, 0xa16207, [0, 0.026, -0.39], { roughness: 0.72 });
       addBox(gunGroup, 0.136, 0.020, 0.035, 0xfacc15, [0, 0.026, -0.34], { roughness: 0.4 });
@@ -840,13 +830,11 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(gunGroup, 0.042, 0.048, 0.11, 0x1e293b, [-0.072, 0.054, -0.14], { metalness: 0.6 });
       addGlowSight(gunGroup, -0.072, 0.054, -0.084, 0xef4444);
     } else {
-      // R08 AT4：流線橄欖綠筒身＋前段鮮明黃黑警示環＋後喇叭口＋折疊機械瞄具
       addCylinder(gunGroup, 0.044, 0.044, 0.66, 12, 0x4d7c0f, [0, 0.026, -0.12], { roughness: 0.6 }, [Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.046, 0.046, 0.038, 12, 0xfacc15, [0, 0.026, -0.34], { roughness: 0.4 }, [Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.046, 0.046, 0.016, 12, 0x0f172a, [0, 0.026, -0.31], { roughness: 0.6 }, [Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.056, 0.044, 0.08, 12, 0x1e293b, [0, 0.026, -0.45], { roughness: 0.8 }, [-Math.PI / 2, 0, 0]);
       addCylinder(gunGroup, 0.062, 0.044, 0.12, 12, 0x1e293b, [0, 0.026, 0.24], { roughness: 0.8 }, [Math.PI / 2, 0, 0]);
-      // 頂部折疊瞄具＋肩托架
       addBox(gunGroup, 0.020, 0.038, 0.016, 0x1e293b, [-0.024, 0.080, -0.26], { metalness: 0.6 });
       addGlowSight(gunGroup, -0.024, 0.094, -0.26, 0x22c55e);
     }
@@ -973,7 +961,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `v10real_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v10rg6fix_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
