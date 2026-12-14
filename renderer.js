@@ -1,9 +1,9 @@
 // ==========================================================
-// renderer.js v10.0 (突圍內外隔離＋室內／室外 AI 世界座標鎖定防拖曳＋防忽大忽小＋副武 40mm 榴彈爆圈完整版)
-// 1. 新增突圍內外位面隔離（isSameExtractionPlane）：未參與突圍者與突圍內敵對玩家於 AR 畫面與雷達彼此隱藏，僅同公園突圍內玩家可互見並 PvP
-// 2. 修復室內與室外 AI 兩大問題：僅於 AI 新辨識幀更新 3D 世界座標（鏡頭轉動不再拖曳模型），並加入邊緣裁切鎖距與距離低通濾波（消除忽大忽小）
-// 3. 副武 40mm 榴彈（P13/P14）比照重武榴彈：AR 橘色 10m 爆傷圈、仰角控距、過近自傷警示與雷達落點爆圈同步
-// 4. 突圍撤出口：雷達 150m 內亮綠脈衝菱形（150m 外貼邊亮綠箭頭），AR 靠近 10m 顯示撤離光柱與撤離鈕
+// renderer.js v10.0 (室內 CQB 內外隔離＋突圍內外隔離＋AI 世界座標鎖定防拖曳＋防忽大忽小＋副武 40mm 榴彈爆圈完整版 - 上半部)
+// 1. 新增室內空間作戰內外隔離（isSameIndoorCqbPlane）：開啟室內 CQB 與室外未開啟者在 AR 畫面與雷達彼此隱藏，避免室外單方面穿牆射擊
+// 2. 保留突圍內外位面隔離（isSameExtractionPlane）：未參與突圍者與突圍內敵對玩家彼此隱藏，僅同公園突圍內玩家可互見並 PvP
+// 3. 修復室內與室外 AI 兩大問題：僅於 AI 新辨識幀更新 3D 世界座標（鏡頭轉動不再拖曳模型），並加入邊緣裁切鎖距與距離低通濾波（消除忽大忽小）
+// 4. 副武 40mm 榴彈（P13/P14）比照重武榴彈：AR 橘色 10m 爆傷圈、仰角控距、過近自傷警示與雷達落點爆圈同步
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -64,6 +64,12 @@ function isSameExtractionPlane(state, other) {
     if (selfId && otherId && selfId !== otherId) return false;
   }
   return true;
+}
+
+function isSameIndoorCqbPlane(state, other) {
+  const selfIndoor = state?.aiMode === "indoor";
+  const otherIndoor = Boolean(other?.inIndoorCqb);
+  return selfIndoor === otherIndoor;
 }
 
 function isHiddenByDungeon(state, lat, lng) {
@@ -474,7 +480,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 3) 真人玩家與測試標靶（加入突圍內外隔離判斷）
+  // 3) 真人玩家與測試標靶（加入突圍內外隔離＋室內 CQB 內外隔離判斷）
   const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
   const isIndoor = state.aiMode === "indoor";
   const isOutdoor = state.aiMode === "outdoor";
@@ -484,6 +490,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     if (!raw) return;
     const isAlly = !isTest && isAllyPlayer(raw, state);
     if (!isTest && !isAlly && !isSameExtractionPlane(state, raw)) return;
+    if (!isTest && !isAlly && !isSameIndoorCqbPlane(state, raw)) return;
     if (!isTest && !isAlly && state.aiMode !== "indoor" && raw.inCover && !raw.peeking) return;
 
     const lat = isTest ? raw.lat : (raw.dispLat ?? raw.lat);
@@ -753,7 +760,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 function mapRadarRadius(distM, R) {
   return clamp(distM / RADAR_RANGE_M, 0, 1) * R;
 }
-
+// ====== 上半部結束（請接續貼上下半部） ======
 export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon = null) {
   const rc = $("radar-canvas");
   if (!rc) return;
@@ -1008,6 +1015,7 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     if ((e.deadUntil || 0) > now) return;
     const ally = isAllyPlayer(e, state);
     if (!ally && !isSameExtractionPlane(state, e)) return;
+    if (!ally && !isSameIndoorCqbPlane(state, e)) return;
     if (!ally && state.aiMode !== "indoor" && e.inCover && !e.peeking) return;
     const lat = e.dispLat ?? e.lat;
     const lng = e.dispLng ?? e.lng;
