@@ -1,6 +1,6 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.0 - 主戰場核心控制器 (game.js 完整更新版 - 上半部)
-// 1. 新增組隊人數動態副本難度（自動讀取線上同隊人數套用血甲倍率與刷怪增量）與突圍內外位面 PvP 隔離
+// 1. 串接大型公園突圍各自錯開輪替（4h普/2h困 依 site.id 獨立倒數）與組隊人數動態副本難度
 // 2. 新增脫戰 5 秒自動回血系統（5 秒未受擊起每秒回復 3 HP 至滿血，副本內外皆生效、受擊立即中斷）
 // 3. 串接 V10.0 全 110 支槍械：副武 40mm 榴彈手槍（P13/P14）、六發輪轉榴彈（M32 MGL/RG-6）與彈鏈機槍四段換彈
 // 4. 保留遊客 Firebase 匿名驗證、分級射擊震動回饋、室內 CQB 視覺優先吸附、四大時機 5 秒保護與測試狀態還原
@@ -2008,7 +2008,7 @@ function openDungeonSiteModal(site) {
   const keyMeta = getRequiredKeyMeta(v.difficulty);
   const reward = getModeReward(v.modeId, v.difficulty, true, Boolean(site.isTest));
   const modeInfo = DUNGEON_MODES[v.modeId] || DUNGEON_MODES.tower;
-  const extCyc = isLargeExt ? getExtractionCycleInfo(now) : null;
+  const extCyc = isLargeExt ? getExtractionCycleInfo(now, site.id) : null;
 
   if ($("dg-modal-title")) $("dg-modal-title").textContent = `${v.icon} ${site.name}`;
   if ($("dg-variant-badge")) $("dg-variant-badge").textContent = `${v.icon} ${v.label}`;
@@ -2747,7 +2747,7 @@ function updateHudDom() {
       const aliveCnt = state.dungeonEnemies.filter((m) => m.hp > 0).length;
       const tTag = (state.dungeon.teamCount || 1) > 1 ? ` · 👥${state.dungeon.teamCount}人` : "";
       if (state.dungeon.modeId === "extraction") {
-        const cyc = getExtractionCycleInfo(now);
+        const cyc = getExtractionCycleInfo(now, state.dungeon.site?.id);
         const warnPart = cyc.warnText ? ` · ⏰ ${cyc.warnText}` : "";
         $("dg-banner-text").textContent = `${state.dungeon.variant.icon} ${cyc.label}${tTag} · 無限回合 · 場上 ${aliveCnt} 隻${warnPart}`;
       } else {
