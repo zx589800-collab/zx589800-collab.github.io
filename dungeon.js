@@ -1,8 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 副本輪替、個體階級區間制(T1~T7)、突圍無限波(4h普/2h困)、10分鐘動態撤出口 (dungeon.js 上半部)
-// 1. 新增 4 種敵軍載具：武裝直升機(高空盤旋)、武裝皮卡(半血放兵)、機砲步戰車(IFV)、履帶無人戰車(UGV)
-// 2. 新增 5 種敵軍單位：機械戰犬(蛇行逼近)、FPV自殺無人機(高速自爆)、重裝巨無霸、光學迷彩特勤、爆裂衝鋒兵(死亡連鎖爆破)
-// 3. 保留個體階級區間制(T1~T7)、突圍無限回合(4h普/2h困)、10 分鐘動態撤出口與道路 NPC 任務
+// GLOBAL AR HUNT v10.0 - 副本輪替、個體階級區間制(T1~T7)、突圍錯開輪替(4h普/2h困)、10分鐘動態撤出口 (dungeon.js 上半部)
+// 1. 大型公園突圍難度依 site.id 錯開 12 個梯次（每 30 分鐘一梯），避免全台公園同時變困難
+// 2. 保留 4 種新載具、5 種新敵軍、組隊人數動態難度／怪量、10 分鐘動態撤出口與道路 NPC 任務
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -139,7 +138,7 @@ export const DUNGEON_MODES = {
   },
   extraction: {
     id: "extraction", name: "大型公園突圍", icon: "🌲", waves: Infinity,
-    desc: "≥15 公頃大型公園 24H 無限回合突圍！4h 普通(T1~T4) / 2h 困難(T5~T7) 輪替，每 10 分鐘更換撤出口",
+    desc: "≥15 公頃大型公園 24H 無限回合突圍！4h 普通(T1~T4) / 2h 困難(T5~T7) 錯開輪替，每 10 分鐘更換撤出口",
     rewards: {
       normal: { coins: 130, pts: 35, dropMin: 2, dropMax: 4 },
       hard:   { coins: 210, pts: 58, dropMin: 3, dropMax: 5 },
@@ -193,23 +192,19 @@ const DIFFICULTY_TIER_RANGES = {
 
 // ── 18 種敵對生物與兵種（含機械戰犬、FPV自殺機、重裝巨無霸、光學迷彩特勤、爆裂衝鋒兵） ──
 const MOB_ARCHETYPES = {
-  // 基礎常態兵：T1 ~ T4
   grunt:      { kind: "grunt",      code: "突擊", name: "突擊步槍兵",   hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3,  range: 65,  attackMs: 1450, riot: false, preferredRange: 24, minTier: 1, maxTier: 4 },
   rusher:     { kind: "rusher",     code: "衝鋒", name: "衝鋒突擊手",   hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6,  range: 26,  attackMs: 1050, riot: false, preferredRange: 8,  minTier: 1, maxTier: 4 },
   drone:      { kind: "drone",      code: "飛蜂", name: "偵察無人機",   hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4,  range: 55,  attackMs: 1150, riot: false, preferredRange: 22, minTier: 1, maxTier: 4, isFlying: true },
-  // 戰術支援與機動單位：T2 ~ T5
   flanker:    { kind: "flanker",    code: "側襲", name: "側翼獵手",     hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1,  range: 35,  attackMs: 1200, riot: false, preferredRange: 14, minTier: 2, maxTier: 5 },
   medic:      { kind: "medic",      code: "醫護", name: "戰地醫護兵",   hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1,  range: 40,  attackMs: 1600, riot: false, preferredRange: 22, minTier: 2, maxTier: 5, nextHealAt: 0 },
   berserker:  { kind: "berserker",  code: "狂戰", name: "雙持狂戰士",   hp: 105, armor: 25,  dmg: 17, speedMps: 4.1,  range: 18,  attackMs: 850,  riot: false, preferredRange: 6,  minTier: 2, maxTier: 5 },
   wardog:     { kind: "wardog",     code: "戰犬", name: "機械戰犬",     hp: 75,  armor: 35,  dmg: 15, speedMps: 5.2,  range: 12,  attackMs: 780,  riot: false, preferredRange: 4,  minTier: 2, maxTier: 5, isLow: true, isZigzag: true },
   bomber:     { kind: "bomber",     code: "爆衝", name: "爆裂衝鋒兵",   hp: 88,  armor: 15,  dmg: 42, speedMps: 4.5,  range: 6,   attackMs: 900,  riot: false, preferredRange: 2,  minTier: 2, maxTier: 5, isSuicide: true, chainBlastM: 8 },
-  // 特種壓制與隱匿單位：T3 ~ T6
   shield:     { kind: "shield",     code: "盾衛", name: "重裝盾衛",     hp: 120, armor: 85,  dmg: 10, speedMps: 1.7,  range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,  minTier: 3, maxTier: 6 },
   grenadier:  { kind: "grenadier",  code: "擲彈", name: "擲彈兵",       hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9,  range: 55,  attackMs: 2400, riot: false, preferredRange: 30, minTier: 3, maxTier: 6, splashM: 9 },
   jammer:     { kind: "jammer",     code: "干擾", name: "電磁干擾兵",   hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2,  range: 48,  attackMs: 1750, riot: false, preferredRange: 24, minTier: 3, maxTier: 6, isJammer: true },
   fpv_drone:  { kind: "fpv_drone",  code: "自爆機", name: "FPV 自殺無人機", hp: 42, armor: 5, dmg: 38, speedMps: 6.4,  range: 5,   attackMs: 800,  riot: false, preferredRange: 1,  minTier: 2, maxTier: 6, isFlying: true, isSuicide: true, splashM: 6 },
   stealth:    { kind: "stealth",    code: "隱匿", name: "光學迷彩特勤", hp: 82,  armor: 25,  dmg: 19, speedMps: 3.4,  range: 42,  attackMs: 1150, riot: false, preferredRange: 14, minTier: 3, maxTier: 6, isStealth: true },
-  // 重裝精銳單位：T4 ~ T7
   flamer:     { kind: "flamer",     code: "噴火", name: "噴火重裝兵",   hp: 135, armor: 95,  dmg: 20, speedMps: 1.85, range: 20,  attackMs: 1100, riot: false, preferredRange: 8,  minTier: 4, maxTier: 7, isFlamer: true },
   sniper:     { kind: "sniper",     code: "狙擊", name: "戰術狙擊手",   hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4,  range: 110, attackMs: 2600, riot: false, preferredRange: 52, minTier: 4, maxTier: 7 },
   heavy_mg:   { kind: "heavy_mg",   code: "重機", name: "重型機槍兵",   hp: 155, armor: 120, dmg: 13, speedMps: 1.35, range: 68,  attackMs: 780,  riot: false, preferredRange: 28, minTier: 4, maxTier: 7 },
@@ -303,10 +298,12 @@ function getDifficultyRange(modeId, difficulty) {
   return DIFFICULTY_TIER_RANGES.normal;
 }
 
-// ── V10.0 突圍模式 4h 普通 / 2h 困難循環查詢 ──
-export function getExtractionCycleInfo(now = ctx.now()) {
+// ── V10.0 突圍模式 4h 普通 / 2h 困難循環查詢（依 siteId 各自錯開 12 梯次，每 30 分鐘一梯） ──
+export function getExtractionCycleInfo(now = ctx.now(), siteId = "") {
   const localMs = now + TZ_OFFSET_MS;
-  const posInCycle = ((localMs % EXTRACTION_CYCLE_MS) + EXTRACTION_CYCLE_MS) % EXTRACTION_CYCLE_MS;
+  const sid = typeof siteId === "object" ? String(siteId?.id || "") : String(siteId || "");
+  const phaseOffsetMs = sid ? (hashSiteSeed(`ext_phase_${sid}`, 0) % 12) * 30 * 60 * 1000 : 0;
+  const posInCycle = (((localMs + phaseOffsetMs) % EXTRACTION_CYCLE_MS) + EXTRACTION_CYCLE_MS) % EXTRACTION_CYCLE_MS;
   const isHard = posInCycle >= EXTRACTION_NORMAL_MS;
   const remainMs = isHard ? (EXTRACTION_CYCLE_MS - posInCycle) : (EXTRACTION_NORMAL_MS - posInCycle);
   const remainMin = Math.max(1, Math.ceil(remainMs / 60000));
@@ -730,7 +727,7 @@ export function getSiteVariant(site, now = ctx.now()) {
     const found = DUNGEON_VARIANTS.find((v) => v.id === site.forcedVariantId);
     if (found) {
       if (found.modeId === "extraction") {
-        const cyc = getExtractionCycleInfo(now);
+        const cyc = getExtractionCycleInfo(now, site.id);
         return { ...found, difficulty: cyc.difficulty, label: `大型公園突圍·${cyc.isHard ? "困難" : "普通"}` };
       }
       return found;
@@ -738,7 +735,7 @@ export function getSiteVariant(site, now = ctx.now()) {
   }
   if (site?.isLargePark) {
     const base = DUNGEON_VARIANTS.find((v) => v.id === "extraction_park") || DUNGEON_VARIANTS[7];
-    const cyc = getExtractionCycleInfo(now);
+    const cyc = getExtractionCycleInfo(now, site.id);
     return {
       ...base,
       difficulty: cyc.difficulty,
@@ -1034,8 +1031,7 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
   }
 
   if (modeId === "extraction") {
-    const cyc = getExtractionCycleInfo(now);
-    const isHard = cyc.isHard;
+    const isHard = difficulty === "hard";
     const extRange = isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
     const pool = isHard
       ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
@@ -1323,7 +1319,7 @@ export function openLootCrate(crate) {
   const tags = [...gainedParts];
 
   if (crate.isExtractionDrop || (st.inDungeon && st.dungeon?.modeId === "extraction")) {
-    const cyc = getExtractionCycleInfo(ctx.now());
+    const cyc = getExtractionCycleInfo(ctx.now(), st.dungeon?.site?.id);
     const supLbl = grantExtractionSupply(st, cyc.isHard);
     if (supLbl) tags.push(supLbl);
     if (Math.random() < (cyc.isHard ? 0.50 : 0.32)) {
@@ -1593,7 +1589,7 @@ function stepExtractionParkMode(state, now) {
   if (!state.inDungeon || state.dungeon?.modeId !== "extraction") return;
   const dg = state.dungeon;
   const isTest = Boolean(dg.site?.isTest);
-  const cyc = getExtractionCycleInfo(now);
+  const cyc = getExtractionCycleInfo(now, dg.site?.id);
   const teamCount = Math.max(1, Math.floor(Number(dg.teamCount || 1)));
   const extraMembers = teamCount - 1;
   const teamMult = 1 + extraMembers * 0.45;
