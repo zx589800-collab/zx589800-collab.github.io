@@ -1,6 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v9.0 - 組隊、隊長交接與左側名冊模組 (party.js)
-// 保留 v8.6.1 6人小隊/隊長交接/退隊30秒保護 + 整合 V9.0 載具/NPC配色與舉盾/探頭狀態
+// GLOBAL AR HUNT v10.5 - 組隊、一鍵開房邀請連結、隊長交接與左側名冊模組 (party.js)
+// 1. 新增一鍵開房組隊邀請連結（buildPartyInviteUrl / copyPartyInviteLink / applyPartyInviteFromUrl）
+// 2. 隊伍名單同步顯示室內 CQB 穿著主色塊（防作弊開局前肉眼核對），並依方案一僅於室內顯示樓層
+// 3. 完整保留 6 人小隊、隊長交接、退隊 30 秒保護與左側即時名冊
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -11,8 +13,8 @@ export const PARTY_COLORS = {
   shield: "#22c55e",  // 護盾（綠）
   flash: "#facc15",   // 閃光彈（黃）
   dungeon: "#0a0a0a", // 副本怪物（黑）
-  vehicle: "#f97316", // V9.0 裝甲載具（橘紅）
-  npc: "#a855f7",     // V9.0 戰場 NPC（亮紫）
+  vehicle: "#f97316", // 裝甲載具（橘紅）
+  npc: "#a855f7",     // 戰場 NPC（亮紫）
 };
 
 let deps = null;
@@ -20,6 +22,86 @@ let lastRosterSig = "";
 let lastModalSig = "";
 
 const nowMs = () => (typeof deps?.now === "function" ? deps.now() : Date.now());
+
+// ── v10.5 產生帶房號／密碼／室內 CQB 標記的一鍵邀請連結 ──
+export function buildPartyInviteUrl(partyCode, partyPass, isIndoorCqb = false) {
+  const code = String(partyCode || "").trim().toUpperCase();
+  const pass = String(partyPass || "").trim();
+  const base = `${window.location.origin}${window.location.pathname}`;
+  if (!code || !pass) return base;
+  const params = new URLSearchParams();
+  params.set("party", code);
+  params.set("pass", pass);
+  if (isIndoorCqb) params.set("cqb", "1");
+  return `${base}?${params.toString()}`;
+}
+
+// ── v10.5 讀取網址邀請參數並自動填入大廳欄位 ──
+export function applyPartyInviteFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search || "");
+    const rawCode = (params.get("party") || "").trim().toUpperCase();
+    const rawPass = (params.get("pass") || "").trim();
+    const isCqb = params.get("cqb") === "1" || params.get("cqb") === "true";
+
+    if (!rawCode || !rawPass) {
+      return { invited: false, partyCode: "", partyPass: "", isCqb };
+    }
+
+    const codeInp = $("input-party-code");
+    const passInp = $("input-party-pass");
+    if (codeInp) codeInp.value = rawCode.slice(0, 12);
+    if (passInp) passInp.value = rawPass.slice(0, 16);
+
+    return {
+      invited: true,
+      partyCode: rawCode.slice(0, 12),
+      partyPass: rawPass.slice(0, 16),
+      isCqb,
+    };
+  } catch (_) {
+    return { invited: false, partyCode: "", partyPass: "", isCqb: false };
+  }
+}
+
+// ── v10.5 一鍵複製組隊邀請連結（大廳與戰場內通用） ──
+export async function copyPartyInviteLink(partyCode, partyPass, isIndoorCqb = false, showToastFn = null) {
+  const toast = showToastFn || deps?.showToast;
+  const code = String(partyCode || "").trim().toUpperCase();
+  const pass = String(partyPass || "").trim();
+  if (!code || !pass) {
+    toast?.("請先填寫「隊號」與「隊伍密碼」再複製邀請連結", 1800);
+    return false;
+  }
+
+  const url = buildPartyInviteUrl(code, pass, isIndoorCqb);
+  const modeTag = isIndoorCqb ? "【室內 CQB 團戰】" : "【實境 AR 小隊】";
+  const text = `加入我的 GLOBAL AR HUNT v10.5 ${modeTag}！\n隊號：${code}｜密碼：${pass}\n點此直接帶入組隊：${url}`;
+
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      toast?.("🔗 已複製組隊邀請連結！貼到 LINE 好友點開即同房", 2200);
+      return true;
+    }
+  } catch (_) {}
+
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+    toast?.("🔗 已複製組隊邀請連結！貼到 LINE 好友點開即同房", 2200);
+    return true;
+  } catch (_) {
+    toast?.(`隊號 ${code} · 密碼 ${pass}`, 2600);
+    return false;
+  }
+}
 
 // 讀取登入大廳的隊號與密碼輸入
 export function readPartyInputs() {
@@ -50,7 +132,6 @@ export async function buildPartyKey(partyCode, partyPass) {
       return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
     }
   } catch (_) {}
-  // 非 HTTPS 環境備援雜湊
   let h1 = 2166136261, h2 = 33554467;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw.charCodeAt(i);
@@ -142,7 +223,6 @@ export function resolvePartyLeader(state, activeWindowMs, now = nowMs()) {
 
   const memberSet = new Set(members.map((m) => m.uid));
 
-  // 1) 優先採用「最新一次交接紀錄」且該隊長仍在線
   let chosenUid = "";
   let bestTs = 0;
   for (const m of members) {
@@ -158,7 +238,6 @@ export function resolvePartyLeader(state, activeWindowMs, now = nowMs()) {
     return { leaderUid: chosenUid, leaderUpdatedAt: bestTs };
   }
 
-  // 2) 無交接紀錄或原隊長已離線／退隊：自動由最早入隊者在位（同時間比 uid）
   members.sort((a, b) => {
     const ja = a.partyJoinedAt || Number.MAX_SAFE_INTEGER;
     const jb = b.partyJoinedAt || Number.MAX_SAFE_INTEGER;
@@ -182,6 +261,7 @@ export function getOrderedPartyMembers(state, activeWindowMs, now = nowMs()) {
     dead: now < (state.deadUntil || 0) || Boolean(state.inDungeon && state.dungeon?.spectating),
     shielded: Boolean(state.shieldOn || (state.riotActive && (state.riotHp || 0) > 0)),
     peeking: Boolean(state.peeking),
+    clothingSummary: state.clothingSig?.summary || "",
     distM: 0,
     isSelf: true,
     isLeader: leaderUid === state.uid,
@@ -200,6 +280,7 @@ export function getOrderedPartyMembers(state, activeWindowMs, now = nowMs()) {
       dead: now < (a.deadUntil || 0) || (a.hp ?? 100) <= 0,
       shielded: Boolean(a.shieldOn || (a.riotActive && (a.riotHp || 0) > 0)),
       peeking: Boolean(a.peeking),
+      clothingSummary: a.clothingSig?.summary || "",
       distM: d,
       isSelf: false,
       isLeader: leaderUid === a.uid,
@@ -234,20 +315,26 @@ export function initPartyUi(options) {
   $("btn-copy-party")?.addEventListener("click", async () => {
     const st = deps?.getState?.();
     if (!st?.partyCode) return;
-    const text = `加入我的 GLOBAL AR HUNT v9.0 小隊！隊號：${st.partyCode}｜密碼：${st.partyPass}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      deps?.showToast?.("📋 已複製小隊邀請資訊", 1600);
-    } catch (_) {
-      deps?.showToast?.(`隊號 ${st.partyCode} · 密碼 ${st.partyPass}`, 2400);
+    await copyPartyInviteLink(st.partyCode, st.partyPass, st.aiMode === "indoor");
+  });
+
+  $("btn-lobby-copy-invite")?.addEventListener("click", async () => {
+    const inp = readPartyInputs();
+    if (!inp.ok) {
+      deps?.showToast?.(inp.error, 2000);
+      return;
     }
+    if (!inp.partyCode || !inp.partyPass) {
+      deps?.showToast?.("請先填寫「隊號」與「隊伍密碼」再複製邀請連結", 2000);
+      return;
+    }
+    await copyPartyInviteLink(inp.partyCode, inp.partyPass, false);
   });
 
   $("btn-leave-party")?.addEventListener("click", () => {
     deps?.onLeaveParty?.();
   });
 
-  // 事件委派處理「交接隊長」點擊，避免重繪時漏點
   $("party-member-list")?.addEventListener("click", (e) => {
     const btn = e.target?.closest?.(".js-transfer-leader");
     if (!btn) return;
@@ -313,19 +400,23 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
   const listEl = $("party-member-list");
   if (!listEl) return;
 
+  const isIndoorMode = state?.aiMode === "indoor";
+
   if (!state?.partyKey) {
     if (codeEl) codeEl.textContent = "單人作戰";
     if (countEl) countEl.textContent = `1 / ${PARTY_MAX_MEMBERS} 人`;
     copyBtn?.classList.add("hidden");
     leaveBtn?.classList.add("hidden");
-    const soloSig = `solo:${state?.codename}:${state?.floor}:${Math.round(state?.hp ?? 100)}`;
+    const clothTag = isIndoorMode && state?.clothingSig?.summary ? ` · ${state.clothingSig.summary}` : "";
+    const floorTag = isIndoorMode ? ` [${state?.floor || 1}F]` : "";
+    const soloSig = `solo:${state?.codename}:${floorTag}:${Math.round(state?.hp ?? 100)}:${clothTag}`;
     if (soloSig !== lastModalSig) {
       lastModalSig = soloSig;
       const hp = Math.max(0, Math.min(100, Math.round(state?.hp ?? 100)));
       listEl.innerHTML = `
         <div class="party-member-row is-self">
           <div class="pm-top">
-            <span class="pm-name">★ ${escHtml(state?.codename || "自己")} [${state?.floor || 1}F]</span>
+            <span class="pm-name">★ ${escHtml(state?.codename || "自己")}${floorTag}${escHtml(clothTag)}</span>
             <span class="pm-meta">自己 · HP ${hp}</span>
           </div>
           <div class="pm-hp-track"><div class="pm-hp-fill" style="width:${hp}%"></div></div>
@@ -339,7 +430,10 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
 
   if (codeEl) codeEl.textContent = state.partyCode;
   if (countEl) countEl.textContent = `${members.length} / ${PARTY_MAX_MEMBERS} 人`;
-  copyBtn?.classList.remove("hidden");
+  if (copyBtn) {
+    copyBtn.classList.remove("hidden");
+    copyBtn.textContent = "🔗 複製邀請連結";
+  }
   leaveBtn?.classList.remove("hidden");
   if (leaveBtn) {
     leaveBtn.disabled = Boolean(state.inDungeon);
@@ -348,8 +442,8 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
       : "🚪 退出組隊（強制保護 30 秒）";
   }
 
-  const sig = `${selfIsLeader ? 1 : 0}::` + members
-    .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.distM}:${m.isLeader ? 1 : 0}`)
+  const sig = `${selfIsLeader ? 1 : 0}:${isIndoorMode ? 1 : 0}::` + members
+    .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.distM}:${m.isLeader ? 1 : 0}:${m.clothingSummary || ""}`)
     .join("|");
   if (sig === lastModalSig) return;
   lastModalSig = sig;
@@ -363,6 +457,10 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
     ].filter(Boolean).join(" ");
     const icon = m.isLeader ? "👑" : (m.isSelf ? "★" : "🔵");
     const leaderChip = m.isLeader ? `<span class="pm-leader-badge">隊長</span>` : "";
+    const floorTag = isIndoorMode ? ` [${m.floor}F]` : "";
+    const clothChip = isIndoorMode && m.clothingSummary
+      ? ` <span class="pm-cloth-chip">${escHtml(m.clothingSummary)}</span>`
+      : "";
     const stateTag = `${m.shielded ? " 🛡️" : ""}${m.peeking ? " 👀" : ""}`;
     const distLabel = m.isSelf ? "自己" : `${m.distM}m`;
     const hpLabel = m.dead ? "💀 倒地" : `HP ${m.hp}`;
@@ -373,7 +471,7 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
     return `
       <div class="${cls}">
         <div class="pm-top">
-          <span class="pm-name">${icon} ${escHtml(m.codename)} [${m.floor}F]${stateTag} ${leaderChip}</span>
+          <span class="pm-name">${icon} ${escHtml(m.codename)}${floorTag}${stateTag}${clothChip} ${leaderChip}</span>
           <div class="pm-right">
             <span class="pm-meta">${distLabel} · ${hpLabel}</span>
             ${transferBtn}
