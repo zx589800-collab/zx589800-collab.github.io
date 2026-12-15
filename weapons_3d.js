@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.1 - 第一人稱真 3D 體素槍械與關節雙手 (weapons_3d.js 全 110 支實槍獨立建模版 - 上半部)
-// 1. 內建全 110 支槍械真實外觀規格表 (REAL_WEAPON_SPECS)，涵蓋 9 大類真實塗裝、槍管、護木、槍托、彈匣與專屬特徵
-// 2. 完整校準全槍種（含無托步槍與各類槍械）拋殼口 3D 座標，修正直／橫向拋殼位置偏移
-// 3. 輕機槍新增射擊時彈鏈動態捲動進彈，並重做換彈動畫：開蓋時供彈槽為空、裝箱後由左手將新彈鏈扶上供彈槽
+// GLOBAL AR HUNT v10.5 - 第一人稱真 3D 體素槍械、機械瞄準與關節雙手 (weapons_3d.js 上半部)
+// 1. 內建全 110 支槍械真實外觀規格表 (REAL_WEAPON_SPECS)，涵蓋 9 大類真實塗裝、槍管、護木、槍托與專屬特徵
+// 2. 新增機械瞄準（Iron Sight）平滑舉槍與開放式 U 型照門／1x 紅點軸線對齊，不觸發黑框倍鏡遮罩
+// 3. 完整保留拋殼口 3D 校準、輕機槍射擊彈鏈捲動進彈與左手扶鏈換彈動畫
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -21,7 +21,6 @@ const MAG_SHOTGUN_IDS = new Set(["SG05", "SG06", "SG07", "SG08", "SG11"]);
 const SILENCED_INTEGRAL_IDS = new Set(["A12", "D07", "S12"]);
 
 // ── 全 110 支實槍獨立視覺規格表（依現實槍型配色、構型與專屬特徵定義） ──
-// b: 主機匣色, d: 副金屬色, f: 護木/槍托色, m: 彈匣色, a: 準星發光色, L: 槍管長短微調, style: 專屬外型特徵
 const REAL_WEAPON_SPECS = {
   // [1] 手槍 Pistol (P01 ~ P18)
   P01: { b: 0xc2b280, d: 0x8b7d5b, f: 0x3f3a2e, m: 0x1e293b, a: 0x22c55e, L: 0.00, style: "m9" },
@@ -163,6 +162,7 @@ let activeCacheKey = "";
 let activeRig = null;
 
 let adsBlend = 0;
+let ironBlend = 0;
 const reloadAudioState = { key: "", s1: false, s2: false, s3: false, s4: false };
 let wasPumpReloading = false;
 let postPumpRackUntil = 0;
@@ -258,6 +258,13 @@ function addMuzzleBrake(parent, zTip, yCenter, r = 0.016) {
 
 function addGlowSight(parent, x, y, z, color) {
   addBox(parent, 0.007, 0.007, 0.007, color, [x, y, z], { emissive: color, emissiveIntensity: 1.4, roughness: 0.2 });
+}
+
+// ── v10.5 開放式 U 型照門（左右護耳＋中央鏤空，機瞄時絕不遮擋前方發光準星） ──
+function addOpenRearSight(parent, yBase, zPos, color = 0x334155) {
+  addBox(parent, 0.030, 0.008, 0.018, color, [0, yBase + 0.004, zPos], { metalness: 0.55 });
+  addBox(parent, 0.007, 0.018, 0.016, color, [-0.0115, yBase + 0.014, zPos], { metalness: 0.6 });
+  addBox(parent, 0.007, 0.018, 0.016, color, [0.0115, yBase + 0.014, zPos], { metalness: 0.6 });
 }
 
 // ── 3D 右手與關節式左手組裝 ──
@@ -414,7 +421,7 @@ function positionBeltLink(link, t, vib = 0) {
   link.rotation.set(0, 0, rz);
 }
 
-// ── 建立單一把 3D 武器與關節手部 Rig（全 110 支實槍規格驅動） ──
+// ── 建立單一把 3D 武器與關節手部 Rig（全 110 支實槍規格驅動＋開放式 U 型照門） ──
 function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const root = new THREE.Group();
   const gunGroup = new THREE.Group();
@@ -448,6 +455,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const flashMesh = buildMuzzleFlash3D();
 
   let topY = 0.056;
+  let ironSightY = 0.076;
   let zTip = -0.46;
   let hasMag = true;
   let topMag = false;
@@ -485,6 +493,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isDeagle = st === "deagle";
     const isAuto = st === "g18c" || st === "m93r";
     topY = isDeagle ? 0.058 : (st === "alien" ? 0.042 : 0.048);
+    ironSightY = isRevolver ? 0.054 : (topY + 0.006);
     zTip = -0.24 - dL;
     gripPos = [0, -0.064, 0.02];
     restHand.set(st === "m93r" ? -0.018 : -0.020, -0.072, st === "m93r" ? -0.11 : 0.016);
@@ -535,6 +544,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isMp5sd = st === "mp5sd";
 
     topY = isP90 ? 0.064 : 0.056;
+    ironSightY = topY + 0.020;
     zTip = (isP90 ? -0.34 : (isGripMag ? -0.33 : (isMp5sd ? -0.46 : -0.40))) - dL;
     gripPos = [0, -0.072, 0.04];
     restHand.set(-0.024, isBizon ? -0.050 : -0.036, isGripMag ? -0.16 : -0.23);
@@ -601,7 +611,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     addBox(boltGroup, 0.024, 0.010, 0.014, 0x94a3b8, [-0.034, 0.034, -0.14], { metalness: 0.75 });
     gunGroup.add(boltGroup);
     if (!equippedMods?.optic) {
-      addBox(gunGroup, 0.024, 0.022, 0.018, 0x334155, [0, topY + 0.016, 0.03]);
+      addOpenRearSight(gunGroup, topY + 0.004, 0.03, 0x334155);
       addGlowSight(gunGroup, 0, topY + 0.020, isGripMag ? -0.20 : -0.29, acc);
     }
     magGroup.position.copy(magAnchor);
@@ -614,6 +624,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isBullpupSg = st === "ksg" || st === "dp12";
     const isPump = !isMagSg;
     topY = st === "usas12" ? 0.092 : 0.056;
+    ironSightY = st === "usas12" ? 0.098 : 0.060;
     zTip = (isBullpupSg ? -0.44 : -0.54) - dL;
     gripPos = [0, -0.072, 0.05];
     restHand.set(-0.024, -0.038, isBullpupSg ? -0.22 : -0.28);
@@ -673,13 +684,17 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       gunGroup.add(magGroup);
     }
 
-    if (!equippedMods?.optic) addGlowSight(gunGroup, 0, 0.056, zTip + 0.025, acc);
+    if (!equippedMods?.optic) {
+      addOpenRearSight(gunGroup, topY - 0.006, 0.03, 0x334155);
+      addGlowSight(gunGroup, 0, 0.056, zTip + 0.025, acc);
+    }
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
     ejectAnchor.position.set(st === "dp12" ? 0.038 : 0.032, 0.024, sgBoltZ);
   } else if (modelId === "lmg") {
     const isBeltLmg = rt === "belt_lmg";
     const isMg36 = st === "mg36";
     topY = 0.074;
+    ironSightY = 0.088;
     zTip = -0.56 - dL;
     gripPos = [0, -0.078, 0.05];
     restHand.set(-0.032, -0.046, -0.28);
@@ -692,7 +707,6 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(gunGroup, 0.058, 0.010, 0.18, 0x090d16, [0, 0.052, -0.08], { roughness: 0.85 });
       addBox(gunGroup, 0.064, 0.010, 0.036, 0x334155, [0, 0.054, -0.12], { metalness: 0.7 });
 
-      // 動態 3D 彈鏈（10 枚黃銅彈藥沿「左側彈箱 → 供彈槽」弧線排列，射擊時持續捲動、換彈時由左手扶上槽）
       beltGroup = new THREE.Group();
       beltLinks = [];
       for (let i = 0; i < 10; i++) {
@@ -711,7 +725,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(topCoverPivot, 0.070, 0.018, 0.26, bMain, [0, 0.009, 0.13], { metalness: 0.58, roughness: 0.38 });
       addBox(topCoverPivot, 0.076, 0.012, 0.022, 0x1e293b, [0, 0.006, 0.245], { metalness: 0.7 });
       addRail(topCoverPivot, 0.02, 0.23, 0.018, 0.028);
-      if (!equippedMods?.optic) addBox(topCoverPivot, 0.026, 0.018, 0.018, 0x334155, [0, 0.034, 0.21], { metalness: 0.6 });
+      if (!equippedMods?.optic) addOpenRearSight(topCoverPivot, 0.022, 0.21, 0x334155);
       gunGroup.add(topCoverPivot);
 
       if (st === "lamg") {
@@ -758,6 +772,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isWood = st === "svd" || st === "sks" || st === "mosin";
 
     topY = isBarrett ? 0.062 : 0.054;
+    ironSightY = topY + 0.038;
     zTip = (isBarrett ? -0.72 : (isBullpupSn ? -0.56 : -0.64)) - dL;
     gripPos = [0, -0.074, 0.05];
     restHand.set(-0.024, -0.042, -0.26);
@@ -1015,6 +1030,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isStraightBr = st === "scar_h" || st === "fal" || st === "g3" || st === "hk417" || st === "xm7" || st === "m14" || st === "ak308";
 
     topY = (st === "famas" || st === "g36" || st === "ash12") ? 0.088 : (isScar ? 0.068 : 0.058);
+    ironSightY = Math.max(0.076, topY + 0.016);
     zTip = (isBullpup ? -0.48 : -0.54) - dL;
     gripPos = isBullpup ? [0, -0.072, -0.04] : [0, -0.074, 0.05];
     restHand.set(-0.026, -0.038, -0.27);
@@ -1082,8 +1098,8 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     gunGroup.add(boltGroup);
 
     if (!equippedMods?.optic) {
-      addBox(gunGroup, 0.026, 0.024, 0.020, 0x334155, [0, topY + 0.018, 0.03]);
-      addBox(gunGroup, 0.016, 0.034, 0.016, 0x334155, [0, 0.056, -0.39]);
+      addOpenRearSight(gunGroup, topY + 0.004, 0.03, 0x334155);
+      addBox(gunGroup, 0.014, 0.034, 0.014, 0x334155, [0, 0.056, -0.39]);
       addGlowSight(gunGroup, 0, 0.076, -0.39, acc);
     }
 
@@ -1095,6 +1111,11 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
     ejectAnchor.position.set(rfBoltX + 0.008, 0.028, rfBoltZ);
+  }
+
+  // 若裝有 1x 紅點／全息鏡，自動對齊紅點準星高度
+  if (equippedMods?.optic && modelId !== "rocket" && modelId !== "gl" && !THROWABLE_IDS.has(modelId)) {
+    ironSightY = (topCoverPivot ? 0.070 : topY) + 0.030;
   }
 
   const finalTip = addAttachments3D(gunGroup, magGroup, modelId, rawWeaponId, equippedMods, zTip, topY, topCoverPivot) ?? zTip;
@@ -1138,6 +1159,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     flashMesh,
     leftHandData,
     anchors: { restHand, magAnchor, boltAnchor, shoulderPos, hasMag, topMag },
+    ironSightY,
     isPump: isPumpShotgunId(modelId, rawWeaponId, rt),
     isSidearmGl: SIDEARM_GL_IDS.has(up),
     isSideOpenGl: up === "P14" || up === "R03",
@@ -1150,7 +1172,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `v101full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v105full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
@@ -1262,14 +1284,12 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
     gunRotZ = hold * 0.22 - rackKick * 0.08;
     gunRotY = hold * 0.15;
 
-    // 0~20% 掀蓋, 20~68% 全開（卸空箱→裝新箱→左手扶新彈鏈上槽）, 68~82% 蓋回
     let coverOpen = 0;
     if (p < 0.20) coverOpen = clamp01((p - 0.03) / 0.15);
     else if (p < 0.68) coverOpen = 1;
     else if (p < 0.82) coverOpen = 1 - Math.pow(clamp01((p - 0.68) / 0.14), 2);
     topCoverPivot.rotation.x = -coverOpen * 1.18;
 
-    // 20~34% 卸空箱, 34~38% 隱藏, 38~50% 裝新彈藥箱
     if (p >= 0.20 && p < 0.34) {
       const t = (p - 0.20) / 0.14;
       magGroup.position.set(magA.x, magA.y - t * 0.24, magA.z);
@@ -1280,7 +1300,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       magGroup.position.set(magA.x, magA.y - (1 - t) * 0.24, magA.z);
     }
 
-    // 開蓋時供彈槽為空（不預先浮在上面），裝上新箱後 48~68% 由左手把彈鏈從左下扶上供彈槽
     if (beltGroup) {
       if (p < 0.48) {
         beltGroup.visible = false;
@@ -1296,7 +1315,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       }
     }
 
-    // 左手分段動作：掀蓋 → 卸舊箱裝新箱 → 從左側抓起彈鏈扶上供彈槽 → 拍蓋 → 拉柄上膛
     if (p < 0.20) {
       const t = p / 0.20;
       hx = lerp(rest.x, -0.02, t);
@@ -1313,7 +1331,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       hy = lerp(magA.y - 0.20, -0.03, t);
       hz = lerp(magA.z, -0.115, t);
     } else if (p < 0.68) {
-      // 左手扶著新彈鏈一路往上、向右鋪進供彈槽
       const t = 1 - Math.pow(1 - (p - 0.50) / 0.18, 2);
       hx = lerp(-0.085, 0.012, t);
       hy = lerp(-0.03, 0.072, t);
@@ -1558,6 +1575,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
 
 export function updateAndRenderWeapon3D({
   cw, ch, dt = 0.016, now, modelId, rawWeaponId = "", reloadType = "", equippedMods = null, zoom = 1,
+  ironSight = false,
   reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
   pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
   equipUntil = 0, equipMs = 600,
@@ -1595,17 +1613,25 @@ export function updateAndRenderWeapon3D({
   }
   wasPumpReloading = Boolean(pumpReloadActive && isReloading);
 
-  const wantAds = !hidden && zoom > 1 && !isReloading && !isEquipping && actionHide < 0.2
+  // 區分「高倍光學瞄準鏡 (wantAds)」與「機械瞄準 (wantIron)」
+  const canSight = !hidden && !isReloading && !isEquipping && actionHide < 0.2
     && !THROWABLE_IDS.has(modelId) && !riotActive;
-  const adsSpeed = wantAds ? 11.5 : 13.5;
-  adsBlend += ((wantAds ? 1 : 0) - adsBlend) * Math.min(1, safeDt * adsSpeed);
+  const wantAds = canSight && zoom > 1 && !ironSight;
+  const wantIron = canSight && Boolean(ironSight);
+
+  adsBlend += ((wantAds ? 1 : 0) - adsBlend) * Math.min(1, safeDt * (wantAds ? 11.5 : 13.5));
   if (adsBlend < 0.004) adsBlend = 0;
   if (adsBlend > 0.996) adsBlend = 1;
   const adsEase = adsBlend * adsBlend * (3 - 2 * adsBlend);
 
+  ironBlend += ((wantIron ? 1 : 0) - ironBlend) * Math.min(1, safeDt * (wantIron ? 13.0 : 14.5));
+  if (ironBlend < 0.004) ironBlend = 0;
+  if (ironBlend > 0.996) ironBlend = 1;
+  const ironEase = ironBlend * ironBlend * (3 - 2 * ironBlend);
+
   const scopeEl = document.getElementById("scope-overlay");
   if (scopeEl) {
-    if (zoom > 1 && !hidden) {
+    if (zoom > 1 && !ironSight && !hidden) {
       const scopeAlpha = clamp01((adsBlend - 0.56) / 0.36);
       scopeEl.style.opacity = String(scopeAlpha.toFixed(3));
       scopeEl.style.transform = `scale(${(1.07 - scopeAlpha * 0.07).toFixed(3)})`;
@@ -1636,12 +1662,21 @@ export function updateAndRenderWeapon3D({
   const hipY = isLandscape ? (riotActive ? -0.22 : -0.21) : (riotActive ? -0.25 : -0.24);
   const hipZ = isLandscape ? -0.52 : -0.56;
 
-  const baseX = lerp(hipX, 0.0, adsEase);
-  const baseY = lerp(hipY, -0.095, adsEase);
-  const baseZ = lerp(hipZ, -0.34, adsEase);
+  // 機械瞄準舉槍位置：將槍身對齊視野正中央（X=0）與照門高度（Y = -ironSightY）
+  const ironTargetY = -(rig.ironSightY || 0.076);
+  const ironTargetZ = isLandscape ? -0.35 : -0.39;
+
+  const combinedEase = Math.max(adsEase, ironEase);
+  let baseX = lerp(hipX, 0.0, combinedEase);
+  let baseY = adsEase >= ironEase
+    ? lerp(hipY, -0.095, adsEase)
+    : lerp(hipY, ironTargetY, ironEase);
+  let baseZ = adsEase >= ironEase
+    ? lerp(hipZ, -0.34, adsEase)
+    : lerp(hipZ, ironTargetZ, ironEase);
 
   const tSec = now * 0.0022;
-  const sw = Math.max(0.2, Math.min(3.0, Number(swayMult) || 1)) * (1 - adsEase * 0.65);
+  const sw = Math.max(0.2, Math.min(3.0, Number(swayMult) || 1)) * (1 - combinedEase * 0.65);
   const swayX = Math.cos(tSec) * 0.006 * sw;
   const swayY = Math.sin(tSec * 2) * 0.006 * sw;
 
@@ -1654,8 +1689,9 @@ export function updateAndRenderWeapon3D({
     equipRotX = -(1 - ease) * 0.55;
   }
 
-  const recZ = rec * (modelId === "shotgun" || modelId === "sniper" || modelId === "rocket" || modelId === "gl" ? 0.075 : 0.042);
-  const recPitch = rec * (modelId === "shotgun" || modelId === "sniper" || modelId === "gl" ? 0.14 : 0.075);
+  const ironRecDamp = 1 - ironEase * 0.38;
+  const recZ = rec * (modelId === "shotgun" || modelId === "sniper" || modelId === "rocket" || modelId === "gl" ? 0.075 : 0.042) * ironRecDamp;
+  const recPitch = rec * (modelId === "shotgun" || modelId === "sniper" || modelId === "gl" ? 0.14 : 0.075) * ironRecDamp;
 
   rig.root.position.set(
     (leftHand ? -1 : 1) * (baseX + swayX),
@@ -1667,14 +1703,14 @@ export function updateAndRenderWeapon3D({
   const hipRotY = isLandscape ? 0.12 : 0.10;
   rig.gunGroup.position.set(0, 0, 0);
   rig.gunGroup.rotation.set(
-    lerp(0.04, 0.0, adsEase) + equipRotX + recPitch - actionHide * 0.45,
-    lerp(hipRotY, 0.0, adsEase),
+    lerp(0.04, 0.0, combinedEase) + equipRotX + recPitch - actionHide * 0.45,
+    lerp(hipRotY, 0.0, combinedEase),
     0
   );
 
   rig.flashMesh.visible = Boolean(flashActive && !THROWABLE_IDS.has(modelId));
   if (rig.flashMesh.visible) {
-    const fSc = flashStyle === "suppressed" ? 0.42 : 0.95;
+    const fSc = (flashStyle === "suppressed" ? 0.42 : 0.95) * (1 - ironEase * 0.25);
     rig.flashMesh.scale.set(fSc, fSc, fSc);
     rig.flashMesh.rotation.z = (now * 0.05) % Math.PI;
   }
@@ -1702,7 +1738,6 @@ export function updateAndRenderWeapon3D({
     rig.magGroup.rotation.set(0, 0, 0);
     if (rig.topCoverPivot) rig.topCoverPivot.rotation.set(0, 0, 0);
 
-    // 射擊時彈鏈持續向上往機匣供彈槽捲動進彈，並隨連發後座力微幅抖動
     if (rig.beltGroup) {
       rig.beltGroup.visible = true;
       rig.beltGroup.position.set(0, 0, 0);
