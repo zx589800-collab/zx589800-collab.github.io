@@ -1,10 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 整合式背包、補給配額、純重量顯示、自選販售數量與個人倉庫 UI 模組 (bag_ui.js)
-// 更新：
-// 1. 每張物品卡直接顯示單重與堆疊總重，取消格數顯示，個人倉庫改為純重量制
-// 2. 出售功能新增數量選擇器（− / + / 全部）並即時試算售價；副本與突圍進行中嚴禁販售
-// 3. 副本拾取槍械／非通用配件清楚顯示「槍名 / 槍種 / 配件名 / 重量」與撤離入庫提示
-// 4. 維持 3D 角色 Low Ready 姿勢展示台、補給配額頁與四頁籤內嵌切換
+// GLOBAL AR HUNT v10.1 - 整合式背包、服飾穿戴、工作台材料合成、配額與倉庫 UI 模組 (bag_ui.js)
+// 1. 新增「服飾」分頁（帽子/頭盔、衣服、外衣/防彈背心、褲子、鞋子、包包 6 大類即時換裝與數值套用）
+// 2. 新增「工作台」分頁（槍械＋6 大類服飾裝備全材料合成，支援 T1~T5 分階顯示與一鍵打造穿戴）
+// 3. 升級包包分解系統：搜刮防具／服飾戰利品拆解可直接獲得對應紡織／防彈材料
+// 4. 完整保留 3D 角色展示台、純重量顯示、自選數量販售、補給配額與純重量個人倉庫
 // ==========================================================
 import { $, clamp, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import {
@@ -71,6 +70,24 @@ const QUOTA_ITEM_IDS = new Set([
   "frag", "flash", "smoke", "med", "plate", "sedative", "apAmmo", "adrA", "adrB", "adrC",
 ]);
 
+const TIER_COLORS = {
+  1: { color: "#e2e8f0", label: "T1 制式" },
+  2: { color: "#60a5fa", label: "T2 精良" },
+  3: { color: "#c084fc", label: "T3 軍規" },
+  4: { color: "#fbbf24", label: "T4 特勤" },
+  5: { color: "#f472b6", label: "T5 珍品" },
+};
+
+const WORKBENCH_CATS = [
+  { id: "weapon", icon: "🔫", label: "槍械" },
+  { id: "head",   icon: "🪖", label: "帽子/頭盔" },
+  { id: "shirt",  icon: "👕", label: "衣服" },
+  { id: "vest",   icon: "🦺", label: "外衣/防彈背心" },
+  { id: "pants",  icon: "👖", label: "褲子" },
+  { id: "shoes",  icon: "🥾", label: "鞋子" },
+  { id: "bag",    icon: "🎒", label: "包包" },
+];
+
 let ctx = {
   getState: () => null,
   now: () => Date.now(),
@@ -89,6 +106,8 @@ let ctx = {
 };
 
 let activeBagCat = "all";
+let activeWardrobeSlot = "head";
+let activeWorkbenchCat = "vest";
 let selectedBagItemKey = null;
 let selectedSellQty = 1;
 
@@ -99,7 +118,70 @@ function fmtKg(w) {
   return `${Number(n.toFixed(2))}kg`;
 }
 
-// ── 包包內 3D 角色展示台（鎖定 110x146px，支援 360° 拖曳旋轉，關閉自動休眠） ──
+// ── 服飾與裝備狀態初始化（向下相容舊存檔） ──
+export function ensureApparelState(st) {
+  if (!st) return { owned: [], equipped: {} };
+  const db = window.ApparelDB;
+  const starters = db?.getStarterIds?.() || ["hd_none", "sh_tee", "vs_kevlar", "pt_cargo", "ft_basic", "bg_waist"];
+  const defEq = db?.getDefaultEquipped?.() || {
+    head: "hd_none", shirt: "sh_tee", vest: "vs_kevlar", pants: "pt_cargo", shoes: "ft_basic", bag: "bg_waist",
+  };
+
+  if (!Array.isArray(st.ownedApparel) || st.ownedApparel.length === 0) {
+    st.ownedApparel = starters.slice();
+  } else {
+    starters.forEach((id) => {
+      if (!st.ownedApparel.includes(id)) st.ownedApparel.push(id);
+    });
+  }
+
+  if (!st.equippedApparel || typeof st.equippedApparel !== "object") {
+    st.equippedApparel = { ...defEq };
+  } else {
+    Object.keys(defEq).forEach((slot) => {
+      if (!st.equippedApparel[slot] || (db && !db.getById(st.equippedApparel[slot]))) {
+        st.equippedApparel[slot] = defEq[slot];
+      }
+    });
+  }
+
+  if (!st.appearance || typeof st.appearance !== "object") st.appearance = {};
+  st.appearance.apparel = { ...st.equippedApparel };
+  return { owned: st.ownedApparel, equipped: st.equippedApparel };
+}
+
+function isApparelOwned(st, id) {
+  if (!st) return false;
+  ensureApparelState(st);
+  return Boolean(st.devTestMode || st.ownedApparel.includes(id));
+}
+
+function equipApparelItem(st, item, isFreshCraft = false) {
+  if (!st || !item) return;
+  ensureApparelState(st);
+  st.equippedApparel[item.slot] = item.id;
+  st.appearance.apparel = { ...st.equippedApparel };
+
+  const stats = item.stats || {};
+  if (item.slot === "vest" && typeof stats.maxArmorHp === "number") {
+    st.maxArmorHp = Math.max(100, stats.maxArmorHp);
+    st.armorHp = (isFreshCraft || st.devTestMode)
+      ? st.maxArmorHp
+      : clamp(Number(st.armorHp || 0), 0, st.maxArmorHp);
+  } else if (item.slot === "head") {
+    const hMax = Math.max(0, Number(stats.helmetHp || 0));
+    st.helmetMaxHp = hMax;
+    st.helmetTier = hMax > 0 ? clamp(Number(stats.helmetTier || 1), 1, 3) : 0;
+    st.helmetHp = hMax <= 0
+      ? 0
+      : ((isFreshCraft || st.devTestMode) ? hMax : clamp(Number(st.helmetHp || 0), 0, hMax));
+  } else if (item.slot === "bag" && typeof stats.maxWeight === "number") {
+    st.maxBagWeight = Math.max(35, stats.maxWeight);
+    st.bagTier = Math.max(1, Number(stats.bagTier || 1));
+  }
+}
+
+// ── 包包內 3D 角色展示台（鎖定 110x146px，支援 360° 拖曳旋轉） ──
 const DOLL_W = 110;
 const DOLL_H = 146;
 
@@ -143,10 +225,7 @@ function initPaperdoll3D(canvas) {
     canvas.style.display = "block";
 
     const renderer = new THREE.WebGLRenderer({
-      canvas,
-      alpha: true,
-      antialias: true,
-      powerPreference: "low-power",
+      canvas, alpha: true, antialias: true, powerPreference: "low-power",
     });
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -232,9 +311,7 @@ function tickPaperdoll3D(ts) {
   const dt = Math.min(0.08, doll3d.lastMs ? (ts - doll3d.lastMs) / 1000 : 0.016);
   doll3d.lastMs = ts;
 
-  if (!doll3d.dragging) {
-    doll3d.yaw += dt * 0.42;
-  }
+  if (!doll3d.dragging) doll3d.yaw += dt * 0.42;
   const rig = doll3d.rig;
   const t = ts * 0.0022;
   rig.root.rotation.y = doll3d.yaw;
@@ -242,7 +319,6 @@ function tickPaperdoll3D(ts) {
   rig.head.rotation.y = Math.sin(t * 0.7) * 0.08;
 
   applyLowReadyPose(rig, Math.sin(t) * 0.015);
-
   rig.leftLeg.rotation.x = 0.04;
   rig.rightLeg.rotation.x = -0.04;
   rig.leftShin.rotation.x = -0.05;
@@ -254,6 +330,7 @@ function tickPaperdoll3D(ts) {
 function renderPaperdoll3D(st) {
   const canvas = $("paperdoll-canvas");
   if (!canvas) return;
+  ensureApparelState(st);
 
   if (!initPaperdoll3D(canvas)) {
     drawPaperdollPreview(canvas, st.appearance, {
@@ -275,13 +352,13 @@ function renderPaperdoll3D(st) {
   }
 
   doll3d.lastMs = performance.now();
-  if (!doll3d.rafId) {
-    doll3d.rafId = requestAnimationFrame(tickPaperdoll3D);
-  }
+  if (!doll3d.rafId) doll3d.rafId = requestAnimationFrame(tickPaperdoll3D);
 }
 
 export function initBagUi(options) {
   ctx = { ...ctx, ...options };
+  $("btn-jump-wardrobe")?.addEventListener("click", () => openBagModal("wardrobe"));
+  $("btn-jump-workbench")?.addEventListener("click", () => openBagModal("workbench"));
 }
 
 export function setActiveBagCat(cat) {
@@ -311,30 +388,33 @@ function getQuickAdrTotal(st) {
   return (qs.adrA || 0) + (qs.adrB || 0) + (qs.adrC || 0);
 }
 
-// ── 統一內嵌切換：包包 / 配額 / 槍械 / 倉庫（全部留在 #modal-bag 內不跳出） ──
+// ── 統一內嵌切換：包包 / 服飾 / 工作台 / 配額 / 槍械 / 倉庫 ──
 export function openBagModal(view = "bag") {
   const st = ctx.getState();
   if (!st) return;
+  ensureApparelState(st);
   const now = ctx.now();
 
-  if ((view === "armory" || view === "stash") && st.inDungeon) {
-    ctx.showToast(view === "armory" ? "🚫 副本與突圍進行中禁止開啟槍械頁面" : "🚫 副本與突圍進行中禁止開啟個人倉庫", 2000);
+  if ((view === "armory" || view === "stash" || view === "workbench") && st.inDungeon) {
+    const labelMap = { armory: "槍械頁面", stash: "個人倉庫", workbench: "工作台" };
+    ctx.showToast(`🚫 副本與突圍進行中禁止開啟${labelMap[view] || "此頁面"}`, 2000);
     return;
   }
 
   document.querySelectorAll(".bag-side-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.bagNav === view);
   });
-  $("bag-view-bag")?.classList.toggle("hidden", view !== "bag");
-  $("bag-view-quota")?.classList.toggle("hidden", view !== "quota");
-  $("bag-view-armory")?.classList.toggle("hidden", view !== "armory");
-  $("bag-view-stash")?.classList.toggle("hidden", view !== "stash");
+  ["bag", "wardrobe", "workbench", "quota", "armory", "stash"].forEach((v) => {
+    $(`bag-view-${v}`)?.classList.toggle("hidden", view !== v);
+  });
 
   if ($("bag-modal-title")) {
     const titles = {
       bag: "🎒 戰術背包與角色外觀",
+      wardrobe: "👕 服飾與防具穿戴（6 大類）",
+      workbench: "🛠️ 戰術工作台（7 大類材料合成）",
       quota: "🧰 戰術補給配額（快捷攜行量）",
-      armory: "🔫 軍械合成工坊與內嵌改裝",
+      armory: "🔫 軍械庫與槍械改裝",
       stash: "📦 個人倉庫（純重量制 · 死亡不掉落）",
     };
     $("bag-modal-title").textContent = titles[view] || titles.bag;
@@ -342,10 +422,258 @@ export function openBagModal(view = "bag") {
 
   ctx.openModal("modal-bag");
 
-  if (view === "quota") renderQuotaView();
+  if (view === "wardrobe") renderWardrobeView();
+  else if (view === "workbench") renderWorkbenchView();
+  else if (view === "quota") renderQuotaView();
   else if (view === "armory") ctx.renderArmoryModal();
   else if (view === "stash") renderStashView(now);
   else renderBagView();
+}
+
+// ── 分頁 2：服飾穿戴（帽子/頭盔、衣服、外衣/防彈背心、褲子、鞋子、包包） ──
+export function renderWardrobeView() {
+  const st = ctx.getState();
+  const wrap = $("wardrobe-container");
+  const db = window.ApparelDB;
+  if (!st || !wrap || !db) return;
+  ensureApparelState(st);
+
+  wrap.innerHTML = "";
+  const eq = st.equippedApparel;
+
+  const summary = document.createElement("div");
+  summary.className = "stats-box";
+  summary.style.margin = "0 0 8px 0";
+  const eqLines = db.SLOTS.map((s) => {
+    const it = db.getById(eq[s.id]);
+    return `${s.icon} <b>${escHtml(it?.name?.zh || "未穿戴")}</b>`;
+  }).join(" · ");
+  summary.innerHTML = `
+    <div style="font-weight:800;margin-bottom:4px;color:#7dd3fc;">👕 目前穿戴配置（同步顯示於 3D 角色）</div>
+    <div style="font-size:11px;line-height:1.6;">${eqLines}</div>`;
+  wrap.appendChild(summary);
+
+  const pills = document.createElement("div");
+  pills.className = "style-pills";
+  pills.style.marginBottom = "10px";
+  db.SLOTS.forEach((s) => {
+    const list = db.getBySlot(s.id);
+    const ownedCnt = list.filter((it) => isApparelOwned(st, it.id)).length;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "style-pill" + (activeWardrobeSlot === s.id ? " active" : "");
+    btn.textContent = `${s.icon} ${s.label}(${ownedCnt}/${list.length})`;
+    btn.addEventListener("click", () => { activeWardrobeSlot = s.id; renderWardrobeView(); });
+    pills.appendChild(btn);
+  });
+  wrap.appendChild(pills);
+
+  const items = db.getBySlot(activeWardrobeSlot);
+  const grid = document.createElement("div");
+  grid.className = "armory-list";
+
+  items.forEach((it) => {
+    const owned = isApparelOwned(st, it.id);
+    const isEquipped = eq[it.slot] === it.id;
+    const tc = TIER_COLORS[it.tier] || TIER_COLORS[1];
+
+    const statBits = [];
+    if (it.stats?.maxArmorHp) statBits.push(`護甲上限 ${it.stats.maxArmorHp}`);
+    if (it.stats?.helmetHp) statBits.push(`頭甲 ${it.stats.helmetHp}`);
+    if (it.stats?.maxWeight) statBits.push(`負重 ${it.stats.maxWeight}kg`);
+    if (statBits.length === 0 && it.stats?.desc) statBits.push(it.stats.desc);
+
+    const card = document.createElement("div");
+    card.className = "armory-card armory-card-compact" + (isEquipped ? " is-equipped" : "");
+    card.innerHTML = `
+      <div class="armory-card-main">
+        <div class="armory-info">
+          <div class="armory-name" style="color:${tc.color};">
+            <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${it.color};border:1px solid ${it.accent};margin-right:5px;vertical-align:middle;"></span>
+            ${it.icon} [${tc.label}] ${escHtml(it.name.zh)}
+          </div>
+          <div class="armory-brief">${escHtml(statBits.join(" · "))}</div>
+        </div>
+        <div class="armory-actions">
+          ${isEquipped
+            ? `<button type="button" class="btn-mini accent" disabled>✅ 穿戴中</button>`
+            : (owned
+              ? `<button type="button" class="btn-mini accent js-wear-apparel">穿戴</button>`
+              : `<button type="button" class="btn-mini gold js-go-craft">🛠️ 去打造</button>`)}
+        </div>
+      </div>`;
+
+    card.querySelector(".js-wear-apparel")?.addEventListener("click", () => {
+      equipApparelItem(st, it, false);
+      ctx.playTone("hit");
+      ctx.showToast(`👕 已換上【${it.name.zh}】`, 1500);
+      renderWardrobeView();
+      ctx.updateHudDom();
+      ctx.syncSelf(true);
+    });
+
+    card.querySelector(".js-go-craft")?.addEventListener("click", () => {
+      activeWorkbenchCat = it.slot;
+      openBagModal("workbench");
+    });
+
+    grid.appendChild(card);
+  });
+  wrap.appendChild(grid);
+}
+
+// ── 分頁 3：工作台（槍械＋6 大類服飾裝備全材料合成） ──
+function craftApparelItem(st, item) {
+  if (!st || !item) return;
+  const cp = ctx.ensureCraftPartsObj();
+  const recipe = window.ItemDB?.getApparelPartRecipe?.(item.tier, item.slot, item.id) || [];
+
+  if (!st.devTestMode) {
+    for (const req of recipe) {
+      const pt = window.ItemDB?.getCraftPart?.(req.partId);
+      const have = Number(cp[req.partId] || 0);
+      if (have < req.count) {
+        ctx.showToast(`🧵 ${pt?.name?.zh || req.partId} 不足（需 ${req.count}，現有 ${have}）`, 2200);
+        return;
+      }
+    }
+    recipe.forEach((req) => {
+      cp[req.partId] = Math.max(0, Number(cp[req.partId] || 0) - req.count);
+    });
+  }
+
+  ensureApparelState(st);
+  if (!st.ownedApparel.includes(item.id)) st.ownedApparel.push(item.id);
+  equipApparelItem(st, item, true);
+  ctx.playTone("loot");
+  ctx.showToast(`🛠️ 打造成功！已獲得並穿戴【${item.name.zh}】`, 2200);
+  renderWorkbenchView();
+  ctx.updateHudDom();
+  ctx.syncSelf(true);
+}
+
+export function renderWorkbenchView() {
+  const st = ctx.getState();
+  const wrap = $("workbench-container");
+  const db = window.ApparelDB;
+  if (!st || !wrap || !db) return;
+  ensureApparelState(st);
+
+  const cp = ctx.ensureCraftPartsObj();
+  wrap.innerHTML = "";
+
+  const gearPartSummary = [1, 2, 3, 4, 5].map((t) => {
+    const sum = (window.ItemDB?.getCraftPartsByTier?.(t, "gear") || []).reduce((acc, pt) => acc + Number(cp[pt.id] || 0), 0);
+    return `T${t}:<b>${sum}</b>`;
+  }).join(" ");
+
+  const resBox = document.createElement("div");
+  resBox.className = "stats-box";
+  resBox.style.margin = "0 0 8px 0";
+  resBox.innerHTML = `
+    <div><b>🛠️ 戰術工作台（純材料打造，100% 成功）</b></div>
+    <div>🧵 紡織／防具材料：${gearPartSummary}</div>
+    <div class="muted">材料來源：副本通關、公園突圍寶箱，或在「🎒 包包」分解搜刮到的防具戰利品</div>`;
+  wrap.appendChild(resBox);
+
+  const pills = document.createElement("div");
+  pills.className = "style-pills";
+  pills.style.marginBottom = "10px";
+  WORKBENCH_CATS.forEach((c) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "style-pill" + (activeWorkbenchCat === c.id ? " active" : "");
+    btn.textContent = `${c.icon} ${c.label}`;
+    btn.addEventListener("click", () => { activeWorkbenchCat = c.id; renderWorkbenchView(); });
+    pills.appendChild(btn);
+  });
+  wrap.appendChild(pills);
+
+  // 子分類：槍械（提供快速跳轉至完整軍械合成與改裝頁，並摘要現有藍圖與五金材料）
+  if (activeWorkbenchCat === "weapon") {
+    const tb = ctx.ensureTierBlueprints();
+    const wPartSummary = [1, 2, 3, 4, 5].map((t) => {
+      const sum = (window.ItemDB?.getCraftPartsByTier?.(t, "weapon") || []).reduce((acc, pt) => acc + Number(cp[pt.id] || 0), 0);
+      return `T${t}:<b>${sum}</b>`;
+    }).join(" ");
+    const box = document.createElement("div");
+    box.className = "stats-box";
+    box.style.margin = "0";
+    box.innerHTML = `
+      <div style="font-weight:800;margin-bottom:6px;color:#fde047;">🔫 槍械與配件合成工坊</div>
+      <div>📜 藍圖：T1:<b>${tb.t1}</b> T2:<b>${tb.t2}</b> T3:<b>${tb.t3}</b> T4:<b>${tb.t4}</b> T5:<b>${tb.t5}</b> · 🧩 破碎:<b>${st.brokenBlueprints || 0}</b> · 💎 祕石:<b>${st.techStones || 0}</b></div>
+      <div style="margin:4px 0 10px;">🔩 槍械五金零件：${wPartSummary}</div>
+      <button type="button" class="btn-gold small-btn" id="btn-wb-open-armory">🔫 開啟 T1~T5 槍械打造與改裝清單</button>`;
+    box.querySelector("#btn-wb-open-armory")?.addEventListener("click", () => openBagModal("armory"));
+    wrap.appendChild(box);
+    return;
+  }
+
+  // 子分類：6 大類服飾、防彈背心與包包材料合成
+  const items = db.getBySlot(activeWorkbenchCat);
+  [1, 2, 3, 4, 5].forEach((tierNum) => {
+    const tierItems = items.filter((it) => it.tier === tierNum);
+    if (tierItems.length === 0) return;
+
+    const tc = TIER_COLORS[tierNum] || TIER_COLORS[1];
+    const sec = document.createElement("div");
+    sec.className = "armory-tier-section";
+    sec.innerHTML = `
+      <div class="armory-tier-head">
+        <span class="armory-tier-badge" style="color:${tc.color};border-color:${tc.color}55;">${tc.label}</span>
+        <span class="muted">${tierItems.length} 款</span>
+      </div>`;
+
+    const grid = document.createElement("div");
+    grid.className = "armory-tier-grid";
+
+    tierItems.forEach((it) => {
+      const owned = isApparelOwned(st, it.id);
+      const isEquipped = st.equippedApparel[it.slot] === it.id;
+      const recipe = window.ItemDB?.getApparelPartRecipe?.(it.tier, it.slot, it.id) || [];
+      const enough = st.devTestMode || recipe.every((r) => Number(cp[r.partId] || 0) >= r.count);
+      const recipeTxt = recipe.map((r) => {
+        const pt = window.ItemDB?.getCraftPart?.(r.partId);
+        const nm = pt ? `${pt.icon}[T${pt.tier}]${pt.name?.zh}` : r.partId;
+        return `${nm}x${r.count}(有${cp[r.partId] || 0})`;
+      }).join(" · ");
+
+      const card = document.createElement("div");
+      card.className = "armory-card armory-card-compact" + (isEquipped ? " is-equipped" : "");
+      card.innerHTML = `
+        <div class="armory-card-main">
+          <div class="armory-info">
+            <div class="armory-name" style="color:${tc.color};">
+              <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${it.color};border:1px solid ${it.accent};margin-right:5px;vertical-align:middle;"></span>
+              ${it.icon} ${escHtml(it.name.zh)}
+            </div>
+            <div class="armory-brief">${escHtml(it.stats?.desc || "")}</div>
+          </div>
+          <div class="armory-actions">
+            ${owned
+              ? (isEquipped
+                ? `<button type="button" class="btn-mini accent" disabled>✅ 穿戴中</button>`
+                : `<button type="button" class="btn-mini accent js-wb-wear">穿戴</button>`)
+              : `<button type="button" class="btn-mini ${enough ? "gold" : ""} js-wb-craft">🔧 打造</button>`}
+          </div>
+        </div>
+        ${owned ? "" : `<div class="armory-craft-foot"><div class="armory-craft-req" style="color:${enough ? "#fde68a" : "#94a3b8"};">${recipeTxt}</div></div>`}`;
+
+      card.querySelector(".js-wb-craft")?.addEventListener("click", () => craftApparelItem(st, it));
+      card.querySelector(".js-wb-wear")?.addEventListener("click", () => {
+        equipApparelItem(st, it, false);
+        ctx.playTone("hit");
+        ctx.showToast(`👕 已換上【${it.name.zh}】`, 1500);
+        renderWorkbenchView();
+        ctx.updateHudDom();
+        ctx.syncSelf(true);
+      });
+      grid.appendChild(card);
+    });
+
+    sec.appendChild(grid);
+    wrap.appendChild(sec);
+  });
 }
 
 function adjustThrowableQuota(id, delta) {
@@ -400,22 +728,14 @@ function autoFillAllQuotas() {
   const st = ctx.getState();
   if (!st) return;
   let moved = 0;
-  SUPPLY_QUOTA_ITEMS.forEach((it) => {
-    while (adjustSupplyQuota(it.id, 1)) moved += 1;
-  });
-  ADR_QUOTA_ITEMS.forEach((it) => {
-    while (adjustSupplyQuota(it.id, 1)) moved += 1;
-  });
-  THROWABLE_SHOP_ITEMS.forEach((ti) => {
-    while (adjustThrowableQuota(ti.id, 1)) moved += 1;
-  });
+  SUPPLY_QUOTA_ITEMS.forEach((it) => { while (adjustSupplyQuota(it.id, 1)) moved += 1; });
+  ADR_QUOTA_ITEMS.forEach((it) => { while (adjustSupplyQuota(it.id, 1)) moved += 1; });
+  THROWABLE_SHOP_ITEMS.forEach((ti) => { while (adjustThrowableQuota(ti.id, 1)) moved += 1; });
 
   if (moved > 0) {
     ctx.playTone("hit");
     ctx.showToast(`🧰 已快速補入 ${moved} 件戰術補給至快捷欄`, 1600);
-    renderQuotaView();
-    ctx.updateHudDom();
-    ctx.syncSelf(true);
+    renderQuotaView(); ctx.updateHudDom(); ctx.syncSelf(true);
   } else {
     ctx.showToast("🧰 快捷配額已滿或背包無可補充物資", 1500);
   }
@@ -464,58 +784,34 @@ export function renderQuotaView() {
 
   const throwSec = document.createElement("div");
   throwSec.className = "quota-section";
-  throwSec.innerHTML = `
-    <div class="quota-sec-head">
-      <b>💣 投擲物配額（0 冷卻）</b>
-      <span class="quota-cap">${throwTotal} / ${QUICK_THROWABLE_MAX} 顆</span>
-    </div>`;
+  throwSec.innerHTML = `<div class="quota-sec-head"><b>💣 投擲物配額（0 冷卻）</b><span class="quota-cap">${throwTotal} / ${QUICK_THROWABLE_MAX} 顆</span></div>`;
   THROWABLE_SHOP_ITEMS.forEach((ti) => {
     const bagCnt = Number(st.inv?.[ti.id] || 0);
     const eqCnt = Number(qt[ti.id] || 0);
     const canAdd = throwTotal < QUICK_THROWABLE_MAX && (st.devTestMode || bagCnt > 0);
-    throwSec.appendChild(makeRow(
-      ti.icon, ti.name, bagCnt, eqCnt, "", eqCnt > 0, canAdd,
-      () => adjustThrowableQuota(ti.id, -1),
-      () => adjustThrowableQuota(ti.id, 1)
-    ));
+    throwSec.appendChild(makeRow(ti.icon, ti.name, bagCnt, eqCnt, "", eqCnt > 0, canAdd, () => adjustThrowableQuota(ti.id, -1), () => adjustThrowableQuota(ti.id, 1)));
   });
   stage.appendChild(throwSec);
 
   const supSec = document.createElement("div");
   supSec.className = "quota-section";
-  supSec.innerHTML = `
-    <div class="quota-sec-head">
-      <b>💉 醫療與戰術補給配額</b>
-      <span class="muted" style="font-size:11px;">各別攜行上限</span>
-    </div>`;
+  supSec.innerHTML = `<div class="quota-sec-head"><b>💉 醫療與戰術補給配額</b><span class="muted" style="font-size:11px;">各別攜行上限</span></div>`;
   SUPPLY_QUOTA_ITEMS.forEach((si) => {
     const bagCnt = Number(st.inv?.[si.id] || 0);
     const eqCnt = Number(qs[si.id] || 0);
     const canAdd = eqCnt < si.max && (st.devTestMode || bagCnt > 0);
-    supSec.appendChild(makeRow(
-      si.icon, si.name, bagCnt, eqCnt, String(si.max), eqCnt > 0, canAdd,
-      () => adjustSupplyQuota(si.id, -1),
-      () => adjustSupplyQuota(si.id, 1)
-    ));
+    supSec.appendChild(makeRow(si.icon, si.name, bagCnt, eqCnt, String(si.max), eqCnt > 0, canAdd, () => adjustSupplyQuota(si.id, -1), () => adjustSupplyQuota(si.id, 1)));
   });
   stage.appendChild(supSec);
 
   const adrSec = document.createElement("div");
   adrSec.className = "quota-section";
-  adrSec.innerHTML = `
-    <div class="quota-sec-head">
-      <b>⚡ 腎上腺素配額（A/B/C 共用）</b>
-      <span class="quota-cap">${adrTotal} / ${ADR_GROUP_MAX} 支</span>
-    </div>`;
+  adrSec.innerHTML = `<div class="quota-sec-head"><b>⚡ 腎上腺素配額（A/B/C 共用）</b><span class="quota-cap">${adrTotal} / ${ADR_GROUP_MAX} 支</span></div>`;
   ADR_QUOTA_ITEMS.forEach((ai) => {
     const bagCnt = Number(st.inv?.[ai.id] || 0);
     const eqCnt = Number(qs[ai.id] || 0);
     const canAdd = adrTotal < ADR_GROUP_MAX && (st.devTestMode || bagCnt > 0);
-    adrSec.appendChild(makeRow(
-      ai.icon, ai.name, bagCnt, eqCnt, "", eqCnt > 0, canAdd,
-      () => adjustSupplyQuota(ai.id, -1),
-      () => adjustSupplyQuota(ai.id, 1)
-    ));
+    adrSec.appendChild(makeRow(ai.icon, ai.name, bagCnt, eqCnt, "", eqCnt > 0, canAdd, () => adjustSupplyQuota(ai.id, -1), () => adjustSupplyQuota(ai.id, 1)));
   });
   stage.appendChild(adrSec);
 
@@ -543,12 +839,8 @@ export function renderQuotaView() {
       const ok = ["frag", "flash", "smoke"].includes(it.id)
         ? adjustThrowableQuota(it.id, 1)
         : adjustSupplyQuota(it.id, 1);
-      if (ok) {
-        ctx.playTone("hit");
-        renderQuotaView(); ctx.updateHudDom(); ctx.syncSelf(true);
-      } else {
-        ctx.showToast("⚠️ 該項目配額已達攜行上限", 1400);
-      }
+      if (ok) { ctx.playTone("hit"); renderQuotaView(); ctx.updateHudDom(); ctx.syncSelf(true); }
+      else ctx.showToast("⚠️ 該項目配額已達攜行上限", 1400);
     });
     grid.appendChild(card);
   });
@@ -561,7 +853,6 @@ function buildBagItemList() {
   const cp = ctx.ensureCraftPartsObj();
   const tb = ctx.ensureTierBlueprints();
 
-  // 1) 戰術消耗品與投擲物（含單重／總重）
   Object.keys(INV_NAMES).forEach((id) => {
     const cnt = Number(st.inv?.[id] || 0);
     if (cnt > 0) {
@@ -575,7 +866,6 @@ function buildBagItemList() {
     }
   });
 
-  // 2) 各口徑彈藥（含單發重／總重，支援自選數量販售）
   Object.keys(AMMO_META).forEach((cal) => {
     const cnt = Math.max(0, Math.floor(Number(st.ammoReserve?.[cal] || 0)));
     if (cnt > 0) {
@@ -600,7 +890,6 @@ function buildBagItemList() {
     });
   }
 
-  // 3) T1~T5 細項零件（30 種，含單重／總重）
   const allParts = Array.isArray(window.CRAFT_PARTS_DATA) ? window.CRAFT_PARTS_DATA : [];
   allParts.forEach((pt) => {
     const cnt = Number(cp[pt.id] || 0);
@@ -611,11 +900,11 @@ function buildBagItemList() {
         unitWeight: uw, totalWeight: Number((uw * cnt).toFixed(2)),
         unitSell: Math.max(8, Math.round(pt.baseCoins * 0.5)), sellStep: 1,
         name: `[T${pt.tier}]${pt.name?.zh || pt.id}`, icon: pt.icon || "🔩", cat: "parts",
+        partGroup: pt.group || "weapon",
       });
     }
   });
 
-  // 4) 藍圖與破碎藍圖
   ["t1", "t2", "t3", "t4", "t5"].forEach((k, i) => {
     const cnt = Number(tb[k] || 0);
     if (cnt > 0) {
@@ -639,7 +928,6 @@ function buildBagItemList() {
     });
   }
 
-  // 5) 重要特殊物品
   if ((st.techStones || 0) > 0) {
     items.push({
       key: "sp_stone", kind: "special", id: "techStones", count: st.techStones,
@@ -662,7 +950,6 @@ function buildBagItemList() {
     });
   }
 
-  // 6) 副本戰利品、副本拾取槍械與非通用配件（配件顯示「槍名 / 槍種 / 配件名 / 重量」）
   (st.lootBag || []).forEach((lt, idx) => {
     const qty = Math.max(1, Number(lt.count || 1));
     const uw = Number(lt.weight || 0.30);
@@ -699,13 +986,29 @@ function buildBagItemList() {
 export function renderBagView() {
   const st = ctx.getState();
   if (!st) return;
+  ensureApparelState(st);
 
-  const hMeta = ctx.HELMET_TIERS[st.helmetTier];
-  if ($("slot-helmet-val")) $("slot-helmet-val").textContent = st.helmetHp > 0 && hMeta ? `T${st.helmetTier} (${Math.round(st.helmetHp)})` : "無";
+  const db = window.ApparelDB;
+  const eqHead = db?.getById?.(st.equippedApparel?.head);
+  const eqVest = db?.getById?.(st.equippedApparel?.vest);
+  const eqBag = db?.getById?.(st.equippedApparel?.bag);
+
+  if ($("slot-helmet-val")) {
+    $("slot-helmet-val").textContent = st.helmetHp > 0
+      ? `T${st.helmetTier || 1} (${Math.round(st.helmetHp)})`
+      : (eqHead ? eqHead.name.zh.slice(0, 5) : "無");
+  }
   const maxArm = st.maxArmorHp || ctx.MAX_ARMOR_HP;
-  if ($("slot-vest-val")) $("slot-vest-val").textContent = `${Math.round(st.armorHp)}/${maxArm}`;
+  if ($("slot-vest-val")) {
+    $("slot-vest-val").textContent = `${Math.round(st.armorHp)}/${maxArm}`;
+  }
   const bagSum = getLootBagSummary(st);
-  if ($("slot-pack-val")) $("slot-pack-val").textContent = `${bagSum.totalWeight}/${bagSum.maxWeight}kg`;
+  if ($("slot-pack-val")) {
+    $("slot-pack-val").textContent = `${bagSum.totalWeight}/${bagSum.maxWeight}kg`;
+  }
+  if ($("slot-equip-helmet") && eqHead) $("slot-equip-helmet").title = eqHead.name.zh;
+  if ($("slot-equip-vest") && eqVest) $("slot-equip-vest").title = eqVest.name.zh;
+  if ($("slot-equip-pack") && eqBag) $("slot-equip-pack").title = eqBag.name.zh;
 
   renderPaperdoll3D(st);
 
@@ -770,6 +1073,12 @@ function renderBagItemActions(it) {
   const canQuota = it.kind === "inv" && QUOTA_ITEM_IDS.has(it.id);
   const canDismantle = !it.isRaidGear && (it.kind === "loot" || it.kind === "bp");
 
+  const lootMeta = it.kind === "loot" && it.raw?.id ? window.ItemDB?.getLoot?.(it.raw.id) : null;
+  const salvagePt = lootMeta?.salvage ? window.ItemDB?.getCraftPart?.(lootMeta.salvage.partId) : null;
+  const dismantleLabel = salvagePt
+    ? `♻️ 拆解 (${salvagePt.icon}${salvagePt.name?.zh}x${lootMeta.salvage.count})`
+    : "♻️ 分解 1 件";
+
   const wtSummary = it.count > 1
     ? `單重 ${fmtKg(it.unitWeight)} · 總重 ${fmtKg(it.totalWeight)}`
     : `重量 ${fmtKg(it.unitWeight)}`;
@@ -790,8 +1099,8 @@ function renderBagItemActions(it) {
       </div>` : ""}
     <div class="dg-tool-row" style="margin:2px 0 0 0;">
       ${canQuota ? `<button type="button" class="btn-mini accent js-bag-quota">🧰 裝入配額</button>` : ""}
-      ${canDismantle ? `<button type="button" class="btn-mini js-bag-dismantle">♻️ 分解 1 件</button>` : ""}
-      ${!st.inDungeon && (it.kind === "craftPart" || it.kind === "bp" || it.kind === "brokenBp") ? `<button type="button" class="btn-mini accent js-bag-craft">🔧 前往合成</button>` : ""}
+      ${canDismantle ? `<button type="button" class="btn-mini js-bag-dismantle">${dismantleLabel}</button>` : ""}
+      ${!st.inDungeon && (it.kind === "craftPart" || it.kind === "bp" || it.kind === "brokenBp") ? `<button type="button" class="btn-mini accent js-bag-craft">🛠️ 前往工作台</button>` : ""}
       ${canDeposit ? `<button type="button" class="btn-mini ally js-bag-stash">📦 存入倉庫${batchTxt}</button>` : ""}
     </div>`;
 
@@ -854,8 +1163,17 @@ function renderBagItemActions(it) {
       const cur = Math.max(1, Number(entry.count || 1));
       if (cur > 1) entry.count = cur - 1;
       else st.lootBag.splice(it.id, 1);
-      const gained = grantRandomCraftParts(st, 1, tier, tier);
-      ctx.showToast(`♻️ 已分解為 ${gained.join(" ")}`, 1600);
+
+      if (lootMeta?.salvage) {
+        const cp = ctx.ensureCraftPartsObj();
+        const { partId, count } = lootMeta.salvage;
+        cp[partId] = Number(cp[partId] || 0) + count;
+        const pt = window.ItemDB?.getCraftPart?.(partId);
+        ctx.showToast(`♻️ 已拆解獲得 ${pt?.icon || "🧵"}[T${pt?.tier || tier}]${pt?.name?.zh || partId} x${count}`, 1800);
+      } else {
+        const gained = grantRandomCraftParts(st, 1, tier, tier);
+        ctx.showToast(`♻️ 已分解為 ${gained.join(" ")}`, 1600);
+      }
     } else if (it.kind === "bp") {
       st.tierBlueprints[it.id] = Math.max(0, (st.tierBlueprints[it.id] || 0) - 1);
       st.brokenBlueprints += 2;
@@ -866,7 +1184,14 @@ function renderBagItemActions(it) {
     renderBagView(); ctx.updateHudDom(); ctx.syncSelf(true);
   });
 
-  actBox.querySelector(".js-bag-craft")?.addEventListener("click", () => openBagModal("armory"));
+  actBox.querySelector(".js-bag-craft")?.addEventListener("click", () => {
+    if (it.kind === "craftPart" && it.partGroup === "gear") {
+      activeWorkbenchCat = "vest";
+      openBagModal("workbench");
+    } else {
+      openBagModal("armory");
+    }
+  });
 
   actBox.querySelector(".js-bag-stash")?.addEventListener("click", () => {
     const stashW = st.stash.reduce((s, x) => s + Number(x.weight || 0.25), 0);
