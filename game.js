@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.1 - 主戰場核心控制器 (game.js 總串接覆蓋版 - 上半部)
-// 1. 串接 6 大類服飾裝備與工作台（ownedApparel / equippedApparel 雲端存檔與 3D 外觀同步）
-// 2. 射擊自動判定內建消音／加裝消音器音效與火光；串接 DP-12（SG10）兩發才拉護木音效
-// 3. 新增隱藏 PvP 槍械減傷係數（PVP_GUN_DMG_MULT）並修正 PvP 爆頭／四肢重複乘算，不影響副本怪與載具
-// 4. 副本／突圍內鎖定室內 CQB 開關，並於下半部補齊 PvP 爆裂物／閃光彈同步與 7 款載具測試面板
+// 1. 統一 audio.js / weapons_fx.js 模組版本參數為 ?v=10.0，修復雙實例導致射擊無後座力／火光／拋殼問題
+// 2. 串接 6 大類服飾裝備與工作台（ownedApparel / equippedApparel 雲端存檔與 3D 外觀同步）
+// 3. 射擊自動判定內建消音／加裝消音器音效與火光；串接 DP-12（SG10）兩發才拉護木音效
+// 4. 新增隱藏 PvP 槍械減傷係數（PVP_GUN_DMG_MULT）並修正 PvP 爆頭／四肢重複乘算，不影響副本怪與載具
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -11,7 +11,7 @@ import {
 } from "./utils.js?v=9.0";
 import {
   unlockAudio, playGunshot, playTone, playReloadStage, isBuiltInSuppressedWeapon,
-} from "./audio.js?v=10.1";
+} from "./audio.js?v=10.0";
 import {
   readPartyInputs, buildPartyKey, validatePartyJoin,
   isAllyPlayer, getOnlineAllies, initPartyUi, renderPartyModal, updatePartyHud,
@@ -49,7 +49,7 @@ import {
 } from "./renderer.js?v=10.0";
 import {
   getWeaponMuzzlePos, triggerWeaponFireFx,
-} from "./weapons_fx.js?v=10.1";
+} from "./weapons_fx.js?v=10.0";
 import {
   APPEARANCE_OPTIONS, DEFAULT_APPEARANCE,
 } from "./sprites.js?v=10.0";
