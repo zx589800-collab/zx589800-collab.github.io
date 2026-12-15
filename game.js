@@ -4287,12 +4287,16 @@ function bindUiEvents() {
   }
   on("btn-logout", "click", () => logoutToLobby(false));
 
-  // ── 綁定藍牙手把戰鬥回呼 ──
+  // ── 綁定藍牙手把戰鬥、雙輪盤與全介面導航回呼 (v10.5.1) ──
   initGamepad({
     getState: () => state,
     showToast,
     playTone,
     isModalOpen: isAnyModalOpen,
+    onCloseModals: () => {
+      if (isTacMapOpen()) closeTacMap();
+      else closeAllModals();
+    },
     onFirePress: () => {
       unlockAudio();
       if (isManualUnlockableShield(nowMs())) {
@@ -4312,23 +4316,14 @@ function bindUiEvents() {
     onRiotHoldStart: () => startRiot(null),
     onRiotHoldEnd: endRiot,
     onQuickFrag: () => equipThrowable("frag"),
-    onCycleThrowable: () => {
-      if (state.heldThrowable) {
-        state.heldThrowable = null; state.fragEquipped = false;
-        startWeaponEquip(getCurrentWeapon(), true);
-        syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
-      } else {
-        const order = ["flash", "smoke", "frag"];
-        const nextType = order[(order.indexOf(state.lastThrowableType) + 1) % order.length];
-        equipThrowable(nextType);
-      }
+    onEquipThrowable: (type) => equipThrowable(type),
+    onCancelThrowable: () => {
+      if (!state.heldThrowable) return;
+      state.heldThrowable = null; state.fragEquipped = false;
+      startWeaponEquip(getCurrentWeapon(), true);
+      syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
     },
     onUseSupply: (itemId) => triggerSupplyAction(itemId),
-    onUseAdrenaline: () => {
-      const qs = ensureQuickSupplies(state);
-      const pick = ["adrA", "adrB", "adrC"].find((k) => Number(qs[k] || 0) > 0) || "adrA";
-      triggerSupplyAction(pick);
-    },
     onInteract: triggerPrimaryContextInteract,
     onFloorDelta: (delta) => {
       if (state.aiMode !== "indoor") return;
@@ -4340,11 +4335,21 @@ function bindUiEvents() {
       if (isTacMapOpen()) closeTacMap();
       else { syncDungeonMapPins(); openTacMap(); }
     },
-    onToggleMenuOrExitVr: () => {
-      if (state.vrMode) setVrMode(false, true);
-      else if (isAnyModalOpen()) closeAllModals();
-      else { renderTauntSettingsUi(); syncAiModeUi(); updateHudDom(); openModal("modal-settings"); }
+    onOpenBag: () => openBagModal("bag"),
+    onOpenShop: () => {
+      if (state.inDungeon) { showToast("🚫 副本與突圍進行中嚴禁購買或販售物品", 1800); return; }
+      openShopModal("coins");
     },
+    onOpenParty: () => $("btn-party")?.click(),
+    onOpenRank: () => $("btn-rank")?.click(),
+    onOpenCalib: openCalib,
+    onStartSkirmish: () => {
+      unlockAudio();
+      const res = startSkirmishRun(state);
+      if (!res.ok && res.error) showToast(`⚠️ ${res.error}`, 2200);
+    },
+    onOpenSettings: () => { renderTauntSettingsUi(); syncAiModeUi(); updateHudDom(); openModal("modal-settings"); },
+    onExitVr: () => setVrMode(false, true),
     onStatusChanged: updateGamepadStatusDom,
   });
 }
