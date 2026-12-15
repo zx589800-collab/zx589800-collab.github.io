@@ -1,7 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 副本輪替、個體階級區間制(T1~T7)、突圍錯開輪替(4h普/2h困)、10分鐘動態撤出口 (dungeon.js 上半部)
-// 1. 大型公園突圍難度依 site.id 錯開 12 個梯次（每 30 分鐘一梯），避免全台公園同時變困難
-// 2. 保留 4 種新載具、5 種新敵軍、組隊人數動態難度／怪量、10 分鐘動態撤出口與道路 NPC 任務
+// GLOBAL AR HUNT v10.5 - 副本輪替、NPC 全遊戲幣化、週末軍火商修復、每日 3 次 60 秒遭遇戰 (dungeon.js 上半部)
+// 1. 隨機 NPC 全面刪除積分獎勵，改發更多遊戲幣（道路委託 +240幣、救灰狼 +200幣、夜鷹懸賞 +380幣）
+// 2. 修復週末夜行軍火商因 role 撞名無法觸發的 Bug（UTC+8 六日 18:00~02:00 優先刷新）
+// 3. 新增每日 3 次「⚡ 60 秒遭遇戰」個人小型即時副本（通關才扣次數，發放 +80幣＋簡易補給＋基礎材料，無積分）
+// 4. 完整保留大型公園突圍 12 梯次錯開輪替、全 18 種敵軍、全 7 種載具與 10 分鐘動態撤出口
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -24,6 +26,10 @@ export const SPAWN_PROTECTION_MS = 30000;
 export const INTERACT_RANGE_NPC_M = 5;
 export const INTERACT_RANGE_CRATE_M = 5;
 export const INTERACT_RANGE_EXTRACT_M = 10;
+
+export const SKIRMISH_DAILY_MAX = 3;
+export const SKIRMISH_DURATION_MS = 60 * 1000;
+export const SKIRMISH_REWARD_COINS = 80;
 
 const ROTATION_MS = 4 * 60 * 60 * 1000;
 const EXTRACTION_CYCLE_MS = 6 * 60 * 60 * 1000;   // 突圍難度 6 小時一輪（4h 普通 + 2h 困難）
@@ -66,18 +72,18 @@ export const EVENT_SCHEDULES = [
   {
     id: "evt_wounded_rescue", role: "wounded_pmc", name: "負傷特勤「灰狼」", roleTag: "負傷特勤",
     zone: "any", daysOfWeek: [], hours: null, dateRange: null, chance: 0.50,
-    greeting: "【需求】交付「恢復針劑 x1」救治傷員\n【報酬】立刻於身旁生成 T5 機密珍品箱 ＋ 120 幣 ＋ 15 分",
+    greeting: "【需求】交付「恢復針劑 x1」救治傷員\n【報酬】立刻於身旁生成 T5 機密珍品箱 ＋ 200 幣",
     options: [
-      { label: "💉 交出恢復針劑 x1（換取 T5 珍品箱＋120 幣）", action: "heal_wounded", costItem: "med" },
+      { label: "💉 交出恢復針劑 x1（換取 T5 珍品箱＋200 幣）", action: "heal_wounded", costItem: "med", rewardCoins: 200 },
       { label: "✖ 暫時離開", action: "close" },
     ],
   },
   {
     id: "evt_bounty_armor", role: "intel_officer", name: "前線情報官「夜鷹」", roleTag: "戰場情報官",
     zone: "large_park", daysOfWeek: [], hours: null, dateRange: null, chance: 0.45,
-    greeting: "【目標】180 秒內擊毀附近出現的敵方巡邏載具\n【提示】普通級為輕裝悍馬／武裝皮卡，一般步槍與手榴彈即可有效擊穿\n【報酬】＋250 幣 ＋ 25 分（外加載具殘骸箱）",
+    greeting: "【目標】180 秒內擊毀附近出現的敵方巡邏載具\n【提示】普通級為輕裝悍馬／武裝皮卡，一般步槍與手榴彈即可有效擊穿\n【報酬】＋380 幣（外加載具殘骸箱）",
     options: [
-      { label: "🎯 接取懸賞：180秒內擊毀巡邏載具 (+250 幣 / +25 分)", action: "start_armor_bounty", durationSec: 180, rewardCoins: 250, rewardPts: 25 },
+      { label: "🎯 接取懸賞：180秒內擊毀巡邏載具 (+380 幣)", action: "start_armor_bounty", durationSec: 180, rewardCoins: 380, rewardPts: 0 },
       { label: "✖ 拒絕任務", action: "close" },
     ],
   },
@@ -147,7 +153,7 @@ export const DUNGEON_MODES = {
   road_npc: {
     id: "road_npc", name: "道路隨機 NPC 委託", icon: "🚶", waves: 1,
     desc: "沿道路兩側（不跨路口，呈 L/ㄇ/口字形）行走 500~800m 完成蒐集或清剿任務",
-    rewards: { normal: { coins: 95, pts: 22, dropMin: 1, dropMax: 3 } },
+    rewards: { normal: { coins: 240, pts: 0, dropMin: 1, dropMax: 3 } },
   },
 };
 
@@ -181,7 +187,6 @@ const ENEMY_TIER_MULT = {
   7: { hp: 2.95, armor: 2.85, dmg: 1.95 },
 };
 
-// ── 副本難度允許的個體階級區間 ──
 const DIFFICULTY_TIER_RANGES = {
   normal:            [1, 4],
   hard:              [3, 6],
@@ -190,7 +195,6 @@ const DIFFICULTY_TIER_RANGES = {
   extraction_hard:   [5, 7],
 };
 
-// ── 18 種敵對生物與兵種（含機械戰犬、FPV自殺機、重裝巨無霸、光學迷彩特勤、爆裂衝鋒兵） ──
 const MOB_ARCHETYPES = {
   grunt:      { kind: "grunt",      code: "突擊", name: "突擊步槍兵",   hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3,  range: 65,  attackMs: 1450, riot: false, preferredRange: 24, minTier: 1, maxTier: 4 },
   rusher:     { kind: "rusher",     code: "衝鋒", name: "衝鋒突擊手",   hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6,  range: 26,  attackMs: 1050, riot: false, preferredRange: 8,  minTier: 1, maxTier: 4 },
@@ -212,7 +216,6 @@ const MOB_ARCHETYPES = {
   juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸", hp: 260, armor: 240, dmg: 16, speedMps: 1.15, range: 52,  attackMs: 680,  riot: false, preferredRange: 16, minTier: 5, maxTier: 7, isJuggernaut: true },
 };
 
-// ── 7 種敵軍載具階級區間（地面＋低矮無人戰車＋高空武裝直升機） ──
 const VEHICLE_TIER_RANGES = {
   humvee: { minTier: 2, maxTier: 4, refTier: 3 },
   pickup: { minTier: 2, maxTier: 4, refTier: 3 },
@@ -249,15 +252,36 @@ let v9Scene = {
   extractionLastAliveCount: 0, extractionZoneTier: 2,
   extractionLastDiff: "", extractionLastWarnMin: -1,
   roadMission: null,
+  skirmish: null,
 };
 let idSeq = 1;
 const nextV9Id = (p) => `${p}_${Date.now().toString(36)}_${idSeq++}`;
 
 export function isNpcSafeModeActive() { return Boolean(v9Scene.activeNpc || v9Scene.roadMission); }
+export function isSkirmishActive() { return Boolean(v9Scene.skirmish); }
 export function hasActiveTestVehicle() { return v9Scene.vehicles.some((v) => v && v.isTestEntity && v.hp > 0); }
 export function clearTestVehicles() { v9Scene.vehicles = v9Scene.vehicles.filter((v) => !v?.isTestEntity); }
 
-// ── 在 [lo, hi] 區間內依「越往高階機率越低」遞減權重骰出個體階級 ──
+// ── 檢查 NPC 時段排程（支援 UTC+8 星期與跨夜時段如 [18, 2]） ──
+function isEventScheduleActive(evt, now = ctx.now()) {
+  if (!evt) return false;
+  const d = new Date(now + TZ_OFFSET_MS);
+  const dow = d.getUTCDay();
+  const hr = d.getUTCHours();
+  if (Array.isArray(evt.daysOfWeek) && evt.daysOfWeek.length > 0 && !evt.daysOfWeek.includes(dow)) {
+    return false;
+  }
+  if (Array.isArray(evt.hours) && evt.hours.length === 2) {
+    const [startH, endH] = evt.hours;
+    if (startH <= endH) {
+      if (hr < startH || hr >= endH) return false;
+    } else {
+      if (hr < startH && hr >= endH) return false;
+    }
+  }
+  return true;
+}
+
 function rollTierInRange(lo, hi, decay = 0.58) {
   const minT = clamp(Math.round(lo), 1, 7);
   const maxT = clamp(Math.round(hi), minT, 7);
@@ -277,7 +301,6 @@ function rollTierInRange(lo, hi, decay = 0.58) {
   return minT;
 }
 
-// ── 取「副本難度區間」與「兵種自身區間」交集並骰出個體 T 級 ──
 function resolveMobIndividualTier(base, diffRange) {
   const bMin = base.minTier || 1;
   const bMax = base.maxTier || 4;
@@ -298,7 +321,6 @@ function getDifficultyRange(modeId, difficulty) {
   return DIFFICULTY_TIER_RANGES.normal;
 }
 
-// ── V10.0 突圍模式 4h 普通 / 2h 困難循環查詢（依 siteId 各自錯開 12 梯次，每 30 分鐘一梯） ──
 export function getExtractionCycleInfo(now = ctx.now(), siteId = "") {
   const localMs = now + TZ_OFFSET_MS;
   const sid = typeof siteId === "object" ? String(siteId?.id || "") : String(siteId || "");
@@ -323,7 +345,6 @@ export function getActiveExtractionPoint() {
   return (v9Scene.extractions && v9Scene.extractions.length > 0) ? v9Scene.extractions[0] : null;
 }
 
-// ── 背包戰利品堆疊寫入工具（遵守各階級堆疊上限） ──
 export function addLootBagItem(st, item) {
   if (!st || !item) return false;
   if (!Array.isArray(st.lootBag)) st.lootBag = [];
@@ -362,6 +383,37 @@ function getCardinalZh(deg) {
 export function getActiveMissionTracker(playerState, now = ctx.now()) {
   if (!playerState) return null;
 
+  if (v9Scene.skirmish) {
+    const sk = v9Scene.skirmish;
+    const remainMs = Math.max(0, sk.expiresAt - now);
+    let nearestMob = null, nearestD = Infinity;
+    for (const m of (playerState.dungeonEnemies || [])) {
+      if (!m || !m.isSkirmishMob || m.hp <= 0) continue;
+      const d = distMeters(playerState.lat, playerState.lng, m.dispLat ?? m.lat, m.dispLng ?? m.lng);
+      if (d < nearestD) { nearestD = d; nearestMob = m; }
+    }
+    const bear = nearestMob
+      ? bearingDeg(playerState.lat, playerState.lng, nearestMob.dispLat ?? nearestMob.lat, nearestMob.dispLng ?? nearestMob.lng)
+      : (playerState.heading || 0);
+    const rel = getRelativeDirMeta(bear, playerState.heading || 0);
+    const cardZh = getCardinalZh(bear);
+
+    return {
+      kind: "skirmish",
+      badge: `⚡ 60 秒遭遇戰 · 剩 ${ctx.fmtMMSS(remainMs)}`,
+      title: `清剿遭遇戰敵軍 (${sk.done}/${sk.goal})`,
+      stepHint: nearestMob
+        ? `目標在 ${rel.arrow} ${rel.label}（${cardZh}）${Math.round(nearestD)}m · [T${nearestMob.tier || 1}] ${nearestMob.name}`
+        : "正在確認剩餘目標…",
+      rewardText: `報酬：+${sk.rewardCoins}幣 / 簡易補給x1 / 基礎材料x1`,
+      distM: Number.isFinite(nearestD) ? Math.round(nearestD) : 0,
+      arrow: rel.arrow,
+      dirLabel: `${rel.label}·${cardZh}`,
+      remainMs,
+      progressPct: clamp(Math.round((sk.done / Math.max(1, sk.goal)) * 100), 0, 100),
+    };
+  }
+
   if (v9Scene.roadMission) {
     const rm = v9Scene.roadMission;
     let target = null;
@@ -394,7 +446,7 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
         ? `回收任務物資箱 (${rm.done}/${rm.goal})`
         : `清剿道路游擊兵 (${rm.done}/${rm.goal})`,
       stepHint,
-      rewardText: rm.isTest ? "測試演練模式：結束自動回復狀態" : `報酬：+${rm.rewardCoins}幣 / +${rm.rewardPts}分 / 零件x2`,
+      rewardText: rm.isTest ? "測試演練模式：結束自動回復狀態" : `報酬：+${rm.rewardCoins}幣 / 零件x2`,
       distM,
       arrow: rel.arrow,
       dirLabel: `${rel.label}·${cardZh}`,
@@ -425,7 +477,7 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
       stepHint: nearestVeh
         ? `目標在 ${rel.arrow} ${rel.label}（${cardZh}）${Math.round(nearestD)}m · HP ${Math.round(nearestVeh.hp)}`
         : "請警戒周圍尋找敵方巡邏載具",
-      rewardText: `報酬：+${b.rewardCoins}幣 / +${b.rewardPts}分`,
+      rewardText: `報酬：+${b.rewardCoins}幣`,
       distM: Number.isFinite(nearestD) ? Math.round(nearestD) : 0,
       arrow: rel.arrow,
       dirLabel: `${rel.label}·${cardZh}`,
@@ -438,6 +490,10 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
 }
 
 export function abandonActiveMission(playerState) {
+  if (v9Scene.skirmish) {
+    endSkirmishRun(playerState, false, "✖ 已撤出 60 秒遭遇戰（未扣除今日次數，附 5 秒保護）");
+    return true;
+  }
   if (v9Scene.roadMission) {
     const rm = v9Scene.roadMission;
     const wasTest = Boolean(rm.isTest);
@@ -563,7 +619,6 @@ function rollRaidGearItem(tier = 2, isHard = false) {
   };
 }
 
-// ── 擊殺突圍敵人掉落（依個體實際骰出的 T 級動態結算：越強獎勵越豐厚） ──
 export function grantExtractionMobKillDrop(st, mob) {
   if (!st || !mob || isInTestDungeon(st)) return;
   const tier = clamp(Number(mob.tier || 1), 1, 7);
@@ -1194,6 +1249,148 @@ export function getModeReward(modeId, difficulty, isLeader = true, isTest = fals
   return { coins: r.coins || 0, pts: isLeader ? (r.pts || 0) : (r.memberPts != null ? r.memberPts : (r.pts || 0)), dropMin: r.dropMin || 0, dropMax: r.dropMax || 0 };
 }
 
+// ── v10.5 每日 3 次「⚡ 60 秒遭遇戰」個人小型即時副本（無積分，通關才扣次數） ──
+function grantSkirmishSimpleSupply(st) {
+  if (!st) return "";
+  const roll = Math.random();
+  st.inv = st.inv || {};
+  st.ammoReserve = st.ammoReserve || {};
+  if (roll < 0.35) {
+    const maxS = window.ItemDB?.getItemStackLimit?.("inv", "med") || 15;
+    st.inv.med = Math.min(maxS, Number(st.inv.med || 0) + 1);
+    return "💉恢復針劑x1";
+  }
+  if (roll < 0.70) {
+    const maxS = window.ItemDB?.getItemStackLimit?.("inv", "plate") || 15;
+    st.inv.plate = Math.min(maxS, Number(st.inv.plate || 0) + 1);
+    return "🛡️抗彈板x1";
+  }
+  const ammoId = Math.random() < 0.5 ? "556" : "9mm";
+  st.ammoReserve[ammoId] = Math.min(360, Number(st.ammoReserve[ammoId] || 0) + 20);
+  return ammoId === "556" ? "🔫5.56彈藥x20" : "🔫9mm彈藥x20";
+}
+
+export function startSkirmishRun(playerState) {
+  const st = playerState || ctx.getState?.();
+  const now = ctx.now();
+  if (!st) return { ok: false, error: "玩家狀態尚未就緒" };
+  if (st.inDungeon) return { ok: false, error: "副本／突圍進行中無法開啟遭遇戰" };
+  if (v9Scene.skirmish) return { ok: false, error: "目前已在 60 秒遭遇戰中！" };
+  if (v9Scene.roadMission) return { ok: false, error: "請先完成或放棄目前的道路委託" };
+  if (now < (st.deadUntil || 0)) return { ok: false, error: "重生倒數中無法開啟遭遇戰" };
+  if (now < (st.shieldLockUntil || 0)) {
+    return { ok: false, error: `戰鬥冷卻中，請於 ${ctx.fmtMMSS(st.shieldLockUntil - now)} 後再試` };
+  }
+
+  const used = Number(st.daily?.skirmishCount || 0);
+  if (!st.devTestMode && used >= SKIRMISH_DAILY_MAX) {
+    return { ok: false, error: `今日 60 秒遭遇戰已達上限 (${SKIRMISH_DAILY_MAX}/${SKIRMISH_DAILY_MAX})，明日 00:00 重置` };
+  }
+
+  if (!Array.isArray(st.dungeonEnemies)) st.dungeonEnemies = [];
+  st.dungeonEnemies = st.dungeonEnemies.filter((m) => !m?.isSkirmishMob);
+
+  const pool = ["grunt", "rusher", "drone", "wardog"];
+  const baseHeading = Number(st.heading || 0);
+  const floor = st.aiMode === "indoor" ? (st.floor || 1) : 1;
+  const goal = 4;
+
+  for (let i = 0; i < goal; i++) {
+    const kind = pool[Math.floor(Math.random() * pool.length)];
+    const mob = createMobFromArchetype(kind, st.lat, st.lng, [1, 2], 0.92, floor, now, 500 + i);
+    const bear = normDeg(baseHeading + (i - 1.5) * 42 + (Math.random() * 18 - 9));
+    const dist = 9 + Math.random() * 13;
+    const pos = offsetLatLng(st.lat, st.lng, dist, bear);
+    mob.lat = pos.lat; mob.lng = pos.lng; mob.dispLat = pos.lat; mob.dispLng = pos.lng;
+    mob.isSkirmishMob = true;
+    st.dungeonEnemies.push(mob);
+  }
+
+  v9Scene.skirmish = {
+    id: nextV9Id("skirmish"),
+    startedAt: now,
+    expiresAt: now + SKIRMISH_DURATION_MS,
+    goal,
+    done: 0,
+    rewardCoins: SKIRMISH_REWARD_COINS,
+  };
+  v9Scene.active = true;
+  ctx.playTone?.("npc");
+  ctx.showToast?.(`⚡ 60 秒遭遇戰開始！周圍出現 ${goal} 名 T1~T2 敵軍，限時全數清剿！`, 2600);
+  ctx.updateHudDom?.();
+  ctx.syncSelf?.(true);
+  return { ok: true };
+}
+
+export function endSkirmishRun(playerState, cleared = false, customMsg = "") {
+  const st = playerState || ctx.getState?.();
+  const sk = v9Scene.skirmish;
+  if (!sk) return;
+
+  v9Scene.skirmish = null;
+  if (st && Array.isArray(st.dungeonEnemies)) {
+    st.dungeonEnemies = st.dungeonEnemies.filter((m) => !m?.isSkirmishMob);
+  }
+  if (!st) return;
+
+  st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
+
+  if (cleared) {
+    if (!st.devTestMode) {
+      if (!st.daily || typeof st.daily !== "object") st.daily = {};
+      st.daily.skirmishCount = Number(st.daily.skirmishCount || 0) + 1;
+    }
+    ensureCraftBags(st);
+    const rewardCoins = sk.rewardCoins || SKIRMISH_REWARD_COINS;
+    st.coins = (st.coins || 0) + rewardCoins;
+    const supTag = grantSkirmishSimpleSupply(st);
+    const parts = grantRandomCraftParts(st, 1, 2, 1);
+    const tags = [`+${rewardCoins} 幣`, supTag, ...parts].filter(Boolean);
+    const rem = Math.max(0, SKIRMISH_DAILY_MAX - Number(st.daily?.skirmishCount || 0));
+    ctx.playTone?.("loot");
+    ctx.showToast?.(`🎉 遭遇戰清剿完成！${tags.join(" · ")}（今日剩 ${rem}/${SKIRMISH_DAILY_MAX} 次，附 5 秒保護）`, 3400);
+  } else {
+    ctx.showToast?.(customMsg || "⏳ 60 秒遭遇戰結束（未扣除今日次數，附 5 秒保護）", 2600);
+  }
+  ctx.renderSupplyStrip?.();
+  ctx.updateHudDom?.();
+  ctx.syncSelf?.(true);
+}
+
+function stepSkirmishMode(state, now) {
+  const sk = v9Scene.skirmish;
+  if (!sk || !state) return;
+
+  if (now < (state.deadUntil || 0)) {
+    endSkirmishRun(state, false, "💀 遭遇戰陣亡撤離（未扣除今日次數・無裝備損失）");
+    return;
+  }
+
+  if (Array.isArray(state.dungeonEnemies)) {
+    let killedNow = 0;
+    state.dungeonEnemies = state.dungeonEnemies.filter((m) => {
+      if (m && m.isSkirmishMob && m.hp <= 0) {
+        killedNow += 1;
+        return false;
+      }
+      return true;
+    });
+    if (killedNow > 0) {
+      sk.done = Math.min(sk.goal, sk.done + killedNow);
+      if (sk.done >= sk.goal) {
+        endSkirmishRun(state, true);
+        return;
+      }
+      ctx.showToast?.(`⚡ 遭遇戰進度 (${sk.done}/${sk.goal})`, 1400);
+      ctx.updateHudDom?.();
+    }
+  }
+
+  if (now >= sk.expiresAt) {
+    endSkirmishRun(state, false, "⏳ 60 秒遭遇戰逾時撤離（未扣除今日次數，附 5 秒保護）");
+  }
+}
+
 // ── V10.0 全 7 種載具生成（支援組隊人數動態強化血甲） ──
 export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playerHeading = 0, distM = 28, extra = {}) {
   const now = ctx.now();
@@ -1238,7 +1435,7 @@ export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playe
     tier,
     name: cfg.name,
     lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, anchorLat: playerLat, anchorLng: playerLng,
-    floor: ctx.getState?.()?.floor || 1,
+    floor: ctx.getState?.()?.aiMode === "indoor" ? (ctx.getState?.()?.floor || 1) : 1,
     heading: normDeg(playerHeading + 90), turretHeading: normDeg(playerHeading + 180),
     orbitDir: Math.random() < 0.5 ? 1 : -1,
     speedMps: cfg.speedMps,
@@ -1252,7 +1449,7 @@ export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playe
     nextAttackAt: now + (cfg.rapidFire ? 1600 : 3000),
     chargeEndAt: 0, recoilUntil: 0,
     rewardCoins: Math.round(cfg.coins * (tm.hp / refTm.hp)),
-    rewardPts: Math.max(5, Math.round(cfg.pts * dmgScale)),
+    rewardPts: extra.isNpcBounty ? 0 : Math.max(5, Math.round(cfg.pts * dmgScale)),
     ...extra,
   };
   v9Scene.vehicles.push(veh); v9Scene.active = true;
@@ -1364,7 +1561,6 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
   }
   vehicle.hp = Math.max(0, vehicle.hp - effDmg);
 
-  // 武裝皮卡血量降至 50% 以下：煞車開門放下 2 名增援突擊兵
   if (vehicle.canDeployTroops && !vehicle.deployedTroops && vehicle.hp > 0 && vehicle.hp <= vehicle.maxHp * 0.5) {
     vehicle.deployedTroops = true;
     const st = ctx.getState?.();
@@ -1394,22 +1590,34 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
       return { hit: true, armored, effDmg, destroyed: true, rewardCoins: 0, rewardPts: 0, bountyCleared: false };
     }
 
-    let bountyCleared = false, totalCoins = vehicle.rewardCoins || 140, totalPts = vehicle.rewardPts || 16;
+    let bountyCleared = false;
+    let totalCoins = vehicle.rewardCoins || 140;
+    let totalPts = vehicle.isNpcBounty ? 0 : (vehicle.rewardPts || 16);
     if (v9Scene.bounty && v9Scene.bounty.type === "armor" && now <= v9Scene.bounty.expiresAt) {
-      bountyCleared = true; totalCoins += v9Scene.bounty.rewardCoins || 250; totalPts += v9Scene.bounty.rewardPts || 25; v9Scene.bounty = null;
+      bountyCleared = true;
+      totalCoins += v9Scene.bounty.rewardCoins || 380;
+      totalPts = 0;
+      v9Scene.bounty = null;
       if (st) st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, now + 5000);
     }
     const vTier = clamp(Number(vehicle.tier || 3), 1, 7);
     if (st) {
       ensureCraftBags(st);
-      st.coins = (st.coins || 0) + totalCoins; st.points = (st.points || 0) + totalPts;
+      st.coins = (st.coins || 0) + totalCoins;
+      if (totalPts > 0) st.points = (st.points || 0) + totalPts;
       if (vTier >= 6) { grantRandomCraftParts(st, 5, 5, 3); st.techStones = (st.techStones || 0) + 2; }
       else if (vTier >= 4) { grantRandomCraftParts(st, 4, 4, 2); st.techStones = (st.techStones || 0) + 1; }
       else { grantRandomCraftParts(st, 2, 3, 1); grantExtractionSupply(st, false); }
     }
     const crateTier = clamp(Math.ceil(vTier * 0.72), 2, 5);
     spawnLootCrate(vehicle.lat, vehicle.lng, crateTier, `[T${vTier}]${vehicle.name}殘骸箱`, { isExtractionDrop: Boolean(vehicle.isExtractionPatrol) });
-    ctx.showToast?.(bountyCleared ? `💥 懸賞完成！擊毀 [T${vTier}]${vehicle.name} ＋${totalCoins} 幣 / ＋${totalPts} 分（附 5 秒保護）` : `💥 擊毀 [T${vTier}]${vehicle.name}！＋${totalCoins} 幣 / ＋${totalPts} 分，已掉落 T${crateTier} 殘骸箱！`, 3200);
+    const ptsText = totalPts > 0 ? ` / ＋${totalPts} 分` : "";
+    ctx.showToast?.(
+      bountyCleared
+        ? `💥 懸賞完成！擊毀 [T${vTier}]${vehicle.name} ＋${totalCoins} 幣，已掉落 T${crateTier} 殘骸箱（附 5 秒保護）`
+        : `💥 擊毀 [T${vTier}]${vehicle.name}！＋${totalCoins} 幣${ptsText}，已掉落 T${crateTier} 殘骸箱！`,
+      3200
+    );
     ctx.updateHudDom?.(); ctx.syncSelf?.(true);
     return { hit: true, armored, effDmg, destroyed: true, rewardCoins: totalCoins, rewardPts: totalPts, bountyCleared };
   }
@@ -1457,7 +1665,9 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
   const taskType = Math.random() < 0.5 ? "collect" : "eliminate";
   const npcId = nextV9Id("road_npc");
   const roadNames = ["街頭線人「阿凱」", "流浪快遞員「小梅」", "前線偵察兵「老周」", "民間搜救員「阿傑」"];
-  const testNote = forceTest ? "\n【測試模式】無正式獎勵；完成或放棄後自動消失並 100% 回復彈藥與狀態" : "\n【報酬】＋140 幣 / ＋25 分 / 隨機零件x2（全程 PvP 免傷）";
+  const testNote = forceTest
+    ? "\n【測試模式】無正式獎勵；完成或放棄後自動消失並 100% 回復彈藥與狀態"
+    : "\n【報酬】＋240 幣 / 隨機零件x2（全程 PvP 免傷）";
   const npc = {
     id: npcId, role: "road_npc", name: (forceTest ? "[測試]" : "") + roadNames[Math.floor(Math.random() * roadNames.length)],
     roleTag: forceTest ? "測試道路委託" : "道路隨機委託",
@@ -1470,7 +1680,7 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
       ? `【目標】依序回收 3 個金色任務物資箱\n【路線】沿${sideLabel}・${shapeLabel}約 ${totalDistM}m（上方追蹤欄即時指路）${testNote}`
       : `【目標】依序清剿 3 名道路游擊兵\n【路線】沿${sideLabel}・${shapeLabel}約 ${totalDistM}m（上方追蹤欄即時指路）${testNote}`,
     options: [
-      { label: `🚶 接取委託：${taskType === "collect" ? "回收 3 個物資箱" : "清剿 3 名游擊兵"}${forceTest ? "（測試演練）" : " (+140幣 / +25分)"}`, action: "start_road_mission" },
+      { label: `🚶 接取委託：${taskType === "collect" ? "回收 3 個物資箱" : "清剿 3 名游擊兵"}${forceTest ? "（測試演練）" : " (+240 幣)"}`, action: "start_road_mission" },
       { label: "✖ 暫不接取", action: "close" },
     ],
   };
@@ -1490,7 +1700,7 @@ function startRoadMissionFromNpc(npc, st) {
   v9Scene.roadMission = {
     id: nextV9Id("rm"), npcId: npc.id, isTest, side: m.side, shape: m.shape, shapeLabel: m.shapeLabel,
     totalDistM: m.totalDistM, walkedM: 0, lastLat: st.lat, lastLng: st.lng,
-    waypoints, wpIdx: 0, taskType: m.taskType, goal: 3, done: 0, rewardCoins: isTest ? 0 : 140, rewardPts: isTest ? 0 : 25,
+    waypoints, wpIdx: 0, taskType: m.taskType, goal: 3, done: 0, rewardCoins: isTest ? 0 : 240, rewardPts: 0,
   };
   npc.completed = true;
   spawnNextRoadMissionTarget(st, v9Scene.roadMission);
@@ -1535,12 +1745,12 @@ function checkRoadMissionComplete(st) {
       ctx.onTestRoadFinished?.(true);
     } else {
       ensureCraftBags(st);
-      st.coins = (st.coins || 0) + rm.rewardCoins; st.points = (st.points || 0) + rm.rewardPts;
+      st.coins = (st.coins || 0) + rm.rewardCoins;
       const gained = grantRandomCraftParts(st, 2, 3, 1);
       st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
       v9Scene.npcs = (v9Scene.npcs || []).filter((n) => n.id !== npcId);
       ctx.playTone?.("loot");
-      ctx.showToast?.(`🎉 道路委託完成！＋${rm.rewardCoins} 幣 / ＋${rm.rewardPts} 分 / ${gained.join(" ")}（附 5 秒保護）`, 3200);
+      ctx.showToast?.(`🎉 道路委託完成！＋${rm.rewardCoins} 幣 / ${gained.join(" ")}（附 5 秒保護）`, 3200);
     }
     ctx.updateHudDom?.(); ctx.syncSelf?.(true);
   } else {
@@ -1681,7 +1891,6 @@ function stepExtractionParkMode(state, now) {
     }
   }
 
-  // 無限回合不定時刷新敵對生物與全 7 種巡邏載具（依組隊人數動態上調怪量與血甲）
   const maxAliveMobs = 5 + Math.min(4, extraMembers);
   if (now >= (state.forcedShieldUntil || 0) && now >= v9Scene.extractionNextAmbushAt) {
     v9Scene.extractionNextAmbushAt = now + (isTest ? 16000 : 18000) + Math.random() * 14000;
@@ -1756,7 +1965,6 @@ function stepRandomFieldEvents(state, now) {
   }
 }
 
-// ── 爆裂衝鋒兵死亡連鎖爆破 ＋ FPV 自殺無人機貼臉自爆 ──
 function stepSpecialMobBehaviors(state, now) {
   const mobs = state.dungeonEnemies;
   if (!Array.isArray(mobs) || mobs.length === 0) return;
@@ -1795,6 +2003,7 @@ function stepSpecialMobBehaviors(state, now) {
 export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
   if (!state || !state.inGame) return;
   stepExtractionParkMode(state, now);
+  stepSkirmishMode(state, now);
   stepRandomFieldEvents(state, now);
   stepSpecialMobBehaviors(state, now);
 
@@ -1842,9 +2051,22 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
 export function spawnNPCByRole(role, playerLat, playerLng, playerHeading = 0, forceClose = true) {
   if (role === "road_npc") return spawnRoadNpcEvent(playerLat, playerLng, playerHeading, forceClose);
   const now = ctx.now();
-  const evt = EVENT_SCHEDULES.find((e) => e.role === role) || EVENT_SCHEDULES[0];
-  let pos, distM;
 
+  // 修復週末夜行軍火商撞名 Bug：六日 18:00~02:00 (UTC+8) 優先刷出限時軍火商
+  let evt = null;
+  if (role === "merchant") {
+    const weekendEvt = EVENT_SCHEDULES.find((e) => e.id === "evt_weekend_night_raid");
+    if (weekendEvt && isEventScheduleActive(weekendEvt, now)) {
+      evt = weekendEvt;
+    }
+  }
+  if (!evt) {
+    evt = EVENT_SCHEDULES.find((e) => e.role === role && isEventScheduleActive(e, now))
+      || EVENT_SCHEDULES.find((e) => e.role === role)
+      || EVENT_SCHEDULES[0];
+  }
+
+  let pos, distM;
   if (forceClose) {
     distM = 2.5;
     pos = offsetLatLng(playerLat, playerLng, distM, playerHeading);
@@ -1911,19 +2133,26 @@ function executeNpcOption(npc, opt) {
       if (bagCnt > 0) st.inv[reqId] -= 1;
       else st.quickSupplies[reqId] -= 1;
     }
-    st.coins = (st.coins || 0) + 120; st.points = (st.points || 0) + 15; npc.completed = true;
+    const rewardCoins = Number(opt.rewardCoins || 200);
+    st.coins = (st.coins || 0) + rewardCoins;
+    npc.completed = true;
     st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
     const cratePos = offsetLatLng(npc.lat, npc.lng, 2.5, st.heading || 0);
     spawnLootCrate(cratePos.lat, cratePos.lng, 5, "灰狼的機密珍品箱");
-    ctx.playTone?.("loot"); ctx.showToast?.("💉 救援成功！＋120 幣 / ＋15 分，身旁出現 T5 珍品箱（附 5 秒保護）", 2800);
+    ctx.playTone?.("loot"); ctx.showToast?.(`💉 救援成功！＋${rewardCoins} 幣，身旁出現 T5 珍品箱（附 5 秒保護）`, 2800);
     ctx.renderSupplyStrip?.(); ctx.updateHudDom?.(); ctx.syncSelf?.(true); closeNPCDialog(); return;
   }
   if (opt.action === "start_armor_bounty") {
-    v9Scene.bounty = { type: "armor", expiresAt: ctx.now() + (opt.durationSec || 180) * 1000, rewardCoins: opt.rewardCoins || 250, rewardPts: opt.rewardPts || 25 };
+    v9Scene.bounty = {
+      type: "armor",
+      expiresAt: ctx.now() + (opt.durationSec || 180) * 1000,
+      rewardCoins: opt.rewardCoins || 380,
+      rewardPts: 0,
+    };
     npc.completed = true;
     if (!v9Scene.vehicles.some((v) => v.hp > 0)) {
       const bountyKind = Math.random() < 0.5 ? "humvee" : "pickup";
-      spawnArmoredVehicle(bountyKind, st.lat, st.lng, st.heading || 0, 26);
+      spawnArmoredVehicle(bountyKind, st.lat, st.lng, st.heading || 0, 26, { isNpcBounty: true });
     }
     ctx.playTone?.("npc"); ctx.showToast?.(`🎯 懸賞啟動！${opt.durationSec || 180} 秒內擊毀巡邏載具即領 ＋${v9Scene.bounty.rewardCoins} 幣`, 2600);
     ctx.updateHudDom?.(); closeNPCDialog(); return;
@@ -1996,6 +2225,7 @@ export function clearV9Scene() {
   v9Scene.active = false; v9Scene.bounty = null; v9Scene.activeContext = null;
   v9Scene.vehicles = []; v9Scene.npcs = []; v9Scene.crates = [];
   v9Scene.extractions = []; v9Scene.extractionRunId = ""; v9Scene.roadMission = null;
+  v9Scene.skirmish = null;
 }
 
 export function getV9SceneEntities() { return v9Scene; }
