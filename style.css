@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT v10.0 - style.css（軍規消光金屬瞄準鏡、iOS Safari dvh 彈窗防裁切、3D 雙畫布疊層、雙層扇形選單、重疊互動列與橫屏防擋準心） */
+/* GLOBAL AR HUNT v10.1 - style.css（軍規消光金屬瞄準鏡、iOS Safari dvh 彈窗防裁切、3D 雙畫布疊層、軍械庫 T1~T5 等高排版與橫屏防擋準心） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -1131,13 +1131,15 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .bag-side-tabs {
   width: 54px; flex-shrink: 0; background: rgba(7, 11, 18, 0.95);
   border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; padding: 8px 4px;
+  overflow-y: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
 }
+.bag-side-tabs::-webkit-scrollbar { display: none; }
 .bag-side-tab {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   padding: 7px 2px; border-radius: 10px; font-size: 15px; font-weight: 800; color: var(--muted);
-  background: transparent; border: 1px solid transparent;
+  background: transparent; border: 1px solid transparent; flex-shrink: 0;
 }
-.bag-side-tab span { font-size: 10px; }
+.bag-side-tab span { font-size: 10px; white-space: nowrap; }
 .bag-side-tab.active {
   background: rgba(2, 132, 199, 0.28); border-color: rgba(56, 189, 248, 0.65); color: #e0f2fe;
 }
@@ -1239,11 +1241,112 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .style-pill { padding: 5px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; background: #1e293b; border: 1px solid var(--line); }
 .style-pill.active { background: rgba(2, 132, 199, 0.35); border-color: var(--accent); color: #e0f2fe; }
 
+/* ── V10.1 軍械庫 T1~T5 分階與直／橫向等高卡片排版 ── */
 .armory-list, .shop-list { display: flex; flex-direction: column; gap: 8px; }
 .armory-card, .shop-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-radius: 12px; background: rgba(15, 23, 42, 0.85); border: 1px solid var(--line); }
 .shop-item-info b { font-size: 13px; }
 .muted { font-size: 11px; color: var(--muted); }
-.armory-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+.armory-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: nowrap; justify-content: flex-end; }
+.armory-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+
+.armory-tier-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.armory-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+.armory-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 900;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  letter-spacing: 0.3px;
+}
+.armory-tier-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+}
+.armory-card-compact {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  padding: 9px 11px;
+  min-height: 58px;
+  gap: 0;
+}
+.armory-card-compact.is-equipped {
+  border-color: rgba(56, 189, 248, 0.82);
+  background: rgba(14, 34, 58, 0.88);
+}
+.armory-card-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+}
+.armory-name {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.armory-brief {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.armory-brief b { color: #e2e8f0; }
+.armory-craft-foot {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.armory-craft-req {
+  font-size: 10.5px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+.armory-stone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+.armory-stone-btns {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 410px) {
+  .armory-card-compact { padding: 8px 9px; }
+  .armory-name { font-size: 12px; }
+  .armory-brief { font-size: 10.5px; }
+  .armory-actions { gap: 4px; }
+  .armory-actions .btn-mini { padding: 5px 7px; font-size: 11px; }
+}
+
 .spread-preview { width: 38px; height: 38px; border-radius: 8px; background: rgba(2, 6, 23, 0.75); border: 1px solid var(--line); display: grid; place-items: center; }
 .spread-circle { border-radius: 50%; border: 1.5px dashed #2ef2b8; background: rgba(46, 242, 184, 0.12); }
 
@@ -1427,6 +1530,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
     max-height: 90vh;
     max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bot));
   }
+  .bag-side-tabs { padding: 5px 4px; gap: 3px; }
+  .bag-side-tab { padding: 5px 2px; font-size: 13px; }
+  .bag-side-tab span { font-size: 9px; }
   .bag-item-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 
   .tac-map { min-height: 140px; }
