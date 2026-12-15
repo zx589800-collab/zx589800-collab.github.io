@@ -1,11 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 軍械合成工坊與槍械改裝 UI 模組 (armory_ui.js)
-// 從 game.js 拆出瘦身：
-// 1. 直接內嵌於整合背包 #bag-view-armory，進入改裝後按「返回軍械」無縫回到背包槍械頁
-// 2. 保留 T1~T5 五級細項零件合成、技術祕石調整、破碎藍圖重鑄、配件合成與槍聲試聽
+// GLOBAL AR HUNT v10.1 - 軍械合成工坊與槍械改裝 UI 模組 (armory_ui.js)
+// 1. 武器列表依 T1~T5 階級分區排序，外層卡片精簡等高（僅顯示名稱、射程與傷害），直／橫向排版齊整
+// 2. 詳細屬性與特性註解統一集中於「改裝介面」頂部，並新增改裝頁即時槍聲試聽
+// 3. 移除手動槍聲風格選擇，試聽與射擊皆自動判定內建消音（S12/A12/D07）與加裝消音器（muz_sup）
 // ==========================================================
 import { $, clamp, escHtml } from "./utils.js?v=9.0";
-import { SOUND_STYLES, getSoundStyle, setSoundStyle } from "./audio.js?v=9.0";
+import { isBuiltInSuppressedWeapon } from "./audio.js?v=10.0";
 
 const CRAFT_BASE_RATE = { 1: 80, 2: 65, 3: 45, 4: 30, 5: 20 };
 const STONE_RATE_BONUS = 12;
@@ -40,6 +40,7 @@ const TIER_COLORS = {
   2: { color: "#60a5fa", label: "T2 精良" },
   3: { color: "#c084fc", label: "T3 特勤" },
   4: { color: "#fbbf24", label: "T4 實驗" },
+  5: { color: "#f472b6", label: "T5 珍品" },
 };
 
 let ctx = {
@@ -79,6 +80,19 @@ let weaponStonePicks = Object.create(null);
 export function initArmoryUi(options) {
   ctx = { ...ctx, ...options };
   selectedModWeaponId = ctx.DEFAULT_WEAPONS?.[0]?.id || "A01";
+}
+
+function isWeaponSilenced(st, w) {
+  if (!w) return false;
+  if (isBuiltInSuppressedWeapon(w.id)) return true;
+  const m = String(st?.equippedMods?.[w.id]?.muzzle || "").toLowerCase();
+  return Boolean(m && (m.includes("sup") || m.includes("sil")));
+}
+
+function playPreviewGunshot(st, w) {
+  if (!w) return;
+  const silenced = isWeaponSilenced(st, w);
+  ctx.playGunshot(w.modelId || w.id, { rawWeaponId: w.id, silenced });
 }
 
 function equipWeaponToSlot(w, targetSlot) {
@@ -227,7 +241,6 @@ function ensureWeaponModModal() {
     </div>
     <div id="wmod-body" class="modal-body"></div>`;
   bd.appendChild(modal);
-  // 返回整合背包的「槍械」分頁，不直接關閉跳出
   modal.querySelector("#btn-wmod-back")?.addEventListener("click", () => {
     ctx.openBagModal("armory");
   });
@@ -239,7 +252,7 @@ function craftAttachment(att) {
   if (!st || !att) return false;
   const cp = ctx.ensureCraftPartsObj();
   const tier = clamp(Number(att.tier || 1), 1, 5);
-  const recipe = ctx.getAttachmentCraftRecipe(tier);
+  const recipe = ctx.getAttachmentCraftRecipe(tier, att.id);
   const coinCost = Math.max(60, Math.round((att.priceCR || 600) / 10));
 
   if (!st.devTestMode) {
@@ -279,20 +292,35 @@ function renderWeaponModModal() {
   const wId = selectedModWeaponId || ctx.getCurrentWeapon().id;
   const baseW = ctx.WEAPON_MAP.get(wId) || ctx.DEFAULT_WEAPONS[0];
   const compW = ctx.getComputedWeaponStats(wId);
+  const tc = TIER_COLORS[baseW.tier] || TIER_COLORS[1];
   const allAtts = Array.isArray(window.ATTACHMENTS_DATA) ? window.ATTACHMENTS_DATA : [];
   const cp = ctx.ensureCraftPartsObj();
+  const builtInSup = isBuiltInSuppressedWeapon(baseW.id);
+  const silencedNow = isWeaponSilenced(st, baseW);
 
   if (titleEl) titleEl.textContent = `🛠️ 改裝：${baseW.name}`;
   body.innerHTML = "";
 
   const totalParts = Object.values(cp).reduce((s, v) => s + Number(v || 0), 0);
+  const roleTag = ctx.isHeavyWeapon(baseW)
+    ? '<span style="color:#fbbf24;">[重武器·單主武]</span>'
+    : (baseW.cat === "pistol" ? '<span style="color:#94a3b8;">[副武器]</span>' : '<span style="color:#94a3b8;">[主武器]</span>');
+  const supTag = builtInSup
+    ? '<span style="color:#2ef2b8;">🔇 內建消音管</span>'
+    : (silencedNow ? '<span style="color:#2ef2b8;">🔇 消音器生效中</span>' : '<span class="muted">🔊 標準槍聲</span>');
+
   const summary = document.createElement("div");
   summary.className = "stats-box";
   summary.style.margin = "0 0 10px 0";
   summary.innerHTML = `
-    <div><b>${escHtml(baseW.name)}</b> ${ctx.isHeavyWeapon(baseW) ? '<span style="color:#fbbf24;">[重武器·單主武]</span>' : ""}</div>
-    <div>射程 <b>${compW.range}m</b> · 傷害 <b>${compW.dmg}</b> · 散布 <b>${compW.spread}°</b> · 彈匣 <b>${compW.mag}</b> · 倍鏡 <b>${compW.scopes.join("x/")}x</b></div>
-    <div class="muted">🪙 ${st.devTestMode ? "∞" : st.coins}幣 · 🔩 五級細項零件共 ${totalParts} 件${st.devTestMode ? " · 🛠️測試模式全配件解鎖" : ""}</div>`;
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+      <div><b style="color:${tc.color};">[${tc.label}] ${escHtml(baseW.name)}</b> ${roleTag}</div>
+      <button type="button" class="btn-mini" id="btn-wmod-preview-snd">🔊 試聽</button>
+    </div>
+    <div>射程 <b>${compW.range}m</b> · 傷害 <b>${compW.dmg}</b> · 散布 <b>${compW.spread}°</b> · 彈匣 <b>${compW.mag}</b></div>
+    <div class="muted">彈藥 ${compW.ammo.toUpperCase()} · 換彈 ${(compW.reloadMs / 1000).toFixed(1)}s · 倍鏡 ${compW.scopes.join("x/")}x · 重量 ${compW.weight}kg · ${supTag}</div>
+    <div class="muted" style="margin-top:4px;">🪙 ${st.devTestMode ? "∞" : st.coins}幣 · 🔩 五級細項零件共 ${totalParts} 件${st.devTestMode ? " · 🛠️測試模式全配件解鎖" : ""}</div>`;
+  summary.querySelector("#btn-wmod-preview-snd")?.addEventListener("click", () => playPreviewGunshot(st, baseW));
   body.appendChild(summary);
 
   const curMap = st.equippedMods?.[wId] || {};
@@ -310,7 +338,7 @@ function renderWeaponModModal() {
       const owned = ctx.isModOwned(att.id);
       const equipped = curMap[slotKey] === att.id;
       const tier = clamp(Number(att.tier || 1), 1, 5);
-      const recipe = ctx.getAttachmentCraftRecipe(tier);
+      const recipe = ctx.getAttachmentCraftRecipe(tier, att.id);
       const recipeStr = recipe.map((r) => `${ctx.getCraftPartName(r.partId)}x${r.count}(有${cp[r.partId] || 0})`).join("＋");
       const coinCost = Math.max(60, Math.round((att.priceCR || 600) / 10));
 
@@ -327,6 +355,7 @@ function renderWeaponModModal() {
       if (att.mods?.magMult) modTags.push(`彈匣×${att.mods.magMult}`);
       if (att.mods?.reloadMult) modTags.push(`換彈×${att.mods.reloadMult}`);
       if (att.mods?.dmgMult) modTags.push(`傷害×${att.mods.dmgMult}`);
+      if (String(att.id || "").toLowerCase().includes("sup")) modTags.push("🔇 消音槍聲");
 
       const btnHtml = equipped
         ? `<button type="button" class="btn-mini js-mod-unequip">卸除</button>`
@@ -335,7 +364,7 @@ function renderWeaponModModal() {
           : `<button type="button" class="btn-mini gold js-mod-craft">🔧 合成</button>`);
 
       row.innerHTML = `
-        <div>
+        <div class="armory-info">
           <b>${escHtml(att.name?.zh || att.id)}</b> <span class="muted">T${tier}</span>
           <div class="muted">${modTags.join(" · ") || "戰術強化"}</div>
           ${owned ? "" : `<div class="muted" style="color:#fde68a;">合成：🪙${coinCost}幣 ＋ ${recipeStr}</div>`}
@@ -383,24 +412,11 @@ export function renderArmoryModal() {
   const st = ctx.getState();
   if (!st) return;
 
+  // 移除手動槍聲風格選單（改由武器內建消音與消音器自動決定）
   const stylesWrap = $("armory-sound-styles");
   if (stylesWrap) {
     stylesWrap.innerHTML = "";
-    const cur = getSoundStyle();
-    SOUND_STYLES.forEach((s) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "style-pill" + (s.id === cur ? " active" : "");
-      btn.textContent = s.label;
-      btn.addEventListener("click", () => {
-        setSoundStyle(s.id);
-        if ($("sel-sound-style")) $("sel-sound-style").value = s.id;
-        renderArmoryModal();
-        const curW = ctx.getCurrentWeapon();
-        ctx.playGunshot(curW.modelId || curW.id);
-      });
-      stylesWrap.appendChild(btn);
-    });
+    stylesWrap.classList.add("hidden");
   }
 
   const list = $("armory-list");
@@ -422,7 +438,7 @@ export function renderArmoryModal() {
   resBar.className = "stats-box";
   resBar.style.margin = "0 0 8px 0";
   resBar.innerHTML = `
-    <div><b>🔧 軍械合成工坊（T1~T5 細項零件制）</b>（持有 <b>${ownedCnt}/${catalog.length}</b> 把）</div>
+    <div><b>🔧 軍械庫（依 T1~T5 分階 · 點「改裝」看詳細參數）</b>（持有 <b>${ownedCnt}/${catalog.length}</b> 把）</div>
     <div>📜 藍圖：T1:<b>${tb.t1}</b> T2:<b>${tb.t2}</b> T3:<b>${tb.t3}</b> T4:<b>${tb.t4}</b> T5:<b>${tb.t5}</b>${uniTag}</div>
     <div>🔩 五級零件：${tierPartSummary} · 🧩 破碎:<b>${st.brokenBlueprints || 0}</b> · 💎 祕石:<b>${st.techStones}</b></div>
     <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.2);">
@@ -445,7 +461,7 @@ export function renderArmoryModal() {
 
   const bar = document.createElement("div");
   bar.className = "style-pills";
-  bar.style.marginBottom = "8px";
+  bar.style.marginBottom = "10px";
   ARMORY_CATS.forEach((c) => {
     const cnt = c.id === "all" ? catalog.length : catalog.filter((w) => w.cat === c.id).length;
     if (c.id !== "all" && cnt === 0) return;
@@ -458,85 +474,107 @@ export function renderArmoryModal() {
   });
   list.appendChild(bar);
 
-  const filtered = armoryFilterCat === "all" ? catalog : catalog.filter((w) => w.cat === armoryFilterCat);
+  const filtered = (armoryFilterCat === "all" ? catalog : catalog.filter((w) => w.cat === armoryFilterCat))
+    .slice()
+    .sort((a, b) => (Number(a.tier || 1) - Number(b.tier || 1)) || String(a.id).localeCompare(String(b.id)));
+
   const heavyInSlot0 = ctx.isHeavyWeapon(ctx.getSlotWeapon(0));
   const maxUsableStones = Math.min(5, Math.max(0, st.techStones || 0));
 
-  filtered.forEach((w) => {
-    const owned = ctx.isWeaponOwned(w.id);
-    const inSlot = st.loadoutIds.indexOf(w.id);
-    const tc = TIER_COLORS[w.tier] || TIER_COLORS[1];
-    const bpInfo = ctx.findAvailableBlueprint(w);
-    const recipe = ctx.getWeaponCraftRecipe(w);
-    const stonesUsed = clamp(Number(weaponStonePicks[w.id] || 0), 0, maxUsableStones);
-    weaponStonePicks[w.id] = stonesUsed;
+  [1, 2, 3, 4, 5].forEach((tierNum) => {
+    const tierWeapons = filtered.filter((w) => clamp(Number(w.tier || 1), 1, 5) === tierNum);
+    if (tierWeapons.length === 0) return;
 
-    const liveRate = Math.min(100, (CRAFT_BASE_RATE[w.tier] || 45) + (bpInfo.bonusRate || 0) + stonesUsed * STONE_RATE_BONUS);
-    const refundPct = Math.round((STONE_REFUND_RATES[stonesUsed] ?? 0.30) * 100);
-    const partsEnough = recipe.every((r) => (cp[r.partId] || 0) >= r.count);
-    const canCraft = bpInfo.ok && partsEnough && st.techStones >= stonesUsed;
-    const recipePartsTxt = recipe.map((r) => `${ctx.getCraftPartName(r.partId)}x${r.count}(${cp[r.partId] || 0})`).join(" · ");
-    const heavyTag = ctx.isHeavyWeapon(w) ? " [重武·單主武]" : (w.cat === "pistol" ? " [副武]" : " [主武]");
+    const tc = TIER_COLORS[tierNum] || TIER_COLORS[1];
+    const section = document.createElement("div");
+    section.className = "armory-tier-section";
 
-    let equipHtml = "";
-    if (!owned) {
-      equipHtml = `<button type="button" class="btn-mini ${canCraft ? "gold" : ""} js-craft-w">🔧 合成</button>`;
-    } else if (inSlot >= 0) {
-      equipHtml = `<button type="button" class="btn-mini accent" disabled>✅ ${inSlot === 2 ? "副武" : `主${inSlot + 1}`}</button>`;
-    } else if (w.cat === "pistol") {
-      equipHtml = `<button type="button" class="btn-mini accent js-equip-2">裝副武</button>`;
-    } else if (ctx.isHeavyWeapon(w)) {
-      equipHtml = `<button type="button" class="btn-mini accent js-equip-0">裝單主武</button>`;
-    } else {
-      equipHtml = `<button type="button" class="btn-mini accent js-equip-0">裝主1</button>`
-        + (heavyInSlot0 ? "" : `<button type="button" class="btn-mini accent js-equip-1">裝主2</button>`);
-    }
+    const head = document.createElement("div");
+    head.className = "armory-tier-head";
+    head.innerHTML = `<span class="armory-tier-badge" style="color:${tc.color};border-color:${tc.color}55;">${tc.label}</span><span class="muted">${tierWeapons.length} 款</span>`;
+    section.appendChild(head);
 
-    const card = document.createElement("div");
-    card.className = "armory-card";
-    card.style.flexDirection = "column";
-    card.style.alignItems = "stretch";
-    if (inSlot >= 0) card.style.borderColor = "rgba(56, 189, 248, 0.78)";
+    const grid = document.createElement("div");
+    grid.className = "armory-tier-grid";
 
-    const stoneRowHtml = !owned ? `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(148,163,184,0.22);font-size:11px;">
-        <span>💎 投入技術祕石：<b>${stonesUsed}</b>/${maxUsableStones}（機率 <b>${liveRate}%</b> · 退料 ${refundPct}%）</span>
-        <span style="display:flex;gap:4px;">
-          <button type="button" class="btn-mini js-wstone-dec" ${stonesUsed <= 0 ? "disabled" : ""}>−1</button>
-          <button type="button" class="btn-mini gold js-wstone-inc" ${(maxUsableStones <= 0 || stonesUsed >= maxUsableStones) ? "disabled" : ""}>+1</button>
-        </span>
-      </div>` : "";
+    tierWeapons.forEach((w) => {
+      const owned = ctx.isWeaponOwned(w.id);
+      const compW = ctx.getComputedWeaponStats(w.id) || w;
+      const inSlot = st.loadoutIds.indexOf(w.id);
+      const silenced = isWeaponSilenced(st, w);
+      const bpInfo = ctx.findAvailableBlueprint(w);
+      const recipe = ctx.getWeaponCraftRecipe(w);
+      const stonesUsed = clamp(Number(weaponStonePicks[w.id] || 0), 0, maxUsableStones);
+      weaponStonePicks[w.id] = stonesUsed;
 
-    card.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-        <div>
-          <b style="color:${tc.color};">[${tc.label}] ${escHtml(w.name)}</b> <span class="muted">${heavyTag} · ${w.ammo.toUpperCase()}</span>
-          <div class="muted">射程 ${w.range}m · 傷 ${w.dmg} · 散布 ${w.spread}° · 彈匣 ${w.mag} · 初始鏡 ${w.scopes[w.scopes.length - 1]}x</div>
-          ${owned ? "" : `<div class="muted" style="color:${canCraft ? "#fde68a" : "#94a3b8"};">📜${bpInfo.label}x1 · ${recipePartsTxt}</div>`}
+      const liveRate = Math.min(100, (CRAFT_BASE_RATE[w.tier] || 45) + (bpInfo.bonusRate || 0) + stonesUsed * STONE_RATE_BONUS);
+      const refundPct = Math.round((STONE_REFUND_RATES[stonesUsed] ?? 0.30) * 100);
+      const partsEnough = recipe.every((r) => (cp[r.partId] || 0) >= r.count);
+      const canCraft = bpInfo.ok && partsEnough && st.techStones >= stonesUsed;
+      const recipePartsTxt = recipe.map((r) => `${ctx.getCraftPartName(r.partId)}x${r.count}(${cp[r.partId] || 0})`).join(" · ");
+
+      let equipHtml = "";
+      if (!owned) {
+        equipHtml = `<button type="button" class="btn-mini ${canCraft ? "gold" : ""} js-craft-w">🔧 合成</button>`;
+      } else if (inSlot >= 0) {
+        equipHtml = `<button type="button" class="btn-mini accent" disabled>✅ ${inSlot === 2 ? "副武" : `主${inSlot + 1}`}</button>`;
+      } else if (w.cat === "pistol") {
+        equipHtml = `<button type="button" class="btn-mini accent js-equip-2">裝副武</button>`;
+      } else if (ctx.isHeavyWeapon(w)) {
+        equipHtml = `<button type="button" class="btn-mini accent js-equip-0">裝單主武</button>`;
+      } else {
+        equipHtml = `<button type="button" class="btn-mini accent js-equip-0">裝主1</button>`
+          + (heavyInSlot0 ? "" : `<button type="button" class="btn-mini accent js-equip-1">裝主2</button>`);
+      }
+
+      const card = document.createElement("div");
+      card.className = "armory-card armory-card-compact" + (inSlot >= 0 ? " is-equipped" : "");
+
+      const craftFooterHtml = !owned ? `
+        <div class="armory-craft-foot">
+          <div class="armory-craft-req" style="color:${canCraft ? "#fde68a" : "#94a3b8"};">📜${bpInfo.label}x1 · ${recipePartsTxt}</div>
+          <div class="armory-stone-row">
+            <span>💎祕石 <b>${stonesUsed}</b>/${maxUsableStones}（<b>${liveRate}%</b> · 退${refundPct}%）</span>
+            <span class="armory-stone-btns">
+              <button type="button" class="btn-mini js-wstone-dec" ${stonesUsed <= 0 ? "disabled" : ""}>−1</button>
+              <button type="button" class="btn-mini gold js-wstone-inc" ${(maxUsableStones <= 0 || stonesUsed >= maxUsableStones) ? "disabled" : ""}>+1</button>
+            </span>
+          </div>
+        </div>` : "";
+
+      card.innerHTML = `
+        <div class="armory-card-main">
+          <div class="armory-info">
+            <div class="armory-name" style="color:${tc.color};">${escHtml(w.name)}${silenced ? " 🔇" : ""}</div>
+            <div class="armory-brief">射程 <b>${compW.range}m</b> · 傷害 <b>${compW.dmg}</b></div>
+          </div>
+          <div class="armory-actions">
+            <button type="button" class="btn-mini js-test-snd" title="試聽槍聲">🔊</button>
+            <button type="button" class="btn-mini gold js-mod-open">改裝</button>
+            ${equipHtml}
+          </div>
         </div>
-        <div class="armory-actions">
-          <button type="button" class="btn-mini js-test-snd">🔊</button>
-          <button type="button" class="btn-mini gold js-mod-open">改裝</button>
-          ${equipHtml}
-        </div>
-      </div>
-      ${stoneRowHtml}`;
+        ${craftFooterHtml}`;
 
-    card.querySelector(".js-test-snd")?.addEventListener("click", () => ctx.playGunshot(w.modelId || w.id));
-    card.querySelector(".js-mod-open")?.addEventListener("click", () => openWeaponModModal(w.id));
-    card.querySelector(".js-equip-0")?.addEventListener("click", () => equipWeaponToSlot(w, 0));
-    card.querySelector(".js-equip-1")?.addEventListener("click", () => equipWeaponToSlot(w, 1));
-    card.querySelector(".js-equip-2")?.addEventListener("click", () => equipWeaponToSlot(w, 2));
-    card.querySelector(".js-craft-w")?.addEventListener("click", () => craftWeapon(w));
-    card.querySelector(".js-wstone-dec")?.addEventListener("click", () => {
-      weaponStonePicks[w.id] = clamp(stonesUsed - 1, 0, maxUsableStones);
-      renderArmoryModal();
+      card.querySelector(".js-test-snd")?.addEventListener("click", () => playPreviewGunshot(st, w));
+      card.querySelector(".js-mod-open")?.addEventListener("click", () => openWeaponModModal(w.id));
+      card.querySelector(".js-equip-0")?.addEventListener("click", () => equipWeaponToSlot(w, 0));
+      card.querySelector(".js-equip-1")?.addEventListener("click", () => equipWeaponToSlot(w, 1));
+      card.querySelector(".js-equip-2")?.addEventListener("click", () => equipWeaponToSlot(w, 2));
+      card.querySelector(".js-craft-w")?.addEventListener("click", () => craftWeapon(w));
+      card.querySelector(".js-wstone-dec")?.addEventListener("click", () => {
+        weaponStonePicks[w.id] = clamp(stonesUsed - 1, 0, maxUsableStones);
+        renderArmoryModal();
+      });
+      card.querySelector(".js-wstone-inc")?.addEventListener("click", () => {
+        if (st.techStones <= 0) { ctx.showToast("💎 包包內沒有技術祕石", 1400); return; }
+        weaponStonePicks[w.id] = clamp(stonesUsed + 1, 0, maxUsableStones);
+        renderArmoryModal();
+      });
+      grid.appendChild(card);
     });
-    card.querySelector(".js-wstone-inc")?.addEventListener("click", () => {
-      if (st.techStones <= 0) { ctx.showToast("💎 包包內沒有技術祕石", 1400); return; }
-      weaponStonePicks[w.id] = clamp(stonesUsed + 1, 0, maxUsableStones);
-      renderArmoryModal();
-    });
-    list.appendChild(card);
+
+    section.appendChild(grid);
+    list.appendChild(section);
   });
 }
