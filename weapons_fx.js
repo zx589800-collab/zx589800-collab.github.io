@@ -1,9 +1,9 @@
 // ==========================================================
-// weapons_fx.js v10.0（3D 雙引擎串接＋彈鏈機槍四段開蓋換彈＋六發輪轉／副武榴彈完整版）
-// 1. 優先透過 weapons_3d.js 渲染 Three.js 真 3D 體素槍械、配件紙娃娃、ADS 舉槍過渡與分段機械換彈
-// 2. 新增 reloadType 自動識別與透傳（belt_lmg / revolver_gl / break_gl / pump_gl / pump / mag）與六發轉輪角度同步
-// 3. 2D 備援引擎同步實作：彈鏈機槍四段式開蓋鋪彈鏈換彈、M32 MGL 六發轉輪彈巢與副武 40mm 截短榴彈外型
-// 4. 將 3D 槍口與拋殼口座標同步回傳 2D 層，確保彈道與退殼粒子 1:1 對齊
+// weapons_fx.js v10.1（全槍種直橫向拋殼校準＋機槍彈鏈射擊捲動與左手扶鏈換彈＋DP-12 兩發一拉上膛）
+// 1. 優先透過 weapons_3d.js 渲染 Three.js 真 3D 體素槍械，並將 beltFeedPhase 射擊彈鏈捲動進度透傳至 3D 引擎
+// 2. 修正直／橫向與切槍瞬間拋殼點偏移：綁定武器 ID 驗證座標，未對齊時於當幀投影完成後即時退殼，並依畫面短邊等比縮放拋殼弧線
+// 3. 修正 DP-12（SG10）雙管泵動機制：每射擊 2 發才觸發一次拉護木上膛並雙殼齊退，回傳 { pumped } 供音效同步
+// 4. 自動識別內建消音武器（S12/A12/D07）與加裝消音器火光，2D 備援同步實作機槍「先裝箱再由左手扶彈鏈上槽」換彈動畫
 // ==========================================================
 import { drawFirstPersonActionFx } from "./action_fx.js?v=10.0";
 import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=10.0";
@@ -20,6 +20,9 @@ const BREAK_GL_IDS = new Set(["P13", "P14", "R01", "R03"]);
 const PUMP_GL_IDS = new Set(["R10"]);
 const BELT_LMG_IDS = new Set(["L02", "L03", "L05", "L06", "L07", "L08", "L09", "L10", "L11"]);
 const MAG_SHOTGUN_IDS = new Set(["SG05", "SG06", "SG07", "SG08", "SG11"]);
+const DOUBLE_PUMP_IDS = new Set(["SG10"]);
+const BUILTIN_SUPPRESSED_IDS = new Set(["S12", "A12", "D07"]);
+const BULLPUP_IDS = new Set(["A03", "A04", "A17", "B08"]);
 
 function proj(x, y, z) {
   return [
@@ -143,17 +146,17 @@ function drawBlockyLeftHand(g, x = 58, y = -10, zOff = 0) {
 }
 
 const WEAPON_SPECS = {
-  pistol:  { scale: 1.95, muzzle: pObj(74, 8, 0),  grip: pObj(-6, -24, 0),  eject: pObj(26, 12, 6), recoilX: 8,  recoilY: 12, recoilScale: 0.08,  recoilRot: 0.09,  shellColor: "#facc15", shellSize: [7, 3.5] },
-  smg:     { scale: 1.85, muzzle: pObj(108, 6, 0), grip: pObj(-12, -26, 0), eject: pObj(22, 10, 7), recoilX: 7,  recoilY: 10, recoilScale: 0.065, recoilRot: 0.06,  shellColor: "#fde047", shellSize: [6, 3] },
-  shotgun: { scale: 1.84, muzzle: pObj(134, 7, 0), grip: pObj(-14, -26, 0), eject: pObj(20, 10, 8), recoilX: 13, recoilY: 17, recoilScale: 0.105, recoilRot: 0.1,   shellColor: "#ef4444", shellSize: [9.5, 4.5] },
-  rifle:   { scale: 1.82, muzzle: pObj(136, 6, 0), grip: pObj(-14, -26, 0), eject: pObj(18, 10, 8), recoilX: 9,  recoilY: 13, recoilScale: 0.075, recoilRot: 0.075, shellColor: "#f59e0b", shellSize: [8, 3.5] },
-  lmg:     { scale: 1.8,  muzzle: pObj(138, 6, 0), grip: pObj(-14, -26, 0), eject: pObj(16, 12, 9), recoilX: 10, recoilY: 12, recoilScale: 0.07,  recoilRot: 0.065, shellColor: "#fbbf24", shellSize: [9, 3.5] },
-  sniper:  { scale: 1.66, muzzle: pObj(164, 6, 0), grip: pObj(-16, -26, 0), eject: pObj(14, 11, 8), recoilX: 14, recoilY: 18, recoilScale: 0.12,  recoilRot: 0.11,  shellColor: "#fb923c", shellSize: [10, 4] },
-  gl:      { scale: 1.84, muzzle: pObj(118, 7, 0), grip: pObj(-14, -26, 0), eject: pObj(18, 10, 8), recoilX: 14, recoilY: 15, recoilScale: 0.10,  recoilRot: 0.09,  shellColor: "#eab308", shellSize: [10, 5.5] },
-  rocket:  { scale: 1.82, muzzle: pObj(132, 8, 0), grip: pObj(-12, -26, 0), eject: pObj(-48, 8, 0), recoilX: 16, recoilY: 16, recoilScale: 0.11,  recoilRot: 0.09,  shellColor: null },
-  frag:    { scale: 1.9,  muzzle: pObj(36, 12, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4), recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
-  smoke:   { scale: 1.9,  muzzle: pObj(36, 14, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4), recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
-  flash:   { scale: 1.9,  muzzle: pObj(36, 14, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4), recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
+  pistol:  { scale: 1.95, muzzle: pObj(74, 8, 0),  grip: pObj(-6, -24, 0),  eject: pObj(26, 12, -6), recoilX: 8,  recoilY: 12, recoilScale: 0.08,  recoilRot: 0.09,  shellColor: "#facc15", shellSize: [7, 3.5] },
+  smg:     { scale: 1.85, muzzle: pObj(108, 6, 0), grip: pObj(-12, -26, 0), eject: pObj(22, 10, -7), recoilX: 7,  recoilY: 10, recoilScale: 0.065, recoilRot: 0.06,  shellColor: "#fde047", shellSize: [6, 3] },
+  shotgun: { scale: 1.84, muzzle: pObj(134, 7, 0), grip: pObj(-14, -26, 0), eject: pObj(24, 10, -8), recoilX: 13, recoilY: 17, recoilScale: 0.105, recoilRot: 0.1,   shellColor: "#ef4444", shellSize: [9.5, 4.5] },
+  rifle:   { scale: 1.82, muzzle: pObj(136, 6, 0), grip: pObj(-14, -26, 0), eject: pObj(24, 10, -8), recoilX: 9,  recoilY: 13, recoilScale: 0.075, recoilRot: 0.075, shellColor: "#f59e0b", shellSize: [8, 3.5] },
+  lmg:     { scale: 1.8,  muzzle: pObj(138, 6, 0), grip: pObj(-14, -26, 0), eject: pObj(24, 12, -9), recoilX: 10, recoilY: 12, recoilScale: 0.07,  recoilRot: 0.065, shellColor: "#fbbf24", shellSize: [9, 3.5] },
+  sniper:  { scale: 1.66, muzzle: pObj(164, 6, 0), grip: pObj(-16, -26, 0), eject: pObj(16, 10, -8), recoilX: 14, recoilY: 18, recoilScale: 0.12,  recoilRot: 0.11,  shellColor: "#fb923c", shellSize: [10, 4] },
+  gl:      { scale: 1.84, muzzle: pObj(118, 7, 0), grip: pObj(-14, -26, 0), eject: pObj(22, 10, -8), recoilX: 14, recoilY: 15, recoilScale: 0.10,  recoilRot: 0.09,  shellColor: "#eab308", shellSize: [10, 5.5] },
+  rocket:  { scale: 1.82, muzzle: pObj(132, 8, 0), grip: pObj(-12, -26, 0), eject: pObj(-48, 8, 0),  recoilX: 16, recoilY: 16, recoilScale: 0.11,  recoilRot: 0.09,  shellColor: null },
+  frag:    { scale: 1.9,  muzzle: pObj(36, 12, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4),  recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
+  smoke:   { scale: 1.9,  muzzle: pObj(36, 14, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4),  recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
+  flash:   { scale: 1.9,  muzzle: pObj(36, 14, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4),  recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
 };
 
 const THROWABLE_IDS = new Set(["frag", "smoke", "flash"]);
@@ -264,7 +267,7 @@ function getWeaponAnimAnchors(modelId, rawWeaponId, reloadType = "") {
     };
   }
   if (modelId === "rifle") {
-    const isBullpup = up === "A03" || up === "A04" || up === "A17" || up === "B08" || arch === 2;
+    const isBullpup = BULLPUP_IDS.has(up) || arch === 2;
     if (isBullpup) {
       return {
         restHand: { x: 62, y: -10, z: 0 },
@@ -333,16 +336,24 @@ const fxState = {
   flashSeed: 0,
   soundStyle: "tactical",
   lastWeaponId: "rifle",
+  lastRawWeaponId: "",
   lastLeftHand: false,
   pumpStartMs: 0,
   pumpDurMs: 440,
   pumpShellSpawned: false,
+  pumpShellCount: 1,
+  dp12ShotsSincePump: 0,
   glCylinderAngle: 0,
   glCylinderTarget: 0,
+  beltFeedTarget: 0,
+  beltFeedPhase: 0,
   shells: [],
+  pendingShells: [],
   puffs: [],
   lastEjectWorld: null,
+  lastEjectWeaponId: "",
   lastMuzzleWorld: null,
+  lastViewport: { cw: 390, ch: 700 },
 };
 
 function drawPaperdollAttachments(g, id, mods, barrelEndX) {
@@ -600,7 +611,7 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
   if (id === "rifle") {
     const up = String(rawWeaponId || "").toUpperCase();
     const isAk = up === "A02" || up === "A06" || up === "A15" || arch === 1;
-    const isBullpup = up === "A03" || up === "A04" || up === "A17" || up === "B08" || arch === 2;
+    const isBullpup = BULLPUP_IDS.has(up) || arch === 2;
     const isScar = up.startsWith("B") || up === "A07" || arch === 3;
     if (isBullpup) {
       const endX = 128 + dL;
@@ -773,7 +784,6 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
 
   if (id === "gl") {
     const up = String(rawWeaponId || "").toUpperCase();
-    // 副武單手截短榴彈槍（P13 M79 截短型 / P14 M320 單手型）
     if (SIDEARM_GL_IDS.has(up)) {
       const isWood = up === "P13";
       box(g, 16, 78, 2, 16, -7.2, 7.2, "#475569", "#334155", "#0f172a");
@@ -793,13 +803,11 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
       return;
     }
 
-    // 主武六發輪轉榴彈槍（R06 M32 MGL / R07 RG-6）與單管榴彈
     const isRev = REVOLVER_GL_IDS.has(up);
     box(g, 62, 118, 2, 15, -7, 7, "#475569", "#334155", "#0f172a");
     box(g, 114, 120, 1, 16, -7.8, 7.8, "#1e293b", "#0f172a", "#020617");
     box(g, 70, 82, -20, 2, -4.5, 4.5, "#334155", "#1e293b", "#0f172a");
     if (isRev) {
-      // 加大六孔轉輪彈巢＋多枚 40mm 金色彈頭細節
       box(g, 6, 62, -14, 24, -19, 19, "#334155", "#1e293b", "#0f172a");
       box(g, 10, 58, -10, 20, -20.2, -19, "#475569", "#334155", "#1e293b");
       [-8, 3, 14].forEach((cy) => {
@@ -843,7 +851,7 @@ function renderWeaponModel(g, id, rawWeaponId, equippedMods) {
   drawBlockyRightHand(g, -10, -24);
 }
 
-function drawMagVoxel(g, modelId, rawWeaponId, equippedMods, dx = 0, dy = 0, dz = 0) {
+function drawMagVoxel(g, modelId, rawWeaponId, equippedMods, dx = 0, dy = 0, dz = 0, beltFeedPhase = 0, hideBelt = false) {
   const st = getWeaponStyle(rawWeaponId, modelId);
   const [fTop, fSide, fBack] = st.pal.furn;
   const up = String(rawWeaponId || "").toUpperCase();
@@ -887,8 +895,16 @@ function drawMagVoxel(g, modelId, rawWeaponId, equippedMods, dx = 0, dy = 0, dz 
       box(g, 24 + dx, 52 + dx, -34 + dy, -4 + dy, -15 + dz, 15 + dz, "#334155", "#1e293b", "#0f172a");
     } else {
       box(g, 20 + dx, 56 + dx, -32 + dy, -4 + dy, -13 + dz, 8 + dz, fTop, fSide, fBack);
-      for (let bx = 24; bx <= 48; bx += 6) {
-        box(g, bx + dx, bx + 4 + dx, -4 + dy, 4 + dy, -11 + dz, -5 + dz, "#fde047", "#eab308", "#a16207");
+      // 射擊時彈鏈持續向上往機匣供彈槽捲動進彈（換彈開蓋卸箱期間隱藏）
+      if (!hideBelt) {
+        const frac = ((beltFeedPhase % 1) + 1) % 1;
+        for (let i = 0; i < 5; i++) {
+          const t = (i + frac) / 5;
+          const by = lerp(-4, 15, t);
+          const bz = lerp(-12, -7.5, t);
+          box(g, 24 + dx, 42 + dx, by + dy, by + 3.2 + dy, bz - 2.2 + dz, bz + 2.2 + dz, "#fde047", "#eab308", "#a16207");
+          box(g, 41 + dx, 47 + dx, by + 0.4 + dy, by + 2.8 + dy, bz - 1.5 + dz, bz + 1.5 + dz, "#fb923c", "#ea580c", "#9a3412");
+        }
       }
     }
     return;
@@ -902,7 +918,7 @@ function drawMagVoxel(g, modelId, rawWeaponId, equippedMods, dx = 0, dy = 0, dz 
   }
 
   const isAk = up === "A02" || up === "A06" || up === "A15" || arch === 1;
-  const isBullpup = up === "A03" || up === "A04" || up === "A17" || up === "B08" || arch === 2;
+  const isBullpup = BULLPUP_IDS.has(up) || arch === 2;
   if (isDrum && !isBullpup) {
     box(g, 26 + dx, 48 + dx, -32 + dy, -6 + dy, -15 + dz, 15 + dz, "#334155", "#1e293b", "#0f172a");
     return;
@@ -928,18 +944,20 @@ function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scal
   if (Boolean(anchors.topMag) !== Boolean(isTopPass)) return;
 
   let dx = 0, dy = 0, dz = 0, alpha = 1;
+  let hideBelt = false;
   if (isReloading) {
     const p = clamp01(reloadProg);
     if (rt === "belt_lmg") {
-      // 彈鏈機槍：0~22% 先掀蓋，22~36% 卸空箱，36~52% 裝新彈藥箱
-      if (p >= 0.22 && p < 0.34) {
-        const t = (p - 0.22) / 0.12;
+      // 彈鏈機槍換彈期間：先卸空箱、裝新箱，彈鏈改由左手扶上供彈槽，不預先顯示在側邊
+      hideBelt = p < 0.72;
+      if (p >= 0.20 && p < 0.34) {
+        const t = (p - 0.20) / 0.14;
         dy = -t * 58;
         alpha = 1 - t * 0.85;
       } else if (p >= 0.34 && p < 0.40) {
         return;
-      } else if (p >= 0.40 && p < 0.54) {
-        const t = (p - 0.40) / 0.14;
+      } else if (p >= 0.40 && p < 0.52) {
+        const t = (p - 0.40) / 0.12;
         const ease = 1 - Math.pow(1 - t, 2);
         dy = -(1 - ease) * 58;
       }
@@ -967,38 +985,39 @@ function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scal
   ctx.globalAlpha = alpha;
   ctx.translate(-spec.grip.x * scale, -spec.grip.y * scale);
   ctx.scale(scale, scale);
-  drawMagVoxel(ctx, modelId, rawWeaponId, equippedMods, dx, dy, dz);
+  drawMagVoxel(ctx, modelId, rawWeaponId, equippedMods, dx, dy, dz, fxState.beltFeedPhase, hideBelt);
   ctx.restore();
 }
 
-// ── 2D 備援：彈鏈機槍四段開蓋＋鋪彈鏈視覺 ──
+// ── 2D 備援：彈鏈機槍四段開蓋＋左手「扶彈鏈上供彈槽」視覺 ──
 function drawBeltLmgCoverAndChain(ctx, reloadProg, isReloading) {
   if (!isReloading) return;
   const p = clamp01(reloadProg);
-  // 0~22% 掀蓋, 22~58% 全開鋪彈鏈, 58~78% 蓋回
+  // 0~20% 掀蓋, 20~70% 全開（卸空箱→裝新箱→左手扶新彈鏈上槽）, 70~84% 蓋回
   let openAmt = 0;
-  if (p < 0.22) openAmt = p / 0.22;
-  else if (p < 0.58) openAmt = 1;
-  else if (p < 0.78) openAmt = 1 - (p - 0.58) / 0.20;
+  if (p < 0.20) openAmt = p / 0.20;
+  else if (p < 0.70) openAmt = 1;
+  else if (p < 0.84) openAmt = 1 - (p - 0.70) / 0.14;
   else openAmt = 0;
 
   if (openAmt > 0.02) {
-    // 打開後的進彈槽內部凹槽
     box(ctx, -6, 48, 17, 20.5, -8.5, 8.5, "#0f172a", "#020617", "#020617");
-    // 翻起的上匣蓋（向前端樞軸旋轉抬高）
     const liftY = openAmt * 38;
     const shiftX = openAmt * 22;
     box(ctx, -18 + shiftX, 46 + shiftX * 0.35, 19 + liftY * 0.45, 25 + liftY, -9, 9, "#64748b", "#475569", "#1e293b");
   }
 
-  // 24%～74%：黃銅彈鏈拉進進彈槽鋪平
-  if (p >= 0.24 && p <= 0.76) {
-    const feedT = clamp01((p - 0.24) / 0.30);
-    const zPull = lerp(-26, -2, feedT);
+  // 僅於新彈箱裝上後（50%~76%）由左手從左側彈箱下方把黃銅彈鏈「扶起來」鋪上供彈槽
+  if (p >= 0.50 && p <= 0.76) {
+    const liftT = clamp01((p - 0.50) / 0.18);
+    const ease = 1 - Math.pow(1 - liftT, 2);
+    const yBase = lerp(-6, 17.5, ease);
+    const zPull = lerp(-24, -2, ease);
     for (let i = 0; i < 6; i++) {
       const bx = 4 + i * 7.2;
-      box(ctx, bx, bx + 4.8, 17.5, 21.5, zPull - 6, zPull + 5, "#facc15", "#eab308", "#a16207");
-      box(ctx, bx + 1.2, bx + 3.6, 18.2, 20.8, zPull + 4, zPull + 8, "#fb923c", "#ea580c", "#9a3412");
+      const sag = (1 - ease) * Math.sin((i / 5) * Math.PI) * 5;
+      box(ctx, bx, bx + 4.8, yBase - sag, yBase + 4.0 - sag, zPull - 5.5, zPull + 5.0, "#facc15", "#eab308", "#a16207");
+      box(ctx, bx + 1.2, bx + 3.6, yBase + 0.7 - sag, yBase + 3.3 - sag, zPull + 4.0, zPull + 7.5, "#fb923c", "#ea580c", "#9a3412");
     }
   }
 }
@@ -1024,7 +1043,7 @@ function drawDynamicLeftHandAndAction(
 
   if (isPumpSg && modelId === "shotgun") {
     const pullBack = clamp01(pumpSlide) * 28;
-    box(ctx, 64 - pullBack, 102 - pullBack, -5.5, 6.2, -7.4, 7.4, fTop, fSide, fBack);
+    box(gOr(ctx), 64 - pullBack, 102 - pullBack, -5.5, 6.2, -7.4, 7.4, fTop, fSide, fBack);
     for (let rx = 68; rx <= 94; rx += 8) {
       box(ctx, rx - pullBack, rx + 3 - pullBack, -4, 4, -7.8, -7.2, "#1e293b", "#0f172a", "#0f172a");
     }
@@ -1053,38 +1072,39 @@ function drawDynamicLeftHandAndAction(
   const p = clamp01(reloadProg);
 
   if (rt === "belt_lmg") {
-    // 彈鏈機槍四段式手部動畫：掀蓋 → 裝箱鋪彈鏈 → 拍蓋 → 拉柄上膛
+    // 彈鏈機槍四段式手部動畫：掀蓋 → 卸舊箱裝新箱 → 抓起彈鏈扶上供彈槽 → 拍蓋 → 拉柄上膛
     const cov = anchors.coverPos || { x: 14, y: 24, z: -6 };
     const m = anchors.magPos;
     const b = anchors.boltPos;
-    if (p < 0.22) {
-      const t = p / 0.22;
+    if (p < 0.20) {
+      const t = p / 0.20;
       hx = lerp(rest.x, cov.x, t);
       hy = lerp(rest.y, cov.y + 20, t);
       hz = lerp(0, -6, t);
-    } else if (p < 0.40) {
-      const t = (p - 0.22) / 0.18;
-      hx = lerp(cov.x, m.x, t);
-      hy = lerp(cov.y + 10, m.y - 24, t);
-      hz = -4;
-    } else if (p < 0.58) {
-      const t = (p - 0.40) / 0.18;
-      hx = lerp(m.x, 28, t);
-      hy = lerp(m.y - 10, 22, t);
-      hz = lerp(-12, -2, t);
-    } else if (p < 0.78) {
-      const t = (p - 0.58) / 0.20;
+    } else if (p < 0.50) {
+      const t = (p - 0.20) / 0.30;
+      hx = lerp(cov.x, m.x, Math.min(1, t * 2));
+      hy = lerp(cov.y + 8, m.y - 22, Math.sin(t * Math.PI));
+      hz = -8;
+    } else if (p < 0.70) {
+      // 左手從彈箱左側抓起彈鏈往上扶到供彈槽
+      const t = (p - 0.50) / 0.20;
+      hx = lerp(m.x - 4, 26, t);
+      hy = lerp(-6, 21, t);
+      hz = lerp(-18, -3, t);
+    } else if (p < 0.84) {
+      const t = (p - 0.70) / 0.14;
       hx = lerp(24, cov.x, t);
       hy = lerp(cov.y + 24, cov.y - 2, t);
       hz = -5;
-    } else if (p < 0.93) {
-      const t = Math.sin(((p - 0.78) / 0.15) * Math.PI);
+    } else if (p < 0.94) {
+      const t = Math.sin(((p - 0.84) / 0.10) * Math.PI);
       boltSlide = t;
       hx = b.x - t * 24;
       hy = b.y + 2;
       hz = -5;
     } else {
-      const t = (p - 0.93) / 0.07;
+      const t = (p - 0.94) / 0.06;
       hx = lerp(b.x, rest.x, t);
       hy = lerp(b.y, rest.y, t);
       hz = lerp(-5, 0, t);
@@ -1190,6 +1210,8 @@ function drawDynamicLeftHandAndAction(
   ctx.restore();
 }
 
+function gOr(ctx) { return ctx; }
+
 function makeModSignature(equippedMods) {
   if (!equippedMods || typeof equippedMods !== "object") return "none";
   const keys = Object.keys(equippedMods).filter((k) => equippedMods[k]).sort();
@@ -1201,7 +1223,7 @@ function getWeaponCanvas(weaponId, rawWeaponId = "", equippedMods = null) {
   const rawUpper = String(rawWeaponId || "").toUpperCase();
   const modelId = (GL_WEAPON_IDS.has(rawUpper) || rawUpper.startsWith("GL")) ? "gl" : resolveWeaponModelId(weaponId);
   const uidKey = rawWeaponId || weaponId || modelId;
-  const cacheKey = `v10px_${modelId}__${uidKey}__${makeModSignature(equippedMods)}`;
+  const cacheKey = `v101px_${modelId}__${uidKey}__${makeModSignature(equippedMods)}`;
 
   if (spriteCache.has(cacheKey)) return spriteCache.get(cacheKey);
   if (spriteCache.size >= MAX_CACHE_ENTRIES) {
@@ -1216,7 +1238,9 @@ function getWeaponCanvas(weaponId, rawWeaponId = "", equippedMods = null) {
   g.imageSmoothingEnabled = false;
   renderWeaponModel(g, modelId, uidKey, equippedMods);
 
-  const cached = { canvas: c, spec: WEAPON_SPECS[modelId] || WEAPON_SPECS.rifle };
+  const baseSpec = WEAPON_SPECS[modelId] || WEAPON_SPECS.rifle;
+  const ejectOverride = (modelId === "rifle" && BULLPUP_IDS.has(rawUpper)) ? pObj(-16, 10, -8) : baseSpec.eject;
+  const cached = { canvas: c, spec: { ...baseSpec, eject: ejectOverride } };
   spriteCache.set(cacheKey, cached);
   return cached;
 }
@@ -1226,7 +1250,7 @@ function computeReloadPose(modelId, prog, reloadType = "") {
   if (reloadType === "belt_lmg") {
     const hold = p < 0.14 ? p / 0.14 : (p > 0.90 ? (1 - p) / 0.10 : 1);
     const slam = (p >= 0.72 && p <= 0.80) ? Math.sin(((p - 0.72) / 0.08) * Math.PI) : 0;
-    const rack = (p >= 0.82 && p <= 0.93) ? Math.sin(((p - 0.82) / 0.11) * Math.PI) : 0;
+    const rack = (p >= 0.84 && p <= 0.94) ? Math.sin(((p - 0.84) / 0.10) * Math.PI) : 0;
     return {
       dipY: hold * 26 + slam * 14 + rack * 6,
       shiftX: -hold * 12 + rack * 10,
@@ -1333,14 +1357,15 @@ export function getWeaponMuzzlePos(cw, ch, weaponId = "rifle", zoom = 1, riotAct
   return leftHand ? { x: cw - mz.x, y: mz.y } : mz;
 }
 
-function spawnShell(weaponId) {
-  const modelId = resolveWeaponModelId(weaponId);
+function emitShellAtOrigin(modelId, count = 1) {
   const spec = WEAPON_SPECS[modelId];
   const origin = fxState.lastEjectWorld;
   if (!spec || !origin) return;
   if (THROWABLE_IDS.has(modelId)) return;
 
   const dirSign = fxState.lastLeftHand ? -1 : 1;
+  const minDim = Math.min(fxState.lastViewport.cw || 390, fxState.lastViewport.ch || 700);
+  const vScale = Math.max(0.68, Math.min(1.12, minDim / 410));
 
   if (!spec.shellColor) {
     for (let i = 0; i < 7; i++) {
@@ -1348,9 +1373,9 @@ function spawnShell(weaponId) {
       fxState.puffs.push({
         x: origin.x + (Math.random() - 0.5) * 14,
         y: origin.y + (Math.random() - 0.5) * 14,
-        vx: dirSign * (40 + Math.random() * 80),
-        vy: 20 + Math.random() * 70,
-        r: 8 + Math.random() * 10,
+        vx: dirSign * (40 + Math.random() * 80) * vScale,
+        vy: (20 + Math.random() * 70) * vScale,
+        r: (8 + Math.random() * 10) * vScale,
         life: 0,
         maxLife: 0.45 + Math.random() * 0.25,
       });
@@ -1358,21 +1383,37 @@ function spawnShell(weaponId) {
     return;
   }
 
-  if (fxState.shells.length >= MAX_SHELLS) fxState.shells.shift();
   const [sw, sh] = spec.shellSize || [7, 3.5];
-  fxState.shells.push({
-    x: origin.x,
-    y: origin.y,
-    vx: dirSign * (115 + Math.random() * 105),
-    vy: -(165 + Math.random() * 95),
-    rot: Math.random() * Math.PI * 2,
-    vrot: (Math.random() > 0.5 ? 1 : -1) * (12 + Math.random() * 12),
-    w: sw,
-    h: sh,
-    color: spec.shellColor,
-    life: 0,
-    maxLife: 0.72,
-  });
+  const n = Math.max(1, Math.min(2, count));
+  for (let k = 0; k < n; k++) {
+    if (fxState.shells.length >= MAX_SHELLS) fxState.shells.shift();
+    fxState.shells.push({
+      x: origin.x + k * dirSign * 4,
+      y: origin.y - k * 3,
+      vx: dirSign * (95 + Math.random() * 85 + k * 24) * vScale,
+      vy: -(140 + Math.random() * 75 + k * 18) * vScale,
+      gravity: 780 * vScale,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() > 0.5 ? 1 : -1) * (12 + Math.random() * 12),
+      w: sw * vScale,
+      h: sh * vScale,
+      color: spec.shellColor,
+      life: 0,
+      maxLife: 0.68,
+    });
+  }
+}
+
+function spawnShell(weaponId, rawId = "", count = 1) {
+  const modelId = resolveWeaponModelId(weaponId);
+  const key = String(rawId || modelId);
+  if (fxState.lastEjectWorld && fxState.lastEjectWeaponId === key) {
+    emitShellAtOrigin(modelId, count);
+  } else {
+    // 剛切槍或剛旋轉方向時，排入待退殼佇列，於當幀投影出正確拋殼窗座標後立刻退殼
+    fxState.pendingShells.push({ modelId, count });
+    if (fxState.pendingShells.length > 4) fxState.pendingShells.shift();
+  }
 }
 
 export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}) {
@@ -1380,19 +1421,43 @@ export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}
   const rawUpper = String(rawId || "").toUpperCase();
   const modelId = (GL_WEAPON_IDS.has(rawUpper) || rawUpper.startsWith("GL")) ? "gl" : resolveWeaponModelId(weaponId);
   const rt = resolveReloadType(modelId, rawId, opts?.reloadType || "");
+  const isSup = Boolean(opts?.silenced || soundStyle === "suppressed" || BUILTIN_SUPPRESSED_IDS.has(rawUpper));
+
+  if (fxState.lastRawWeaponId !== rawUpper) {
+    fxState.dp12ShotsSincePump = 0;
+  }
 
   fxState.lastWeaponId = modelId;
-  fxState.soundStyle = soundStyle;
+  fxState.lastRawWeaponId = rawUpper;
+  fxState.soundStyle = isSup ? "suppressed" : "tactical";
   fxState.recoil = 1;
   fxState.flashSeed = Math.random();
   fxState.flashUntil = THROWABLE_IDS.has(modelId)
     ? 0
-    : performance.now() + (soundStyle === "suppressed" ? 36 : 62);
+    : performance.now() + (isSup ? 34 : 62);
+
+  // 彈鏈機槍射擊時推進彈鏈捲動進度
+  if (rt === "belt_lmg" || modelId === "lmg") {
+    fxState.beltFeedTarget += 1;
+  }
 
   if (rt === "revolver_gl") {
-    // 六發輪轉榴彈槍每發轉動 60 度
     fxState.glCylinderTarget += Math.PI / 3;
-    return;
+    return { pumped: false };
+  }
+
+  // DP-12（SG10）雙管泵動：連打 2 發才觸發一次拉護木上膛並雙殼齊退
+  if (DOUBLE_PUMP_IDS.has(rawUpper)) {
+    fxState.dp12ShotsSincePump += 1;
+    if (fxState.dp12ShotsSincePump >= 2) {
+      fxState.dp12ShotsSincePump = 0;
+      fxState.pumpStartMs = performance.now() + 80;
+      fxState.pumpDurMs = 460;
+      fxState.pumpShellSpawned = false;
+      fxState.pumpShellCount = 2;
+      return { pumped: true };
+    }
+    return { pumped: false };
   }
 
   const isPump = Boolean(opts?.isPump) || rt === "pump_gl" || (modelId === "shotgun" && !opts?.isAuto && isPumpShotgunId(modelId, rawId, rt));
@@ -1400,25 +1465,29 @@ export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}
     fxState.pumpStartMs = performance.now() + 80;
     fxState.pumpDurMs = 440;
     fxState.pumpShellSpawned = false;
-  } else if (rt !== "break_gl") {
-    spawnShell(modelId);
+    fxState.pumpShellCount = 1;
+    return { pumped: true };
   }
+
+  if (rt !== "break_gl") {
+    spawnShell(modelId, rawId, 1);
+  }
+  return { pumped: false };
 }
 
 function drawMuzzleFlash(ctx, x, y, style, seed) {
   const isSup = style === "suppressed";
-  const isHeavy = style === "heavy";
-  const sc = isSup ? 0.45 : (isHeavy ? 1.35 : 1.0);
+  const sc = isSup ? 0.42 : 1.0;
   const rOut = (18 + seed * 8) * sc;
   const rIn = (9 + seed * 4) * sc;
 
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(seed * Math.PI);
-  ctx.fillStyle = isSup ? "rgba(148, 163, 184, 0.65)" : "rgba(251, 146, 60, 0.9)";
+  ctx.fillStyle = isSup ? "rgba(148, 163, 184, 0.55)" : "rgba(251, 146, 60, 0.9)";
   ctx.fillRect(-rOut, -rIn * 0.45, rOut * 2, rIn * 0.9);
   ctx.fillRect(-rIn * 0.45, -rOut, rIn * 0.9, rOut * 2);
-  ctx.fillStyle = isSup ? "rgba(226, 232, 240, 0.85)" : "#fef08a";
+  ctx.fillStyle = isSup ? "rgba(226, 232, 240, 0.78)" : "#fef08a";
   ctx.fillRect(-rIn * 0.75, -rIn * 0.75, rIn * 1.5, rIn * 1.5);
   ctx.restore();
 }
@@ -1435,17 +1504,31 @@ export function stepAndDrawWeaponFx({
   const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0.016;
   const rawUpper = String(rawWeaponId || "").toUpperCase();
   const modelId = (GL_WEAPON_IDS.has(rawUpper) || rawUpper.startsWith("GL")) ? "gl" : resolveWeaponModelId(weaponId);
-  const uidKey = rawWeaponId || weaponId;
+  const uidKey = rawWeaponId || weaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
+
+  // 視窗尺寸變化（直／橫切換）或切換武器時，自動使舊拋殼座標失效以防偏移
+  if (fxState.lastViewport.cw !== cw || fxState.lastViewport.ch !== ch) {
+    fxState.lastViewport = { cw, ch };
+    fxState.lastEjectWorld = null;
+    fxState.lastEjectWeaponId = "";
+  }
+  if (fxState.lastRawWeaponId !== rawUpper) {
+    fxState.lastRawWeaponId = rawUpper;
+    fxState.dp12ShotsSincePump = 0;
+    fxState.lastEjectWeaponId = "";
+  }
+
   fxState.lastWeaponId = modelId;
   fxState.lastLeftHand = Boolean(leftHand);
   fxState.glCylinderAngle += (fxState.glCylinderTarget - fxState.glCylinderAngle) * Math.min(1, safeDt * 14);
+  fxState.beltFeedPhase += (fxState.beltFeedTarget - fxState.beltFeedPhase) * Math.min(1, safeDt * 24);
 
   for (let i = fxState.shells.length - 1; i >= 0; i--) {
     const s = fxState.shells[i];
     s.life += safeDt;
     if (s.life >= s.maxLife) { fxState.shells.splice(i, 1); continue; }
-    s.vy += 820 * safeDt;
+    s.vy += (s.gravity || 780) * safeDt;
     s.x += s.vx * safeDt;
     s.y += s.vy * safeDt;
     s.rot += s.vrot * safeDt;
@@ -1468,6 +1551,8 @@ export function stepAndDrawWeaponFx({
   const drawGun = !hidden && zoom <= 1 && actionHide < 0.96;
   const isPumpSg = isPumpShotgunId(modelId, uidKey, rt);
   const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
+  if (isReloading) fxState.dp12ShotsSincePump = 0;
+
   const totalDur = reloadStartAt > 0 && reloadingUntil > reloadStartAt ? (reloadingUntil - reloadStartAt) : reloadMs;
   const reloadProg = isReloading
     ? (reloadStartAt > 0 ? clamp01((now - reloadStartAt) / Math.max(1, totalDur)) : clamp01(1 - (reloadingUntil - now) / Math.max(1, reloadMs)))
@@ -1486,7 +1571,7 @@ export function stepAndDrawWeaponFx({
         pumpSlide = Math.sin(pp * Math.PI);
         if (pp >= 0.46 && !fxState.pumpShellSpawned) {
           fxState.pumpShellSpawned = true;
-          spawnShell(modelId === "gl" ? "gl" : "shotgun");
+          spawnShell(modelId === "gl" ? "gl" : "shotgun", uidKey, fxState.pumpShellCount || 1);
         }
       } else if (elapsed > fxState.pumpDurMs) {
         fxState.pumpStartMs = 0;
@@ -1496,7 +1581,7 @@ export function stepAndDrawWeaponFx({
 
   const flashActive = performance.now() < fxState.flashUntil && !THROWABLE_IDS.has(modelId);
 
-  // ── 優先走 Three.js 真 3D 第一人稱武器渲染（含彈鏈機槍開蓋、六發輪轉榴彈與分段換彈） ──
+  // ── 優先走 Three.js 真 3D 第一人稱武器渲染（含彈鏈捲動、左手扶鏈換彈與分段換彈） ──
   let rendered3D = false;
   try {
     const res3d = updateAndRenderWeapon3D({
@@ -1508,11 +1593,15 @@ export function stepAndDrawWeaponFx({
       recoil: fxState.recoil,
       flashActive, flashStyle: fxState.soundStyle, pumpSlide,
       glCylinderAngle: fxState.glCylinderAngle,
+      beltFeedPhase: fxState.beltFeedPhase,
     });
     if (res3d?.rendered) {
       rendered3D = true;
       fxState.lastMuzzleWorld = res3d.muzzleScreen || null;
-      if (res3d.ejectScreen) fxState.lastEjectWorld = res3d.ejectScreen;
+      if (res3d.ejectScreen) {
+        fxState.lastEjectWorld = res3d.ejectScreen;
+        fxState.lastEjectWeaponId = String(uidKey);
+      }
     }
   } catch (_) {
     rendered3D = false;
@@ -1554,6 +1643,7 @@ export function stepAndDrawWeaponFx({
       );
       fxState.lastMuzzleWorld = leftHand ? { x: cw - tf.muzzle.x, y: tf.muzzle.y } : tf.muzzle;
       fxState.lastEjectWorld = leftHand ? { x: cw - tf.eject.x, y: tf.eject.y } : tf.eject;
+      fxState.lastEjectWeaponId = String(uidKey);
 
       ctx.save();
       if (leftHand) {
@@ -1591,6 +1681,14 @@ export function stepAndDrawWeaponFx({
       ctx.restore();
     } else {
       fxState.lastMuzzleWorld = null;
+    }
+  }
+
+  // 若有排隊中的退殼（剛切槍／剛轉向的第一發），於最新拋殼座標算出後立即補發
+  if (fxState.pendingShells.length > 0 && fxState.lastEjectWorld) {
+    while (fxState.pendingShells.length > 0) {
+      const item = fxState.pendingShells.shift();
+      emitShellAtOrigin(item.modelId, item.count);
     }
   }
 
