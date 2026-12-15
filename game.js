@@ -3,7 +3,7 @@
 // 1. 方案一 DEM 隱藏高程快取：戶外自動查詢地表高程並鎖定 1F，樓層控制僅於室內空間作戰模式解鎖
 // 2. 室內雙模式（通用人形 vs. 自拍穿著特徵）：純本機抽取 HSV 直方圖（不上傳照片）、強制 AI 人形驗證與撞衫提醒
 // 3. VR 雙眼 SBS 透視＋藍牙手把／雙分離 Joy-Con＋頭手分離瞄準系統完整整合
-// 4. 每日 3 次 60 秒遭遇戰、一鍵組隊邀請連結、PvP 擊殺嘲諷貼圖與自訂文字卡片
+// 4. 機械瞄準系統（ar/br/smg/lmg/shotgun/pistol 無倍鏡時啟用；狙擊/射手/火箭/榴彈維持原版）＋60 秒遭遇戰＋擊殺嘲諷
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -18,7 +18,7 @@ import {
 } from "./party.js?v=9.0";
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, showMapAlert, setDungeonMarkers, updateTacMap,
-} from "./map.js?v=10.1";
+} from "./map.js?v=10.5";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M, INTERACT_RANGE_EXTRACT_M, DUNGEON_MODES,
   SKIRMISH_DAILY_MAX, startSkirmishRun, isSkirmishActive,
@@ -54,7 +54,7 @@ import {
 } from "./scene3d.js?v=10.0";
 import {
   initGamepad, stepGamepad, getGamepadStatus, resetSplitAim, triggerGamepadRumble,
-} from "./gamepad.js?v=10.5";
+} from "./gamepad.js?v=10.5.1";
 import {
   getWeaponMuzzlePos, triggerWeaponFireFx,
 } from "./weapons_fx.js?v=10.0";
@@ -66,10 +66,10 @@ import {
 } from "./tutorial.js?v=9.0";
 import {
   initBagUi, openBagModal, renderBagView, setActiveBagCat, ensureQuickSupplies, ensureApparelState,
-} from "./bag_ui.js?v=10.1";
+} from "./bag_ui.js?v=10.5";
 import {
   initArmoryUi, renderArmoryModal,
-} from "./armory_ui.js?v=10.1";
+} from "./armory_ui.js?v=10.5";
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyC1QRkAQxLVimw_xJfeUcgqZRzXiN45xIg",
@@ -201,6 +201,13 @@ const isPumpShotgun = (w) => Boolean(
 const isShellByShellWeapon = (w) => Boolean(
   w && (isPumpShotgun(w) || w.reloadType === "revolver_gl" || w.reloadType === "pump_gl")
 );
+
+// ── v10.5 機械瞄準資格判斷（排除狙擊、射手、火箭筒、40mm 榴彈與已裝高倍鏡槍械） ──
+function canUseIronSight(w) {
+  if (!w || state.rocketEquipped || state.heldThrowable || state.riotActive) return false;
+  if (w.cat === "sniper" || w.cat === "dmr" || w.cat === "launcher" || isLauncherWeapon(w)) return false;
+  return !Array.isArray(w.scopes) || w.scopes.length <= 1;
+}
 
 const HELMET_TIERS = {
   1: { tier: 1, name: "T1 戰術頭盔", maxHp: 60,  reduce: 0.40 },
@@ -381,7 +388,7 @@ const state = {
   weaponIdx: 0, ammo: STARTER_LOADOUT_IDS.map((id) => (WEAPON_MAP.get(id)?.mag || 30)),
   reloadingUntil: 0, reloadStartAt: 0, reloadTotalMs: 1500,
   pumpReloadActive: false, pumpNextShellAt: 0, pumpShellIntervalMs: PUMP_SHELL_RELOAD_MS,
-  equipUntil: 0, equipMs: 600, actionFx: null, scopeIdx: 0, spreadDeg: 1.9,
+  equipUntil: 0, equipMs: 600, actionFx: null, scopeIdx: 0, ironSightActive: false, spreadDeg: 1.9,
   firing: false, lastShotMs: 0, lastFireAt: 0, fireSeq: 0,
   riotActive: false, riotHp: RIOT_MAX_HP, riotBrokenUntil: 0,
   prevWeaponBeforeRiot: 0, rocketEquipped: false, rocketDist: 52,
@@ -470,7 +477,6 @@ function rgbToHsv(r, g, b) {
 }
 
 function classifyHsvBin(h, s, v) {
-  // 0:黑, 1:灰, 2:白, 3:紅, 4:橘, 5:黃, 6:綠, 7:青, 8:藍, 9:紫, 10:粉, 11:棕
   if (v < 0.22) return 0;
   if (s < 0.18) return v > 0.72 ? 2 : 1;
   if (h < 15 || h >= 342) return v < 0.55 ? 11 : 3;
@@ -508,7 +514,6 @@ function extractClothingSigFromVideo(video, normBox) {
     const lowerBins = new Array(12).fill(0);
     let uTotal = 0, lTotal = 0;
 
-    // 僅取軀幹中央 25%~75% 寬度，避開背景邊緣雜訊
     for (let y = 12; y < 58; y++) {
       const isUpper = y >= 12 && y <= 34;
       const isLower = y >= 36 && y <= 57;
@@ -571,7 +576,6 @@ async function captureSelfClothingFeature() {
       return;
     }
 
-    // 選取畫面中面積最大的人形框
     persons.sort((a, b) => (b.bbox[2] * b.bbox[3]) - (a.bbox[2] * a.bbox[3]));
     const best = persons[0];
     const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
@@ -586,7 +590,6 @@ async function captureSelfClothingFeature() {
       return;
     }
 
-    // 繪製純本機預覽圖（絕不上傳）
     const prevCanvas = $("cloth-scan-canvas");
     if (prevCanvas) {
       const pCtx = prevCanvas.getContext("2d");
@@ -596,7 +599,6 @@ async function captureSelfClothingFeature() {
       }
     }
 
-    // 撞衫提醒檢查（比對附近 40m 內已有建檔的玩家）
     let clashName = "";
     state.enemies.forEach((e) => {
       if (!e || !e.clothingSig || clashName) return;
@@ -713,7 +715,6 @@ function isSameIndoorCqbPlane(otherInIndoor) {
 }
 
 function triggerHaptic(type) {
-  // 同步驅動藍牙手把震動
   if (state.gamepadConnected) {
     const rumbleType = (type === "headshot" || type === "kill")
       ? "headshot"
@@ -796,6 +797,7 @@ function startWeaponEquip(w, isPostThrow = false) {
   state.equipUntil = now + dur;
   clearReloadState();
   state.scopeIdx = 0;
+  state.ironSightActive = false;
   state.firing = false;
 }
 
@@ -820,6 +822,7 @@ function triggerSupplyAction(itemId) {
     const dur = itemId === "plate" ? 1200 : 1000;
     clearReloadState();
     state.scopeIdx = 0;
+    state.ironSightActive = false;
     state.firing = false;
     state.actionFx = { type: itemId, startAt: now, endAt: now + dur };
     updateHudDom();
@@ -853,7 +856,7 @@ function restoreTestVehicleSession(won = false) {
   clearTestVehicles();
   if (state.testVehicleSnapshot) { applyVitalsSnapshot(state.testVehicleSnapshot); state.testVehicleSnapshot = null; }
   else { state.hp = MAX_HP; state.armorHp = state.maxArmorHp || MAX_ARMOR_HP; }
-  state.deadUntil = 0; state.firing = false; state.riotActive = false;
+  state.deadUntil = 0; state.firing = false; state.riotActive = false; state.ironSightActive = false;
   state.lastDamagedAt = 0; state.hpRegenActive = false;
   $("death-overlay")?.classList.add("hidden");
   playTone("loot");
@@ -1019,7 +1022,6 @@ function syncAiModeUi() {
     summaryEl.textContent = state.clothingSig?.summary ? `已建檔：${state.clothingSig.summary}` : "尚未建檔";
   }
 
-  // 方案一：樓層控制僅在室內空間作戰時顯示，戶外強制鎖定 1F
   $("floor-ctrl-wrap")?.classList.toggle("hidden", !isIndoor);
   if (!isIndoor && state.floor !== 1) state.floor = 1;
 
@@ -1893,14 +1895,14 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
   if (state.hp <= 0) {
     if (!state.inDungeon && (opts.fromTestVehicle || hasActiveTestVehicle())) { restoreTestVehicleSession(false); return; }
     if (!state.dungeon?.site?.isTest) state.deaths += 1;
-    state.firing = false; state.riotActive = false; state.heldThrowable = null; state.fragEquipped = false; state.rocketEquipped = false;
+    state.firing = false; state.riotActive = false; state.ironSightActive = false;
+    state.heldThrowable = null; state.fragEquipped = false; state.rocketEquipped = false;
     clearReloadState();
     if (state.inDungeon && state.dungeon) {
       state.dungeon.spectating = true; state.dungeon.wipeEndAt = now + 5000;
       showToast(`💀 你在副本中遭 ${attackerName} 擊倒！進入 5 秒搶救倒數`, 2400);
     } else {
       state.deadUntil = now + RESPAWN_MS;
-      // PvP 擊倒時組裝擊殺嘲諷卡片
       if (opts.isPvp) {
         const killerObj = opts.fromUid ? state.enemies.get(opts.fromUid) : null;
         const kt = killerObj?.killTaunt || { stickerId: "cool", text: "太輕鬆了" };
@@ -1924,6 +1926,10 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
 function getCurrentZoom() {
   if (state.rocketEquipped || state.heldThrowable) return 1;
   const w = getCurrentWeapon();
+  if (state.ironSightActive) {
+    if (canUseIronSight(w)) return 1.12;
+    state.ironSightActive = false;
+  }
   return w.cat === "shotgun" ? 1 : (w.scopes[state.scopeIdx % w.scopes.length] || 1);
 }
 
@@ -1992,8 +1998,9 @@ function startReload() {
     : (w.ammo === "rocket" ? Number(state.rockets || 0) : Number(state.ammoReserve?.[w.ammo] || 0));
   if (reserve <= 0) { showToast(`⚠️ ${w.ammo.toUpperCase()} 備彈已耗盡，請至商店購買彈藥`, 1600); return; }
 
-  if (state.scopeIdx !== 0) {
+  if (state.scopeIdx !== 0 || state.ironSightActive) {
     state.scopeIdx = 0;
+    state.ironSightActive = false;
     playReloadStage("scope_out");
   }
   state.firing = false;
@@ -2032,7 +2039,7 @@ function equipThrowable(type) {
     return;
   }
   state.heldThrowable = type; state.lastThrowableType = type; state.fragEquipped = type === "frag";
-  state.rocketEquipped = false; clearReloadState(); state.scopeIdx = 0; state.firing = false;
+  state.rocketEquipped = false; clearReloadState(); state.scopeIdx = 0; state.ironSightActive = false; state.firing = false;
   state.equipMs = 260; state.equipUntil = nowMs() + 260;
   syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
   showToast(`${labelMap[type]}已手持：調整鏡頭仰角控距 (2~30m)，按射擊鍵投出`, 1600);
@@ -2228,7 +2235,7 @@ function fireOneShot() {
   const activeFovH = state.vrMode ? 62 : (viewW > ch ? 74 : 58);
   const chPos = getCrosshairCenter(state, cw, ch, now);
   const spreadPx = clamp(calcEffectiveSpreadDeg(state, w, zoom, now) * (viewW / (activeFovH / zoom)), 10, Math.min(viewW, ch) * 0.44);
-  const mz = getWeaponMuzzlePos(viewW, ch, w.modelId || w.id, zoom, state.riotActive, state.leftHand);
+  const mz = getWeaponMuzzlePos(viewW, ch, w.modelId || w.id, zoom, state.riotActive, state.leftHand, Boolean(state.ironSightActive));
   const projected = getProjectedTargets(state, cw, ch, zoom, now);
   const apBoost = now < (state.apAmmoUntil || 0) ? 1.5 : 1;
   const ammoInfo = window.WeaponDB?.getAmmo?.(w.ammo) || { vehicleDmgMult: 0.35 };
@@ -2841,7 +2848,7 @@ function restoreTestVehicleSnapshot(reason = "測試載具結束") {
   if (!s) return;
   applyVitalsSnapshot(s);
   if (typeof s.deaths === "number") state.deaths = s.deaths;
-  state.deadUntil = 0; state.firing = false; state.riotActive = false; state.testVehicleSnapshot = null;
+  state.deadUntil = 0; state.firing = false; state.riotActive = false; state.ironSightActive = false; state.testVehicleSnapshot = null;
   state.lastDamagedAt = 0; state.hpRegenActive = false;
   $("death-overlay")?.classList.add("hidden"); playTone("loot");
   showToast(`🧪 ${reason}：已立即回復測試前血量、護甲、護盾、彈藥與消耗品！`, 2600);
@@ -2884,7 +2891,7 @@ function exitDevTestMode(silent = false) {
     state.craftParts = { ...b.craftParts }; state.tierBlueprints = { ...b.tierBlueprints }; state.brokenBlueprints = b.brokenBlueprints;
     state.devBackupSnapshot = null;
   }
-  state.weaponIdx = 0; captureAcLedger();
+  state.weaponIdx = 0; state.ironSightActive = false; captureAcLedger();
   if (!silent) showToast("🛠️ 測試者模式已關閉：所有信用、榮譽、服飾與裝備已恢復原樣", 2400);
 }
 
@@ -3236,7 +3243,6 @@ function updateHudDom() {
   }
   if ($("hud-weight-pill")) $("hud-weight-pill").textContent = `${Number(bagSum.totalWeight).toFixed(1)}kg · ${bagSum.pct}%`;
 
-  // 方案一：樓層控制僅於室內空間作戰顯示
   $("floor-ctrl-wrap")?.classList.toggle("hidden", state.aiMode !== "indoor");
   if ($("hud-floor")) $("hud-floor").textContent = `${state.floor}F`;
 
@@ -3244,7 +3250,6 @@ function updateHudDom() {
   if ($("hud-heading")) $("hud-heading").textContent = `${String(Math.round(state.heading)).padStart(3, "0")}° ${cardinal(state.heading)} · ${Math.round(state.pitch)}°`;
   if ($("hud-online")) $("hud-online").textContent = `在線 ${state.enemies.size + 1}`;
 
-  // 每日 3 次 60 秒遭遇戰快捷鈕狀態
   const daily = ensureDailyReset(state);
   const skRem = Math.max(0, SKIRMISH_DAILY_MAX - Number(daily.skirmishCount || 0));
   const skBtn = $("btn-skirmish");
@@ -3345,9 +3350,19 @@ function updateHudDom() {
     }
   }
 
+  // ── v10.5 瞄準鏡／機械瞄準按鈕與黑框顯示（狙擊/射手/火箭/榴彈維持原版） ──
   const zoom = getCurrentZoom(), scopeBtn = $("btn-scope");
-  if (scopeBtn) { scopeBtn.textContent = curW.cat === "shotgun" ? "🔍 無鏡" : `🔍 ${zoom}x`; scopeBtn.disabled = curW.cat === "shotgun" || curW.scopes.length <= 1 || Boolean(state.heldThrowable); }
-  $("scope-overlay")?.classList.toggle("hidden", zoom <= 1 || state.vrMode);
+  const ironEligible = canUseIronSight(curW);
+  if (scopeBtn) {
+    if (ironEligible) {
+      scopeBtn.textContent = state.ironSightActive ? "🎯 機瞄" : "🎯 1x";
+      scopeBtn.disabled = Boolean(state.heldThrowable || state.riotActive);
+    } else {
+      scopeBtn.textContent = curW.cat === "shotgun" ? "🔍 無鏡" : `🔍 ${zoom}x`;
+      scopeBtn.disabled = curW.cat === "shotgun" || curW.scopes.length <= 1 || Boolean(state.heldThrowable);
+    }
+  }
+  $("scope-overlay")?.classList.toggle("hidden", zoom <= 1 || Boolean(state.ironSightActive) || state.vrMode);
   if ($("scope-label")) $("scope-label").textContent = `${zoom}x`;
 
   const ac = getAcLockState(), acBanner = $("ac-banner");
@@ -3437,7 +3452,7 @@ async function enterBattlefield(isGoogle = false) {
   state.isDevChen = state.codename.trim().toLowerCase() === "chen";
   state.devTestMode = false; state.devGodMode = false; state.devBackupSnapshot = null; state.testVehicleSnapshot = null; state.testRoadSnapshot = null;
   state.isGoogle = isGoogle; state.sessionId = generateSessionId(); state.loginTs = nowMs(); state.acViolations = 0;
-  state.lastDamagedAt = 0; state.hpRegenActive = false; state.floor = 1;
+  state.lastDamagedAt = 0; state.hpRegenActive = false; state.floor = 1; state.ironSightActive = false;
   state.forcedShieldUntil = state.loginTs + FORCE_PROTECT_MS;
   coverAmbientMean = null; coverDarkStreak = 0;
 
@@ -3473,7 +3488,6 @@ async function enterBattlefield(isGoogle = false) {
   refreshNearbyParkSites(state.lat, state.lng, false).then(() => syncDungeonMapPins());
   startTutorial(false);
 
-  // 若透過室內 CQB 邀請連結進入，自動提示並切換至室內空間作戰
   if (pendingCqbInvite) {
     pendingCqbInvite = false;
     setTimeout(() => { if (state.inGame && !state.inDungeon) setAiVisionMode("indoor"); }, 800);
@@ -3487,7 +3501,7 @@ async function logoutToLobby(isKicked = false) {
   if (state.testVehicleSnapshot) restoreTestVehicleSnapshot("登出取消測試");
   if (state.testRoadSnapshot) restoreTestRoadSnapshot(false);
   state.inGame = false; state.firing = false; state.riotActive = false; state.rocketEquipped = false;
-  state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null;
+  state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false;
   state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiCrowdWarn = false;
   state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0;
   clearReloadState();
@@ -3510,7 +3524,6 @@ function mainLoop(ts) {
   lastFrameMs = ts;
   const now = nowMs();
 
-  // v10.5 原生藍牙手把＋雙分離 Joy-Con＋頭手分離瞄準輪詢
   stepGamepad(state, dt, now);
 
   if (state.devTestMode && state.devGodMode) { state.hp = MAX_HP; state.deadUntil = 0; }
@@ -3781,6 +3794,15 @@ function cycleScopeZoom() {
   const now = nowMs();
   if (state.heldThrowable || now < (state.equipUntil || 0) || now < (state.actionFx?.endAt || 0) || now < (state.reloadingUntil || 0)) return;
   const w = getCurrentWeapon();
+  if (canUseIronSight(w)) {
+    state.ironSightActive = !state.ironSightActive;
+    state.scopeIdx = 0;
+    if (state.ironSightActive) resetSplitAim(state);
+    playReloadStage(state.ironSightActive ? "scope_in" : "scope_out");
+    updateHudDom();
+    return;
+  }
+  state.ironSightActive = false;
   if (w.cat === "shotgun" || w.scopes.length <= 1) return;
   state.scopeIdx = (state.scopeIdx + 1) % w.scopes.length;
   if (state.scopeIdx > 0) resetSplitAim(state);
@@ -4001,7 +4023,6 @@ function bindUiEvents() {
   on("btn-mt-map", "click", () => { syncDungeonMapPins(); openTacMap(); });
   on("btn-mt-abandon", "click", () => { abandonActiveMission(state); });
 
-  // 方案一：樓層加減僅在室內空間作戰生效
   on("btn-floor-up", "click", () => {
     if (state.aiMode !== "indoor") return;
     state.floor = clamp(state.floor + 1, -5, 99);
