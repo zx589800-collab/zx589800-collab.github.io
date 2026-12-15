@@ -1,10 +1,10 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 (獨立戰術地圖模組 map.js)
+// GLOBAL AR HUNT v10.1 (獨立戰術地圖模組 map.js)
 // 更新：
-// 1. 突圍模式於戰術地圖標示每 10 分鐘輪換的公園綠色撤出口（10m 撤離圈＋倒數計時＋頂欄距離顯示）
-// 2. 進入副本後自動隱藏該副本範圍內的野外寶箱與路邊 NPC，突圍專屬掉落箱照常顯示
-// 3. 大型公園圖釘同步顯示 4h 普通 / 2h 困難難度輪替狀態；載具圖釘區分悍馬車／裝甲車／坦克
-// 4. 保留事件氣泡 8 秒自動消失、街道／暗黑底圖切換與火箭預覽圈
+// 1. 新增真人敵人雙位面隔離（突圍內外、室內 CQB 內外）與遮蔽物隱蔽隱藏過濾，與 AR／小雷達 100% 同步
+// 2. 大型公園圖釘改以各公園 site.id 獨立計算 4h 普通 / 2h 困難輪替狀態與倒數
+// 3. 補齊全 7 種載具圖示與標記尺寸（皮卡、UGV、悍馬、APC、IFV、坦克、武裝直升機）
+// 4. 保留突圍 10 分鐘動態撤出口標記、副本內隱藏野外事件與 8 秒事件氣泡
 // ==========================================================
 import {
   getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
@@ -37,6 +37,7 @@ const COLORS = {
   rocket: "#fb923c",
   vehicle: "#f97316",
   humvee: "#eab308",
+  heli: "#ef4444",
   npc: "#a855f7",
   extract: "#22c55e",
 };
@@ -109,6 +110,21 @@ function isHiddenByDungeon(state, lat, lng) {
   }
   const r = s.isAirdrop ? 65 : Math.max(85, s.radiusM || 80);
   return deps.distMeters(s.centerLat ?? s.lat, s.centerLng ?? s.lng, lat, lng) <= r;
+}
+
+// ── 雙位面隔離判定（突圍內外 + 室內 CQB 內外） ──
+function isSameCombatPlane(state, other) {
+  const selfInExt = Boolean(state?.inDungeon && state.dungeon?.modeId === "extraction");
+  const otherInExt = Boolean(other?.inExtraction);
+  if (selfInExt !== otherInExt) return false;
+  if (selfInExt && otherInExt) {
+    const selfId = String(state.dungeon?.site?.id || "");
+    const otherId = String(other.extractionSiteId || "");
+    if (selfId && otherId && selfId !== otherId) return false;
+  }
+  const selfInIndoor = state?.aiMode === "indoor";
+  if (selfInIndoor !== Boolean(other?.inIndoorCqb)) return false;
+  return true;
 }
 
 function clearTimedMapTip() {
@@ -318,7 +334,6 @@ function renderDungeonMarkers() {
   if (!dungeonGroup || !window.L) return;
   const L = window.L;
   const now = nowMs();
-  const extCyc = getExtractionCycleInfo(now);
   dungeonGroup.clearLayers();
 
   pendingDungeonItems.forEach((item) => {
@@ -328,13 +343,15 @@ function renderDungeonMarkers() {
     const isLargePark = Boolean(item.isLargePark || item.variantId === "extraction_park");
     const col = resolveDungeonMarkerColor(item);
 
-    // 1) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘（顯示 4h 普通 / 2h 困難輪替）
+    // 1) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘（依各自 item.id 獨立計算 4h 普通 / 2h 困難輪替）
     if (isLargePark && Array.isArray(item.polygon) && item.polygon.length >= 3) {
+      const extCyc = getExtractionCycleInfo(now, item.id);
+      const parkCol = extCyc.isHard ? "#f97316" : "#10b981";
       L.polygon(item.polygon, {
-        color: col,
+        color: parkCol,
         weight: 2.2,
         dashArray: "6 4",
-        fillColor: col,
+        fillColor: parkCol,
         fillOpacity: 0.14,
         interactive: false,
       }).addTo(dungeonGroup);
@@ -345,7 +362,7 @@ function renderDungeonMarkers() {
         radius: 9,
         color: "#fef08a",
         weight: 2.6,
-        fillColor: col,
+        fillColor: parkCol,
         fillOpacity: 0.98,
       }).addTo(dungeonGroup);
 
@@ -573,15 +590,21 @@ export function updateTacMap(state, force = false) {
       const vLat = veh.dispLat ?? veh.lat;
       const vLng = veh.dispLng ?? veh.lng;
       const d = Math.round(deps.distMeters(state.lat, state.lng, vLat, vLng));
-      const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee");
+      const k = String(veh.kind || "");
+      const iconMap = {
+        pickup: "🛻", ugv: "🤖", humvee: "🚙", apc: "🚜", ifv: "🚜", tank: "🛡️", heli: "🚁",
+      };
+      const vIcon = iconMap[k] || (veh.isHumvee ? "🚙" : (veh.isTank ? "🛡️" : "🚜"));
+      const fillCol = k === "heli" ? COLORS.heli : ((k === "humvee" || k === "pickup") ? COLORS.humvee : COLORS.vehicle);
+      const rad = (veh.isTank || k === "heli") ? 9.5 : ((k === "humvee" || k === "pickup" || k === "ugv") ? 7.5 : 8.5);
       const mk = L.circleMarker([vLat, vLng], {
-        radius: veh.isTank ? 9.5 : (isHumvee ? 7.5 : 8.5),
+        radius: rad,
         color: "#fef08a",
         weight: 2.4,
-        fillColor: isHumvee ? COLORS.humvee : COLORS.vehicle,
+        fillColor: fillCol,
         fillOpacity: 0.98,
       }).addTo(entityGroup);
-      bindClickTip(mk, vLat, vLng, `${isHumvee ? "🚙" : "🚜"} [T${veh.tier || 3}] ${veh.name} · ${d}m`);
+      bindClickTip(mk, vLat, vLng, `${vIcon} [T${veh.tier || 3}] ${veh.name} · ${d}m`);
     });
   }
 
@@ -598,12 +621,16 @@ export function updateTacMap(state, force = false) {
     bindClickTip(mk, m.lat, m.lng, `💚 醫療包 · ${d}m`);
   });
 
-  // 3) 隊友與真人敵人
+  // 3) 隊友與真人敵人（非隊友套用突圍／室內 CQB 雙位面隔離與遮蔽隱藏）
   let allyCount = 0;
   state.enemies.forEach((e) => {
     const isAlly = checkIsAlly(e, state);
     if (isAlly) allyCount += 1;
     if ((e.deadUntil || 0) > now) return;
+    if (!isAlly) {
+      if (!isSameCombatPlane(state, e)) return;
+      if (e.inCover && !e.peeking) return;
+    }
 
     const lat = e.dispLat ?? e.lat;
     const lng = e.dispLng ?? e.lng;
