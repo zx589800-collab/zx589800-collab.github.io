@@ -2,8 +2,8 @@
 // GLOBAL AR HUNT v10.1 - 主戰場核心控制器 (game.js 總串接覆蓋版 - 上半部)
 // 1. 串接 6 大類服飾裝備與工作台（ownedApparel / equippedApparel 雲端存檔與 3D 外觀同步）
 // 2. 射擊自動判定內建消音／加裝消音器音效與火光；串接 DP-12（SG10）兩發才拉護木音效
-// 3. 副本／突圍內鎖定室內 CQB 開關，並於下半部補齊 PvP 爆裂物／閃光彈同步與 7 款載具測試面板
-// 4. 完整保留脫戰 5 秒自動回血、大型公園各自輪替、動態組隊難度與戰鬥鎖定防濫用
+// 3. 新增隱藏 PvP 槍械減傷係數（PVP_GUN_DMG_MULT）並修正 PvP 爆頭／四肢重複乘算，不影響副本怪與載具
+// 4. 副本／突圍內鎖定室內 CQB 開關，並於下半部補齊 PvP 爆裂物／閃光彈同步與 7 款載具測試面板
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -80,6 +80,7 @@ const HP_REGEN_PER_SEC = 3;
 const MEDKIT_PICKUP_M = 8;
 const MEDKIT_HEAL = 40;
 const MAX_HP = 100;
+const PVP_GUN_DMG_MULT = 0.45; // 隱藏 PvP 槍械減傷係數（不顯示於 UI，僅套用於真人互射）
 const MAX_ARMOR_HP = 200;
 const RIOT_MAX_HP = 300;
 const RIOT_BROKEN_CD_MS = RIOT_BROKEN_RESET_MS;
@@ -669,14 +670,12 @@ async function setAiVisionMode(targetMode) {
   const mode = (targetMode === "indoor" || targetMode === "outdoor") ? targetMode : "off";
   const now = nowMs();
 
-  // 副本與突圍進行中禁止開啟室內 CQB，避免與同公園玩家互相隱形
   if (mode === "indoor" && state.inDungeon) {
     syncAiModeUi();
     showToast("🚫 副本與突圍進行中禁止開啟室內空間作戰模式", 2000);
     return false;
   }
 
-  // 防濫用：戰鬥鎖定期間禁止開啟或關閉「室內空間作戰」，避免殘血切位面隱形躲傷害
   if ((mode === "indoor" || state.aiMode === "indoor") && mode !== state.aiMode && now < (state.shieldLockUntil || 0)) {
     syncAiModeUi();
     showToast(`🔒 戰鬥未脫離（剩 ${fmtMMSS(state.shieldLockUntil - now)}），禁止切換室內空間作戰模式`, 2200);
@@ -1469,9 +1468,12 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
       const hAbsorb = Math.min(state.helmetHp, Math.round(dmg * hMeta.reduce));
       state.helmetHp -= hAbsorb; dmg = Math.max(1, dmg - hAbsorb); playTone("ricochet"); triggerHaptic("shield_hit");
       if (state.helmetHp <= 0) { state.helmetHp = 0; state.helmetTier = 0; showToast("🪖 頭盔已破碎！後續爆頭將造成真實傷害", 2200); }
-    } else { dmg = Math.round(dmg * 2.0); playTone("hurt"); triggerHaptic("hurt"); }
+    } else {
+      if (!opts.isPvp) dmg = Math.round(dmg * 2.0);
+      playTone("hurt"); triggerHaptic("hurt");
+    }
   } else if (hitZone === "limb") {
-    dmg = Math.max(1, Math.round(dmg * 0.85));
+    if (!opts.isPvp) dmg = Math.max(1, Math.round(dmg * 0.85));
     state.crippledUntil = Math.max(state.crippledUntil || 0, now + 4000); playTone("hurt"); triggerHaptic("hurt");
   } else if ((state.armorHp || 0) > 0) {
     const armorNeed = Math.round(dmg * 0.7);
@@ -1790,7 +1792,6 @@ function fireOneShot() {
     isPump,
     silenced,
   });
-  // DP-12（SG10）連打 2 發後 fxRes.pumped 才為 true，一般泵動霰彈每發皆為 true
   if (fxRes?.pumped) {
     setTimeout(() => {
       if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack");
@@ -1908,14 +1909,15 @@ function fireOneShot() {
       if (!isSameExtractionPlane(bestHit.raw.inExtraction, bestHit.raw.extractionSiteId)) continue;
       if (!isSameIndoorCqbPlane(bestHit.raw.inIndoorCqb)) continue;
       if (isNpcSafeModeActive() || bestHit.raw.npcSafe) { blockedNpcSafeTip = true; continue; }
+      const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT));
       if (!playedHitSound) {
         playTone(zone === "head" ? "headshot" : "hit");
         if (zone === "head") triggerHaptic("headshot");
         playedHitSound = true;
       }
-      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: zone === "head" ? "#facc15" : "#ff4d5e", label: isShotgun ? `-${dmg}` : `${zoneTag} -${dmg}`, endMs: now + 240 });
+      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: zone === "head" ? "#facc15" : "#ff4d5e", label: isShotgun ? `-${pvpDmg}` : `${zoneTag} -${pvpDmg}`, endMs: now + 240 });
       const prev = pvpBatch.get(bestHit.raw.uid) || { dmg: 0, head: false, zone, hpEst: Number(bestHit.raw.hp ?? 100) };
-      prev.dmg += dmg; if (zone === "head") { prev.head = true; prev.zone = "head"; }
+      prev.dmg += pvpDmg; if (zone === "head") { prev.head = true; prev.zone = "head"; }
       pvpBatch.set(bestHit.raw.uid, prev);
     }
   }
@@ -1960,7 +1962,6 @@ function stepProjectiles(now) {
           }
         }
       });
-      // PvP 破片手榴彈同步爆傷（免傷隊友、依雙位面隔離過濾）
       if (!isNpcSafeModeActive()) {
         state.enemies.forEach((e, uid) => {
           if (!e || (e.deadUntil || 0) > now || e.npcSafe || isAllyPlayer(e, state)) return;
@@ -1983,7 +1984,6 @@ function stepProjectiles(now) {
           if (m.chargeEndAt) { m.chargeEndAt = 0; showToast("⚡ 閃光彈成功中斷首領大招蓄力！", 2000); }
         }
       });
-      // PvP 閃光彈雙機致盲事件（依規則：含未背對之隊友亦會受致盲影響）
       if (!isNpcSafeModeActive()) {
         state.enemies.forEach((e, uid) => {
           if (!e || (e.deadUntil || 0) > now || e.npcSafe) return;
@@ -2027,7 +2027,6 @@ function stepProjectiles(now) {
         }
       }
     });
-    // PvP 火箭筒／40mm 榴彈同步爆傷（隊友免傷、依雙位面隔離過濾）
     if (!isNpcSafeModeActive()) {
       state.enemies.forEach((e, uid) => {
         if (!e || (e.deadUntil || 0) > now || e.npcSafe || isAllyPlayer(e, state)) return;
@@ -2116,7 +2115,6 @@ async function enterDungeon(useKey = false, isJoin = false) {
   if (!res.ok) { showToast(`⚠️ ${res.error}`, 2400); return; }
   if (res.consumedKey && res.consumedKeyId && !state.devTestMode) state.inv[res.consumedKeyId] = Math.max(0, (state.inv[res.consumedKeyId] || 0) - 1);
 
-  // 進入副本／突圍時自動關閉室內 CQB 模式，避免與同公園玩家互相隱形
   if (state.aiMode === "indoor") {
     state.aiMode = "off";
     state.aiEnabled = false;
