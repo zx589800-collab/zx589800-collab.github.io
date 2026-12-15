@@ -1,10 +1,10 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 遊戲幣經濟、商店、純重量負重、補給配額消耗與交易所模組 (shop.js)
+// GLOBAL AR HUNT v10.5 - 遊戲幣經濟、商店、純重量負重、補給配額消耗與交易所模組 (shop.js)
 // 更新：
-// 1. 副本與突圍進行中全面鎖定商店開啟、購買、出售與交易所（重中之重）
-// 2. 恢復針劑冷卻縮短為 3 秒、抗彈板改為 0 秒冷卻
-// 3. 改採純重量制（取消格數顯示，保留堆疊上限）；已擁有槍械與配件不計入包包重量，僅副本撿獲品計重
-// 4. 統一所有物資單重常數並匯出給 bag_ui.js 共用，確保負重總數與單項重量 100% 一致
+// 1. 移除商店內舊版「戰術背包升級／購買」項目（背包、防彈背心與服飾統一移入工作台與包包管理）
+// 2. 修正戰利品變現卡標題與防呆過濾，防止誤將服飾／背包／防彈背心視為戰利品變現或上架
+// 3. ensureDailyReset() 新增 skirmishCount（每日 3 次 60 秒遭遇戰）跨日重置支援
+// 4. 完整保留副本／突圍交易鎖定、純重量制負重、交易所與月度續獎池同步
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -66,6 +66,7 @@ export const SUPPLY_UNIT_WEIGHT = {
   smoke: 0.38,
 };
 
+// 保留匯出供 bag_ui.js / game.js 計算負重上限（背包與防彈背心已改由工作台製作，商店不再販售）
 export const BAG_TIERS = [
   { tier: 1, name: "無背包（戰術腰包）", maxWeight: 35, price: 0,    desc: "基礎出勤負重上限 35 kg（已擁有槍械與配件不計重）" },
   { tier: 2, name: "I 級輕型突擊包",     maxWeight: 45, price: 350,  desc: "擴充至 45 kg，減緩高負重晃動" },
@@ -117,6 +118,14 @@ function isTradeBlockedInDungeon(st) {
     deps?.showToast?.("🚫 副本與突圍進行中嚴禁購買或販售物品，請先撤離！", 2000);
     return true;
   }
+  return false;
+}
+
+// ── 防止服飾／背包／防彈背心被當作一般戰利品誤賣 ──
+function isProtectedWearableLoot(it) {
+  if (!it) return true;
+  if (it.kind === "apparel" || it.kind === "bag" || it.kind === "vest") return true;
+  if (it.slot && ["head", "shirt", "vest", "pants", "shoes", "bag"].includes(it.slot)) return true;
   return false;
 }
 
@@ -176,11 +185,13 @@ export function ensureDailyReset(state) {
       medCoinCount: 0,
       hellKeyBought: 0,
       adReviveCount: 0,
+      skirmishCount: 0,
     };
   } else {
     if (typeof state.daily.medCoinCount !== "number") state.daily.medCoinCount = 0;
     if (typeof state.daily.hellKeyBought !== "number") state.daily.hellKeyBought = 0;
     if (typeof state.daily.adReviveCount !== "number") state.daily.adReviveCount = 0;
+    if (typeof state.daily.skirmishCount !== "number") state.daily.skirmishCount = 0;
   }
   return state.daily;
 }
@@ -198,7 +209,7 @@ export function getBagMeta(tier = 1) {
   return BAG_TIERS.find((b) => b.tier === tier) || BAG_TIERS[0];
 }
 
-// ── V10.0 純重量負重計算：已擁有槍械與配件不計入包包重量，僅副本撿獲品（lootBag）計重 ──
+// ── 純重量負重計算：已擁有槍械與配件不計入包包重量，僅副本撿獲品（lootBag）計重 ──
 export function getLootBagSummary(state) {
   const bag = Array.isArray(state?.lootBag) ? state.lootBag : [];
   let totalCoins = 0;
@@ -207,9 +218,11 @@ export function getLootBagSummary(state) {
 
   bag.forEach((it) => {
     const qty = Math.max(1, Number(it?.count || 1));
-    lootCount += qty;
-    totalCoins += Number(it?.sellCoins || 25) * qty;
     totalWeight += Number(it?.weight || 0.25) * qty;
+    if (!isProtectedWearableLoot(it)) {
+      lootCount += qty;
+      totalCoins += Number(it?.sellCoins || 25) * qty;
+    }
   });
 
   if (state?.inv && typeof state.inv === "object") {
@@ -290,14 +303,15 @@ export function sellAllLootInShop(bonusMult = 1) {
   const st = deps.getState();
   if (isTradeBlockedInDungeon(st)) return 0;
   const bag = Array.isArray(st?.lootBag) ? st.lootBag : [];
-  if (bag.length === 0) {
-    deps.showToast("🎒 背包內目前沒有戰利品可出售", 1500);
+  const sellable = bag.filter((it) => !isProtectedWearableLoot(it));
+  if (sellable.length === 0) {
+    deps.showToast("🎒 背包內目前沒有可變現的戰利品", 1500);
     return 0;
   }
-  const baseCoins = bag.reduce((s, it) => s + Number(it?.sellCoins || 25) * Math.max(1, Number(it?.count || 1)), 0);
+  const baseCoins = sellable.reduce((s, it) => s + Number(it?.sellCoins || 25) * Math.max(1, Number(it?.count || 1)), 0);
   const earned = Math.round(baseCoins * bonusMult);
-  const count = bag.reduce((s, it) => s + Math.max(1, Number(it?.count || 1)), 0);
-  st.lootBag = [];
+  const count = sellable.reduce((s, it) => s + Math.max(1, Number(it?.count || 1)), 0);
+  st.lootBag = bag.filter((it) => isProtectedWearableLoot(it));
   if (!st.devTestMode) st.coins = (st.coins || 0) + earned;
   deps.playTone?.("loot");
   deps.showToast(`💰 已出售 ${count} 件戰利品！${st.devTestMode ? "（測試模式無限信用）" : `獲得 ＋${earned} 戰爭信用`}`, 2000);
@@ -305,26 +319,6 @@ export function sellAllLootInShop(bonusMult = 1) {
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
   return earned;
-}
-
-function upgradeBagTier(targetBag) {
-  const st = deps.getState();
-  if (isTradeBlockedInDungeon(st)) return;
-  if ((st.bagTier || 1) >= targetBag.tier) return;
-  if (!st.devTestMode) {
-    if ((st.coins || 0) < targetBag.price) {
-      deps.showToast(`🪙 戰爭信用不足（需要 ${targetBag.price} 幣）`, 1500);
-      return;
-    }
-    st.coins -= targetBag.price;
-  }
-  st.bagTier = targetBag.tier;
-  st.maxBagWeight = targetBag.maxWeight;
-  deps.playTone?.("loot");
-  deps.showToast(`🎒 已升級為【${targetBag.name}】（負重上限 ${targetBag.maxWeight} kg${st.devTestMode ? " · 測試免費" : ""}）`, 2200);
-  renderShopModal();
-  deps.updateHudDom?.();
-  deps.syncSelf?.(true);
 }
 
 function buyThrowableItem(tItem) {
@@ -411,7 +405,7 @@ async function buyMonthlyLotteryTicket() {
 }
 
 // ==========================================================
-// V10.0 交易所與月度續獎池（支援 Firestore 雲端同步＋本機備援）
+// V10.5 交易所與月度續獎池（支援 Firestore 雲端同步＋本機備援）
 // ==========================================================
 function loadLocalExchangeState() {
   try {
@@ -532,7 +526,7 @@ function getSellableItemsForExchange(st) {
     }
   });
   (st.lootBag || []).forEach((lt, idx) => {
-    if (lt.kind === "raidWeapon" || lt.kind === "raidMod") return;
+    if (lt.kind === "raidWeapon" || lt.kind === "raidMod" || isProtectedWearableLoot(lt)) return;
     out.push({
       key: `loot:${idx}`,
       itemKind: "loot",
@@ -943,7 +937,7 @@ export function renderShopModal() {
   if ($("daily-med-info")) {
     $("daily-med-info").textContent = isDev
       ? "🛠️ 測試者模式：無限信用 / 無限榮譽，所有商店物品皆免費購買（關閉後還原原數值）"
-      : `今日醫療包賺幣：${daily.medCoinCount}/${MEDKIT_COIN_DAILY_MAX} 次（每次 +${MEDKIT_COIN_REWARD}）· 匯率 1 榮譽幣 = ${HONOR_TO_COINS_RATE} 信用`;
+      : `今日醫療包賺幣：${daily.medCoinCount}/${MEDKIT_COIN_DAILY_MAX} 次（每次 +${MEDKIT_COIN_REWARD}）· 背包／防彈背心請至工作台製作`;
   }
   const signBtn = $("btn-daily-signin");
   if (signBtn) {
@@ -1038,35 +1032,33 @@ export function renderShopModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // 1) 純重量戰術背包狀態、T1~T5 細項零件總數與戰利品變現卡
+  // 1) 戰利品快速變現卡（僅變現副本／寶箱戰利品，不包含背包、防彈背心與服飾）
   const lootSum = getLootBagSummary(st);
-  const bag = st.lootBag || [];
-  const nextBag = BAG_TIERS.find((b) => b.tier === lootSum.tier + 1) || null;
+  const sellableLoot = (st.lootBag || []).filter((it) => !isProtectedWearableLoot(it));
   const tb = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
   const totalPartsCount = Object.values(st.craftParts || {}).reduce((s, v) => s + Math.max(0, Number(v || 0)), 0);
   const previewChips = lootSum.count > 0
-    ? bag.slice(0, 6).map((it) => {
+    ? sellableLoot.slice(0, 6).map((it) => {
         const ts = LOOT_TIER_STYLE[it.tier] || LOOT_TIER_STYLE[1];
         const qtyTxt = (it.count || 1) > 1 ? `x${it.count}` : "";
         return `<span style="color:${ts.color};font-weight:700;">[T${it.tier || 1}] ${escHtml(it.name)}${qtyTxt}</span>`;
-      }).join("、") + (bag.length > 6 ? ` 等 ${lootSum.count} 件` : "")
-    : "目前尚無戰利品（擊毀裝甲車、開啟戰利品箱可獲得）";
+      }).join("、") + (sellableLoot.length > 6 ? ` 等 ${lootSum.count} 件` : "")
+    : "目前尚無可變現戰利品（擊毀裝甲車、開啟戰利品箱可獲得）";
 
-  const maxArm = st.maxArmorHp || 200;
-  const bagCard = document.createElement("div");
-  bagCard.className = "shop-item";
-  bagCard.style.borderColor = lootSum.overweight ? "rgba(239, 68, 68, 0.7)" : "rgba(56, 189, 248, 0.55)";
-  bagCard.innerHTML = `
+  const lootCard = document.createElement("div");
+  lootCard.className = "shop-item";
+  lootCard.style.borderColor = lootSum.overweight ? "rgba(239, 68, 68, 0.7)" : "rgba(56, 189, 248, 0.55)";
+  lootCard.innerHTML = `
     <div class="shop-item-info">
-      <b>🎒 ${escHtml(lootSum.bagName)}</b>（負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span> · 衣甲 <b>${Math.round(st.armorHp ?? maxArm)}/${maxArm}</b>）
+      <b>💰 戰利品快速變現</b>（目前負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span>）
       <div class="muted">🔩 五級細項零件共 <b>${totalPartsCount}</b> 件 · 📜 藍圖 T1:${tb.t1 || 0} T2:${tb.t2 || 0} T3:${tb.t3 || 0} T4:${tb.t4 || 0} T5:${tb.t5 || 0} · 🧩 破碎:${st.brokenBlueprints || 0}</div>
       <div class="muted">${previewChips}</div>
     </div>
     ${lootSum.count > 0
       ? `<button type="button" class="btn-mini gold js-sell-all-loot">💰 變現 +${lootSum.totalCoins}</button>`
       : `<button type="button" class="btn-mini" disabled>空戰利品</button>`}`;
-  bagCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
-  list.appendChild(bagCard);
+  lootCard.querySelector(".js-sell-all-loot")?.addEventListener("click", () => sellAllLootInShop(1));
+  list.appendChild(lootCard);
 
   // 2) 月度續獎池彩券（每人每月限購 1 張、0 kg）
   const curMonth = getMonthKey();
@@ -1085,31 +1077,7 @@ export function renderShopModal() {
   lotBtn?.addEventListener("click", buyMonthlyLotteryTicket);
   list.appendChild(lotCard);
 
-  // 3) 下一階戰術背包升級卡（純重量制）
-  const upgCard = document.createElement("div");
-  upgCard.className = "shop-item";
-  upgCard.style.borderColor = "rgba(251, 191, 36, 0.48)";
-  if (nextBag) {
-    upgCard.innerHTML = `
-      <div class="shop-item-info">
-        <b>⬆️ 升級背包：${escHtml(nextBag.name)}</b>（負重上限 ${nextBag.maxWeight} kg）
-        <div class="muted">${nextBag.desc}</div>
-      </div>
-      <button type="button" class="btn-mini gold js-upg-bag">${isDev ? "免費" : `${nextBag.price} 幣`}</button>`;
-    const uBtn = upgCard.querySelector(".js-upg-bag");
-    if (!isDev && (st.coins || 0) < nextBag.price) uBtn?.classList.add("cant-afford");
-    uBtn?.addEventListener("click", () => upgradeBagTier(nextBag));
-  } else {
-    upgCard.innerHTML = `
-      <div class="shop-item-info">
-        <b>🏆 戰術背包已達頂階（III 級特勤重裝背囊 · 70 kg）</b>
-        <div class="muted">已擁有最高負重容量</div>
-      </div>
-      <button type="button" class="btn-mini accent" disabled>已滿階</button>`;
-  }
-  list.appendChild(upgCard);
-
-  // 4) 戰術投擲道具
+  // 3) 戰術投擲道具
   THROWABLE_SHOP_ITEMS.forEach((tItem) => {
     const bagCnt = Number(st.inv?.[tItem.id] || 0);
     const eqCnt = Number(st.quickThrowables?.[tItem.id] || 0);
@@ -1128,7 +1096,7 @@ export function renderShopModal() {
     list.appendChild(row);
   });
 
-  // 5) 戰術消耗品與副本鑰匙清單
+  // 4) 戰術消耗品與副本鑰匙清單
   SHOP_ITEMS.forEach((item) => {
     const owned = st.inv[item.id] || 0;
     const maxStack = (typeof window !== "undefined" && window.ItemDB?.getItemStackLimit?.("inv", item.id)) || 15;
@@ -1159,7 +1127,7 @@ export function renderShopModal() {
     list.appendChild(row);
   });
 
-  // 6) 7 大彈藥包販賣區
+  // 5) 7 大彈藥包販賣區
   AMMO_SHOP_ITEMS.forEach((ammoItem) => {
     const curCount = ammoItem.id === "rocket"
       ? (st.rockets || 0)
@@ -1246,7 +1214,6 @@ export function useSupplyItem(itemId) {
     }
   };
 
-  // 抗彈板：0 秒冷卻（可連續換板）
   if (item.id === "plate") {
     const maxArmor = st.maxArmorHp || 200;
     if ((st.armorHp ?? maxArmor) >= maxArmor) {
@@ -1263,7 +1230,6 @@ export function useSupplyItem(itemId) {
     return;
   }
 
-  // 恢復針劑：冷卻 3 秒
   if (item.id === "med") {
     if (st.hp >= 100) { deps.showToast("💚 血量已滿 (100/100)", 1200); return; }
     const cdLeft = (st.itemCdUntil.med || 0) - now;
