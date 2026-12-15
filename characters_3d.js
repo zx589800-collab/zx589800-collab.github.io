@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.1 - 精細 3D 關節人物建模、6 大類服飾即時換裝與骨架動畫系統 (characters_3d.js)
+// GLOBAL AR HUNT v10.5 - 精細 3D 關節人物建模、全陣營 43 款服飾通用換裝與 DEM 高程系統 (characters_3d.js)
 // 1. 全面串接 apparel_data.js（帽子/頭盔、衣服、外衣/防彈背心、褲子、鞋子、包包 6 大類即時 3D 換裝）
-// 2. 細化角色 3D 建模層次：短袖露膚與戰術手套、防彈背心彈匣袋/護肩/護頸/無線電、護膝與腿掛槍套、厚底軍靴、五階戰術背包與外骨骼支架
-// 3. 完整保留全 18 種敵軍 3D 模型與動畫（機械戰犬、FPV自殺機、重裝巨無霸、光學迷彩特勤、爆裂衝鋒兵等）
-// 4. 匯出 applyLowReadyPose 與 buildProfileForPlayer 供包包 3D 展示台與主戰場 100% 同步共用
+// 2. 新增路邊 NPC（隨機混搭 T1~T3 輕戰術／生活裝，保留紫鏡）與副本／突圍人形怪（依兵種＋T1~T5 階級自動配裝）通用 43 款新服裝
+// 3. 方案一 DEM 隱藏高程同步：戶外 3D 人物自動套用地表高程差 (elevDiffM) 並鎖定樓層差為 0；樓層差僅在室內 CQB 生效
+// 4. 完整保留全 18 種敵軍 3D 模型與特殊辨識特徵（戰犬、FPV、醫護紅十字、噴火罐、炸藥桶、迷彩等）及包包展示台共用匯出
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -44,6 +44,60 @@ const MOB_STYLE_MAP = {
 
 const characterPool = new Map();
 const _targetPos = new THREE.Vector3();
+
+function hashSeed(str) {
+  const s = String(str || "0");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function getApparelPoolBySlot(slot) {
+  if (typeof window === "undefined") return [];
+  const db = window.ApparelDB;
+  if (db) {
+    if (typeof db.getBySlot === "function") {
+      const res = db.getBySlot(slot);
+      if (Array.isArray(res) && res.length) return res;
+    }
+    const all = typeof db.getAll === "function"
+      ? db.getAll()
+      : (Array.isArray(db.items) ? db.items : (Array.isArray(db.list) ? db.list : (Array.isArray(db.ITEMS) ? db.ITEMS : null)));
+    if (Array.isArray(all) && all.length) {
+      return all.filter((it) => it && (it.slot === slot || it.cat === slot || it.category === slot));
+    }
+  }
+  if (Array.isArray(window.APPAREL_DATA)) {
+    return window.APPAREL_DATA.filter((it) => it && (it.slot === slot || it.cat === slot || it.category === slot));
+  }
+  return [];
+}
+
+function pickApparelItem(slot, seedKey, { minTier = 1, maxTier = 5, preferStyles = null, excludeStyles = null } = {}) {
+  const pool = getApparelPoolBySlot(slot);
+  if (!pool.length) return null;
+
+  let filtered = pool.filter((it) => {
+    const t = Number(it.tier || 1);
+    return t >= minTier && t <= maxTier;
+  });
+  if (!filtered.length) filtered = pool;
+
+  if (Array.isArray(excludeStyles) && excludeStyles.length) {
+    const clean = filtered.filter((it) => !excludeStyles.includes(it.style));
+    if (clean.length) filtered = clean;
+  }
+  if (Array.isArray(preferStyles) && preferStyles.length) {
+    const pref = filtered.filter((it) => preferStyles.includes(it.style));
+    if (pref.length) filtered = pref;
+  }
+
+  const idx = hashSeed(`${seedKey}_${slot}`) % filtered.length;
+  return filtered[idx] || null;
+}
 
 function pickColor(palette, idx, fallback) {
   const n = Number(idx);
@@ -331,11 +385,9 @@ function buildHeadgear3D(head, profile) {
   // 防彈頭盔系列（helmet / fast / altyn / exo）
   addPart(head, 0.315, 0.145, 0.315, hCol, [0, 0.27, 0.005], { metalness: 0.38, roughness: 0.48 });
   addPart(head, 0.305, 0.095, 0.19, hCol, [0, 0.185, 0.072], { metalness: 0.38, roughness: 0.48 });
-  // 頭盔下巴固定帶
   addPart(head, 0.28, 0.025, 0.04, 0x18181b, [0, 0.06, -0.05], { roughness: 0.85 });
 
   if (style === "fast") {
-    // 戰術側軌＋雙側降噪耳機＋NVG 支架
     addPart(head, 0.335, 0.035, 0.18, aCol, [0, 0.23, -0.01], { metalness: 0.65 });
     addPart(head, 0.048, 0.105, 0.095, 0x18181b, [-0.165, 0.165, 0.01], { roughness: 0.65 });
     addPart(head, 0.048, 0.105, 0.095, 0x18181b, [0.165, 0.165, 0.01], { roughness: 0.65 });
@@ -343,13 +395,11 @@ function buildHeadgear3D(head, profile) {
     addPart(head, 0.032, 0.032, 0.045, visorCol, [-0.03, 0.31, -0.205], { emissive: visorCol, emissiveIntensity: 1.0 });
     addPart(head, 0.032, 0.032, 0.045, visorCol, [0.03, 0.31, -0.205], { emissive: visorCol, emissiveIntensity: 1.0 });
   } else if (style === "altyn") {
-    // 重型鈦合金防彈面罩＋視窗狹縫
     addPart(head, 0.33, 0.19, 0.06, aCol, [0, 0.155, -0.155], { metalness: 0.65, roughness: 0.35 });
     addPart(head, 0.22, 0.042, 0.068, 0x090d16, [0, 0.195, -0.162], { roughness: 0.2, metalness: 0.8 });
     addPart(head, 0.045, 0.07, 0.06, 0x475569, [-0.17, 0.21, -0.02], { metalness: 0.75 });
     addPart(head, 0.045, 0.07, 0.06, 0x475569, [0.17, 0.21, -0.02], { metalness: 0.75 });
   } else if (style === "exo") {
-    // T5 奈米光學戰術盔：全包覆流線護面＋發光光學護目＋雙側感測天線
     addPart(head, 0.33, 0.24, 0.32, hCol, [0, 0.185, -0.008], { metalness: 0.72, roughness: 0.25 });
     addPart(head, 0.27, 0.085, 0.045, aCol, [0, 0.20, -0.168], {
       emissive: aCol, emissiveIntensity: 1.4, roughness: 0.15,
@@ -371,7 +421,6 @@ function buildVest3D(torso, profile, torsoW) {
   const aCol = vestAcc ?? 0x0f172a;
 
   if (style === "coat") {
-    // 都市防風戰術外套：翻領＋雙側拉鍊口袋＋開襟線條
     addPart(torso, torsoW + 0.03, 0.48, 0.26, vCol, [0, 0.25, 0], { roughness: 0.75 });
     addPart(torso, 0.025, 0.46, 0.02, aCol, [0, 0.25, -0.132], { metalness: 0.5 });
     addPart(torso, torsoW * 0.78, 0.075, 0.24, aCol, [0, 0.505, 0.01], { roughness: 0.72 });
@@ -381,7 +430,6 @@ function buildVest3D(torso, profile, torsoW) {
   }
 
   if (style === "rig") {
-    // 輕量戰術胸掛：胸前 3 聯彈匣袋＋雙肩織帶
     addPart(torso, torsoW + 0.02, 0.22, 0.265, vCol, [0, 0.24, 0], { roughness: 0.76 });
     for (let i = -1; i <= 1; i++) {
       addPart(torso, 0.095, 0.13, 0.055, aCol, [i * 0.115, 0.21, -0.148], { roughness: 0.72 });
@@ -391,17 +439,14 @@ function buildVest3D(torso, profile, torsoW) {
     return;
   }
 
-  // 防彈背心本體（plate / jpc / heavy / jugg / exo）
   const isHeavy = style === "heavy" || style === "jugg" || style === "exo" || isBoss || isHeavyMg || isJuggernaut;
   addPart(torso, torsoW + 0.04, isHeavy ? 0.42 : 0.37, isHeavy ? 0.30 : 0.28, vCol, [0, 0.27, 0], {
     roughness: style === "exo" ? 0.38 : 0.68, metalness: style === "exo" ? 0.65 : 0.22,
   });
-  // 前後立體插板輪廓＋MOLLE 橫條
   addPart(torso, torsoW * 0.78, 0.28, 0.028, aCol, [0, 0.28, -0.148], { roughness: 0.65, metalness: 0.25 });
   for (let i = -1; i <= 1; i++) {
     addPart(torso, 0.092, 0.125, 0.052, aCol, [i * 0.112, 0.18, -0.165], { roughness: 0.72 });
   }
-  // 胸口行政袋／識別貼＋肩帶＋無線電天線
   addPart(torso, 0.16, 0.068, 0.032, aCol, [0, 0.36, -0.158], { roughness: 0.65 });
   addPart(torso, 0.09, 0.06, 0.295, aCol, [-0.15, 0.495, 0], { roughness: 0.7 });
   addPart(torso, 0.09, 0.06, 0.295, aCol, [0.15, 0.495, 0], { roughness: 0.7 });
@@ -422,7 +467,6 @@ function buildVest3D(torso, profile, torsoW) {
   }
 
   if (style === "exo") {
-    // T5 奈米外骨骼重甲發光動力核心與雙肩支撐架
     addPart(torso, 0.11, 0.08, 0.032, aCol, [0, 0.35, -0.174], { emissive: aCol, emissiveIntensity: 1.5 });
     addPart(torso, 0.035, 0.46, 0.04, 0x475569, [-0.21, 0.29, 0.165], { metalness: 0.85, roughness: 0.25 });
     addPart(torso, 0.035, 0.46, 0.04, 0x475569, [0.21, 0.29, 0.165], { metalness: 0.85, roughness: 0.25 });
@@ -443,7 +487,6 @@ function buildBackpack3D(torso, profile) {
   const aCol = bagAcc ?? 0x1e293b;
 
   if (style === "waist") {
-    // 輕裝後腰包
     addPart(torso, 0.24, 0.12, 0.09, bCol, [0, 0.04, 0.17], { roughness: 0.8 });
     addPart(torso, 0.18, 0.05, 0.025, aCol, [0, 0.04, 0.22], { roughness: 0.7 });
     return;
@@ -459,14 +502,12 @@ function buildBackpack3D(torso, profile) {
   if (style === "medium") {
     addPart(torso, 0.34, 0.40, 0.17, bCol, [0, 0.30, 0.225], { roughness: 0.8 });
     addPart(torso, 0.26, 0.16, 0.05, aCol, [0, 0.22, 0.32], { roughness: 0.75 });
-    // 雙側水壺／雜物袋＋頂部捲墊
     addPart(torso, 0.075, 0.20, 0.11, aCol, [-0.205, 0.24, 0.22], { roughness: 0.78 });
     addPart(torso, 0.075, 0.20, 0.11, aCol, [0.205, 0.24, 0.22], { roughness: 0.78 });
     addPart(torso, 0.36, 0.09, 0.10, aCol, [0, 0.52, 0.22], { roughness: 0.85 });
     return;
   }
 
-  // large / exo 重裝遠征囊與外骨骼重裝囊
   addPart(torso, 0.38, 0.48, 0.22, bCol, [0, 0.31, 0.25], { roughness: style === "exo" ? 0.42 : 0.78, metalness: style === "exo" ? 0.55 : 0.12 });
   addPart(torso, 0.39, 0.10, 0.24, aCol, [0, 0.54, 0.25], { roughness: 0.72 });
   addPart(torso, 0.09, 0.26, 0.14, aCol, [-0.23, 0.26, 0.24], { roughness: 0.78 });
@@ -512,7 +553,7 @@ export function createCharacterRig(profile) {
   addPart(pelvis, 0.065, 0.13, 0.10, 0x1e293b, [torsoW * 0.52, -0.04, 0.01], { roughness: 0.75 });
   addPart(pelvis, 0.06, 0.11, 0.11, 0x334155, [-torsoW * 0.52, -0.02, 0.02], { roughness: 0.78 });
 
-  // 雙腿（含工裝側袋、護膝、大腿護片、外骨骼支架與精細高筒靴）
+  // 雙腿
   const pAcc = pantsAcc ?? 0x1e293b;
   const sAcc = shoeAcc ?? 0x090d16;
   const makeLeg = (side) => {
@@ -520,13 +561,11 @@ export function createCharacterRig(profile) {
     hip.position.set(side * (isFemale ? 0.105 : 0.115), 0.76, 0);
     bodyPivot.add(hip);
     addPart(hip, 0.165, 0.36, 0.175, pantsCol, [0, -0.18, 0], { roughness: 0.84 });
-    // 工裝大腿側袋／防彈腿片
     if (pantsStyle === "armor" || pantsStyle === "exo") {
       addPart(hip, 0.182, 0.19, 0.188, pAcc, [0, -0.17, 0], { metalness: 0.52, roughness: 0.42 });
     } else {
       addPart(hip, 0.036, 0.13, 0.11, pAcc, [side * 0.088, -0.17, 0.01], { roughness: 0.8 });
     }
-    // 護膝
     const kneeCol = (pantsStyle === "kneepad" || pantsStyle === "armor" || pantsStyle === "exo") ? pAcc : 0x1e293b;
     addPart(hip, 0.172, 0.105, 0.048, kneeCol, [0, -0.34, -0.086], { roughness: 0.52, metalness: 0.28 });
 
@@ -539,12 +578,11 @@ export function createCharacterRig(profile) {
       addPart(shin, 0.04, 0.05, 0.045, pAcc, [side * 0.088, -0.02, 0], { emissive: pAcc, emissiveIntensity: 1.0 });
     }
 
-    // 鞋子 / 高筒靴（含橡膠厚鞋底、加固鞋頭與高筒領口）
     const bootH = (shoeStyle === "boot" || shoeStyle === "heavy" || shoeStyle === "exo") ? 0.155 : 0.12;
     const bootY = -0.40 + bootH * 0.5;
     addPart(shin, 0.162, bootH, 0.245, shoeCol, [0, bootY, -0.028], { roughness: shoeStyle === "exo" ? 0.4 : 0.72, metalness: shoeStyle === "heavy" || shoeStyle === "exo" ? 0.45 : 0.1 });
-    addPart(shin, 0.168, 0.035, 0.258, 0x090d16, [0, -0.382, -0.03], { roughness: 0.92 }); // 防滑鞋底
-    addPart(shin, 0.154, 0.055, 0.08, sAcc, [0, -0.34, -0.125], { roughness: 0.55, metalness: 0.35 }); // 加固鞋頭
+    addPart(shin, 0.168, 0.035, 0.258, 0x090d16, [0, -0.382, -0.03], { roughness: 0.92 });
+    addPart(shin, 0.154, 0.055, 0.08, sAcc, [0, -0.34, -0.125], { roughness: 0.55, metalness: 0.35 });
     if (shoeStyle === "exo" || shoeStyle === "tactical") {
       addPart(shin, 0.168, 0.022, 0.12, sAcc, [0, -0.345, -0.03], { emissive: sAcc, emissiveIntensity: shoeStyle === "exo" ? 1.2 : 0.5 });
     }
@@ -558,12 +596,10 @@ export function createCharacterRig(profile) {
   torso.position.set(0, 0.85, 0);
   bodyPivot.add(torso);
   addPart(torso, torsoW, 0.50, 0.23, shirtCol, [0, 0.25, 0], { roughness: 0.82 });
-  addPart(torso, 0.19, 0.06, 0.19, shirtAcc ?? shirtCol, [0, 0.505, 0], { roughness: 0.78 }); // 戰術衣領
+  addPart(torso, 0.19, 0.06, 0.19, shirtAcc ?? shirtCol, [0, 0.505, 0], { roughness: 0.78 });
 
-  // 外衣 / 防彈背心
   buildVest3D(torso, profile, torsoW);
 
-  // 背部裝備（炸藥桶 / 噴火罐 / 干擾天線 / 五階戰術背包）
   let bomberLed = null;
   if (isBomber) {
     addPart(torso, 0.34, 0.46, 0.28, 0xdc2626, [0, 0.30, 0.24], { roughness: 0.45, metalness: 0.25 });
@@ -598,7 +634,7 @@ export function createCharacterRig(profile) {
   });
   buildHeadgear3D(head, profile);
 
-  // 雙臂（短袖露出前臂膚色、長袖含護肘與戰術手套、左腕戰術手錶）
+  // 雙臂
   const armSleeveCol = isShortSleeve ? skinCol : (shirtAcc ?? shirtCol);
   const hasElbowPad = shirtStyle === "combat" || shirtStyle === "frog" || shirtStyle === "tactical" || shirtStyle === "exo";
   const makeArm = (side) => {
@@ -617,12 +653,10 @@ export function createCharacterRig(profile) {
     if (hasElbowPad) {
       addPart(forearm, 0.124, 0.075, 0.042, 0x1e293b, [0, -0.03, 0.055], { roughness: 0.6, metalness: 0.25 });
     }
-    // 左腕戰術手錶
     if (side === -1) {
       addPart(forearm, 0.122, 0.032, 0.124, 0x0f172a, [0, -0.195, 0], { metalness: 0.65 });
       addPart(forearm, 0.045, 0.024, 0.025, 0x2ef2b8, [-0.055, -0.195, -0.01], { emissive: 0x2ef2b8, emissiveIntensity: 1.0 });
     }
-    // 戰術手套
     addPart(forearm, 0.112, 0.095, 0.118, 0x334155, [0, -0.255, -0.01], { roughness: 0.7 });
     addPart(forearm, 0.116, 0.032, 0.05, 0x475569, [0, -0.24, -0.045], { metalness: 0.35 });
     return { shoulder, forearm };
@@ -779,30 +813,57 @@ export function buildProfileForPlayer(p, isAlly = false) {
 }
 
 function buildProfileForEntity(item) {
+  // ── 1) 路邊 NPC：從 ApparelDB 隨機混搭 T1~T3 生活／輕戰術裝（保留紫色護目鏡辨識） ──
   if (item.category === "npc") {
     const npc = item.raw;
     const app = npc.appearance || {};
-    const skinCol = pickColor(SKIN_PALETTE, app.skin ?? 0, 0xf3c6a5);
-    const hairCol = pickColor(HAIR_PALETTE, app.hair ?? 1, 0x1e293b);
-    const shirtCol = pickColor(SHIRT_PALETTE, app.shirt ?? 5, 0x4c1d95);
-    const pantsCol = pickColor(PANTS_PALETTE, app.pants ?? 0, 0x1e293b);
-    const shoeCol = pickColor(SHOE_PALETTE, app.shoes ?? 0, 0x0f172a);
-    const sig = `npc_${skinCol}_${hairCol}_${shirtCol}_${pantsCol}`;
+    const seed = npc.id || npc.name || "npc";
+    const isFemale = (hashSeed(`${seed}_g`) % 3) === 0;
+    const skinCol = pickColor(SKIN_PALETTE, app.skin ?? (hashSeed(`${seed}_sk`) % SKIN_PALETTE.length), 0xf3c6a5);
+    const hairCol = pickColor(HAIR_PALETTE, app.hair ?? (hashSeed(`${seed}_hr`) % HAIR_PALETTE.length), 0x1e293b);
+
+    const hd = pickApparelItem("head", seed, { minTier: 1, maxTier: 3, preferStyles: ["cap", "beanie", "boonie", "beret"] });
+    const sh = pickApparelItem("shirt", seed, { minTier: 1, maxTier: 3 });
+    const vs = pickApparelItem("vest", seed, { minTier: 1, maxTier: 3, preferStyles: ["coat", "rig", "plate"] });
+    const pt = pickApparelItem("pants", seed, { minTier: 1, maxTier: 3 });
+    const ft = pickApparelItem("shoes", seed, { minTier: 1, maxTier: 3 });
+    const bg = pickApparelItem("bag", seed, { minTier: 1, maxTier: 3 });
+
+    const appSig = `${hd?.id || ""}_${sh?.id || ""}_${vs?.id || ""}_${pt?.id || ""}_${ft?.id || ""}_${bg?.id || ""}`;
+    const sig = `npc2_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${appSig}`;
+
     return {
-      sig, isFemale: false, skinCol, hairCol,
-      shirtCol, shirtAcc: 0x3b0764, shirtStyle: "long",
-      pantsCol, pantsAcc: 0x1e293b, pantsStyle: "cargo",
-      shoeCol, shoeAcc: 0x1e293b, shoeStyle: "boot",
-      vestCol: 0x581c87, vestAcc: 0x3b0764, vestStyle: "coat", hasVest: true,
-      headStyle: "cap", headCol: 0x581c87, headAcc: 0xd8b4fe, helmetTier: 0,
-      bagTier: 2, bagStyle: "small", bagCol: 0x6b21a8, bagAcc: 0x3b0764,
-      visorCol: 0xd8b4fe, gunType: "pistol",
+      sig, isFemale, skinCol, hairCol,
+      shirtCol: sh ? parseHexColor(sh.color, 0x4c1d95) : pickColor(SHIRT_PALETTE, app.shirt ?? 5, 0x4c1d95),
+      shirtAcc: sh ? parseHexColor(sh.accent, 0x3b0764) : 0x3b0764,
+      shirtStyle: sh?.style || "long",
+      pantsCol: pt ? parseHexColor(pt.color, 0x1e293b) : pickColor(PANTS_PALETTE, app.pants ?? 0, 0x1e293b),
+      pantsAcc: pt ? parseHexColor(pt.accent, 0x1e293b) : 0x1e293b,
+      pantsStyle: pt?.style || "cargo",
+      shoeCol: ft ? parseHexColor(ft.color, 0x0f172a) : pickColor(SHOE_PALETTE, app.shoes ?? 0, 0x0f172a),
+      shoeAcc: ft ? parseHexColor(ft.accent, 0x1e293b) : 0x1e293b,
+      shoeStyle: ft?.style || "boot",
+      vestCol: vs ? parseHexColor(vs.color, 0x581c87) : 0x581c87,
+      vestAcc: vs ? parseHexColor(vs.accent, 0x3b0764) : 0x3b0764,
+      vestStyle: vs?.style || "coat",
+      hasVest: true,
+      headStyle: hd?.style || "cap",
+      headCol: hd ? parseHexColor(hd.color, 0x581c87) : 0x581c87,
+      headAcc: hd ? parseHexColor(hd.accent, 0xd8b4fe) : 0xd8b4fe,
+      helmetTier: 0,
+      bagTier: bg ? Number(bg.stats?.bagTier || bg.tier || 2) : 2,
+      bagStyle: bg?.style || "small",
+      bagCol: bg ? parseHexColor(bg.color, 0x6b21a8) : 0x6b21a8,
+      bagAcc: bg ? parseHexColor(bg.accent, 0x3b0764) : 0x3b0764,
+      visorCol: 0xd8b4fe,
+      gunType: "pistol",
       isBoss: false, isMedic: false, isNpc: true, isQuest: false, isAlly: false, hasShield: false,
       isDrone: false, isFpv: false, isWardog: false, isFlamer: false, isHeavyMg: false,
       isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
     };
   }
 
+  // ── 2) 敵對生物與測試標靶：依兵種＋階級 (T1~T7) 通用 43 款新服裝 ──
   if (item.category === "mob" || item.category === "test") {
     const mob = item.raw;
     const isBoss = Boolean(mob.isBoss);
@@ -812,23 +873,93 @@ function buildProfileForEntity(item) {
     const hasShield = Boolean(st.hasShield || (mob.riotActive && (mob.riotHp || 0) > 0));
     const isQuest = Boolean(mob.isRoadQuestMob);
     const visorCol = isQuest ? 0xfde047 : st.visor;
+
+    // 機械戰犬／無人機直接走專屬機體
+    if (st.isDrone || st.isWardog) {
+      const sig = `mob_mech_${kindKey}_${st.isFpv ? 1 : 0}`;
+      return {
+        sig, isFemale: false, skinCol: 0xd4946a, hairCol: 0x1e293b,
+        shirtCol: st.body, shirtAcc: st.vest, shirtStyle: "combat",
+        pantsCol: 0x1e293b, pantsAcc: 0x0f172a, pantsStyle: "kneepad",
+        shoeCol: 0x0f172a, shoeAcc: 0x334155, shoeStyle: "boot",
+        vestCol: st.vest, vestAcc: 0x0f172a, vestStyle: "plate", hasVest: false,
+        headStyle: "none", headCol: null, headAcc: null, helmetTier: 0,
+        bagTier: 0, bagStyle: "", bagCol: null, bagAcc: null,
+        visorCol, gunType: st.gun, isBoss: false, isMedic: false, isNpc: false, isQuest, isAlly: false, hasShield: false,
+        isDrone: Boolean(st.isDrone), isFpv: Boolean(st.isFpv), isWardog: Boolean(st.isWardog),
+        isFlamer: false, isHeavyMg: false, isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
+      };
+    }
+
+    const seed = mob.id || `${kindKey}_${mob.tier || 1}`;
+    const mobTier = Math.max(1, Math.min(7, Number(mob.tier || (isBoss ? 6 : 2))));
+    const gearMinT = isBoss || st.isJuggernaut ? 4 : (mobTier >= 6 ? 4 : (mobTier >= 4 ? 3 : (mobTier >= 2 ? 1 : 1)));
+    const gearMaxT = isBoss || mobTier >= 6 ? 5 : (mobTier >= 4 ? 4 : (mobTier >= 3 ? 3 : 2));
+
+    let headPref = null;
+    let shirtPref = null;
+    let vestPref = null;
+    if (kindKey === "sniper") {
+      headPref = ["boonie", "cap", "fast"];
+      shirtPref = ["frog", "combat", "tactical"];
+      vestPref = ["rig", "plate", "jpc"];
+    } else if (isBoss || st.isJuggernaut) {
+      headPref = mobTier >= 6 ? ["exo", "altyn"] : ["altyn", "fast"];
+      vestPref = mobTier >= 6 ? ["exo", "jugg"] : ["jugg", "heavy"];
+    } else if (st.isHeavyMg || st.isFlamer || hasShield) {
+      headPref = ["altyn", "fast", "helmet"];
+      vestPref = ["heavy", "jugg", "plate"];
+    } else if (kindKey === "commando" || st.isStealth || st.isJammer) {
+      headPref = ["fast", "exo", "beret"];
+      shirtPref = ["tactical", "frog", "combat"];
+      vestPref = ["jpc", "plate", "exo"];
+    } else if (mobTier <= 2) {
+      headPref = ["cap", "beanie", "boonie", "helmet"];
+      vestPref = ["rig", "coat", "plate"];
+    }
+
+    const hd = pickApparelItem("head", seed, { minTier: gearMinT, maxTier: gearMaxT, preferStyles: headPref });
+    const sh = st.isMedic ? null : pickApparelItem("shirt", seed, { minTier: gearMinT, maxTier: gearMaxT, preferStyles: shirtPref });
+    const vs = st.isMedic ? null : pickApparelItem("vest", seed, { minTier: gearMinT, maxTier: gearMaxT, preferStyles: vestPref });
+    const pt = pickApparelItem("pants", seed, { minTier: gearMinT, maxTier: gearMaxT });
+    const ft = pickApparelItem("shoes", seed, { minTier: gearMinT, maxTier: gearMaxT });
+    const bg = (st.isBomber || st.isFlamer || st.isJammer)
+      ? null
+      : pickApparelItem("bag", seed, { minTier: gearMinT, maxTier: gearMaxT });
+
     const helmetTier = mob.helmetTier || (isBoss ? 3 : (hasArmor ? Math.max(1, st.helmet) : st.helmet));
-    const sig = `mob_${kindKey}_${hasArmor ? 1 : 0}_${helmetTier}_${isQuest ? 1 : 0}_${isBoss ? 1 : 0}`;
+    const skinCol = pickColor(SKIN_PALETTE, hashSeed(`${seed}_sk`), 0xd4946a);
+    const hairCol = pickColor(HAIR_PALETTE, hashSeed(`${seed}_hr`), 0x1e293b);
+    const appSig = `${hd?.id || ""}_${sh?.id || ""}_${vs?.id || ""}_${pt?.id || ""}_${ft?.id || ""}_${bg?.id || ""}`;
+    const sig = `mob2_${kindKey}_${mobTier}_${hasArmor ? 1 : 0}_${helmetTier}_${isQuest ? 1 : 0}_${isBoss ? 1 : 0}_${appSig}`;
+
     return {
       sig, isFemale: false,
-      skinCol: 0xd4946a, hairCol: 0x1e293b,
-      shirtCol: isQuest ? 0x713f12 : st.body, shirtAcc: st.vest, shirtStyle: "combat",
-      pantsCol: 0x1e293b, pantsAcc: 0x0f172a, pantsStyle: "kneepad",
-      shoeCol: 0x0f172a, shoeAcc: 0x334155, shoeStyle: "boot",
-      vestCol: st.vest, vestAcc: 0x0f172a,
-      vestStyle: isBoss || st.isJuggernaut ? "jugg" : (st.isHeavyMg ? "heavy" : "plate"),
-      hasVest: hasArmor || isBoss || hasShield || st.isMedic || st.isFlamer || st.isHeavyMg || st.isJammer || st.isJuggernaut,
-      headStyle: null, headCol: null, headAcc: null, helmetTier,
-      bagTier: st.isMedic ? 2 : (isBoss || st.isHeavyMg ? 3 : 1),
-      bagStyle: "", bagCol: null, bagAcc: null,
+      skinCol, hairCol,
+      shirtCol: isQuest ? 0x713f12 : (sh ? parseHexColor(sh.color, st.body) : st.body),
+      shirtAcc: sh ? parseHexColor(sh.accent, st.vest) : st.vest,
+      shirtStyle: sh?.style || "combat",
+      pantsCol: pt ? parseHexColor(pt.color, 0x1e293b) : 0x1e293b,
+      pantsAcc: pt ? parseHexColor(pt.accent, 0x0f172a) : 0x0f172a,
+      pantsStyle: pt?.style || "kneepad",
+      shoeCol: ft ? parseHexColor(ft.color, 0x0f172a) : 0x0f172a,
+      shoeAcc: ft ? parseHexColor(ft.accent, 0x334155) : 0x334155,
+      shoeStyle: ft?.style || "boot",
+      vestCol: vs ? parseHexColor(vs.color, st.vest) : st.vest,
+      vestAcc: vs ? parseHexColor(vs.accent, 0x0f172a) : 0x0f172a,
+      vestStyle: vs?.style || (isBoss || st.isJuggernaut ? "jugg" : (st.isHeavyMg ? "heavy" : "plate")),
+      hasVest: Boolean(vs) || hasArmor || isBoss || hasShield || st.isMedic || st.isFlamer || st.isHeavyMg || st.isJammer || st.isJuggernaut,
+      headStyle: hd?.style || null,
+      headCol: hd ? parseHexColor(hd.color, st.vest) : null,
+      headAcc: hd ? parseHexColor(hd.accent, 0x1e293b) : null,
+      helmetTier,
+      bagTier: bg ? Number(bg.stats?.bagTier || bg.tier || 1) : (st.isMedic ? 2 : (isBoss || st.isHeavyMg ? 3 : 1)),
+      bagStyle: bg?.style || "",
+      bagCol: bg ? parseHexColor(bg.color, 0x334155) : null,
+      bagAcc: bg ? parseHexColor(bg.accent, 0x1e293b) : null,
       visorCol, gunType: st.gun, isBoss,
       isMedic: Boolean(st.isMedic), isNpc: false, isQuest, isAlly: false, hasShield,
-      isDrone: Boolean(st.isDrone), isFpv: Boolean(st.isFpv), isWardog: Boolean(st.isWardog),
+      isDrone: false, isFpv: false, isWardog: false,
       isFlamer: Boolean(st.isFlamer), isHeavyMg: Boolean(st.isHeavyMg), isJammer: Boolean(st.isJammer),
       isDualWield: Boolean(st.isDualWield), isJuggernaut: Boolean(st.isJuggernaut),
       isStealth: Boolean(st.isStealth), isBomber: Boolean(st.isBomber),
@@ -1038,6 +1169,8 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
   if (!worldRoot) return false;
 
   const safeDt = Number.isFinite(dt) ? Math.min(0.1, Math.max(0.001, dt)) : 0.016;
+  const isIndoorMode = state?.aiMode === "indoor";
+  const selfElev = state?.groundElev;
   const activeKeys = new Set();
   const items = [];
 
@@ -1046,6 +1179,16 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     const raw = t.raw;
     const category = t.isMob ? "mob" : (t.isTest ? "test" : "player");
     const id = raw.uid || raw.id || `${category}_${items.length}`;
+    const floorDiff = isIndoorMode ? ((raw.floor || state.floor || 1) - (state.floor || 1)) : 0;
+    let elevDiffM = 0;
+    if (!isIndoorMode) {
+      if (typeof t.elevDiffM === "number" && Number.isFinite(t.elevDiffM)) {
+        elevDiffM = t.elevDiffM;
+      } else if (Number.isFinite(selfElev) && Number.isFinite(raw.groundElev)) {
+        elevDiffM = Math.max(-120, Math.min(120, raw.groundElev - selfElev));
+      }
+    }
+
     items.push({
       key: `${category}_${id}`,
       category,
@@ -1053,7 +1196,8 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       isAlly: Boolean(t.isAlly),
       lat: t.isTest ? raw.lat : (raw.dispLat ?? raw.lat),
       lng: t.isTest ? raw.lng : (raw.dispLng ?? raw.lng),
-      floorDiff: (raw.floor || state.floor) - state.floor,
+      floorDiff,
+      elevDiffM,
       dist: t.dist,
       aiSnapped: Boolean(t.aiSnapped),
       aiWorldPos: t.aiWorldPos || null,
@@ -1070,6 +1214,7 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       lat: n.raw.lat,
       lng: n.raw.lng,
       floorDiff: 0,
+      elevDiffM: 0,
       dist: n.dist,
       aiSnapped: false,
       aiWorldPos: null,
@@ -1090,7 +1235,7 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
 
     const wp = (item.aiSnapped && item.aiWorldPos)
       ? item.aiWorldPos
-      : geoToWorldPos(state.lat, state.lng, item.lat, item.lng, item.floorDiff);
+      : geoToWorldPos(state.lat, state.lng, item.lat, item.lng, item.floorDiff, item.elevDiffM);
 
     _targetPos.set(wp.x, wp.y, wp.z);
     if (!rig.curPos) {
