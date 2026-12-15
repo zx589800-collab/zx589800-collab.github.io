@@ -3,7 +3,7 @@
 // 1. 方案一 DEM 隱藏高程：戶外自動套用地表高程差 (elevDiffM) 並鎖定樓層差為 0；樓層差僅限室內 CQB 生效
 // 2. 室內雙模式特徵識別：新增 compareClothingSig() 本機 HSV 穿著比對，相似度 < 60% 自動過濾路人旁觀者
 // 3. VR 雙眼 SBS 與頭手分離：同步單眼視口投影、手把分離準心偏移與 3D 槍口指向連動
-// 4. 維持既有模組版本參數 (?v=10.0 / ?v=9.0)，確保單一實例零衝突
+// 4. 機械瞄準整合：機瞄時套用 1x 散佈基準微幅縮圈 15%（×0.85），並自動停用頭手分離偏移
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -290,14 +290,14 @@ export function calcPitchLauncherDist(pitchDeg, weapon) {
   return Math.round(clamp(meta.midDist + (p / 35) * (meta.maxDist - meta.midDist), meta.midDist, meta.maxDist));
 }
 
-// ── v10.5 準心中心計算（自動對齊 VR 單眼寬度 ＋ 手把頭手分離偏移 ＋ 殘血抖動） ──
+// ── v10.5 準心中心計算（對齊 VR 單眼寬度 ＋ 手把頭手分離偏移 ＋ 機瞄自動歸中 ＋ 殘血抖動） ──
 export function getCrosshairCenter(state, cw, ch, now) {
   const viewW = state?.vrMode ? cw * 0.5 : cw;
   const baseCx = viewW / 2;
   const baseCy = ch / 2;
 
   const splitActive = Boolean(
-    state?.aimSplitEnabled && state?.gamepadConnected && (state?.scopeIdx || 0) === 0
+    state?.aimSplitEnabled && state?.gamepadConnected && (state?.scopeIdx || 0) === 0 && !state?.ironSightActive
   );
   const normX = splitActive ? clamp(Number(state.aimOffsetX || 0), -0.34, 0.34) : 0;
   const normY = splitActive ? clamp(Number(state.aimOffsetY || 0), -0.26, 0.26) : 0;
@@ -318,12 +318,16 @@ export function getCrosshairCenter(state, cw, ch, now) {
   return { x: cx + jx, y: cy + jy, jitterPx: amp, splitActive, normX, normY, baseCx, baseCy };
 }
 
+// ── v10.5 散佈計算（機械瞄準維持 1x 基準並微幅縮圈 15%，與真正高倍鏡拉開差距） ──
 export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
   const cat = weapon?.cat || "";
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
   const weaponBase = Math.max(0.15, Number(weapon?.spread ?? 2.0));
   const curSpread = Math.max(weaponBase, Number(state?.spreadDeg ?? weaponBase));
   const dynamicBloom = Math.max(0, curSpread - weaponBase);
+
+  const isIron = Boolean(state?.ironSightActive);
+  const effZoom = isIron ? 1 : zoom;
 
   const adrC = getActiveAdrenaline(state, now) === "adrC";
   const swayPenalty = Math.max(1, Number(state?.swayMult || 1));
@@ -333,13 +337,13 @@ export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
   let bloomWeight = 1.0;
 
   if (cat === "sniper" || (wModelId === "sniper" && cat !== "dmr")) {
-    if (zoom <= 1) {
+    if (effZoom <= 1) {
       resting = 6.2 + weaponBase * 1.5;
       bloomWeight = 2.4;
-    } else if (zoom <= 2) {
+    } else if (effZoom <= 2) {
       resting = 1.85 + weaponBase * 0.85;
       bloomWeight = 1.35;
-    } else if (zoom <= 8) {
+    } else if (effZoom <= 8) {
       resting = 0.22 + weaponBase * 0.34;
       bloomWeight = 0.95;
     } else {
@@ -347,10 +351,10 @@ export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
       bloomWeight = 1.1;
     }
   } else if (cat === "dmr") {
-    if (zoom <= 1) {
+    if (effZoom <= 1) {
       resting = 3.8 + weaponBase * 1.35;
       bloomWeight = 1.9;
-    } else if (zoom <= 4) {
+    } else if (effZoom <= 4) {
       resting = 0.34 + weaponBase * 0.40;
       bloomWeight = 1.0;
     } else {
@@ -358,10 +362,10 @@ export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
       bloomWeight = 1.15;
     }
   } else if (cat === "ar" || cat === "br") {
-    if (zoom <= 1) {
+    if (effZoom <= 1) {
       resting = weaponBase * 0.78;
       bloomWeight = 1.0;
-    } else if (zoom <= 2) {
+    } else if (effZoom <= 2) {
       resting = weaponBase * 0.44;
       bloomWeight = 0.78;
     } else {
@@ -372,10 +376,10 @@ export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
     resting = weaponBase * 1.15;
     bloomWeight = 1.1;
   } else {
-    if (zoom <= 1) {
+    if (effZoom <= 1) {
       resting = weaponBase * 0.95;
       bloomWeight = 1.0;
-    } else if (zoom <= 2) {
+    } else if (effZoom <= 2) {
       resting = weaponBase * 0.50;
       bloomWeight = 0.80;
     } else {
@@ -384,7 +388,7 @@ export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
     }
   }
 
-  return (resting + dynamicBloom * bloomWeight) * (adrC ? 0.7 : 1) * swayPenalty * moveMult;
+  return (resting + dynamicBloom * bloomWeight) * (isIron ? 0.85 : 1) * (adrC ? 0.7 : 1) * swayPenalty * moveMult;
 }
 
 function resolveVariantColors(v) {
@@ -1430,7 +1434,7 @@ export function renderArFrame({
   const isLauncherMode = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher" || weapon?.ammo === "40mm");
   const curMods = (!heldThrow && !state.rocketEquipped && weapon?.id) ? (state.equippedMods?.[weapon.id] || null) : null;
 
-  // 第一人稱 3D 武器動畫每幀只步進一次（VR 雙眼由 scene3d.js 自動立體渲染）
+  // 第一人稱 3D 武器動畫每幀只步進一次（VR 雙眼由 scene3d.js 自動立體渲染；支援機械瞄準舉槍）
   try {
     stepAndDrawWeaponFx({
       ctx, cw: viewW, ch, dt, now,
@@ -1439,6 +1443,7 @@ export function renderArFrame({
       reloadType: (!heldThrow && !state.rocketEquipped) ? (weapon?.reloadType || "") : "",
       equippedMods: curMods,
       zoom,
+      ironSight: Boolean(state.ironSightActive && !heldThrow && !isLauncherMode),
       reloadingUntil: state.reloadingUntil || 0,
       reloadMs: state.reloadTotalMs || weapon?.reloadMs || 1500,
       reloadStartAt: state.reloadStartAt || 0,
@@ -2101,11 +2106,15 @@ export function renderArFrame({
         ctx.fillStyle = isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa"));
         ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
       } else {
+        const isIron = Boolean(state.ironSightActive);
         const adrC = getActiveAdrenaline(state, now) === "adrC";
         const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
         const spreadPx = clamp(effSpread * (viewW / (activeFovH / zoom)), 8, Math.min(viewW, ch) * 0.44);
         const isLowHpShake = chPos.jitterPx > 0;
         const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
+
+        ctx.save();
+        if (isIron) ctx.globalAlpha = 0.24;
         ctx.strokeStyle = isLowHpShake
           ? "rgba(248, 113, 113, 0.58)"
           : (adrC ? "rgba(96, 165, 250, 0.55)" : "rgba(46, 242, 184, 0.5)");
@@ -2128,6 +2137,7 @@ export function renderArFrame({
         ctx.beginPath();
         ctx.arc(chPos.x, chPos.y, 2, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
 
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode
