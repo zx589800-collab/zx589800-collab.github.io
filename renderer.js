@@ -1,9 +1,9 @@
 // ==========================================================
-// renderer.js v10.0 (室內 CQB 內外隔離＋突圍內外隔離＋AI 世界座標鎖定防拖曳＋防忽大忽小＋副武 40mm 榴彈爆圈完整版 - 上半部)
-// 1. 新增室內空間作戰內外隔離（isSameIndoorCqbPlane）：開啟室內 CQB 與室外未開啟者在 AR 畫面與雷達彼此隱藏，避免室外單方面穿牆射擊
-// 2. 保留突圍內外位面隔離（isSameExtractionPlane）：未參與突圍者與突圍內敵對玩家彼此隱藏，僅同公園突圍內玩家可互見並 PvP
-// 3. 修復室內與室外 AI 兩大問題：僅於 AI 新辨識幀更新 3D 世界座標（鏡頭轉動不再拖曳模型），並加入邊緣裁切鎖距與距離低通濾波（消除忽大忽小）
-// 4. 副武 40mm 榴彈（P13/P14）比照重武榴彈：AR 橘色 10m 爆傷圈、仰角控距、過近自傷警示與雷達落點爆圈同步
+// GLOBAL AR HUNT v10.5 - AR 渲染、雷達與 AI 視覺比對引擎 (renderer.js 上半部)
+// 1. 方案一 DEM 隱藏高程：戶外自動套用地表高程差 (elevDiffM) 並鎖定樓層差為 0；樓層差僅限室內 CQB 生效
+// 2. 室內雙模式特徵識別：新增 compareClothingSig() 本機 HSV 穿著比對，相似度 < 60% 自動過濾路人旁觀者
+// 3. VR 雙眼 SBS 與頭手分離：同步單眼視口投影、手把分離準心偏移與 3D 槍口指向連動
+// 4. 維持既有模組版本參數 (?v=10.0 / ?v=9.0)，確保單一實例零衝突
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -21,7 +21,7 @@ import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveA
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.0";
 import {
   THREE, initScene3D, isScene3DReady, getScene3D, syncWorldCamera,
-  geoToWorldPos, projectWorldPointToScreen,
+  geoToWorldPos, projectWorldPointToScreen, setVrRenderOptions, setViewmodelAimOffset,
 } from "./scene3d.js?v=10.0";
 import { syncCharacters3D } from "./characters_3d.js?v=10.0";
 import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=10.0";
@@ -43,6 +43,8 @@ const RADAR_TILE_ZOOM = 17;
 const AI_GRACE_MS = 600;
 const INDOOR_AI_GRACE_MS = 750;
 const INDOOR_PRESENCE_MAX_M = 55;
+const INDOOR_CLOTHING_MAX_M = 40;
+const INDOOR_CLOTHING_MIN_SIM = 0.60;
 const INDOOR_WALL_CHECK_MAX_M = 55;
 const ASSUMED_HUMAN_HEIGHT_M = 1.72;
 
@@ -72,6 +74,41 @@ function isSameIndoorCqbPlane(state, other) {
   return selfIndoor === otherIndoor;
 }
 
+// ── 方案一：戶外套用隱藏 DEM 高程差，樓層差僅在室內 CQB 模式生效 ──
+function getEntityVerticalParams(state, ent) {
+  if (state?.aiMode === "indoor") {
+    const targetFloor = Number(ent?.floor ?? 1);
+    const selfFloor = Number(state?.floor ?? 1);
+    return { floorDiff: targetFloor - selfFloor, elevDiffM: 0 };
+  }
+  const selfElev = state?.groundElev;
+  const targetElev = ent?.groundElev;
+  const elevDiffM = (Number.isFinite(selfElev) && Number.isFinite(targetElev))
+    ? clamp(targetElev - selfElev, -120, 120)
+    : 0;
+  return { floorDiff: 0, elevDiffM };
+}
+
+// ── v10.5 本機 HSV 穿著特徵比對（上衣 60% + 下半身 40%，回傳 0~1 相似度） ──
+export function compareClothingSig(sigA, sigB) {
+  if (!sigA || !sigB || !Array.isArray(sigA.u) || !Array.isArray(sigB.u)) return 0;
+  const histSim = (a, b) => {
+    if (!Array.isArray(a) || !Array.isArray(b)) return 0;
+    const len = Math.min(a.length, b.length);
+    if (len === 0) return 0;
+    let sumMin = 0;
+    for (let i = 0; i < len; i++) {
+      sumMin += Math.min(Math.max(0, Number(a[i]) || 0), Math.max(0, Number(b[i]) || 0));
+    }
+    return clamp(sumMin, 0, 1);
+  };
+  const uSim = histSim(sigA.u, sigB.u);
+  const hasLower = Array.isArray(sigA.l) && sigA.l.length > 0 && Array.isArray(sigB.l) && sigB.l.length > 0;
+  if (!hasLower) return uSim;
+  const lSim = histSim(sigA.l, sigB.l);
+  return clamp(uSim * 0.62 + lSim * 0.38, 0, 1);
+}
+
 function isHiddenByDungeon(state, lat, lng) {
   if (!state?.inDungeon || !state.dungeon?.site) return false;
   const s = state.dungeon.site;
@@ -82,10 +119,10 @@ function isHiddenByDungeon(state, lat, lng) {
   return distMeters(s.centerLat ?? s.lat, s.centerLng ?? s.lng, lat, lng) <= r;
 }
 
-function getActiveFov(cw, ch) {
+function getActiveFov(cw, ch, vrMode = false) {
   const safeW = Math.max(1, cw || window.innerWidth || 390);
   const safeH = Math.max(1, ch || window.innerHeight || 700);
-  const fovH = safeW > safeH ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG;
+  const fovH = vrMode ? 62 : (safeW > safeH ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG);
   const aspect = safeW / safeH;
   const fovV = clamp(toDeg(2 * Math.atan(Math.tan(toRad(fovH / 2)) / aspect)), 28, 115);
   return { fovH, fovV };
@@ -253,11 +290,24 @@ export function calcPitchLauncherDist(pitchDeg, weapon) {
   return Math.round(clamp(meta.midDist + (p / 35) * (meta.maxDist - meta.midDist), meta.midDist, meta.maxDist));
 }
 
+// ── v10.5 準心中心計算（自動對齊 VR 單眼寬度 ＋ 手把頭手分離偏移 ＋ 殘血抖動） ──
 export function getCrosshairCenter(state, cw, ch, now) {
-  const cx = cw / 2;
-  const cy = ch / 2;
+  const viewW = state?.vrMode ? cw * 0.5 : cw;
+  const baseCx = viewW / 2;
+  const baseCy = ch / 2;
+
+  const splitActive = Boolean(
+    state?.aimSplitEnabled && state?.gamepadConnected && (state?.scopeIdx || 0) === 0
+  );
+  const normX = splitActive ? clamp(Number(state.aimOffsetX || 0), -0.34, 0.34) : 0;
+  const normY = splitActive ? clamp(Number(state.aimOffsetY || 0), -0.26, 0.26) : 0;
+
+  const cx = baseCx + normX * viewW;
+  const cy = baseCy + normY * ch;
   const hp = Number(state?.hp ?? 100);
-  if (hp >= 35 || hp <= 0) return { x: cx, y: cy, jitterPx: 0 };
+  if (hp >= 35 || hp <= 0) {
+    return { x: cx, y: cy, jitterPx: 0, splitActive, normX, normY, baseCx, baseCy };
+  }
 
   const sedActive = now < (state?.sedativeUntil || 0);
   const severity = clamp((35 - hp) / 35, 0.15, 1);
@@ -265,7 +315,7 @@ export function getCrosshairCenter(state, cw, ch, now) {
   const t = now * 0.001;
   const jx = (Math.sin(t * 7.3) * 0.65 + Math.cos(t * 17.1) * 0.35) * amp;
   const jy = (Math.cos(t * 5.9) * 0.65 + Math.sin(t * 14.7) * 0.35) * amp;
-  return { x: cx + jx, y: cy + jy, jitterPx: amp };
+  return { x: cx + jx, y: cy + jy, jitterPx: amp, splitActive, normX, normY, baseCx, baseCy };
 }
 
 export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
@@ -358,15 +408,16 @@ function getEntityViewDir8(state, ent) {
   return resolveViewDir8(facing, lat, lng, state.lat, state.lng);
 }
 
-export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom) {
+export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom, elevDiffM = 0) {
   const dist = distMeters(state.lat, state.lng, lat, lng);
   const dH = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading);
-  const dV = toDeg(Math.atan2(floorDiff * 3.2, Math.max(dist, 1))) - state.pitch;
-  const { fovH, fovV } = getActiveFov(cw, ch);
+  const vertM = (Number(floorDiff) || 0) * 3.2 + (Number(elevDiffM) || 0);
+  const dV = toDeg(Math.atan2(vertM, Math.max(dist, 1))) - state.pitch;
+  const { fovH, fovV } = getActiveFov(cw, ch, Boolean(state?.vrMode));
 
   if (isScene3DReady()) {
-    const wp = geoToWorldPos(state.lat, state.lng, lat, lng, floorDiff);
-    const sc = projectWorldPointToScreen(wp.x, floorDiff * 3.2, wp.z, cw, ch);
+    const wp = geoToWorldPos(state.lat, state.lng, lat, lng, floorDiff, elevDiffM);
+    const sc = projectWorldPointToScreen(wp.x, vertM, wp.z, cw, ch);
     if (sc && sc.inFront) {
       const visible = sc.x >= -cw * 0.25 && sc.x <= cw * 1.25 && sc.y >= -ch * 0.3 && sc.y <= ch * 1.3;
       return { dist, dH, dV, sx: sc.x, sy: sc.y, visible };
@@ -384,9 +435,9 @@ export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom) {
   };
 }
 
-function projectEntityBox3D(state, lat, lng, floorDiff, entityH, widthRatio, cw, ch, minW, maxW, minH, maxH, baseOffsetY = 0) {
+function projectEntityBox3D(state, lat, lng, floorDiff, entityH, widthRatio, cw, ch, minW, maxW, minH, maxH, baseOffsetY = 0, elevDiffM = 0) {
   if (!isScene3DReady()) return null;
-  const wp = geoToWorldPos(state.lat, state.lng, lat, lng, floorDiff);
+  const wp = geoToWorldPos(state.lat, state.lng, lat, lng, floorDiff, elevDiffM);
   const top = projectWorldPointToScreen(wp.x, wp.y + baseOffsetY + entityH, wp.z, cw, ch);
   const bot = projectWorldPointToScreen(wp.x, wp.y + baseOffsetY, wp.z, cw, ch);
   if (!top || !bot || !top.inFront || !bot.inFront) {
@@ -403,10 +454,13 @@ function projectEntityBox3D(state, lat, lng, floorDiff, entityH, widthRatio, cw,
 
 export function getProjectedTargets(state, cw, ch, zoom, now) {
   const list = [];
+  const vrMode = Boolean(state?.vrMode);
+  const viewW = vrMode ? cw * 0.5 : cw;
   const sizeBoost = getActiveAdrenaline(state, now) === "adrA" ? 1.3 : 1;
-  const { fovH, fovV } = getActiveFov(cw, ch);
+  const { fovH, fovV } = getActiveFov(viewW, ch, vrMode);
 
   if (isScene3DReady()) {
+    setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64 });
     syncWorldCamera({
       heading: state.heading,
       pitch: state.pitch,
@@ -415,6 +469,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       ch,
       fovHPortrait: FOV_H_DEG,
       fovHLandscape: FOV_H_LANDSCAPE_DEG,
+      vrMode,
     });
   }
 
@@ -424,29 +479,29 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       if (!mob || (mob.hp ?? 0) <= 0) return;
       const mLat = mob.dispLat ?? mob.lat;
       const mLng = mob.dispLng ?? mob.lng;
-      const floorDiff = (mob.floor || state.floor) - state.floor;
-      const p = projectGeo(state, mLat, mLng, floorDiff, cw, ch, zoom);
+      const { floorDiff, elevDiffM } = getEntityVerticalParams(state, mob);
+      const p = projectGeo(state, mLat, mLng, floorDiff, viewW, ch, zoom, elevDiffM);
       if (p.dist > AR_MAX_RANGE_M) return;
 
       const isDrone = mob.kind === "drone" || mob.kind === "fpv_drone" || Boolean(mob.isFlying);
       const isLow = mob.kind === "wardog" || Boolean(mob.isLow);
       const bossMult = mob.isBoss ? 1.35 : (mob.kind === "juggernaut" ? 1.25 : ((mob.kind === "heavy_mg" || mob.kind === "flamer") ? 1.12 : 1));
       const box3d = isDrone
-        ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.25, cw, ch, 22, 150, 20, 120, 1.05)
+        ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.25, viewW, ch, 22, 150, 20, 120, 1.05, elevDiffM)
         : (isLow
-          ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.15, cw, ch, 22, 150, 20, 120, 0)
-          : projectEntityBox3D(state, mLat, mLng, floorDiff, 1.84 * bossMult * sizeBoost, 0.54, cw, ch, 18, 160, 24, 240, 0));
+          ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.15, viewW, ch, 22, 150, 20, 120, 0, elevDiffM)
+          : projectEntityBox3D(state, mLat, mLng, floorDiff, 1.84 * bossMult * sizeBoost, 0.54, viewW, ch, 18, 160, 24, 240, 0, elevDiffM));
 
       if (box3d) {
         if (!box3d.visible) return;
-        list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, wallBlocked: false, dead: false });
+        list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, elevDiffM, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, wallBlocked: false, dead: false });
         return;
       }
       if (!p.visible) return;
       const sc = clamp(15 / Math.max(p.dist, 2), 0.14, 1.05) * Math.min(zoom, 2.4) * bossMult;
       const w = clamp((isDrone || isLow ? 76 : 82) * sc * sizeBoost, 18, 132);
       const h = clamp((isDrone || isLow ? 56 : 104) * sc * sizeBoost, 20, 152);
-      list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, wallBlocked: false, dead: false });
+      list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, elevDiffM, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, wallBlocked: false, dead: false });
     });
   }
 
@@ -457,8 +512,8 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       if (!veh || (veh.hp ?? 0) <= 0) return;
       const vLat = veh.dispLat ?? veh.lat;
       const vLng = veh.dispLng ?? veh.lng;
-      const floorDiff = (veh.floor || state.floor) - state.floor;
-      const p = projectGeo(state, vLat, vLng, floorDiff, cw, ch, zoom);
+      const { floorDiff, elevDiffM } = getEntityVerticalParams(state, veh);
+      const p = projectGeo(state, vLat, vLng, floorDiff, viewW, ch, zoom, elevDiffM);
       if (p.dist > AR_MAX_RANGE_M) return;
 
       const isHeli = Boolean(veh.isHeli || veh.kind === "heli");
@@ -466,24 +521,26 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee" || veh.kind === "pickup");
       const vehH = (veh.isTank ? 2.15 : (isHeli ? 2.3 : (isUgv ? 0.95 : (isHumvee ? 1.85 : 1.95)))) * sizeBoost;
       const altY = isHeli ? (Number(veh.altitudeM) || 14) : 0;
-      const box3d = projectEntityBox3D(state, vLat, vLng, floorDiff, vehH, isHeli ? 1.75 : (isHumvee ? 1.38 : 1.55), cw, ch, 30, 260, 22, 190, altY);
+      const box3d = projectEntityBox3D(state, vLat, vLng, floorDiff, vehH, isHeli ? 1.75 : (isHumvee ? 1.38 : 1.55), viewW, ch, 30, 260, 22, 190, altY, elevDiffM);
       if (box3d) {
         if (!box3d.visible) return;
-        list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, wallBlocked: false, dead: false });
+        list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, elevDiffM, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, wallBlocked: false, dead: false });
         return;
       }
       if (!p.visible) return;
       const sc = clamp(18 / Math.max(p.dist, 3), 0.16, 1.15) * Math.min(zoom, 2.4) * (veh.isTank ? 1.25 : 1.05);
       const w = clamp(128 * sc * sizeBoost, 26, 195);
       const h = clamp(96 * sc * sizeBoost, 20, 146);
-      list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, wallBlocked: false, dead: false });
+      list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, elevDiffM, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, wallBlocked: false, dead: false });
     });
   }
 
-  // 3) 真人玩家與測試標靶（加入突圍內外隔離＋室內 CQB 內外隔離判斷）
+  // 3) 真人玩家與測試標靶（突圍隔離＋室內 CQB 隔離＋方案一 DEM 高程差）
   const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
   const isIndoor = state.aiMode === "indoor";
   const isOutdoor = state.aiMode === "outdoor";
+  const useClothingMatch = Boolean(isIndoor && state.indoorMatchMode === "clothing");
+  const indoorMaxRange = useClothingMatch ? INDOOR_CLOTHING_MAX_M : INDOOR_PRESENCE_MAX_M;
 
   const playerEntries = [];
   const pushPlayerBase = (raw, isTest) => {
@@ -495,13 +552,13 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 
     const lat = isTest ? raw.lat : (raw.dispLat ?? raw.lat);
     const lng = isTest ? raw.lng : (raw.dispLng ?? raw.lng);
-    const floorDiff = (raw.floor || 1) - state.floor;
-    const p = projectGeo(state, lat, lng, floorDiff, cw, ch, zoom);
+    const { floorDiff, elevDiffM } = getEntityVerticalParams(state, raw);
+    const p = projectGeo(state, lat, lng, floorDiff, viewW, ch, zoom, elevDiffM);
     if (p.dist > AR_MAX_RANGE_M) return;
 
     const mult = isAlly ? 1 : sizeBoost;
-    const isIndoorCandidate = Boolean(aiActive && isIndoor && !isTest && floorDiff === 0 && p.dist <= INDOOR_PRESENCE_MAX_M);
-    const box3d = projectEntityBox3D(state, lat, lng, floorDiff, 1.84 * mult, 0.52, cw, ch, isTest ? 22 : 12, 160, isTest ? 32 : 16, 240, 0);
+    const isIndoorCandidate = Boolean(aiActive && isIndoor && !isTest && floorDiff === 0 && p.dist <= indoorMaxRange);
+    const box3d = projectEntityBox3D(state, lat, lng, floorDiff, 1.84 * mult, 0.52, viewW, ch, isTest ? 22 : 12, 160, isTest ? 32 : 16, 240, 0, elevDiffM);
 
     let sx = p.sx;
     let sy = p.sy;
@@ -518,7 +575,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
         h = box3d.h;
         visible = true;
       } else {
-        sx = cw * 0.5;
+        sx = viewW * 0.5;
         sy = ch * 0.5;
         w = 64 * mult;
         h = 110 * mult;
@@ -532,7 +589,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
         h = clamp((isTest ? 108 : 104) * scale, isTest ? 32 : 12, isTest ? 142 : 132) * mult;
         visible = true;
       } else {
-        sx = cw * 0.5;
+        sx = viewW * 0.5;
         sy = ch * 0.5;
         w = 64 * mult;
         h = 110 * mult;
@@ -547,6 +604,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       isTest,
       isAlly,
       ...p,
+      elevDiffM,
       gpsDist: p.dist,
       gpsSx: sx,
       gpsVisible: visible,
@@ -558,6 +616,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       aiSnapped: false,
       aiWorldPos: null,
       aiDistM: null,
+      clothingMatchPct: 0,
       wallBlocked: false,
       dead: !isTest && (raw.deadUntil || 0) > now,
       _mult: mult,
@@ -568,40 +627,53 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   state.enemies.forEach((e) => pushPlayerBase(e, false));
   if (state.targetsEnabled) state.targets.forEach((t) => pushPlayerBase(t, true));
 
-  // 4) 室內／室外 AI 視覺配對引擎（世界座標鎖定防拖曳＋邊緣裁切防縮放）
+  // 4) 室內（通用人形／HSV 穿著特徵雙模式）與室外 AI 視覺配對引擎
   if (aiActive) {
     const realPlayers = playerEntries.filter((e) => !e.isTest && !e.dead);
     const aiBoxes = Array.isArray(state.aiBoxes) ? state.aiBoxes : [];
+    aiBoxes.forEach((b) => { b._matchedUid = ""; b._matchSim = 0; b._isAlly = false; b._filteredBystander = false; });
+
     const crowdDetected = aiBoxes.length > realPlayers.length && aiBoxes.length > 0;
-    state.aiCrowdWarn = crowdDetected;
+    state.aiCrowdWarn = crowdDetected && !useClothingMatch;
 
     const pairs = [];
 
     if (isIndoor) {
       realPlayers.forEach((ent, pIdx) => {
-        if ((ent.raw.floor || 1) !== state.floor || ent.gpsDist > INDOOR_PRESENCE_MAX_M) return;
+        if ((ent.raw.floor || 1) !== state.floor || ent.gpsDist > indoorMaxRange) return;
         const playerMoving = ent.raw.moveState === "walk" || ent.raw.moveState === "run";
         const prevMem = aiTrackMemory.get(ent.raw.uid);
         const hasMem = Boolean(prevMem && (now - prevMem.lastSeenAt) <= 1500);
-        const memProj = (hasMem && prevMem.worldPos) ? projectWorldFootToBox(prevMem.worldPos, cw, ch, ent._mult) : null;
-        const refX = memProj ? memProj.sx : (hasMem ? prevMem.sx : cw * 0.5);
+        const memProj = (hasMem && prevMem.worldPos) ? projectWorldFootToBox(prevMem.worldPos, viewW, ch, ent._mult) : null;
+        const refX = memProj ? memProj.sx : (hasMem ? prevMem.sx : viewW * 0.5);
         const refY = memProj ? memProj.sy : (hasMem ? prevMem.sy : ch * 0.5);
 
         aiBoxes.forEach((b, bIdx) => {
-          const bx = (b.x + b.w * 0.5) * cw;
+          const bx = (b.x + b.w * 0.5) * viewW;
           const by = (b.y + b.h * 0.5) * ch;
           const estDist = estimateVisualDistM(b.h, fovV, zoom);
           const boxMoving = (b.speed || 0) >= 0.065;
 
+          let clothSim = 0;
+          if (useClothingMatch) {
+            if (!ent.raw.clothingSig || !b.clothingSig) return;
+            clothSim = compareClothingSig(b.clothingSig, ent.raw.clothingSig);
+            if (clothSim < INDOOR_CLOTHING_MIN_SIM) return;
+          }
+
           let score = hasMem
-            ? Math.hypot(bx - refX, by - refY) * 0.85
-            : Math.hypot(bx - cw * 0.5, by - ch * 0.5) * 0.35 + (ent.gpsVisible ? Math.hypot(bx - ent.gpsSx, by - ent.sy) * 0.12 : 35);
+            ? Math.hypot(bx - refX, by - refY) * 0.72
+            : Math.hypot(bx - viewW * 0.5, by - ch * 0.5) * 0.30 + (ent.gpsVisible ? Math.hypot(bx - ent.gpsSx, by - ent.sy) * 0.10 : 30);
 
-          if (playerMoving !== boxMoving) score += crowdDetected ? 48 : 16;
-          else if (playerMoving && boxMoving) score -= 22;
+          if (useClothingMatch) {
+            score -= clothSim * 180;
+          } else {
+            if (playerMoving !== boxMoving) score += crowdDetected ? 48 : 16;
+            else if (playerMoving && boxMoving) score -= 22;
+            score -= clamp(b.h * 45, 0, 36);
+          }
 
-          score -= clamp(b.h * 45, 0, 36);
-          pairs.push({ pIdx, bIdx, score, bx, by, bw: b.w * cw, bh: b.h * ch, estDist, box: b });
+          pairs.push({ pIdx, bIdx, score, bx, by, bw: b.w * viewW, bh: b.h * ch, estDist, box: b, clothSim });
         });
       });
     } else if (isOutdoor) {
@@ -613,12 +685,12 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
         const playerMoving = ent.raw.moveState === "walk" || ent.raw.moveState === "run";
 
         aiBoxes.forEach((b, bIdx) => {
-          const bx = (b.x + b.w * 0.5) * cw;
+          const bx = (b.x + b.w * 0.5) * viewW;
           const by = (b.y + b.h * 0.5) * ch;
           const dd = Math.hypot(bx - ent.gpsSx, by - ent.sy);
           if (dd > maxPxDist) return;
 
-          const azErrDeg = Math.abs(((bx - ent.gpsSx) / Math.max(1, cw)) * (fovH / zoom));
+          const azErrDeg = Math.abs(((bx - ent.gpsSx) / Math.max(1, viewW)) * (fovH / zoom));
           if (azErrDeg > maxAzDeg) return;
 
           const estDist = estimateVisualDistM(b.h, fovV, zoom);
@@ -631,7 +703,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
           else if (playerMoving && boxMoving) motionPenalty = -16;
 
           const distPenalty = Math.abs(estDist - ent.gpsDist) * 2.4;
-          pairs.push({ pIdx, bIdx, score: dd + motionPenalty + distPenalty, bx, by, bw: b.w * cw, bh: b.h * ch, estDist, box: b });
+          pairs.push({ pIdx, bIdx, score: dd + motionPenalty + distPenalty, bx, by, bw: b.w * viewW, bh: b.h * ch, estDist, box: b, clothSim: 0 });
         });
       });
     }
@@ -646,6 +718,10 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       usedBoxes.add(pair.bIdx);
 
       const ent = realPlayers[pair.pIdx];
+      pair.box._matchedUid = ent.raw.uid || "";
+      pair.box._matchSim = pair.clothSim || 0;
+      pair.box._isAlly = Boolean(ent.isAlly);
+
       const prevMem = aiTrackMemory.get(ent.raw.uid);
       const boxSeenAt = pair.box.seenAt || 0;
       const isNewDetection = !prevMem || !prevMem.worldPos || (boxSeenAt > 0 && boxSeenAt !== prevMem.boxSeenAt);
@@ -674,7 +750,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 
         const footX = pair.bx;
         const footY = clamp(pair.by + pair.bh * 0.5, ch * 0.18, ch * 0.99);
-        const rawWorldPos = unprojectPersonFoot3D(footX, footY, cw, ch, dist);
+        const rawWorldPos = unprojectPersonFoot3D(footX, footY, viewW, ch, dist);
 
         if (rawWorldPos && prevMem?.worldPos && (now - prevMem.lastSeenAt) <= 1200) {
           const d3d = Math.hypot(rawWorldPos.x - prevMem.worldPos.x, rawWorldPos.z - prevMem.worldPos.z);
@@ -692,7 +768,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
         }
       }
 
-      const proj = projectWorldFootToBox(worldPos, cw, ch, ent._mult);
+      const proj = projectWorldFootToBox(worldPos, viewW, ch, ent._mult);
       const sx = proj ? proj.sx : pair.bx;
       const sy = proj ? proj.sy : pair.by;
       const w = proj ? proj.w : clamp(pair.bw * 0.78, 18, 175) * ent._mult;
@@ -703,6 +779,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       ent.wallBlocked = false;
       ent.aiDistM = dist;
       ent.dist = dist;
+      ent.clothingMatchPct = pair.clothSim > 0 ? Math.round(pair.clothSim * 100) : 0;
       ent.sx = sx;
       ent.sy = sy;
       ent.w = w;
@@ -711,15 +788,22 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 
       aiTrackMemory.set(ent.raw.uid, {
         sx, sy, w, h, dist, aiDistM: dist,
+        clothingMatchPct: ent.clothingMatchPct,
         worldPos, boxSeenAt, lastSeenAt: now,
       });
 
       if (isOutdoor && isNewDetection && !crowdDetected && ent.gpsDist >= 6) {
-        const errDeg = ((pair.bx - ent.gpsSx) / Math.max(1, cw)) * (fovH / zoom);
+        const errDeg = ((pair.bx - ent.gpsSx) / Math.max(1, viewW)) * (fovH / zoom);
         if (Math.abs(errDeg) >= 1.2 && Math.abs(errDeg) <= 18) {
           state.pendingCompassNudge = -errDeg * 0.04;
         }
       }
+    }
+
+    if (useClothingMatch) {
+      aiBoxes.forEach((b, bIdx) => {
+        if (!usedBoxes.has(bIdx)) b._filteredBystander = true;
+      });
     }
 
     const graceMs = isIndoor ? INDOOR_AI_GRACE_MS : AI_GRACE_MS;
@@ -727,7 +811,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       if (usedPlayers.has(pIdx)) return;
       const mem = aiTrackMemory.get(ent.raw.uid);
       if (mem && (now - mem.lastSeenAt) <= graceMs) {
-        const proj = projectWorldFootToBox(mem.worldPos, cw, ch, ent._mult);
+        const proj = projectWorldFootToBox(mem.worldPos, viewW, ch, ent._mult);
         ent.visible = proj ? proj.visible : true;
         ent.aiSnapped = true;
         ent.wallBlocked = false;
@@ -737,6 +821,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
         ent.h = proj ? proj.h : mem.h;
         ent.dist = mem.dist;
         ent.aiDistM = mem.aiDistM;
+        ent.clothingMatchPct = mem.clothingMatchPct || 0;
         ent.aiWorldPos = mem.worldPos;
       } else {
         aiTrackMemory.delete(ent.raw.uid);
@@ -1089,16 +1174,12 @@ export function renderArFrame({
   ctx.globalAlpha = 1;
   ctx.clearRect(0, 0, cw, ch);
 
-  if (state.aiEnabled && state.aiBoxes?.length) {
-    ctx.save();
-    ctx.strokeStyle = state.aiCrowdWarn ? "rgba(250, 204, 21, 0.35)" : "rgba(46, 242, 184, 0.30)";
-    ctx.setLineDash([4, 4]);
-    state.aiBoxes.forEach((b) => ctx.strokeRect(b.x * cw, b.y * ch, b.w * cw, b.h * ch));
-    ctx.restore();
-  }
-
+  const vrMode = Boolean(state?.vrMode);
+  const viewW = vrMode ? cw * 0.5 : cw;
   const scene3dReady = isScene3DReady() || initScene3D("ar-3d-canvas");
+
   if (scene3dReady) {
+    setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64 });
     syncWorldCamera({
       heading: state.heading,
       pitch: state.pitch,
@@ -1107,6 +1188,7 @@ export function renderArFrame({
       ch,
       fovHPortrait: FOV_H_DEG,
       fovHLandscape: FOV_H_LANDSCAPE_DEG,
+      vrMode,
     });
   }
 
@@ -1117,18 +1199,9 @@ export function renderArFrame({
   const visibleVehicles = projectedTargets.filter((t) => !t.dead && t.isVehicle);
   const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
   const v9 = getV9SceneEntities?.();
+  const isIndoorMode = state.aiMode === "indoor";
 
-  if (state.aiEnabled && state.aiCrowdWarn) {
-    ctx.save();
-    ctx.font = "bold 10.5px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
-    ctx.fillRect(cw * 0.5 - 108, 92, 216, 20);
-    ctx.fillStyle = "#fde047";
-    ctx.fillText("⚠️ 現場含路人干擾 · 已收緊 AI 磁吸", cw * 0.5, 106);
-    ctx.restore();
-  }
-
+  // 1) 撤離點檢查（DOM 按鈕每幀更新一次）
   const extractBtn = $("btn-extract-now");
   let nearExtract = null;
   if (state.inDungeon && state.dungeon?.modeId === "extraction" && !isSpectating && now >= state.deadUntil) {
@@ -1137,34 +1210,6 @@ export function renderArFrame({
       const ed = distMeters(state.lat, state.lng, ex.lat, ex.lng);
       if (ed <= INTERACT_RANGE_EXTRACT_M) {
         nearExtract = { ex, dist: ed, remTxt: fmtRemainMMSS((ex.expiresAt || now) - now) };
-        const pEx = projectGeo(state, ex.lat, ex.lng, 0, cw, ch, zoom);
-        if (pEx.visible) {
-          const pulse = (Math.sin(now * 0.007) + 1) * 0.5;
-          const beamW = clamp((10 / Math.max(ed, 1.5)) * 28, 22, 74);
-          ctx.save();
-          const grad = ctx.createLinearGradient(pEx.sx, pEx.sy - 140, pEx.sx, pEx.sy + 32);
-          grad.addColorStop(0, "rgba(34, 197, 94, 0)");
-          grad.addColorStop(0.5, `rgba(34, 197, 94, ${0.26 + pulse * 0.16})`);
-          grad.addColorStop(1, "rgba(74, 222, 128, 0.55)");
-          ctx.fillStyle = grad;
-          ctx.fillRect(pEx.sx - beamW / 2, pEx.sy - 140, beamW, 172);
-
-          ctx.strokeStyle = "#4ade80";
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.ellipse(pEx.sx, pEx.sy + 26, beamW * 0.72, beamW * 0.24, 0, 0, Math.PI * 2);
-          ctx.stroke();
-
-          ctx.font = "bold 11.5px sans-serif";
-          ctx.textAlign = "center";
-          ctx.shadowColor = "rgba(0,0,0,0.92)";
-          ctx.shadowBlur = 4;
-          ctx.fillStyle = "#86efac";
-          ctx.fillText(`🚪 公園撤離點 (${ed.toFixed(1)}m)`, pEx.sx, pEx.sy - 48);
-          ctx.fillStyle = "#dcfce7";
-          ctx.fillText(`換點倒數 ${nearExtract.remTxt}`, pEx.sx, pEx.sy - 33);
-          ctx.restore();
-        }
       }
     }
   }
@@ -1178,6 +1223,7 @@ export function renderArFrame({
     }
   }
 
+  // 2) 寶箱與 NPC 可見清單
   const visibleCrates = [];
   const visibleNpcs = [];
   let nearestNpc = null;
@@ -1187,7 +1233,7 @@ export function renderArFrame({
       (v9.crates || []).forEach((c) => {
         if (!c || c.opened) return;
         if (state.inDungeon && !c.isExtractionDrop && isHiddenByDungeon(state, c.lat, c.lng)) return;
-        const p = projectGeo(state, c.lat, c.lng, 0, cw, ch, zoom);
+        const p = projectGeo(state, c.lat, c.lng, 0, viewW, ch, zoom, 0);
         const interactR = Math.max(INTERACT_RANGE_CRATE_M, 5);
         if (p.dist <= interactR && (!nearestCrate || p.dist < nearestCrate.dist)) {
           nearestCrate = {
@@ -1203,7 +1249,7 @@ export function renderArFrame({
           ? p.dist <= 45
           : checkHysteresisVisible(c.id, p.dist, CRATE_AR_VISIBLE_M, CRATE_AR_HIDE_M);
         if (!inRange) return;
-        const box3d = projectEntityBox3D(state, c.lat, c.lng, 0, 0.72, 1.35, cw, ch, 26, 120, 22, 96, 0);
+        const box3d = projectEntityBox3D(state, c.lat, c.lng, 0, 0.72, 1.35, viewW, ch, 26, 120, 22, 96, 0, 0);
         if (box3d) {
           if (box3d.visible) visibleCrates.push({ raw: c, p: { ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true }, interactR, dist: p.dist });
         } else if (p.visible) {
@@ -1215,22 +1261,27 @@ export function renderArFrame({
     (v9.npcs || []).forEach((npc) => {
       if (!npc) return;
       if (state.inDungeon && isHiddenByDungeon(state, npc.lat, npc.lng)) return;
-      const p = projectGeo(state, npc.lat, npc.lng, 0, cw, ch, zoom);
+      const p = projectGeo(state, npc.lat, npc.lng, 0, viewW, ch, zoom, 0);
       const interactR = Math.max(INTERACT_RANGE_NPC_M, 5);
       if (p.dist <= interactR && (!nearestNpc || p.dist < nearestNpc.dist)) {
         nearestNpc = { type: "npc", target: npc, dist: p.dist, label: `💬 與 ${npc.name} 對話 (${p.dist.toFixed(1)}m)` };
       }
       const inRange = checkHysteresisVisible(npc.id, p.dist, NPC_AR_VISIBLE_M, NPC_AR_HIDE_M);
       if (!inRange) return;
-      const box3d = projectEntityBox3D(state, npc.lat, npc.lng, 0, 1.84, 0.52, cw, ch, 26, 140, 36, 220, 0);
+      const box3d = projectEntityBox3D(state, npc.lat, npc.lng, 0, 1.84, 0.52, viewW, ch, 26, 140, 36, 220, 0, 0);
       if (box3d) {
         if (box3d.visible) visibleNpcs.push({ raw: npc, p: { ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true }, interactR, dist: p.dist });
       } else if (p.visible) {
         visibleNpcs.push({ raw: npc, p, interactR, dist: p.dist });
       }
     });
+
+    v9.activeNpcTarget = nearestNpc ? nearestNpc.target : null;
+    v9.activeCrateTarget = nearestCrate ? nearestCrate.target : null;
+    v9.activeContext = nearestNpc || nearestCrate || null;
   }
 
+  // 3) 同步 3D 實體（世界層只同步一次，scene3d.js 自動處理單屏／VR 雙眼渲染）
   let chars3DActive = false;
   let vehCrates3DActive = false;
   if (scene3dReady) {
@@ -1257,6 +1308,7 @@ export function renderArFrame({
     }
   }
 
+  // 4) 更新互動 DOM 按鈕狀態（每幀執行一次）
   const lootBtn = $("btn-open-airdrop");
   const nearBtn = $("btn-near-dungeon");
   if (lootBtn) {
@@ -1315,7 +1367,184 @@ export function renderArFrame({
     }
   }
 
-  if (v9) {
+  const ctxBtn = $("btn-context-action");
+  const crateBtn = $("btn-context-crate");
+  const canInteract = !isSpectating && now >= state.deadUntil;
+  if (crateBtn) {
+    if (ctxBtn) {
+      if (nearestNpc && canInteract) {
+        ctxBtn.classList.remove("hidden");
+        ctxBtn.classList.toggle("locked", acLock.locked);
+        ctxBtn.textContent = nearestNpc.label;
+      } else {
+        ctxBtn.classList.add("hidden");
+      }
+    }
+    if (nearestCrate && canInteract) {
+      crateBtn.classList.remove("hidden");
+      crateBtn.classList.toggle("locked", acLock.locked);
+      crateBtn.textContent = nearestCrate.label;
+    } else {
+      crateBtn.classList.add("hidden");
+    }
+  } else if (ctxBtn) {
+    const fallbackCtx = nearestNpc || nearestCrate;
+    if (fallbackCtx && canInteract) {
+      ctxBtn.classList.remove("hidden");
+      ctxBtn.classList.toggle("locked", acLock.locked);
+      ctxBtn.textContent = fallbackCtx.label;
+    } else {
+      ctxBtn.classList.add("hidden");
+    }
+  }
+
+  // 醫療包投影與拾取按鈕
+  const projectedMeds = [];
+  let nearMed = null;
+  state.medkits.forEach((m) => {
+    const p = projectGeo(state, m.lat, m.lng, GROUND_FLOOR_OFFSET * 0.6, viewW, ch, zoom, 0);
+    if (p.dist <= medkitPickupM && (!nearMed || p.dist < nearMed.dist)) nearMed = p;
+    if (p.visible && p.dist <= 120) projectedMeds.push(p);
+  });
+  const pickBtn = $("btn-pickup-med");
+  if (pickBtn) {
+    if (nearMed && !isSpectating) {
+      const daily = ensureDailyReset(state);
+      const coinTag = daily.medCoinCount < MEDKIT_COIN_DAILY_MAX ? ` · +${MEDKIT_COIN_REWARD}幣` : "";
+      pickBtn.classList.remove("hidden");
+      pickBtn.classList.toggle("locked", acLock.locked);
+      pickBtn.textContent = `＋ 拾取醫療包 (+${medkitHeal} HP${coinTag} · ${nearMed.dist.toFixed(1)}m)`;
+    } else {
+      pickBtn.classList.add("hidden");
+    }
+  }
+
+  // 5) 計算頭手分離準心並同步驅動 3D 第一人稱槍口指向
+  const chPos = getCrosshairCenter(state, cw, ch, now);
+  if (scene3dReady) {
+    setViewmodelAimOffset(chPos.normX || 0, chPos.normY || 0);
+  }
+
+  const wModelId = weapon?.modelId || weapon?.id || "rifle";
+  const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
+  const isLauncherMode = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher" || weapon?.ammo === "40mm");
+  const curMods = (!heldThrow && !state.rocketEquipped && weapon?.id) ? (state.equippedMods?.[weapon.id] || null) : null;
+
+  // 第一人稱 3D 武器動畫每幀只步進一次（VR 雙眼由 scene3d.js 自動立體渲染）
+  try {
+    stepAndDrawWeaponFx({
+      ctx, cw: viewW, ch, dt, now,
+      weaponId: heldThrow || (state.rocketEquipped ? "rocket" : wModelId),
+      rawWeaponId: heldThrow || (state.rocketEquipped ? "rocket" : (weapon?.id || wModelId)),
+      reloadType: (!heldThrow && !state.rocketEquipped) ? (weapon?.reloadType || "") : "",
+      equippedMods: curMods,
+      zoom,
+      reloadingUntil: state.reloadingUntil || 0,
+      reloadMs: state.reloadTotalMs || weapon?.reloadMs || 1500,
+      reloadStartAt: state.reloadStartAt || 0,
+      pumpReloadActive: Boolean(state.pumpReloadActive),
+      pumpNextShellAt: state.pumpNextShellAt || 0,
+      pumpShellIntervalMs: state.pumpShellIntervalMs || 480,
+      equipUntil: state.equipUntil || 0,
+      equipMs: state.equipMs || 600,
+      actionFx: state.actionFx || null,
+      riotActive: state.riotActive,
+      hidden: now < state.deadUntil || isSpectating,
+      swayMult: state.swayMult || 1,
+      leftHand: Boolean(state.leftHand),
+    });
+  } catch (_) {}
+
+  const { fovH: activeFovH } = getActiveFov(viewW, ch, vrMode);
+
+  // ── 單眼 2D AR 疊層繪製函式（一般模式執行一次；VR 模式左右眼各執行一次） ──
+  const drawEyeOverlay = (eyeOffsetX) => {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(eyeOffsetX, 0);
+    ctx.beginPath();
+    ctx.rect(0, 0, viewW, ch);
+    ctx.clip();
+
+    // A) AI 偵測框（含穿著特徵模式之路人過濾標示）
+    if (state.aiEnabled && state.aiBoxes?.length) {
+      ctx.save();
+      state.aiBoxes.forEach((b) => {
+        const bx = b.x * viewW;
+        const by = b.y * ch;
+        const bw = b.w * viewW;
+        const bh = b.h * ch;
+        if (b._filteredBystander) {
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.42)";
+          ctx.setLineDash([3, 4]);
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(bx, by, bw, bh);
+          ctx.setLineDash([]);
+          ctx.font = "bold 9.5px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillStyle = "rgba(203, 213, 225, 0.78)";
+          ctx.fillText("路人·已過濾", bx + bw * 0.5, Math.max(14, by - 4));
+        } else {
+          ctx.strokeStyle = state.aiCrowdWarn ? "rgba(250, 204, 21, 0.35)" : "rgba(46, 242, 184, 0.30)";
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bx, by, bw, bh);
+        }
+      });
+      ctx.restore();
+    }
+
+    if (state.aiEnabled && state.aiCrowdWarn) {
+      ctx.save();
+      ctx.font = "bold 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+      ctx.fillRect(viewW * 0.5 - 108, 92, 216, 20);
+      ctx.fillStyle = "#fde047";
+      ctx.fillText("⚠️ 現場含路人干擾 · 已收緊 AI 磁吸", viewW * 0.5, 106);
+      ctx.restore();
+    } else if (state.aiEnabled && isIndoorMode && state.indoorMatchMode === "clothing" && !vrMode) {
+      ctx.save();
+      ctx.font = "bold 10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+      ctx.fillRect(viewW * 0.5 - 104, 92, 208, 19);
+      ctx.fillStyle = "#67e8f9";
+      ctx.fillText("👕 室內穿著特徵辨人 · 自動過濾旁人", viewW * 0.5, 105);
+      ctx.restore();
+    }
+
+    // B) 撤離點光柱
+    if (nearExtract) {
+      const pEx = projectGeo(state, nearExtract.ex.lat, nearExtract.ex.lng, 0, viewW, ch, zoom, 0);
+      if (pEx.visible) {
+        const pulse = (Math.sin(now * 0.007) + 1) * 0.5;
+        const beamW = clamp((10 / Math.max(nearExtract.dist, 1.5)) * 28, 22, 74);
+        ctx.save();
+        const grad = ctx.createLinearGradient(pEx.sx, pEx.sy - 140, pEx.sx, pEx.sy + 32);
+        grad.addColorStop(0, "rgba(34, 197, 94, 0)");
+        grad.addColorStop(0.5, `rgba(34, 197, 94, ${0.26 + pulse * 0.16})`);
+        grad.addColorStop(1, "rgba(74, 222, 128, 0.55)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(pEx.sx - beamW / 2, pEx.sy - 140, beamW, 172);
+        ctx.strokeStyle = "#4ade80";
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.ellipse(pEx.sx, pEx.sy + 26, beamW * 0.72, beamW * 0.24, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.font = "bold 11.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.shadowColor = "rgba(0,0,0,0.92)";
+        ctx.shadowBlur = 4;
+        ctx.fillStyle = "#86efac";
+        ctx.fillText(`🚪 公園撤離點 (${nearExtract.dist.toFixed(1)}m)`, pEx.sx, pEx.sy - 48);
+        ctx.fillStyle = "#dcfce7";
+        ctx.fillText(`換點倒數 ${nearExtract.remTxt}`, pEx.sx, pEx.sy - 33);
+        ctx.restore();
+      }
+    }
+
+    // C) 寶箱與 NPC 標籤
     visibleCrates.forEach(({ raw: c, p }) => {
       const effD = Math.max(p.dist, 3.2);
       const sc = clamp(12 / effD, 0.30, 1.05) * Math.min(zoom, 2);
@@ -1365,653 +1594,634 @@ export function renderArFrame({
       }
     });
 
-    v9.activeNpcTarget = nearestNpc ? nearestNpc.target : null;
-    v9.activeCrateTarget = nearestCrate ? nearestCrate.target : null;
-    v9.activeContext = nearestNpc || nearestCrate || null;
-  }
-
-  const ctxBtn = $("btn-context-action");
-  const crateBtn = $("btn-context-crate");
-  const canInteract = !isSpectating && now >= state.deadUntil;
-
-  if (crateBtn) {
-    if (ctxBtn) {
-      if (nearestNpc && canInteract) {
-        ctxBtn.classList.remove("hidden");
-        ctxBtn.classList.toggle("locked", acLock.locked);
-        ctxBtn.textContent = nearestNpc.label;
-      } else {
-        ctxBtn.classList.add("hidden");
-      }
-    }
-    if (nearestCrate && canInteract) {
-      crateBtn.classList.remove("hidden");
-      crateBtn.classList.toggle("locked", acLock.locked);
-      crateBtn.textContent = nearestCrate.label;
-    } else {
-      crateBtn.classList.add("hidden");
-    }
-  } else if (ctxBtn) {
-    const fallbackCtx = nearestNpc || nearestCrate;
-    if (fallbackCtx && canInteract) {
-      ctxBtn.classList.remove("hidden");
-      ctxBtn.classList.toggle("locked", acLock.locked);
-      ctxBtn.textContent = fallbackCtx.label;
-    } else {
-      ctxBtn.classList.add("hidden");
-    }
-  }
-
-  let nearMed = null;
-  state.medkits.forEach((m) => {
-    const p = projectGeo(state, m.lat, m.lng, GROUND_FLOOR_OFFSET * 0.6, cw, ch, zoom);
-    if (p.dist <= medkitPickupM && (!nearMed || p.dist < nearMed.dist)) nearMed = p;
-    if (!p.visible || p.dist > 120) return;
-    const sz = clamp((10 / Math.max(p.dist, 1.5)) * 16, 7, 28);
-    ctx.save();
-    ctx.strokeStyle = "#34d399";
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(p.sx - sz / 2, p.sy - sz / 2, sz, sz);
-    ctx.strokeRect(p.sx - sz / 2 + sz * 0.22, p.sy - sz / 2 - sz * 0.22, sz, sz);
-    ctx.fillStyle = "#34d399";
-    ctx.font = "bold 10px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(`MED ${Math.round(p.dist)}m`, p.sx, p.sy + sz / 2 + 12);
-    ctx.restore();
-  });
-
-  const pickBtn = $("btn-pickup-med");
-  if (pickBtn) {
-    if (nearMed && !isSpectating) {
-      const daily = ensureDailyReset(state);
-      const coinTag = daily.medCoinCount < MEDKIT_COIN_DAILY_MAX ? ` · +${MEDKIT_COIN_REWARD}幣` : "";
-      pickBtn.classList.remove("hidden");
-      pickBtn.classList.toggle("locked", acLock.locked);
-      pickBtn.textContent = `＋ 拾取醫療包 (+${medkitHeal} HP${coinTag} · ${nearMed.dist.toFixed(1)}m)`;
-    } else {
-      pickBtn.classList.add("hidden");
-    }
-  }
-
-  projectedTargets.forEach((t) => {
-    if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
-    const x = t.sx - t.w / 2;
-    const y = t.sy - t.h / 2;
-
-    ctx.save();
-    try {
-      if (t.isVehicle) {
-        const veh = t.raw;
-        const isHeli = Boolean(veh.isHeli || veh.kind === "heli");
-        const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee" || veh.kind === "pickup");
-        const isCharging = Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
-        if (!vehCrates3DActive) {
-          ctx.save();
-          try {
-            drawArmoredVehicle(ctx, veh, x, y, t.w, t.h, now, state.lat, state.lng);
-          } catch (_) {
-            ctx.fillStyle = isHumvee ? "rgba(234, 179, 8, 0.72)" : "rgba(249, 115, 22, 0.72)";
-            ctx.fillRect(x, y, t.w, t.h);
-          } finally {
-            ctx.restore();
-          }
-        }
-
-        const bw = Math.max(46, t.w * 0.85);
-        const barY = y - 10;
-        ctx.fillStyle = "rgba(0,0,0,0.78)";
-        ctx.fillRect(t.sx - bw / 2, barY, bw, 5.5);
-        ctx.fillStyle = isCharging ? "#fde047" : (isHeli ? "#38bdf8" : (isHumvee ? "#eab308" : "#f97316"));
-        ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(veh.hp / Math.max(1, veh.maxHp || 1), 0, 1), 5.5);
-        if ((veh.maxArmor || 0) > 0) {
-          ctx.fillStyle = "#38bdf8";
-          ctx.fillRect(t.sx - bw / 2, barY - 5, bw * clamp((veh.armor || 0) / veh.maxArmor, 0, 1), 3.5);
-        }
-
-        ctx.font = "bold 10.5px sans-serif";
-        ctx.textAlign = "center";
-        ctx.shadowColor = "rgba(0,0,0,0.92)";
-        ctx.shadowBlur = 3;
-        ctx.fillStyle = isCharging ? "#fde047" : (isHeli ? "#bae6fd" : (isHumvee ? "#fef08a" : "#fed7aa"));
-        const tierTag = veh.tier ? `[T${veh.tier}] ` : "";
-        const vIcon = isHeli ? "🚁" : (veh.kind === "pickup" ? "🛻" : (veh.kind === "ugv" ? "🤖" : (isHumvee ? "🚙" : "🚜")));
-        ctx.fillText(`${vIcon} ${tierTag}${veh.name || "裝甲載具"}${isCharging ? " ⚡蓄力!" : ""}`, t.sx, barY - ((veh.maxArmor || 0) > 0 ? 8 : 4));
-        ctx.fillStyle = "#e2e8f0";
-        ctx.fillText(`${Math.round(t.dist)}m · HP ${Math.round(veh.hp)}`, t.sx, y + t.h + 12);
-        return;
-      }
-
-      if (t.isMob) {
-        const mob = t.raw;
-        const isStunned = now < (mob.stunUntil || 0);
-        const isCharging = Boolean(mob.chargeEndAt && now < mob.chargeEndAt);
-        const isDashing = now < (mob.dashUntil || 0);
-        const isEnraged = Boolean(mob.enraged || (mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35));
-        const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
-        const isAiming = !isStunned && (
-          (mob.kind === "sniper" && timeToAtk < 1200)
-          || (["shooter", "grunt", "heavy_mg", "juggernaut", "flamer", "jammer", "berserker", "drone", "commando", "stealth", "wardog"].includes(mob.kind) && timeToAtk < 850)
-        );
-        const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
-        const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
-
-        if (!chars3DActive) {
-          const viewDir8 = getEntityViewDir8(state, mob);
-          ctx.save();
-          try {
-            drawPixelMob(ctx, mob, x, y, t.w, t.h, now, viewDir8);
-          } catch (_) {
-            ctx.fillStyle = "rgba(239, 68, 68, 0.72)";
-            ctx.fillRect(x + t.w * 0.2, y + t.h * 0.1, t.w * 0.6, t.h * 0.85);
-            ctx.strokeStyle = "#fef08a";
-            ctx.lineWidth = 2;
-            ctx.strokeRect(x, y, t.w, t.h);
-          } finally {
-            ctx.restore();
-          }
-        }
-
-        const bw = Math.max(34, t.w);
-        const barY = isStunned ? y - 16 : y - 9;
-        ctx.fillStyle = "rgba(0,0,0,0.75)";
-        ctx.fillRect(t.sx - bw / 2, barY, bw, 5);
-        ctx.fillStyle = isEnraged ? "#ef4444" : (mob.isBoss ? "#f59e0b" : (mob.isRoadQuestMob ? "#fde047" : "#e2e8f0"));
-        ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(mob.hp / Math.max(1, mob.maxHp), 0, 1), 5);
-        if (mob.maxArmor > 0) {
-          ctx.fillStyle = PARTY_COLORS.shield;
-          ctx.fillRect(t.sx - bw / 2, barY - 5, bw * clamp(mob.armor / mob.maxArmor, 0, 1), 3.5);
-        }
-
-        ctx.font = "bold 10px sans-serif";
-        ctx.textAlign = "center";
-        ctx.shadowColor = "rgba(0,0,0,0.92)";
-        ctx.shadowBlur = 3;
-        ctx.fillStyle = mob.isRoadQuestMob
-          ? "#fde047"
-          : (isCharging ? "#fde047"
-            : (isStunned ? "#93c5fd"
-              : (isEnraged ? "#fca5a5"
-                : (isThrowing ? "#fb923c"
-                  : (mob.kind === "jammer" ? "#67e8f9"
-                    : (mob.kind === "flamer" || mob.kind === "bomber" ? "#fdba74"
-                      : (isAiming ? "#fde047"
-                        : (isHealing ? "#4ade80" : "#ffffff"))))))));
-        const stateTag = isCharging
-          ? " ⚡蓄力中!"
-          : (isStunned ? " 💫暈眩"
-            : (isEnraged ? " 🔥狂暴"
-              : (isThrowing ? " 💣擲彈!"
-                : (mob.kind === "flamer" && isAiming ? " 🔥噴火!"
-                  : (mob.kind === "jammer" ? " 📡干擾"
-                    : (mob.kind === "drone" ? " 🛸浮空"
-                      : (mob.kind === "fpv_drone" ? " 💥自爆機"
-                        : (mob.kind === "bomber" ? " 💣爆衝"
-                          : (mob.kind === "wardog" ? " 🐕戰犬"
-                            : (mob.kind === "stealth" ? " 👻迷彩"
-                              : (isAiming ? " 🎯瞄準"
-                                : (isHealing ? " ⛑️治療"
-                                  : (isDashing ? " 💨突進" : "")))))))))))));
-        const tierLabel = mob.tier ? `[T${mob.tier}] ` : "";
-        const questPrefix = mob.isRoadQuestMob ? "🎯任務·" : "⬛ ";
-        ctx.fillText(`${questPrefix}${tierLabel}${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4));
-        ctx.fillStyle = "#e2e8f0";
-        ctx.fillText(`${Math.round(t.dist)}m · HP ${mob.hp}`, t.sx, y + t.h + 12);
-        return;
-      }
-
-      if (t.wallBlocked) {
-        ctx.globalAlpha = 0.55;
-        ctx.strokeStyle = "#94a3b8";
-        ctx.lineWidth = 1.2;
-        ctx.setLineDash([4, 4]);
-        ctx.strokeRect(x, y, t.w, t.h);
-        ctx.setLineDash([]);
-        ctx.font = "bold 10px sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillStyle = "#cbd5e1";
-        ctx.fillText(`🧱 ${t.raw.codename || "敵人"} · 牆後遮蔽`, t.sx, y - 6);
-        ctx.fillStyle = "#94a3b8";
-        ctx.fillText(`${Math.round(t.dist)}m · 不可射擊`, t.sx, y + t.h + 12);
-        return;
-      }
-
-      const hasShield = Boolean(t.raw.shieldOn || t.raw.npcSafe || (t.raw.riotActive && (t.raw.riotHp || 0) > 0));
-      const hasArmor = (t.raw.armorHp || 0) > 0;
-      const hasHelmet = (t.raw.helmetHp || 0) > 0;
-      const isPlayerFiring = !t.isTest && (now < (t.raw.localFireUntil || 0) || (t.raw.lastFireAt && (now - t.raw.lastFireAt) < 750));
-
-      if (t.isTest) {
-        if (!chars3DActive) {
-          const mockMob = {
-            id: t.raw.id || "test_dummy",
-            kind: (t.raw.riotActive && (t.raw.riotHp || 0) > 0) ? "shield" : (t.raw.kind || "grunt"),
-            name: t.raw.codename || "測試標靶",
-            hp: t.raw.hp ?? 100,
-            maxHp: t.raw.maxHp ?? 100,
-            armor: t.raw.riotActive ? (t.raw.riotHp || 0) : (t.raw.armorHp || 0),
-            maxArmor: t.raw.riotActive ? 180 : 200,
-            isBoss: false,
-          };
-          drawPixelMob(ctx, mockMob, x, y, t.w, t.h, now, "front");
-        }
-
-        ctx.strokeStyle = "rgba(250, 204, 21, 0.35)";
-        ctx.lineWidth = 1;
-        const headY = y + t.h * 0.26;
-        const legY = y + t.h * 0.68;
-        ctx.beginPath();
-        ctx.moveTo(x + 2, headY); ctx.lineTo(x + 9, headY);
-        ctx.moveTo(x + t.w - 9, headY); ctx.lineTo(x + t.w - 2, headY);
-        ctx.moveTo(x + 2, legY); ctx.lineTo(x + 9, legY);
-        ctx.moveTo(x + t.w - 9, legY); ctx.lineTo(x + t.w - 2, legY);
-        ctx.stroke();
-      } else if (!chars3DActive) {
-        const pDir8 = getEntityViewDir8(state, t.raw);
-        drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, pDir8, t.isAlly);
-      }
-
-      if (!t.isTest && t.raw.localFireTracerAt && (now - t.raw.localFireTracerAt) < 220) {
-        const alpha = clamp(1 - (now - t.raw.localFireTracerAt) / 220, 0, 1);
-        const mx = t.sx;
-        const my = y + t.h * 0.36;
-        const endX = cw * 0.5 + (t.sx - cw * 0.5) * 0.12;
-        const endY = ch * 0.88;
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.strokeStyle = t.isAlly ? "#7dd3fc" : "#fde047";
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.moveTo(mx, my);
-        ctx.lineTo(endX, endY);
-        ctx.stroke();
-        ctx.fillStyle = "#fb923c";
-        ctx.beginPath();
-        ctx.arc(mx, my, clamp(t.w * 0.16, 4, 14), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      const col = t.isAlly
-        ? PARTY_COLORS.ally
-        : (hasShield ? PARTY_COLORS.shield : (t.aiSnapped ? "#2ef2b8" : PARTY_COLORS.enemy));
-      const cLen = Math.max(4, Math.min(14, t.w * 0.28));
-      ctx.strokeStyle = col;
-      ctx.lineWidth = (t.aiSnapped || (!t.isAlly && adrAOn) || t.isAlly) ? 2.2 : 1.6;
-      ctx.beginPath();
-      ctx.moveTo(x, y + cLen); ctx.lineTo(x, y); ctx.lineTo(x + cLen, y);
-      ctx.moveTo(x + t.w - cLen, y); ctx.lineTo(x + t.w, y); ctx.lineTo(x + t.w, y + cLen);
-      ctx.moveTo(x, y + t.h - cLen); ctx.lineTo(x, y + t.h); ctx.lineTo(x + cLen, y + t.h);
-      ctx.moveTo(x + t.w - cLen, y + t.h); ctx.lineTo(x + t.w, y + t.h); ctx.lineTo(x + t.w, y + t.h - cLen);
-      ctx.stroke();
-
-      if (t.isAlly && hasShield) {
-        ctx.strokeStyle = PARTY_COLORS.shield;
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([4, 3]);
-        ctx.strokeRect(x - 3, y - 3, t.w + 6, t.h + 6);
-        ctx.setLineDash([]);
-      } else if (t.aiSnapped) {
-        ctx.strokeStyle = "#2ef2b8";
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([3, 3]);
-        ctx.strokeRect(x - 2, y - 2, t.w + 4, t.h + 4);
-        ctx.setLineDash([]);
-      }
-
-      const bw = Math.max(26, t.w);
-      ctx.fillStyle = "rgba(0,0,0,0.6)";
-      ctx.fillRect(t.sx - bw / 2, y - 7, bw, 4);
-      ctx.fillStyle = t.isAlly ? PARTY_COLORS.ally : PARTY_COLORS.enemy;
-      ctx.fillRect(t.sx - bw / 2, y - 7, bw * clamp((t.raw.hp ?? 100) / 100, 0, 1), 4);
-
-      let topBarY = y - 11;
-      if (hasArmor) {
-        ctx.fillStyle = "#38bdf8";
-        ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp((t.raw.armorHp || 0) / 200, 0, 1), 3);
-        topBarY -= 4;
-      }
-      if (t.raw.riotActive && (t.raw.riotHp || 0) > 0) {
-        ctx.fillStyle = PARTY_COLORS.shield;
-        ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 3);
-        topBarY -= 4;
-      }
-
+    // D) 醫療包標記
+    projectedMeds.forEach((p) => {
+      const sz = clamp((10 / Math.max(p.dist, 1.5)) * 16, 7, 28);
+      ctx.save();
+      ctx.strokeStyle = "#34d399";
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(p.sx - sz / 2, p.sy - sz / 2, sz, sz);
+      ctx.strokeRect(p.sx - sz / 2 + sz * 0.22, p.sy - sz / 2 - sz * 0.22, sz, sz);
+      ctx.fillStyle = "#34d399";
       ctx.font = "bold 10px sans-serif";
       ctx.textAlign = "center";
-      ctx.fillStyle = isPlayerFiring ? "#fde047" : (t.isAlly ? "#e0f2fe" : "#fff");
-      const prefix = t.isAlly ? "[隊] " : (t.raw.inExtraction ? "🌲 " : (t.aiSnapped ? "🤖 " : ""));
-      const shMark = t.raw.npcSafe ? " 💬任務保護" : (hasShield ? " 🛡️" : "");
-      const helmMark = hasHelmet ? " 🪖" : "";
-      const coverMark = t.isAlly && t.raw.inCover && !t.raw.peeking ? " 🧱" : "";
-      const peekMark = t.raw.peeking ? " 👀" : "";
-      const fireMark = isPlayerFiring ? " 🔥開火" : "";
-      ctx.fillText(`${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")} [${t.raw.floor || 1}F]${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2);
-      const distLabel = t.aiSnapped && t.aiDistM
-        ? `${t.aiDistM.toFixed(1)}m · AI鎖定`
-        : `${Math.round(t.dist)}m${!t.isTest && (t.raw.accuracy || 0) >= 18 ? ` (±${Math.round(t.raw.accuracy)}m)` : ""}`;
-      ctx.fillStyle = col;
-      ctx.fillText(distLabel, t.sx, y + t.h + 12);
+      ctx.fillText(`MED ${Math.round(p.dist)}m`, p.sx, p.sy + sz / 2 + 12);
+      ctx.restore();
+    });
+
+    // E) 敵軍、載具與真人玩家標籤與血甲條
+    projectedTargets.forEach((t) => {
+      if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
+      const x = t.sx - t.w / 2;
+      const y = t.sy - t.h / 2;
+
+      ctx.save();
+      try {
+        if (t.isVehicle) {
+          const veh = t.raw;
+          const isHeli = Boolean(veh.isHeli || veh.kind === "heli");
+          const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee" || veh.kind === "pickup");
+          const isCharging = Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
+          if (!vehCrates3DActive) {
+            ctx.save();
+            try {
+              drawArmoredVehicle(ctx, veh, x, y, t.w, t.h, now, state.lat, state.lng);
+            } catch (_) {
+              ctx.fillStyle = isHumvee ? "rgba(234, 179, 8, 0.72)" : "rgba(249, 115, 22, 0.72)";
+              ctx.fillRect(x, y, t.w, t.h);
+            } finally {
+              ctx.restore();
+            }
+          }
+
+          const bw = Math.max(46, t.w * 0.85);
+          const barY = y - 10;
+          ctx.fillStyle = "rgba(0,0,0,0.78)";
+          ctx.fillRect(t.sx - bw / 2, barY, bw, 5.5);
+          ctx.fillStyle = isCharging ? "#fde047" : (isHeli ? "#38bdf8" : (isHumvee ? "#eab308" : "#f97316"));
+          ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(veh.hp / Math.max(1, veh.maxHp || 1), 0, 1), 5.5);
+          if ((veh.maxArmor || 0) > 0) {
+            ctx.fillStyle = "#38bdf8";
+            ctx.fillRect(t.sx - bw / 2, barY - 5, bw * clamp((veh.armor || 0) / veh.maxArmor, 0, 1), 3.5);
+          }
+
+          ctx.font = "bold 10.5px sans-serif";
+          ctx.textAlign = "center";
+          ctx.shadowColor = "rgba(0,0,0,0.92)";
+          ctx.shadowBlur = 3;
+          ctx.fillStyle = isCharging ? "#fde047" : (isHeli ? "#bae6fd" : (isHumvee ? "#fef08a" : "#fed7aa"));
+          const tierTag = veh.tier ? `[T${veh.tier}] ` : "";
+          const vIcon = isHeli ? "🚁" : (veh.kind === "pickup" ? "🛻" : (veh.kind === "ugv" ? "🤖" : (isHumvee ? "🚙" : "🚜")));
+          ctx.fillText(`${vIcon} ${tierTag}${veh.name || "裝甲載具"}${isCharging ? " ⚡蓄力!" : ""}`, t.sx, barY - ((veh.maxArmor || 0) > 0 ? 8 : 4));
+          ctx.fillStyle = "#e2e8f0";
+          ctx.fillText(`${Math.round(t.dist)}m · HP ${Math.round(veh.hp)}`, t.sx, y + t.h + 12);
+          return;
+        }
+
+        if (t.isMob) {
+          const mob = t.raw;
+          const isStunned = now < (mob.stunUntil || 0);
+          const isCharging = Boolean(mob.chargeEndAt && now < mob.chargeEndAt);
+          const isDashing = now < (mob.dashUntil || 0);
+          const isEnraged = Boolean(mob.enraged || (mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35));
+          const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
+          const isAiming = !isStunned && (
+            (mob.kind === "sniper" && timeToAtk < 1200)
+            || (["shooter", "grunt", "heavy_mg", "juggernaut", "flamer", "jammer", "berserker", "drone", "commando", "stealth", "wardog"].includes(mob.kind) && timeToAtk < 850)
+          );
+          const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
+          const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
+
+          if (!chars3DActive) {
+            const viewDir8 = getEntityViewDir8(state, mob);
+            ctx.save();
+            try {
+              drawPixelMob(ctx, mob, x, y, t.w, t.h, now, viewDir8);
+            } catch (_) {
+              ctx.fillStyle = "rgba(239, 68, 68, 0.72)";
+              ctx.fillRect(x + t.w * 0.2, y + t.h * 0.1, t.w * 0.6, t.h * 0.85);
+              ctx.strokeStyle = "#fef08a";
+              ctx.lineWidth = 2;
+              ctx.strokeRect(x, y, t.w, t.h);
+            } finally {
+              ctx.restore();
+            }
+          }
+
+          const bw = Math.max(34, t.w);
+          const barY = isStunned ? y - 16 : y - 9;
+          ctx.fillStyle = "rgba(0,0,0,0.75)";
+          ctx.fillRect(t.sx - bw / 2, barY, bw, 5);
+          ctx.fillStyle = isEnraged ? "#ef4444" : (mob.isBoss ? "#f59e0b" : (mob.isRoadQuestMob ? "#fde047" : "#e2e8f0"));
+          ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(mob.hp / Math.max(1, mob.maxHp), 0, 1), 5);
+          if (mob.maxArmor > 0) {
+            ctx.fillStyle = PARTY_COLORS.shield;
+            ctx.fillRect(t.sx - bw / 2, barY - 5, bw * clamp(mob.armor / mob.maxArmor, 0, 1), 3.5);
+          }
+
+          ctx.font = "bold 10px sans-serif";
+          ctx.textAlign = "center";
+          ctx.shadowColor = "rgba(0,0,0,0.92)";
+          ctx.shadowBlur = 3;
+          ctx.fillStyle = mob.isRoadQuestMob
+            ? "#fde047"
+            : (isCharging ? "#fde047"
+              : (isStunned ? "#93c5fd"
+                : (isEnraged ? "#fca5a5"
+                  : (isThrowing ? "#fb923c"
+                    : (mob.kind === "jammer" ? "#67e8f9"
+                      : (mob.kind === "flamer" || mob.kind === "bomber" ? "#fdba74"
+                        : (isAiming ? "#fde047"
+                          : (isHealing ? "#4ade80" : "#ffffff"))))))));
+          const stateTag = isCharging
+            ? " ⚡蓄力中!"
+            : (isStunned ? " 💫暈眩"
+              : (isEnraged ? " 🔥狂暴"
+                : (isThrowing ? " 💣擲彈!"
+                  : (mob.kind === "flamer" && isAiming ? " 🔥噴火!"
+                    : (mob.kind === "jammer" ? " 📡干擾"
+                      : (mob.kind === "drone" ? " 🛸浮空"
+                        : (mob.kind === "fpv_drone" ? " 💥自爆機"
+                          : (mob.kind === "bomber" ? " 💣爆衝"
+                            : (mob.kind === "wardog" ? " 🐕戰犬"
+                              : (mob.kind === "stealth" ? " 👻迷彩"
+                                : (isAiming ? " 🎯瞄準"
+                                  : (isHealing ? " ⛑️治療"
+                                    : (isDashing ? " 💨突進" : "")))))))))))));
+          const tierLabel = mob.tier ? `[T${mob.tier}] ` : "";
+          const questPrefix = mob.isRoadQuestMob ? "🎯任務·" : (mob.isSkirmishMob ? "⚡遭遇·" : "⬛ ");
+          ctx.fillText(`${questPrefix}${tierLabel}${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4));
+          ctx.fillStyle = "#e2e8f0";
+          ctx.fillText(`${Math.round(t.dist)}m · HP ${mob.hp}`, t.sx, y + t.h + 12);
+          return;
+        }
+
+        if (t.wallBlocked) {
+          ctx.globalAlpha = 0.55;
+          ctx.strokeStyle = "#94a3b8";
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 4]);
+          ctx.strokeRect(x, y, t.w, t.h);
+          ctx.setLineDash([]);
+          ctx.font = "bold 10px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#cbd5e1";
+          ctx.fillText(`🧱 ${t.raw.codename || "敵人"} · 牆後遮蔽`, t.sx, y - 6);
+          ctx.fillStyle = "#94a3b8";
+          ctx.fillText(`${Math.round(t.dist)}m · 不可射擊`, t.sx, y + t.h + 12);
+          return;
+        }
+
+        const hasShield = Boolean(t.raw.shieldOn || t.raw.npcSafe || (t.raw.riotActive && (t.raw.riotHp || 0) > 0));
+        const hasArmor = (t.raw.armorHp || 0) > 0;
+        const hasHelmet = (t.raw.helmetHp || 0) > 0;
+        const isPlayerFiring = !t.isTest && (now < (t.raw.localFireUntil || 0) || (t.raw.lastFireAt && (now - t.raw.lastFireAt) < 750));
+
+        if (t.isTest) {
+          if (!chars3DActive) {
+            const mockMob = {
+              id: t.raw.id || "test_dummy",
+              kind: (t.raw.riotActive && (t.raw.riotHp || 0) > 0) ? "shield" : (t.raw.kind || "grunt"),
+              name: t.raw.codename || "測試標靶",
+              hp: t.raw.hp ?? 100,
+              maxHp: t.raw.maxHp ?? 100,
+              armor: t.raw.riotActive ? (t.raw.riotHp || 0) : (t.raw.armorHp || 0),
+              maxArmor: t.raw.riotActive ? 180 : 200,
+              isBoss: false,
+            };
+            drawPixelMob(ctx, mockMob, x, y, t.w, t.h, now, "front");
+          }
+          ctx.strokeStyle = "rgba(250, 204, 21, 0.35)";
+          ctx.lineWidth = 1;
+          const headY = y + t.h * 0.26;
+          const legY = y + t.h * 0.68;
+          ctx.beginPath();
+          ctx.moveTo(x + 2, headY); ctx.lineTo(x + 9, headY);
+          ctx.moveTo(x + t.w - 9, headY); ctx.lineTo(x + t.w - 2, headY);
+          ctx.moveTo(x + 2, legY); ctx.lineTo(x + 9, legY);
+          ctx.moveTo(x + t.w - 9, legY); ctx.lineTo(x + t.w - 2, legY);
+          ctx.stroke();
+        } else if (!chars3DActive) {
+          const pDir8 = getEntityViewDir8(state, t.raw);
+          drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, pDir8, t.isAlly);
+        }
+
+        if (!t.isTest && t.raw.localFireTracerAt && (now - t.raw.localFireTracerAt) < 220) {
+          const alpha = clamp(1 - (now - t.raw.localFireTracerAt) / 220, 0, 1);
+          const mx = t.sx;
+          const my = y + t.h * 0.36;
+          const endX = viewW * 0.5 + (t.sx - viewW * 0.5) * 0.12;
+          const endY = ch * 0.88;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = t.isAlly ? "#7dd3fc" : "#fde047";
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(mx, my);
+          ctx.lineTo(endX, endY);
+          ctx.stroke();
+          ctx.fillStyle = "#fb923c";
+          ctx.beginPath();
+          ctx.arc(mx, my, clamp(t.w * 0.16, 4, 14), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        const col = t.isAlly
+          ? PARTY_COLORS.ally
+          : (hasShield ? PARTY_COLORS.shield : (t.aiSnapped ? "#2ef2b8" : PARTY_COLORS.enemy));
+        const cLen = Math.max(4, Math.min(14, t.w * 0.28));
+        ctx.strokeStyle = col;
+        ctx.lineWidth = (t.aiSnapped || (!t.isAlly && adrAOn) || t.isAlly) ? 2.2 : 1.6;
+        ctx.beginPath();
+        ctx.moveTo(x, y + cLen); ctx.lineTo(x, y); ctx.lineTo(x + cLen, y);
+        ctx.moveTo(x + t.w - cLen, y); ctx.lineTo(x + t.w, y); ctx.lineTo(x + t.w, y + cLen);
+        ctx.moveTo(x, y + t.h - cLen); ctx.lineTo(x, y + t.h); ctx.lineTo(x + cLen, y + t.h);
+        ctx.moveTo(x + t.w - cLen, y + t.h); ctx.lineTo(x + t.w, y + t.h); ctx.lineTo(x + t.w, y + t.h - cLen);
+        ctx.stroke();
+
+        if (t.isAlly && hasShield) {
+          ctx.strokeStyle = PARTY_COLORS.shield;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(x - 3, y - 3, t.w + 6, t.h + 6);
+          ctx.setLineDash([]);
+        } else if (t.aiSnapped) {
+          ctx.strokeStyle = t.isAlly ? PARTY_COLORS.ally : "#2ef2b8";
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([3, 3]);
+          ctx.strokeRect(x - 2, y - 2, t.w + 4, t.h + 4);
+          ctx.setLineDash([]);
+        }
+
+        const bw = Math.max(26, t.w);
+        ctx.fillStyle = "rgba(0,0,0,0.6)";
+        ctx.fillRect(t.sx - bw / 2, y - 7, bw, 4);
+        ctx.fillStyle = t.isAlly ? PARTY_COLORS.ally : PARTY_COLORS.enemy;
+        ctx.fillRect(t.sx - bw / 2, y - 7, bw * clamp((t.raw.hp ?? 100) / 100, 0, 1), 4);
+
+        let topBarY = y - 11;
+        if (hasArmor) {
+          ctx.fillStyle = "#38bdf8";
+          ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp((t.raw.armorHp || 0) / 200, 0, 1), 3);
+          topBarY -= 4;
+        }
+        if (t.raw.riotActive && (t.raw.riotHp || 0) > 0) {
+          ctx.fillStyle = PARTY_COLORS.shield;
+          ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 3);
+          topBarY -= 4;
+        }
+
+        ctx.font = "bold 10px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = isPlayerFiring ? "#fde047" : (t.isAlly ? "#e0f2fe" : "#fff");
+        const prefix = t.isAlly ? "[隊] " : (t.raw.inExtraction ? "🌲 " : (t.aiSnapped ? (t.clothingMatchPct > 0 ? "👕 " : "🤖 ") : ""));
+        const floorTag = isIndoorMode ? ` [${t.raw.floor || 1}F]` : (Math.abs(t.elevDiffM || 0) >= 2 ? ` [⛰️${t.elevDiffM > 0 ? "+" : ""}${Math.round(t.elevDiffM)}m]` : "");
+        const shMark = t.raw.npcSafe ? " 💬任務保護" : (hasShield ? " 🛡️" : "");
+        const helmMark = hasHelmet ? " 🪖" : "";
+        const coverMark = t.isAlly && t.raw.inCover && !t.raw.peeking ? " 🧱" : "";
+        const peekMark = t.raw.peeking ? " 👀" : "";
+        const fireMark = isPlayerFiring ? " 🔥開火" : "";
+        ctx.fillText(`${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")}${floorTag}${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2);
+        const distLabel = t.aiSnapped && t.aiDistM
+          ? `${t.aiDistM.toFixed(1)}m · ${t.clothingMatchPct > 0 ? `穿著 ${t.clothingMatchPct}%` : "AI鎖定"}`
+          : `${Math.round(t.dist)}m${!t.isTest && (t.raw.accuracy || 0) >= 18 ? ` (±${Math.round(t.raw.accuracy)}m)` : ""}`;
+        ctx.fillStyle = col;
+        ctx.fillText(distLabel, t.sx, y + t.h + 12);
+      } catch (_) {} finally {
+        ctx.restore();
+      }
+    });
+
+    // F) 飛行投擲物、火箭、爆炸、煙霧與曳光彈
+    ctx.save();
+    try {
+      state.flyingGrenades.forEach((g) => {
+        const prog = clamp((now - g.startMs) / Math.max(1, g.detonateAt - g.startMs), 0, 1);
+        const startZ = -0.12;
+        const endZ = GROUND_FLOOR_OFFSET;
+        const throwPitch = typeof g.pitch === "number" ? g.pitch : 0;
+        const arcPeak = clamp(0.55 + (throwPitch / 35) * 0.95, 0.14, 1.85);
+        const curZ = startZ + (endZ - startZ) * prog + Math.sin(prog * Math.PI) * arcPeak;
+
+        const pCur = projectGeo(state, g.fromLat + (g.lat - g.fromLat) * prog, g.fromLng + (g.lng - g.fromLng) * prog, curZ, viewW, ch, zoom, 0);
+        const pEnd = projectGeo(state, g.lat, g.lng, endZ, viewW, ch, zoom, 0);
+        const gCol = g.type === "flash" ? PARTY_COLORS.flash : (g.type === "frag" ? "#ef4444" : "#cbd5e1");
+        const gIcon = g.type === "flash" ? "⚡" : (g.type === "frag" ? "💣" : "💨");
+        if (pEnd.visible) {
+          ctx.save();
+          ctx.strokeStyle = gCol;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(pEnd.sx, pEnd.sy, g.type === "frag" ? 20 : 16, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = gCol;
+          ctx.font = "bold 11px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(`${gIcon} ${((g.detonateAt - now) / 1000).toFixed(1)}s`, pEnd.sx, pEnd.sy - 20);
+        }
+        if (pCur.visible) {
+          ctx.fillStyle = gCol;
+          ctx.beginPath();
+          ctx.arc(pCur.sx, pCur.sy, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+
+      state.flyingRockets.forEach((rk) => {
+        const prog = clamp((now - rk.startMs) / Math.max(1, rk.detonateAt - rk.startMs), 0, 1);
+        const tp = Math.max(0, prog - 0.14);
+        const pCur = projectGeo(state, rk.fromLat + (rk.lat - rk.fromLat) * prog, rk.fromLng + (rk.lng - rk.fromLng) * prog, Math.sin(prog * Math.PI) * 0.9, viewW, ch, zoom, 0);
+        const pTail = projectGeo(state, rk.fromLat + (rk.lat - rk.fromLat) * tp, rk.fromLng + (rk.lng - rk.fromLng) * tp, Math.sin(tp * Math.PI) * 0.9, viewW, ch, zoom, 0);
+        if (pCur.visible) {
+          ctx.save();
+          ctx.strokeStyle = "rgba(251, 146, 60, 0.85)";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(pTail.sx, pTail.sy);
+          ctx.lineTo(pCur.sx, pCur.sy);
+          ctx.stroke();
+          ctx.fillStyle = "#fff7ed";
+          ctx.beginPath();
+          ctx.arc(pCur.sx, pCur.sy, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      });
+
+      state.explosions.forEach((ex) => {
+        const prog = clamp((now - ex.startMs) / Math.max(1, ex.endMs - ex.startMs), 0, 1);
+        const p = projectGeo(state, ex.lat, ex.lng, GROUND_FLOOR_OFFSET * 0.6, viewW, ch, zoom, 0);
+        if (!p.visible && p.dist > rocketBlastM) return;
+        const cxEx = p.dist < 2 ? viewW / 2 : p.sx;
+        const cyEx = p.dist < 2 ? ch / 2 : p.sy;
+        const maxR = clamp((24 / Math.max(p.dist, 2)) * 85, 36, 220);
+        ctx.save();
+        ctx.globalAlpha = 1 - prog;
+        ctx.fillStyle = "rgba(251, 146, 60, 0.55)";
+        ctx.beginPath();
+        ctx.arc(cxEx, cyEx, maxR * prog, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#fef08a";
+        ctx.lineWidth = 4 * (1 - prog);
+        ctx.stroke();
+        ctx.restore();
+      });
+
+      state.smokes.forEach((s) => {
+        const p = projectGeo(state, s.lat, s.lng, GROUND_FLOOR_OFFSET * 0.5, viewW, ch, zoom, 0);
+        if (!p.visible || p.dist > 80) return;
+        const rad = clamp((14 / Math.max(p.dist, 2)) * 90, 24, 150);
+        ctx.fillStyle = "rgba(180, 192, 198, 0.88)";
+        for (let i = -2; i <= 2; i++) {
+          ctx.fillRect(p.sx + i * rad * 0.25 - rad * 0.25, p.sy - rad * 0.45 + (i % 2) * 10, rad * 0.5, rad * 0.85);
+        }
+      });
+
+      state.tracers.forEach((tr) => {
+        ctx.save();
+        ctx.globalAlpha = clamp((tr.endMs - now) / 220, 0, 1);
+        ctx.strokeStyle = tr.color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(tr.x1, tr.y1);
+        ctx.lineTo(tr.x2, tr.y2);
+        ctx.stroke();
+        ctx.fillStyle = tr.color;
+        ctx.beginPath();
+        ctx.arc(tr.x2, tr.y2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.font = "bold 11px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(tr.label, tr.x2, tr.y2 - 8);
+        ctx.restore();
+      });
     } catch (_) {} finally {
       ctx.restore();
     }
-  });
 
-  ctx.save();
-  try {
-    state.flyingGrenades.forEach((g) => {
-      const prog = clamp((now - g.startMs) / Math.max(1, g.detonateAt - g.startMs), 0, 1);
-      const startZ = -0.12;
-      const endZ = GROUND_FLOOR_OFFSET;
-      const throwPitch = typeof g.pitch === "number" ? g.pitch : 0;
-      const arcPeak = clamp(0.55 + (throwPitch / 35) * 0.95, 0.14, 1.85);
-      const curZ = startZ + (endZ - startZ) * prog + Math.sin(prog * Math.PI) * arcPeak;
-
-      const pCur = projectGeo(
-        state,
-        g.fromLat + (g.lat - g.fromLat) * prog,
-        g.fromLng + (g.lng - g.fromLng) * prog,
-        curZ, cw, ch, zoom
-      );
-      const pEnd = projectGeo(state, g.lat, g.lng, endZ, cw, ch, zoom);
-      const gCol = g.type === "flash" ? PARTY_COLORS.flash : (g.type === "frag" ? "#ef4444" : "#cbd5e1");
-      const gIcon = g.type === "flash" ? "⚡" : (g.type === "frag" ? "💣" : "💨");
-      if (pEnd.visible) {
-        ctx.save();
-        ctx.strokeStyle = gCol;
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.arc(pEnd.sx, pEnd.sy, g.type === "frag" ? 20 : 16, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-        ctx.fillStyle = gCol;
-        ctx.font = "bold 11px sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillText(`${gIcon} ${((g.detonateAt - now) / 1000).toFixed(1)}s`, pEnd.sx, pEnd.sy - 20);
-      }
-      if (pCur.visible) {
-        ctx.fillStyle = gCol;
-        ctx.beginPath();
-        ctx.arc(pCur.sx, pCur.sy, 5.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    });
-
-    state.flyingRockets.forEach((rk) => {
-      const prog = clamp((now - rk.startMs) / Math.max(1, rk.detonateAt - rk.startMs), 0, 1);
-      const tp = Math.max(0, prog - 0.14);
-      const pCur = projectGeo(state, rk.fromLat + (rk.lat - rk.fromLat) * prog, rk.fromLng + (rk.lng - rk.fromLng) * prog, Math.sin(prog * Math.PI) * 0.9, cw, ch, zoom);
-      const pTail = projectGeo(state, rk.fromLat + (rk.lat - rk.fromLat) * tp, rk.fromLng + (rk.lng - rk.fromLng) * tp, Math.sin(tp * Math.PI) * 0.9, cw, ch, zoom);
-      if (pCur.visible) {
-        ctx.save();
-        ctx.strokeStyle = "rgba(251, 146, 60, 0.85)";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(pTail.sx, pTail.sy);
-        ctx.lineTo(pCur.sx, pCur.sy);
-        ctx.stroke();
-        ctx.fillStyle = "#fff7ed";
-        ctx.beginPath();
-        ctx.arc(pCur.sx, pCur.sy, 5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-    });
-
-    state.explosions.forEach((ex) => {
-      const prog = clamp((now - ex.startMs) / Math.max(1, ex.endMs - ex.startMs), 0, 1);
-      const p = projectGeo(state, ex.lat, ex.lng, GROUND_FLOOR_OFFSET * 0.6, cw, ch, zoom);
-      if (!p.visible && p.dist > rocketBlastM) return;
-      const cxEx = p.dist < 2 ? cw / 2 : p.sx;
-      const cyEx = p.dist < 2 ? ch / 2 : p.sy;
-      const maxR = clamp((24 / Math.max(p.dist, 2)) * 85, 36, 220);
+    // G) 頭手分離輔助線（頭部視線中心點 ＋ 槍口戰術雷射指引）
+    if (chPos.splitActive) {
       ctx.save();
-      ctx.globalAlpha = 1 - prog;
-      ctx.fillStyle = "rgba(251, 146, 60, 0.55)";
-      ctx.beginPath();
-      ctx.arc(cxEx, cyEx, maxR * prog, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "#fef08a";
-      ctx.lineWidth = 4 * (1 - prog);
-      ctx.stroke();
-      ctx.restore();
-    });
-
-    state.smokes.forEach((s) => {
-      const p = projectGeo(state, s.lat, s.lng, GROUND_FLOOR_OFFSET * 0.5, cw, ch, zoom);
-      if (!p.visible || p.dist > 80) return;
-      const rad = clamp((14 / Math.max(p.dist, 2)) * 90, 24, 150);
-      ctx.fillStyle = "rgba(180, 192, 198, 0.88)";
-      for (let i = -2; i <= 2; i++) {
-        ctx.fillRect(p.sx + i * rad * 0.25 - rad * 0.25, p.sy - rad * 0.45 + (i % 2) * 10, rad * 0.5, rad * 0.85);
-      }
-    });
-
-    state.tracers.forEach((tr) => {
-      ctx.save();
-      ctx.globalAlpha = clamp((tr.endMs - now) / 220, 0, 1);
-      ctx.strokeStyle = tr.color;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(tr.x1, tr.y1);
-      ctx.lineTo(tr.x2, tr.y2);
-      ctx.stroke();
-      ctx.fillStyle = tr.color;
-      ctx.beginPath();
-      ctx.arc(tr.x2, tr.y2, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.font = "bold 11px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(tr.label, tr.x2, tr.y2 - 8);
-      ctx.restore();
-    });
-  } catch (_) {} finally {
-    ctx.restore();
-  }
-
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.globalAlpha = 1;
-  ctx.shadowBlur = 0;
-
-  const wModelId = weapon?.modelId || weapon?.id || "rifle";
-  const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
-  const isLauncherMode = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher" || weapon?.ammo === "40mm");
-  const curMods = (!heldThrow && !state.rocketEquipped && weapon?.id) ? (state.equippedMods?.[weapon.id] || null) : null;
-
-  try {
-    stepAndDrawWeaponFx({
-      ctx, cw, ch, dt, now,
-      weaponId: heldThrow || (state.rocketEquipped ? "rocket" : wModelId),
-      rawWeaponId: heldThrow || (state.rocketEquipped ? "rocket" : (weapon?.id || wModelId)),
-      reloadType: (!heldThrow && !state.rocketEquipped) ? (weapon?.reloadType || "") : "",
-      equippedMods: curMods,
-      zoom,
-      reloadingUntil: state.reloadingUntil || 0,
-      reloadMs: state.reloadTotalMs || weapon?.reloadMs || 1500,
-      reloadStartAt: state.reloadStartAt || 0,
-      pumpReloadActive: Boolean(state.pumpReloadActive),
-      pumpNextShellAt: state.pumpNextShellAt || 0,
-      pumpShellIntervalMs: state.pumpShellIntervalMs || 480,
-      equipUntil: state.equipUntil || 0,
-      equipMs: state.equipMs || 600,
-      actionFx: state.actionFx || null,
-      riotActive: state.riotActive,
-      hidden: now < state.deadUntil || isSpectating,
-      swayMult: state.swayMult || 1,
-      leftHand: Boolean(state.leftHand),
-    });
-  } catch (_) {}
-
-  const chPos = getCrosshairCenter(state, cw, ch, now);
-  const { fovH: activeFovH } = getActiveFov(cw, ch);
-
-  ctx.save();
-  try {
-    if (heldThrow) {
-      const meta = THROW_META[heldThrow] || THROW_META.frag;
-      const aimDist = clamp(state.throwPreviewDist ?? calcPitchThrowDist(state.pitch), 2, 30);
-      const lockedLabel = state.throwLockedName || "";
-      const danger = heldThrow === "frag" && aimDist <= FRAG_BLAST_M;
-      const col = danger ? "#ff4d5e" : meta.color;
-      const ringR = clamp((meta.blastM / Math.max(aimDist, 6)) * 78, 16, 74);
-
-      ctx.strokeStyle = col;
-      ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : "rgba(56,189,248,0.10)";
-      ctx.setLineDash([5, 4]);
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.beginPath();
-      ctx.moveTo(chPos.x - 11, chPos.y); ctx.lineTo(chPos.x - 3, chPos.y);
-      ctx.moveTo(chPos.x + 3, chPos.y); ctx.lineTo(chPos.x + 11, chPos.y);
-      ctx.moveTo(chPos.x, chPos.y - 11); ctx.lineTo(chPos.x, chPos.y - 3);
-      ctx.moveTo(chPos.x, chPos.y + 3); ctx.lineTo(chPos.x, chPos.y + 11);
-      ctx.stroke();
-
-      ctx.font = "bold 11.5px sans-serif";
-      ctx.textAlign = "center";
-      ctx.shadowColor = "rgba(0,0,0,0.9)";
-      ctx.shadowBlur = 4;
-      ctx.fillStyle = col;
-      const estSelfDmg = danger ? calcRocketDamage(aimDist, FRAG_BLAST_M, 95, 35) : 0;
-      const subTxt = danger
-        ? `⚠️ 過近 ${aimDist}m · 預估自傷 -${estSelfDmg} HP`
-        : (lockedLabel
-          ? `🎯 鎖定 ${lockedLabel} · ${aimDist}m（${heldThrow === "flash" ? "前方2m" : "方圓1m"}）`
-          : `${meta.icon} ${meta.name} · 仰角預估 ${aimDist}m（按射擊投出）`);
-      ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
-    } else if (isLauncherMode) {
-      const lMeta = getLauncherRangeMeta(weapon);
-      const aimDist = clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(state.pitch, weapon), lMeta.minDist, lMeta.maxDist);
-      const blastM = lMeta.blastM;
-      const lockedLabel = state.launcherLockedName || "";
-      const danger = aimDist <= blastM;
-      const col = danger ? "#ff4d5e" : (lockedLabel ? "#fde047" : "#fb923c");
-      const ringR = clamp((blastM / Math.max(aimDist, 8)) * 92, 18, 86);
-
-      ctx.strokeStyle = col;
-      ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : (lockedLabel ? "rgba(253,224,71,0.12)" : "rgba(251,146,60,0.12)");
-      ctx.setLineDash([6, 4]);
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(chPos.x - 14, chPos.y); ctx.lineTo(chPos.x - 4, chPos.y);
-      ctx.moveTo(chPos.x + 4, chPos.y); ctx.lineTo(chPos.x + 14, chPos.y);
-      ctx.moveTo(chPos.x, chPos.y - 14); ctx.lineTo(chPos.x, chPos.y - 4);
-      ctx.moveTo(chPos.x, chPos.y + 4); ctx.lineTo(chPos.x, chPos.y + 14);
-      ctx.stroke();
-
-      ctx.font = "bold 11.5px sans-serif";
-      ctx.textAlign = "center";
-      ctx.shadowColor = "rgba(0,0,0,0.9)";
-      ctx.shadowBlur = 4;
-      ctx.fillStyle = col;
-      const estSelfDmg = danger ? calcRocketDamage(aimDist, blastM, 90, 35) : 0;
-      const subTxt = danger
-        ? `⚠️ 過近 ${aimDist}m · 預估誤傷自己 -${estSelfDmg} HP`
-        : (lockedLabel
-          ? `🎯 鎖定 ${lockedLabel} · ${aimDist}m（爆傷 ${blastM}m）`
-          : `${lMeta.icon} ${lMeta.label} · 仰角預估 ${aimDist}m（${lMeta.minDist}~${lMeta.maxDist}m）`);
-      ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
-
-      const curAmmo = state.ammo[state.weaponIdx] ?? 0;
-      const reserveAmmo = state.devTestMode
-        ? "∞"
-        : (lMeta.isGrenadeLauncher ? (state.ammoReserve?.["40mm"] ?? 0) : (state.rockets ?? 0));
-      const isReloading = (state.reloadingUntil || 0) > now;
-      const isShellReloading = Boolean(state.pumpReloadActive && isReloading);
-      const ammoText = isShellReloading
-        ? (curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`)
-        : (isReloading
-          ? `裝填 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`
-          : `${curAmmo}/${reserveAmmo}`);
-      ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
-      ctx.textAlign = "right";
-      ctx.textBaseline = "top";
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
-      ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
-      ctx.fillStyle = isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa"));
-      ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
-    } else {
-      const adrC = getActiveAdrenaline(state, now) === "adrC";
-      const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
-      const spreadPx = clamp(effSpread * (cw / (activeFovH / zoom)), 8, Math.min(cw, ch) * 0.44);
-      const isLowHpShake = chPos.jitterPx > 0;
-      const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
-      ctx.strokeStyle = isLowHpShake
-        ? "rgba(248, 113, 113, 0.58)"
-        : (adrC ? "rgba(96, 165, 250, 0.55)" : "rgba(46, 242, 184, 0.5)");
-      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.42)";
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(chPos.x, chPos.y, spreadPx, 0, Math.PI * 2);
+      ctx.arc(chPos.baseCx, chPos.baseCy, 4, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const laserOriginX = state.leftHand ? viewW * 0.24 : viewW * 0.76;
+      const laserOriginY = ch * 0.86;
+      ctx.strokeStyle = "rgba(46, 242, 184, 0.26)";
+      ctx.setLineDash([4, 6]);
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(laserOriginX, laserOriginY);
+      ctx.lineTo(chPos.x, chPos.y);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.strokeStyle = crossCol;
-      ctx.lineWidth = 2;
-      const g = Math.min(spreadPx * 0.55, 42);
-      ctx.beginPath();
-      ctx.moveTo(chPos.x - g - 8, chPos.y); ctx.lineTo(chPos.x - g, chPos.y);
-      ctx.moveTo(chPos.x + g, chPos.y); ctx.lineTo(chPos.x + g + 8, chPos.y);
-      ctx.moveTo(chPos.x, chPos.y - g - 8); ctx.lineTo(chPos.x, chPos.y - g);
-      ctx.moveTo(chPos.x, chPos.y + g); ctx.lineTo(chPos.x, chPos.y + g + 8);
-      ctx.stroke();
-      ctx.fillStyle = isLowHpShake ? "#ef4444" : crossCol;
-      ctx.beginPath();
-      ctx.arc(chPos.x, chPos.y, 2, 0, Math.PI * 2);
-      ctx.fill();
-
-      const curAmmo = state.ammo[state.weaponIdx] ?? 0;
-      const reserveAmmo = state.devTestMode
-        ? "∞"
-        : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
-      const isReloading = (state.reloadingUntil || 0) > now;
-      const isEquipping = (state.equipUntil || 0) > now;
-      const isActioning = (state.actionFx?.endAt || 0) > now;
-      const isPumpReloading = Boolean(state.pumpReloadActive && isReloading);
-
-      let ammoText = reserveAmmo !== null ? `${curAmmo}/${reserveAmmo}` : String(curAmmo);
-      let ammoCol = curAmmo === 0 ? "#ff4d5e" : "#e8f5f2";
-      let smallFont = false;
-
-      if (isActioning) {
-        ammoText = state.actionFx.type === "plate" ? "🛡️ 換板中" : "💉 注射中";
-        ammoCol = "#38bdf8";
-        smallFont = true;
-      } else if (isEquipping) {
-        ammoText = `切槍 ${((state.equipUntil - now) / 1000).toFixed(1)}s`;
-        ammoCol = "#7dd3fc";
-        smallFont = true;
-      } else if (isPumpReloading) {
-        ammoText = curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`;
-        ammoCol = "#fde047";
-        smallFont = true;
-      } else if (isReloading) {
-        ammoText = `換彈 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`;
-        ammoCol = "#facc15";
-        smallFont = true;
-      }
-
-      ctx.font = smallFont ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 18px ui-monospace, SFMono-Regular, monospace";
-      ctx.textAlign = "right";
-      ctx.textBaseline = "top";
-      ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
-      ctx.shadowBlur = 4;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
-      ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
-      ctx.fillStyle = ammoCol;
-      ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
+      ctx.restore();
     }
-  } catch (_) {} finally {
+
+    // H) 準心、投擲／榴彈爆圈與彈藥讀數
+    ctx.save();
+    try {
+      if (heldThrow) {
+        const meta = THROW_META[heldThrow] || THROW_META.frag;
+        const aimDist = clamp(state.throwPreviewDist ?? calcPitchThrowDist(state.pitch), 2, 30);
+        const lockedLabel = state.throwLockedName || "";
+        const danger = heldThrow === "frag" && aimDist <= FRAG_BLAST_M;
+        const col = danger ? "#ff4d5e" : meta.color;
+        const ringR = clamp((meta.blastM / Math.max(aimDist, 6)) * 78, 16, 74);
+
+        ctx.strokeStyle = col;
+        ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : "rgba(56,189,248,0.10)";
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.moveTo(chPos.x - 11, chPos.y); ctx.lineTo(chPos.x - 3, chPos.y);
+        ctx.moveTo(chPos.x + 3, chPos.y); ctx.lineTo(chPos.x + 11, chPos.y);
+        ctx.moveTo(chPos.x, chPos.y - 11); ctx.lineTo(chPos.x, chPos.y - 3);
+        ctx.moveTo(chPos.x, chPos.y + 3); ctx.lineTo(chPos.x, chPos.y + 11);
+        ctx.stroke();
+
+        ctx.font = "bold 11.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.shadowColor = "rgba(0,0,0,0.9)";
+        ctx.shadowBlur = 4;
+        ctx.fillStyle = col;
+        const estSelfDmg = danger ? calcRocketDamage(aimDist, FRAG_BLAST_M, 95, 35) : 0;
+        const subTxt = danger
+          ? `⚠️ 過近 ${aimDist}m · 預估自傷 -${estSelfDmg} HP`
+          : (lockedLabel
+            ? `🎯 鎖定 ${lockedLabel} · ${aimDist}m（${heldThrow === "flash" ? "前方2m" : "方圓1m"}）`
+            : `${meta.icon} ${meta.name} · 仰角預估 ${aimDist}m（按射擊投出）`);
+        ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
+      } else if (isLauncherMode) {
+        const lMeta = getLauncherRangeMeta(weapon);
+        const aimDist = clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(state.pitch, weapon), lMeta.minDist, lMeta.maxDist);
+        const blastM = lMeta.blastM;
+        const lockedLabel = state.launcherLockedName || "";
+        const danger = aimDist <= blastM;
+        const col = danger ? "#ff4d5e" : (lockedLabel ? "#fde047" : "#fb923c");
+        const ringR = clamp((blastM / Math.max(aimDist, 8)) * 92, 18, 86);
+
+        ctx.strokeStyle = col;
+        ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : (lockedLabel ? "rgba(253,224,71,0.12)" : "rgba(251,146,60,0.12)");
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(chPos.x - 14, chPos.y); ctx.lineTo(chPos.x - 4, chPos.y);
+        ctx.moveTo(chPos.x + 4, chPos.y); ctx.lineTo(chPos.x + 14, chPos.y);
+        ctx.moveTo(chPos.x, chPos.y - 14); ctx.lineTo(chPos.x, chPos.y - 4);
+        ctx.moveTo(chPos.x, chPos.y + 4); ctx.lineTo(chPos.x, chPos.y + 14);
+        ctx.stroke();
+
+        ctx.font = "bold 11.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.shadowColor = "rgba(0,0,0,0.9)";
+        ctx.shadowBlur = 4;
+        ctx.fillStyle = col;
+        const estSelfDmg = danger ? calcRocketDamage(aimDist, blastM, 90, 35) : 0;
+        const subTxt = danger
+          ? `⚠️ 過近 ${aimDist}m · 預估誤傷自己 -${estSelfDmg} HP`
+          : (lockedLabel
+            ? `🎯 鎖定 ${lockedLabel} · ${aimDist}m（爆傷 ${blastM}m）`
+            : `${lMeta.icon} ${lMeta.label} · 仰角預估 ${aimDist}m（${lMeta.minDist}~${lMeta.maxDist}m）`);
+        ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
+
+        const curAmmo = state.ammo[state.weaponIdx] ?? 0;
+        const reserveAmmo = state.devTestMode
+          ? "∞"
+          : (lMeta.isGrenadeLauncher ? (state.ammoReserve?.["40mm"] ?? 0) : (state.rockets ?? 0));
+        const isReloading = (state.reloadingUntil || 0) > now;
+        const isShellReloading = Boolean(state.pumpReloadActive && isReloading);
+        const ammoText = isShellReloading
+          ? (curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`)
+          : (isReloading
+            ? `裝填 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`
+            : `${curAmmo}/${reserveAmmo}`);
+        ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "top";
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+        ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
+        ctx.fillStyle = isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa"));
+        ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
+      } else {
+        const adrC = getActiveAdrenaline(state, now) === "adrC";
+        const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
+        const spreadPx = clamp(effSpread * (viewW / (activeFovH / zoom)), 8, Math.min(viewW, ch) * 0.44);
+        const isLowHpShake = chPos.jitterPx > 0;
+        const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
+        ctx.strokeStyle = isLowHpShake
+          ? "rgba(248, 113, 113, 0.58)"
+          : (adrC ? "rgba(96, 165, 250, 0.55)" : "rgba(46, 242, 184, 0.5)");
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(chPos.x, chPos.y, spreadPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = crossCol;
+        ctx.lineWidth = 2;
+        const g = Math.min(spreadPx * 0.55, 42);
+        ctx.beginPath();
+        ctx.moveTo(chPos.x - g - 8, chPos.y); ctx.lineTo(chPos.x - g, chPos.y);
+        ctx.moveTo(chPos.x + g, chPos.y); ctx.lineTo(chPos.x + g + 8, chPos.y);
+        ctx.moveTo(chPos.x, chPos.y - g - 8); ctx.lineTo(chPos.x, chPos.y - g);
+        ctx.moveTo(chPos.x, chPos.y + g); ctx.lineTo(chPos.x, chPos.y + g + 8);
+        ctx.stroke();
+        ctx.fillStyle = isLowHpShake ? "#ef4444" : crossCol;
+        ctx.beginPath();
+        ctx.arc(chPos.x, chPos.y, 2, 0, Math.PI * 2);
+        ctx.fill();
+
+        const curAmmo = state.ammo[state.weaponIdx] ?? 0;
+        const reserveAmmo = state.devTestMode
+          ? "∞"
+          : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
+        const isReloading = (state.reloadingUntil || 0) > now;
+        const isEquipping = (state.equipUntil || 0) > now;
+        const isActioning = (state.actionFx?.endAt || 0) > now;
+        const isPumpReloading = Boolean(state.pumpReloadActive && isReloading);
+
+        let ammoText = reserveAmmo !== null ? `${curAmmo}/${reserveAmmo}` : String(curAmmo);
+        let ammoCol = curAmmo === 0 ? "#ff4d5e" : "#e8f5f2";
+        let smallFont = false;
+
+        if (isActioning) {
+          ammoText = state.actionFx.type === "plate" ? "🛡️ 換板中" : "💉 注射中";
+          ammoCol = "#38bdf8";
+          smallFont = true;
+        } else if (isEquipping) {
+          ammoText = `切槍 ${((state.equipUntil - now) / 1000).toFixed(1)}s`;
+          ammoCol = "#7dd3fc";
+          smallFont = true;
+        } else if (isPumpReloading) {
+          ammoText = curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`;
+          ammoCol = "#fde047";
+          smallFont = true;
+        } else if (isReloading) {
+          ammoText = `換彈 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`;
+          ammoCol = "#facc15";
+          smallFont = true;
+        }
+
+        ctx.font = smallFont ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 18px ui-monospace, SFMono-Regular, monospace";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "top";
+        ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
+        ctx.shadowBlur = 4;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+        ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
+        ctx.fillStyle = ammoCol;
+        ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
+      }
+    } catch (_) {} finally {
+      ctx.restore();
+    }
+
+    // I) VR 雙眼專屬精簡戰術抬頭顯示條（HP / 護甲 / 羅盤 / 頭手分離狀態）
+    if (vrMode) {
+      ctx.save();
+      const padX = Math.max(12, viewW * 0.08);
+      const barW = viewW - padX * 2;
+      ctx.fillStyle = "rgba(8, 15, 28, 0.66)";
+      ctx.fillRect(padX, 12, barW, 24);
+      ctx.strokeStyle = "rgba(46, 242, 184, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padX, 12, barW, 24);
+
+      ctx.font = "bold 10.5px ui-monospace, SFMono-Regular, monospace";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.fillStyle = (state.hp ?? 100) <= 35 ? "#ff4d5e" : "#4ade80";
+      ctx.fillText(`HP ${Math.round(state.hp ?? 100)}`, padX + 8, 24);
+
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillText(`ARM ${Math.round(state.armorHp ?? 0)}`, padX + 66, 24);
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(`${Math.round(state.heading || 0)}°`, viewW * 0.5, 24);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = chPos.splitActive ? "#2ef2b8" : "#94a3b8";
+      ctx.fillText(chPos.splitActive ? "🎯分離" : "🥽VR", padX + barW - 8, 24);
+      ctx.restore();
+    }
+
     ctx.restore();
+  };
+
+  if (vrMode) {
+    drawEyeOverlay(0);
+    drawEyeOverlay(viewW);
+    // 雙眼中央分隔線
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = "rgba(2, 6, 23, 0.92)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(viewW, 0);
+    ctx.lineTo(viewW, ch);
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    drawEyeOverlay(0);
   }
 }
