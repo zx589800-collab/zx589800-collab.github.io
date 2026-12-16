@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - AR 渲染、景深中空覘孔與 VR 雙眼 HUD 引擎 (renderer.js 瘦身版)
-// 1. 雷達與 OSM 圖磚繪製已抽離至 radar.js?v=10.5.3；AI 視覺配對已抽離至 ai_matcher.js?v=10.5.3
-// 2. 完整保留所有既有匯出介面、景深中空覘孔、頭手分離開瞄準小幅微調、自然短曳光與 VR 雙眼 HUD
+// GLOBAL AR HUNT v10.5.4 - AR 渲染、景深中空覘孔與 VR 雙眼透視 HUD 引擎 (renderer.js)
+// 1. 雷達與 OSM 圖磚繪製抽離至 radar.js?v=10.5.3；AI 視覺配對抽離至 ai_matcher.js?v=10.5.3
+// 2. VR 模式自動啟用雙眼完整相機透視複製層（置於 3D 畫布正後方）＋鏡片安全區 HUD 內縮
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer, getOnlineAllies } from "./party.js?v=9.0";
@@ -55,6 +55,58 @@ const VR_PARTY_ACTIVE_MS = 180 * 1000;
 const visibleFieldIds = new Set();
 let lastSplitNormX = 0;
 let lastSplitNormY = 0;
+let vrCamCanvas = null;
+let vrCamCtx = null;
+
+function updateVrCameraPassthrough(vrMode, cw, ch) {
+  const video = $("cam-video");
+  if (!vrMode) {
+    if (vrCamCanvas) vrCamCanvas.style.display = "none";
+    return;
+  }
+  if (!vrCamCanvas) {
+    vrCamCanvas = document.createElement("canvas");
+    vrCamCanvas.id = "vr-cam-canvas";
+    vrCamCanvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;background:#050a14;";
+    if (video && video.parentNode) {
+      video.parentNode.insertBefore(vrCamCanvas, video.nextSibling);
+    } else {
+      $("game-screen")?.prepend(vrCamCanvas);
+    }
+    vrCamCtx = vrCamCanvas.getContext("2d");
+  }
+  vrCamCanvas.style.display = "block";
+  const w = Math.max(2, Math.round(cw));
+  const h = Math.max(2, Math.round(ch));
+  if (vrCamCanvas.width !== w || vrCamCanvas.height !== h) {
+    vrCamCanvas.width = w;
+    vrCamCanvas.height = h;
+  }
+  if (!vrCamCtx) return;
+  vrCamCtx.clearRect(0, 0, w, h);
+
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+    vrCamCtx.fillStyle = "#050a14";
+    vrCamCtx.fillRect(0, 0, w, h);
+    return;
+  }
+
+  const eyeW = w * 0.5;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const eyeAspect = eyeW / h;
+  const vidAspect = vw / vh;
+  let sx = 0, sy = 0, sw = vw, sh = vh;
+  if (vidAspect > eyeAspect) {
+    sw = vh * eyeAspect;
+    sx = (vw - sw) * 0.5;
+  } else {
+    sh = vw / eyeAspect;
+    sy = (vh - sh) * 0.5;
+  }
+  vrCamCtx.drawImage(video, sx, sy, sw, sh, 0, 0, eyeW, h);
+  vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW, 0, eyeW, h);
+}
 
 function fmtRemainMMSS(ms) {
   const sec = Math.max(0, Math.ceil(ms / 1000));
@@ -360,12 +412,12 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   return list;
 }
 
-// ── VR 雙眼專用：左下角（左手模式鏡像至右下角）精簡自身血甲條＋組隊隊友血量名冊 ──
+// ── VR 雙眼專用：左下角（左手模式鏡像至右下角）精簡自身血甲條＋組隊隊友血量名冊（含安全區內縮） ──
 function drawVrVitalsAndParty(ctx, viewW, ch, state, now) {
   const isLeftHand = Boolean(state.leftHand);
-  const padX = Math.max(10, Math.round(viewW * 0.04));
-  const padBot = 10;
-  const panelW = clamp(Math.round(viewW * 0.44), 104, 146);
+  const padX = Math.max(16, Math.round(viewW * 0.085));
+  const padBot = Math.max(18, Math.round(ch * 0.06));
+  const panelW = clamp(Math.round(viewW * 0.40), 100, 138);
   const px = isLeftHand ? (viewW - padX - panelW) : padX;
 
   const allies = state.partyKey ? getOnlineAllies(state, VR_PARTY_ACTIVE_MS, now) : [];
@@ -595,6 +647,10 @@ export function renderArFrame({
 
   const vrMode = Boolean(state?.vrMode);
   const viewW = vrMode ? cw * 0.5 : cw;
+
+  // ── VR 雙眼完整相機畫面複製層（置於 3D 畫布正後方） ──
+  updateVrCameraPassthrough(vrMode, cw, ch);
+
   const scene3dReady = isScene3DReady() || initScene3D("ar-3d-canvas");
 
   if (scene3dReady) {
@@ -841,6 +897,7 @@ export function renderArFrame({
       reloadType: (!heldThrow && !state.rocketEquipped) ? (weapon?.reloadType || "") : "",
       equippedMods: curMods, zoom,
       ironSight: Boolean(state.ironSightActive && !heldThrow && !isLauncherMode),
+      vrMode,
       reloadingUntil: state.reloadingUntil || 0, reloadMs: state.reloadTotalMs || weapon?.reloadMs || 1500, reloadStartAt: state.reloadStartAt || 0,
       pumpReloadActive: Boolean(state.pumpReloadActive), pumpNextShellAt: state.pumpNextShellAt || 0, pumpShellIntervalMs: state.pumpShellIntervalMs || 480,
       equipUntil: state.equipUntil || 0, equipMs: state.equipMs || 600,
@@ -1440,13 +1497,14 @@ export function renderArFrame({
       }
     } catch (_) {} finally { ctx.restore(); }
 
-    // I) VR 雙眼專屬 HUD
+    // I) VR 雙眼專屬 HUD（含鏡片安全區內縮）
     if (vrMode) {
       const isLeftHand = Boolean(state.leftHand);
-      const rRad = clamp(Math.round(Math.min(viewW, ch) * 0.115), 27, 40);
-      const rPad = Math.max(10, Math.round(viewW * 0.04));
-      const rCx = isLeftHand ? (viewW - rPad - rRad) : (rPad + rRad);
-      const rCy = 12 + rRad;
+      const rRad = clamp(Math.round(Math.min(viewW, ch) * 0.105), 25, 36);
+      const rPadX = Math.max(16, Math.round(viewW * 0.085));
+      const rPadTop = Math.max(18, Math.round(ch * 0.06));
+      const rCx = isLeftHand ? (viewW - rPadX - rRad) : (rPadX + rRad);
+      const rCy = rPadTop + rRad;
 
       renderRadarToContext(ctx, rCx, rCy, rRad, state, now, rocketBlastM, sitesList, weapon, true);
 
@@ -1468,8 +1526,9 @@ export function renderArFrame({
           ? `🎮 [A] 選擇互動 (${vrInteractLabels.length})`
           : `🎮 [A] ${vrInteractLabels[0].slice(0, 14)}`;
         ctx.font = "bold 9.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        const tw = Math.min(viewW - 24, ctx.measureText(hintTxt).width + 16);
-        const bx = viewW * 0.5 - tw * 0.5, by = ch - 26;
+        const tw = Math.min(viewW - 36, ctx.measureText(hintTxt).width + 16);
+        const bx = viewW * 0.5 - tw * 0.5;
+        const by = ch - Math.max(30, Math.round(ch * 0.085));
         ctx.fillStyle = "rgba(14, 24, 42, 0.86)"; ctx.fillRect(bx, by, tw, 18);
         ctx.strokeStyle = "rgba(250, 204, 21, 0.75)"; ctx.lineWidth = 1.2; ctx.strokeRect(bx, by, tw, 18);
         ctx.fillStyle = "#fde047"; ctx.fillText(hintTxt, viewW * 0.5, by + 9);
