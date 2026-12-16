@@ -869,6 +869,28 @@
   <script src="items_data.js?v=10.1"></script>
   <script src="apparel_data.js?v=10.1"></script>
   <script src="weapons_data.js?v=10.0"></script>
-  <script type="module" src="game.js?v=10.5"></script>
+  <script type="module">
+    const showBootErr = (prefix, err) => {
+      const box = document.getElementById("boot-error-box");
+      const msg = `${prefix}${err?.message || err}`;
+      if (box) {
+        box.classList.remove("hidden");
+        box.textContent = msg;
+      } else {
+        alert(msg);
+      }
+    };
+    window.addEventListener("error", (e) => {
+      if (document.getElementById("login-screen")?.classList.contains("active")) {
+        showBootErr("❌ 啟動錯誤：", e.message || e.error);
+      }
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      if (document.getElementById("login-screen")?.classList.contains("active")) {
+        showBootErr("❌ 非同步錯誤：", e.reason);
+      }
+    });
+    import("./game.js?v=10.5.3").catch((err) => showBootErr("❌ 模組載入失敗：", err));
+  </script>
 </body>
 </html>
