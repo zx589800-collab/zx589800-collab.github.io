@@ -1,9 +1,8 @@
 // ==========================================================
-// weapons_fx.js v10.1（全槍種直橫向拋殼校準＋機槍彈鏈射擊捲動與左手扶鏈換彈＋DP-12 兩發一拉上膛）
-// 1. 優先透過 weapons_3d.js 渲染 Three.js 真 3D 體素槍械，並將 beltFeedPhase 射擊彈鏈捲動進度透傳至 3D 引擎
-// 2. 修正直／橫向與切槍瞬間拋殼點偏移：綁定武器 ID 驗證座標，未對齊時於當幀投影完成後即時退殼，並依畫面短邊等比縮放拋殼弧線
-// 3. 修正 DP-12（SG10）雙管泵動機制：每射擊 2 發才觸發一次拉護木上膛並雙殼齊退，回傳 { pumped } 供音效同步
-// 4. 自動識別內建消音武器（S12/A12/D07）與加裝消音器火光，2D 備援同步實作機槍「先裝箱再由左手扶彈鏈上槽」換彈動畫
+// weapons_fx.js v10.5.4（VR 雙眼透傳＋雙眼拋殼同步＋機瞄曳光對齊＋DP-12 兩發一拉上膛）
+// 1. 將 vrMode / ironSight / beltFeedPhase 完整透傳至 weapons_3d.js 真 3D 武器引擎
+// 2. VR 模式下同步於左、右眼繪製退殼與尾煙，2D 備援亦自動內縮適配單眼比例
+// 3. 修正機械瞄準 (zoom=1.12) 時泵動動畫與槍口曳光起點對齊
 // ==========================================================
 import { drawFirstPersonActionFx } from "./action_fx.js?v=10.0";
 import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=10.0";
@@ -895,7 +894,6 @@ function drawMagVoxel(g, modelId, rawWeaponId, equippedMods, dx = 0, dy = 0, dz 
       box(g, 24 + dx, 52 + dx, -34 + dy, -4 + dy, -15 + dz, 15 + dz, "#334155", "#1e293b", "#0f172a");
     } else {
       box(g, 20 + dx, 56 + dx, -32 + dy, -4 + dy, -13 + dz, 8 + dz, fTop, fSide, fBack);
-      // 射擊時彈鏈持續向上往機匣供彈槽捲動進彈（換彈開蓋卸箱期間隱藏）
       if (!hideBelt) {
         const frac = ((beltFeedPhase % 1) + 1) % 1;
         for (let i = 0; i < 5; i++) {
@@ -948,7 +946,6 @@ function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scal
   if (isReloading) {
     const p = clamp01(reloadProg);
     if (rt === "belt_lmg") {
-      // 彈鏈機槍換彈期間：先卸空箱、裝新箱，彈鏈改由左手扶上供彈槽，不預先顯示在側邊
       hideBelt = p < 0.72;
       if (p >= 0.20 && p < 0.34) {
         const t = (p - 0.20) / 0.14;
@@ -993,7 +990,6 @@ function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scal
 function drawBeltLmgCoverAndChain(ctx, reloadProg, isReloading) {
   if (!isReloading) return;
   const p = clamp01(reloadProg);
-  // 0~20% 掀蓋, 20~70% 全開（卸空箱→裝新箱→左手扶新彈鏈上槽）, 70~84% 蓋回
   let openAmt = 0;
   if (p < 0.20) openAmt = p / 0.20;
   else if (p < 0.70) openAmt = 1;
@@ -1007,7 +1003,6 @@ function drawBeltLmgCoverAndChain(ctx, reloadProg, isReloading) {
     box(ctx, -18 + shiftX, 46 + shiftX * 0.35, 19 + liftY * 0.45, 25 + liftY, -9, 9, "#64748b", "#475569", "#1e293b");
   }
 
-  // 僅於新彈箱裝上後（50%~76%）由左手從左側彈箱下方把黃銅彈鏈「扶起來」鋪上供彈槽
   if (p >= 0.50 && p <= 0.76) {
     const liftT = clamp01((p - 0.50) / 0.18);
     const ease = 1 - Math.pow(1 - liftT, 2);
@@ -1043,7 +1038,7 @@ function drawDynamicLeftHandAndAction(
 
   if (isPumpSg && modelId === "shotgun") {
     const pullBack = clamp01(pumpSlide) * 28;
-    box(gOr(ctx), 64 - pullBack, 102 - pullBack, -5.5, 6.2, -7.4, 7.4, fTop, fSide, fBack);
+    box(ctx, 64 - pullBack, 102 - pullBack, -5.5, 6.2, -7.4, 7.4, fTop, fSide, fBack);
     for (let rx = 68; rx <= 94; rx += 8) {
       box(ctx, rx - pullBack, rx + 3 - pullBack, -4, 4, -7.8, -7.2, "#1e293b", "#0f172a", "#0f172a");
     }
@@ -1072,7 +1067,6 @@ function drawDynamicLeftHandAndAction(
   const p = clamp01(reloadProg);
 
   if (rt === "belt_lmg") {
-    // 彈鏈機槍四段式手部動畫：掀蓋 → 卸舊箱裝新箱 → 抓起彈鏈扶上供彈槽 → 拍蓋 → 拉柄上膛
     const cov = anchors.coverPos || { x: 14, y: 24, z: -6 };
     const m = anchors.magPos;
     const b = anchors.boltPos;
@@ -1087,7 +1081,6 @@ function drawDynamicLeftHandAndAction(
       hy = lerp(cov.y + 8, m.y - 22, Math.sin(t * Math.PI));
       hz = -8;
     } else if (p < 0.70) {
-      // 左手從彈箱左側抓起彈鏈往上扶到供彈槽
       const t = (p - 0.50) / 0.20;
       hx = lerp(m.x - 4, 26, t);
       hy = lerp(-6, 21, t);
@@ -1210,8 +1203,6 @@ function drawDynamicLeftHandAndAction(
   ctx.restore();
 }
 
-function gOr(ctx) { return ctx; }
-
 function makeModSignature(equippedMods) {
   if (!equippedMods || typeof equippedMods !== "object") return "none";
   const keys = Object.keys(equippedMods).filter((k) => equippedMods[k]).sort();
@@ -1289,7 +1280,7 @@ function computeReloadPose(modelId, prog, reloadType = "") {
 
 function computeWeaponTransform(
   cw, ch, spec, riotActive, recoil = 0, swayX = 0, swayY = 0,
-  reloadDipY = 0, reloadTilt = 0, reloadShiftX = 0
+  reloadDipY = 0, reloadTilt = 0, reloadShiftX = 0, vrMode = false
 ) {
   const safeW = Math.max(240, Number(cw) || 390);
   const safeH = Math.max(240, Number(ch) || 700);
@@ -1302,7 +1293,14 @@ function computeWeaponTransform(
   let aimY;
   let motionScale;
 
-  if (isLandscape) {
+  if (vrMode) {
+    responsive = Math.min(0.76, Math.max(0.50, Math.min(safeW, safeH) / 520));
+    baseX = safeW * (riotActive ? 0.78 : 0.72);
+    baseY = safeH * (riotActive ? 0.92 : 0.95);
+    aimX = safeW * 0.50;
+    aimY = safeH * 0.48;
+    motionScale = 0.65;
+  } else if (isLandscape) {
     responsive = Math.min(0.86, Math.max(0.56, safeH / 480));
     baseX = safeW * (riotActive ? 0.85 : 0.80);
     baseY = safeH * (riotActive ? 0.96 : 1.02);
@@ -1346,8 +1344,9 @@ function computeWeaponTransform(
   return { scale, anchorX, anchorY, angle, muzzle, eject };
 }
 
-export function getWeaponMuzzlePos(cw, ch, weaponId = "rifle", zoom = 1, riotActive = false, leftHand = false) {
+export function getWeaponMuzzlePos(cw, ch, weaponId = "rifle", zoom = 1, riotActive = false, leftHand = false, ironSight = false) {
   const modelId = resolveWeaponModelId(weaponId);
+  if (ironSight) return { x: cw / 2, y: ch * 0.58 };
   if (zoom > 1) return { x: cw / 2, y: ch * 0.82 };
   if (fxState.lastMuzzleWorld && fxState.lastWeaponId === modelId) {
     return fxState.lastMuzzleWorld;
@@ -1410,7 +1409,6 @@ function spawnShell(weaponId, rawId = "", count = 1) {
   if (fxState.lastEjectWorld && fxState.lastEjectWeaponId === key) {
     emitShellAtOrigin(modelId, count);
   } else {
-    // 剛切槍或剛旋轉方向時，排入待退殼佇列，於當幀投影出正確拋殼窗座標後立刻退殼
     fxState.pendingShells.push({ modelId, count });
     if (fxState.pendingShells.length > 4) fxState.pendingShells.shift();
   }
@@ -1436,7 +1434,6 @@ export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}
     ? 0
     : performance.now() + (isSup ? 34 : 62);
 
-  // 彈鏈機槍射擊時推進彈鏈捲動進度
   if (rt === "belt_lmg" || modelId === "lmg") {
     fxState.beltFeedTarget += 1;
   }
@@ -1446,7 +1443,6 @@ export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}
     return { pumped: false };
   }
 
-  // DP-12（SG10）雙管泵動：連打 2 發才觸發一次拉護木上膛並雙殼齊退
   if (DOUBLE_PUMP_IDS.has(rawUpper)) {
     fxState.dp12ShotsSincePump += 1;
     if (fxState.dp12ShotsSincePump >= 2) {
@@ -1494,6 +1490,7 @@ function drawMuzzleFlash(ctx, x, y, style, seed) {
 
 export function stepAndDrawWeaponFx({
   ctx, cw, ch, dt, now, weaponId, rawWeaponId = "", reloadType = "", equippedMods = null, zoom = 1,
+  ironSight = false, vrMode = false,
   reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
   pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
   equipUntil = 0, equipMs = 600,
@@ -1507,7 +1504,6 @@ export function stepAndDrawWeaponFx({
   const uidKey = rawWeaponId || weaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
 
-  // 視窗尺寸變化（直／橫切換）或切換武器時，自動使舊拋殼座標失效以防偏移
   if (fxState.lastViewport.cw !== cw || fxState.lastViewport.ch !== ch) {
     fxState.lastViewport = { cw, ch };
     fxState.lastEjectWorld = null;
@@ -1548,7 +1544,7 @@ export function stepAndDrawWeaponFx({
     ? drawFirstPersonActionFx(ctx, cw, ch, actionFx, now, leftHand)
     : 0;
 
-  const drawGun = !hidden && zoom <= 1 && actionHide < 0.96;
+  const drawGun = !hidden && (zoom <= 1 || ironSight) && actionHide < 0.96;
   const isPumpSg = isPumpShotgunId(modelId, uidKey, rt);
   const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
   if (isReloading) fxState.dp12ShotsSincePump = 0;
@@ -1581,11 +1577,12 @@ export function stepAndDrawWeaponFx({
 
   const flashActive = performance.now() < fxState.flashUntil && !THROWABLE_IDS.has(modelId);
 
-  // ── 優先走 Three.js 真 3D 第一人稱武器渲染（含彈鏈捲動、左手扶鏈換彈與分段換彈） ──
+  // ── 優先走 Three.js 真 3D 第一人稱武器渲染（透傳 vrMode 與 ironSight） ──
   let rendered3D = false;
   try {
     const res3d = updateAndRenderWeapon3D({
       cw, ch, dt: safeDt, now, modelId, rawWeaponId: uidKey, reloadType: rt, equippedMods, zoom,
+      ironSight: Boolean(ironSight), vrMode: Boolean(vrMode),
       reloadingUntil, reloadMs, reloadStartAt,
       pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs,
       equipUntil, equipMs,
@@ -1639,52 +1636,66 @@ export function stepAndDrawWeaponFx({
       }
 
       const tf = computeWeaponTransform(
-        cw, ch, spec, riotActive, fxState.recoil, swayX, swayY, extraDipY, extraTilt, extraShiftX
+        cw, ch, spec, riotActive, fxState.recoil, swayX, swayY, extraDipY, extraTilt, extraShiftX, Boolean(vrMode)
       );
       fxState.lastMuzzleWorld = leftHand ? { x: cw - tf.muzzle.x, y: tf.muzzle.y } : tf.muzzle;
       fxState.lastEjectWorld = leftHand ? { x: cw - tf.eject.x, y: tf.eject.y } : tf.eject;
       fxState.lastEjectWeaponId = String(uidKey);
 
-      ctx.save();
-      if (leftHand) {
-        ctx.translate(cw - tf.anchorX, tf.anchorY);
-        ctx.scale(-1, 1);
-        ctx.rotate(tf.angle);
+      const draw2DGunEye = (eyeOffsetX) => {
+        ctx.save();
+        if (vrMode) {
+          ctx.translate(eyeOffsetX, 0);
+          ctx.beginPath();
+          ctx.rect(0, 0, cw, ch);
+          ctx.clip();
+        }
+        if (leftHand) {
+          ctx.translate(cw - tf.anchorX, tf.anchorY);
+          ctx.scale(-1, 1);
+          ctx.rotate(tf.angle);
+        } else {
+          ctx.translate(tf.anchorX, tf.anchorY);
+          ctx.rotate(tf.angle);
+          ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+          ctx.shadowBlur = 10;
+          ctx.shadowOffsetY = 4;
+        }
+        ctx.imageSmoothingEnabled = false;
+
+        if (flashActive) {
+          const mzLocalX = (spec.muzzle.x - spec.grip.x) * tf.scale;
+          const mzLocalY = (spec.muzzle.y - spec.grip.y) * tf.scale;
+          drawMuzzleFlash(ctx, mzLocalX, mzLocalY, fxState.soundStyle, fxState.flashSeed);
+        }
+
+        drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, false, rt);
+        ctx.drawImage(
+          canvas,
+          -spec.grip.x * tf.scale,
+          -spec.grip.y * tf.scale,
+          W * tf.scale,
+          H * tf.scale
+        );
+        drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, true, rt);
+        drawDynamicLeftHandAndAction(
+          ctx, modelId, uidKey, spec, tf.scale, reloadProg, isReloading, pumpSlide, now,
+          pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs, rt
+        );
+        ctx.restore();
+      };
+
+      if (vrMode) {
+        draw2DGunEye(0);
+        draw2DGunEye(cw);
       } else {
-        ctx.translate(tf.anchorX, tf.anchorY);
-        ctx.rotate(tf.angle);
-        ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
-        ctx.shadowBlur = 10;
-        ctx.shadowOffsetY = 4;
+        draw2DGunEye(0);
       }
-      ctx.imageSmoothingEnabled = false;
-
-      if (flashActive) {
-        const mzLocalX = (spec.muzzle.x - spec.grip.x) * tf.scale;
-        const mzLocalY = (spec.muzzle.y - spec.grip.y) * tf.scale;
-        drawMuzzleFlash(ctx, mzLocalX, mzLocalY, fxState.soundStyle, fxState.flashSeed);
-      }
-
-      drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, false, rt);
-      ctx.drawImage(
-        canvas,
-        -spec.grip.x * tf.scale,
-        -spec.grip.y * tf.scale,
-        W * tf.scale,
-        H * tf.scale
-      );
-      drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, true, rt);
-      drawDynamicLeftHandAndAction(
-        ctx, modelId, uidKey, spec, tf.scale, reloadProg, isReloading, pumpSlide, now,
-        pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs, rt
-      );
-      ctx.restore();
     } else {
       fxState.lastMuzzleWorld = null;
     }
   }
 
-  // 若有排隊中的退殼（剛切槍／剛轉向的第一發），於最新拋殼座標算出後立即補發
   if (fxState.pendingShells.length > 0 && fxState.lastEjectWorld) {
     while (fxState.pendingShells.length > 0) {
       const item = fxState.pendingShells.shift();
@@ -1692,25 +1703,42 @@ export function stepAndDrawWeaponFx({
     }
   }
 
-  fxState.shells.forEach((s) => {
-    const alpha = Math.max(0, 1 - s.life / s.maxLife);
+  const drawShellsAndPuffs = (eyeOffsetX) => {
     ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.translate(s.x, s.y);
-    ctx.rotate(s.rot);
-    ctx.fillStyle = s.color;
-    ctx.fillRect(-s.w / 2, -s.h / 2, s.w, s.h);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
-    ctx.fillRect(-s.w / 2, -s.h / 2, s.w, s.h * 0.4);
-    ctx.restore();
-  });
+    if (vrMode) {
+      ctx.translate(eyeOffsetX, 0);
+      ctx.beginPath();
+      ctx.rect(0, 0, cw, ch);
+      ctx.clip();
+    }
+    fxState.shells.forEach((s) => {
+      const alpha = Math.max(0, 1 - s.life / s.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(s.x, s.y);
+      ctx.rotate(s.rot);
+      ctx.fillStyle = s.color;
+      ctx.fillRect(-s.w / 2, -s.h / 2, s.w, s.h);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+      ctx.fillRect(-s.w / 2, -s.h / 2, s.w, s.h * 0.4);
+      ctx.restore();
+    });
 
-  fxState.puffs.forEach((p) => {
-    const alpha = Math.max(0, (1 - p.life / p.maxLife) * 0.55);
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = "#e2e8f0";
-    ctx.fillRect(p.x - p.r / 2, p.y - p.r / 2, p.r, p.r);
+    fxState.puffs.forEach((p) => {
+      const alpha = Math.max(0, (1 - p.life / p.maxLife) * 0.55);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillRect(p.x - p.r / 2, p.y - p.r / 2, p.r, p.r);
+      ctx.restore();
+    });
     ctx.restore();
-  });
+  };
+
+  if (vrMode) {
+    drawShellsAndPuffs(0);
+    drawShellsAndPuffs(cw);
+  } else {
+    drawShellsAndPuffs(0);
+  }
 }
