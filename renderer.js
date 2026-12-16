@@ -1,7 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.4 - AR 渲染、景深中空覘孔與 VR 雙眼透視 HUD 引擎 (renderer.js)
+// GLOBAL AR HUNT v10.5.6 - AR 渲染、景深中空覘孔、VR 雙眼透視與輕量彈道下墜引擎 (renderer.js)
 // 1. 雷達與 OSM 圖磚繪製抽離至 radar.js?v=10.5.3；AI 視覺配對抽離至 ai_matcher.js?v=10.5.3
-// 2. VR 模式自動啟用雙眼完整相機透視複製層（置於 3D 畫布正後方）＋鏡片安全區 HUD 內縮
+// 2. 新增分槍種輕量彈道下墜 (calcBulletDropPx)、開鏡動態 BDC 密位刻度線與開鏡佈彈縮圈 (getMinSpreadPx)
+// 3. 串接 weapons_fx.js?v=10.5.5 真 3D 拋彈殼與 VR 雙眼完整相機透視複製層
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer, getOnlineAllies } from "./party.js?v=9.0";
@@ -16,7 +17,7 @@ import {
   drawPlayerAvatar, resolveViewDir8,
 } from "./sprites.js?v=10.0";
 import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
-import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.0";
+import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.5.5";
 import {
   initScene3D, isScene3DReady, syncWorldCamera,
   geoToWorldPos, projectWorldPointToScreen, setVrRenderOptions, setViewmodelAimOffset,
@@ -51,6 +52,7 @@ export const FOV_V_DEG = 46;
 
 const GROUND_FLOOR_OFFSET = -0.5;
 const VR_PARTY_ACTIVE_MS = 180 * 1000;
+const SUBSONIC_WEAPON_IDS = new Set(["S12", "A12", "D07"]);
 
 const visibleFieldIds = new Set();
 let lastSplitNormX = 0;
@@ -152,6 +154,75 @@ function checkHysteresisVisible(id, dist, showM, hideM) {
   return false;
 }
 
+// ── 輕量彈道下墜系統（歸零距離內零下墜，長槍管配件減少 15% 下墜） ──
+export function getBallisticProfile(weapon, equippedMods = null) {
+  if (!weapon) return { zeroM: 100, vEff: 560, ticks: [200, 300] };
+  const cat = weapon.cat || "";
+  const idUp = String(weapon.id || "").toUpperCase();
+  if (cat === "launcher" || weapon.ammo === "40mm" || weapon.ammo === "rocket") {
+    return { zeroM: 9999, vEff: 9999, ticks: [] };
+  }
+
+  let zeroM = 100;
+  let vEff = 560;
+  let ticks = [200, 300, 400];
+
+  if (SUBSONIC_WEAPON_IDS.has(idUp)) {
+    zeroM = 50;
+    vEff = 280;
+    ticks = [100, 150, 200];
+  } else if (cat === "sniper") {
+    zeroM = 150;
+    vEff = 820;
+    ticks = [300, 500, 700, 900];
+  } else if (cat === "dmr") {
+    zeroM = 150;
+    vEff = 680;
+    ticks = [250, 400, 600];
+  } else if (cat === "ar" || cat === "br" || cat === "lmg") {
+    zeroM = 100;
+    vEff = cat === "br" ? 610 : 560;
+    ticks = [200, 300, 400];
+  } else if (cat === "shotgun") {
+    zeroM = 35;
+    vEff = 240;
+    ticks = [];
+  } else {
+    zeroM = 50;
+    vEff = 300;
+    ticks = [100, 150];
+  }
+
+  // 長槍管配件強化初速，降低約 15% 彈道下墜
+  if (equippedMods?.barrel) {
+    vEff = Math.round(vEff * 1.085);
+  }
+  return { zeroM, vEff, ticks };
+}
+
+export function calcBulletDropPx(weapon, distM, viewW, ch, zoom = 1, vrMode = false, equippedMods = null) {
+  const d = Number(distM) || 0;
+  if (d <= 0) return 0;
+  const prof = getBallisticProfile(weapon, equippedMods);
+  if (d <= prof.zeroM || prof.vEff >= 9000) return 0;
+  const excess = d - prof.zeroM;
+  const dropM = 0.5 * 9.81 * Math.pow(excess / prof.vEff, 2);
+  const dropDeg = toDeg(Math.atan2(dropM, Math.max(d, 1)));
+  const { fovV } = getActiveFov(viewW, ch, vrMode);
+  const effFovV = Math.max(4, fovV / Math.max(1, zoom));
+  return clamp((dropDeg / effFovV) * ch, 0, ch * 0.42);
+}
+
+// ── 開鏡最小散佈半徑下限（配合彈道下墜，開高倍鏡可精準點射補密位） ──
+export function getMinSpreadPx(weapon, zoom = 1, isIron = false) {
+  if (isIron || zoom < 1.8) return 8;
+  const cat = weapon?.cat || "";
+  if (cat === "sniper") return 2.5;
+  if (cat === "dmr") return 3.5;
+  if (cat === "ar" || cat === "br" || cat === "lmg") return 4.5;
+  return 8;
+}
+
 // ── 準心中心計算（對齊 VR 單眼寬度 ＋ 手把頭手分離偏移 ＋ 開瞄準小幅度微調 ＋ 殘血抖動） ──
 export function getCrosshairCenter(state, cw, ch, now) {
   const viewW = state?.vrMode ? cw * 0.5 : cw;
@@ -181,7 +252,7 @@ export function getCrosshairCenter(state, cw, ch, now) {
   return { x: cx + jx, y: cy + jy, jitterPx: amp, splitActive, isAiming, normX, normY, baseCx, baseCy };
 }
 
-// ── 散佈計算（機械瞄準微幅縮圈 15% ＋ 頭手分離移動槍口動態擴圈） ──
+// ── 散佈計算（開鏡靜止縮圈配合下墜預判 ＋ 機械瞄準縮圈 15% ＋ 連發／頭手分離擴圈） ──
 export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
   const cat = weapon?.cat || "";
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
@@ -202,17 +273,17 @@ export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
 
   if (cat === "sniper" || (wModelId === "sniper" && cat !== "dmr")) {
     if (effZoom <= 1) { resting = 6.2 + weaponBase * 1.5; bloomWeight = 2.4; }
-    else if (effZoom <= 2) { resting = 1.85 + weaponBase * 0.85; bloomWeight = 1.35; }
-    else if (effZoom <= 8) { resting = 0.22 + weaponBase * 0.34; bloomWeight = 0.95; }
-    else { resting = 0.38 + weaponBase * 0.45; bloomWeight = 1.1; }
+    else if (effZoom <= 2) { resting = 0.95 + weaponBase * 0.45; bloomWeight = 1.25; }
+    else if (effZoom <= 8) { resting = 0.10 + weaponBase * 0.14; bloomWeight = 0.85; }
+    else { resting = 0.16 + weaponBase * 0.20; bloomWeight = 0.95; }
   } else if (cat === "dmr") {
     if (effZoom <= 1) { resting = 3.8 + weaponBase * 1.35; bloomWeight = 1.9; }
-    else if (effZoom <= 4) { resting = 0.34 + weaponBase * 0.40; bloomWeight = 1.0; }
-    else { resting = 0.62 + weaponBase * 0.56; bloomWeight = 1.15; }
+    else if (effZoom <= 4) { resting = 0.20 + weaponBase * 0.24; bloomWeight = 0.95; }
+    else { resting = 0.36 + weaponBase * 0.34; bloomWeight = 1.1; }
   } else if (cat === "ar" || cat === "br") {
     if (effZoom <= 1) { resting = weaponBase * 0.78; bloomWeight = 1.0; }
-    else if (effZoom <= 2) { resting = weaponBase * 0.44; bloomWeight = 0.78; }
-    else { resting = weaponBase * 0.58; bloomWeight = 0.90; }
+    else if (effZoom <= 2) { resting = weaponBase * 0.32; bloomWeight = 0.82; }
+    else { resting = weaponBase * 0.40; bloomWeight = 0.92; }
   } else if (cat === "shotgun") {
     resting = weaponBase * 1.15; bloomWeight = 1.1;
   } else {
@@ -502,6 +573,63 @@ function drawVrVitalsAndParty(ctx, viewW, ch, state, now) {
     });
   }
 
+  ctx.restore();
+}
+
+// ── 倍鏡專用：動態 BDC 密位下墜刻度線（依槍種、倍率與長槍管配件即時演算） ──
+function drawScopeBdcTicks(ctx, cx, cy, weapon, zoom, viewW, ch, vrMode, equippedMods) {
+  if (zoom < 1.8 || !weapon) return;
+  const prof = getBallisticProfile(weapon, equippedMods);
+  if (!prof.ticks || prof.ticks.length === 0) return;
+  const maxR = Number(weapon.range) || 400;
+  const maxDrawY = ch * 0.34;
+
+  const validTicks = [];
+  for (let i = 0; i < prof.ticks.length; i++) {
+    const distM = prof.ticks[i];
+    if (distM > maxR + 60) continue;
+    const dropPx = calcBulletDropPx(weapon, distM, viewW, ch, zoom, vrMode, equippedMods);
+    if (dropPx >= 5 && dropPx <= maxDrawY) {
+      validTicks.push({ distM, dropPx });
+    }
+  }
+  if (validTicks.length === 0) return;
+
+  const lastDrop = validTicks[validTicks.length - 1].dropPx;
+  ctx.save();
+  ctx.strokeStyle = "rgba(46, 242, 184, 0.72)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + 4);
+  ctx.lineTo(cx, cy + lastDrop + 4);
+  ctx.stroke();
+
+  ctx.font = "bold 9px ui-monospace, SFMono-Regular, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
+  ctx.shadowBlur = 3;
+
+  let prevY = -999;
+  validTicks.forEach(({ distM, dropPx }, idx) => {
+    const ty = cy + dropPx;
+    if (ty - prevY < 11) return;
+    prevY = ty;
+    const halfW = Math.max(4, 9 - idx * 1.2);
+    ctx.strokeStyle = "rgba(253, 224, 71, 0.88)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - halfW, ty);
+    ctx.lineTo(cx + halfW, ty);
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(253, 224, 71, 0.92)";
+    ctx.fillText(`${distM}m`, cx + halfW + 4, ty);
+  });
+
+  ctx.fillStyle = "rgba(148, 163, 184, 0.85)";
+  ctx.textAlign = "center";
+  ctx.fillText(`ZERO ${prof.zeroM}m`, cx, cy - 22);
   ctx.restore();
 }
 
@@ -1274,7 +1402,7 @@ export function renderArFrame({
       } catch (_) {} finally { ctx.restore(); }
     });
 
-    // F) 飛行投擲物、火箭、爆炸、煙霧與「自然短曳光」彈道
+    // F) 飛行投擲物、火箭、爆炸、煙霧與「自然短曳光（含微彎下墜弧線）」彈道
     ctx.save();
     try {
       state.flyingGrenades.forEach((g) => {
@@ -1333,18 +1461,30 @@ export function renderArFrame({
         const totalDur = tr.label ? 240 : 180;
         const remain = Math.max(0, tr.endMs - now);
         const age = clamp(1 - remain / totalDur, 0, 1);
+        const arcLift = Math.min(28, Math.max(0, Number(tr.dropPx) || 0) * 0.42);
+
+        const evalPt = (u) => {
+          const x = tr.x1 + (tr.x2 - tr.x1) * u;
+          const y = tr.y1 + (tr.y2 - tr.y1) * u - Math.sin(u * Math.PI) * arcLift;
+          return { x, y };
+        };
 
         ctx.save();
         if (age < 0.46) {
           const flyT = clamp(age / 0.32, 0, 1);
           const headT = 0.16 + flyT * 0.84, tailT = Math.max(0.10, headT - 0.24);
-          const sx = tr.x1 + (tr.x2 - tr.x1) * tailT, sy = tr.y1 + (tr.y2 - tr.y1) * tailT;
-          const ex = tr.x1 + (tr.x2 - tr.x1) * headT, ey = tr.y1 + (tr.y2 - tr.y1) * headT;
-          const grad = ctx.createLinearGradient(sx, sy, ex, ey);
+          const p0 = evalPt(tailT);
+          const pm = evalPt((tailT + headT) * 0.5);
+          const p1 = evalPt(headT);
+          const grad = ctx.createLinearGradient(p0.x, p0.y, p1.x, p1.y);
           grad.addColorStop(0, "rgba(255, 255, 255, 0)"); grad.addColorStop(0.55, tr.color); grad.addColorStop(1, "#ffffff");
           ctx.globalAlpha = clamp((0.46 - age) / 0.30, 0, 0.92);
           ctx.strokeStyle = grad; ctx.lineWidth = 1.8; ctx.lineCap = "round";
-          ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          if (arcLift > 1) ctx.quadraticCurveTo(pm.x, pm.y, p1.x, p1.y);
+          else ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
         }
         if (age >= 0.16 && age < 0.72) {
           const sparkA = clamp(1 - (age - 0.16) / 0.56, 0, 1);
@@ -1377,7 +1517,7 @@ export function renderArFrame({
       ctx.restore();
     }
 
-    // H) 準心、中空景深覘孔、投擲／榴彈爆圈與彈藥讀數
+    // H) 準心、中空景深覘孔、倍鏡密位線、投擲／榴彈爆圈與彈藥讀數
     ctx.save();
     try {
       if (heldThrow) {
@@ -1458,7 +1598,8 @@ export function renderArFrame({
         } else {
           const adrC = getActiveAdrenaline(state, now) === "adrC";
           const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
-          const spreadPx = clamp(effSpread * (viewW / (activeFovH / zoom)), 8, Math.min(viewW, ch) * 0.44);
+          const minRad = getMinSpreadPx(weapon, zoom, Boolean(state.ironSightActive));
+          const spreadPx = clamp(effSpread * (viewW / (activeFovH / zoom)), minRad, Math.min(viewW, ch) * 0.44);
           const isLowHpShake = chPos.jitterPx > 0;
           const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
 
@@ -1477,6 +1618,10 @@ export function renderArFrame({
           ctx.fillStyle = isLowHpShake ? "#ef4444" : crossCol;
           ctx.beginPath(); ctx.arc(chPos.x, chPos.y, 2, 0, Math.PI * 2); ctx.fill();
           ctx.restore();
+
+          if (zoom >= 1.8 && !isReloading && !isEquipping && !isActioning) {
+            drawScopeBdcTicks(ctx, chPos.x, chPos.y, weapon, zoom, viewW, ch, vrMode, curMods);
+          }
         }
 
         let ammoText = reserveAmmo !== null ? `${curAmmo}/${reserveAmmo}` : String(curAmmo);
