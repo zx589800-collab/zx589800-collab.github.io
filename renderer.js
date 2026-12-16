@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.6 - AR 渲染、景深中空覘孔、VR 雙眼透視與輕量彈道下墜引擎 (renderer.js)
+// GLOBAL AR HUNT v10.5.7 - AR 渲染、手槍三點夜光機瞄、VR 雙眼透視與輕量彈道下墜引擎 (renderer.js)
 // 1. 雷達與 OSM 圖磚繪製抽離至 radar.js?v=10.5.3；AI 視覺配對抽離至 ai_matcher.js?v=10.5.3
-// 2. 新增分槍種輕量彈道下墜 (calcBulletDropPx)、開鏡動態 BDC 密位刻度線與開鏡佈彈縮圈 (getMinSpreadPx)
-// 3. 串接 weapons_fx.js?v=10.5.5 真 3D 拋彈殼與 VR 雙眼完整相機透視複製層
+// 2. 修正手槍機瞄：移除遮擋視野的大型實心黑塊，改為低矮纖細戰術三點夜光照門
+// 3. 完整保留分槍種輕量彈道下墜、開鏡動態 BDC 密位刻度線、開鏡佈彈縮圈與 VR 雙眼透視
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer, getOnlineAllies } from "./party.js?v=9.0";
@@ -193,7 +193,6 @@ export function getBallisticProfile(weapon, equippedMods = null) {
     ticks = [100, 150];
   }
 
-  // 長槍管配件強化初速，降低約 15% 彈道下墜
   if (equippedMods?.barrel) {
     vEff = Math.round(vEff * 1.085);
   }
@@ -633,7 +632,7 @@ function drawScopeBdcTicks(ctx, cx, cy, weapon, zoom, viewW, ch, vrMode, equippe
   ctx.restore();
 }
 
-// ── 經典 FPS 機械瞄具（景深模糊後照門＋清晰中空覘孔＋中央準星立柱與微光點） ──
+// ── 經典 FPS 機械瞄具（手槍纖細三點夜光照門 ／ 步槍景深模糊後照門＋清晰中空覘孔） ──
 function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   const shotAge = now - (state.lastShotMs || 0);
   const recKick = (shotAge >= 0 && shotAge < 130)
@@ -651,33 +650,46 @@ function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   ctx.scale(scale, scale);
 
   if (isPistol) {
-    const wRear = clamp(minDim * 0.17, 46, 78);
-    const hRear = clamp(minDim * 0.075, 22, 34);
-    const gap = clamp(minDim * 0.038, 12, 18);
+    // 纖細低矮戰術三點夜光照門（不遮擋下方 3D 手槍滑套）
+    const wRear = clamp(minDim * 0.062, 20, 32);
+    const hRear = clamp(minDim * 0.028, 10, 14);
+    const gap = clamp(minDim * 0.034, 12, 16);
+    const topY = -hRear * 0.42;
 
-    ctx.fillStyle = "rgba(15, 23, 34, 0.92)";
-    ctx.shadowColor = "rgba(0, 0, 0, 0.88)";
-    ctx.shadowBlur = 10;
-    ctx.fillRect(-wRear - gap * 0.5, -hRear * 0.15, wRear, hRear * 1.45);
-    ctx.fillRect(gap * 0.5, -hRear * 0.15, wRear, hRear * 1.45);
-    ctx.fillRect(-wRear - gap * 0.5, hRear * 0.55, wRear * 2 + gap, ch * 0.25);
+    ctx.fillStyle = "rgba(15, 23, 34, 0.9)";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+    ctx.shadowBlur = 6;
+    // 左右後照門翼
+    ctx.fillRect(-gap * 0.5 - wRear, topY, wRear, hRear);
+    ctx.fillRect(gap * 0.5, topY, wRear, hRear);
+    // 底部細托橋（4px，自然銜接下方 3D 滑套）
+    ctx.fillRect(-gap * 0.5 - wRear, topY + hRear, wRear * 2 + gap, 4);
 
+    // 照門微弱金屬邊緣高光
     ctx.shadowBlur = 0;
-    ctx.fillStyle = "#111827";
-    const postW = Math.max(4, gap * 0.34);
-    ctx.fillRect(-postW * 0.5, -2, postW, hRear * 0.9);
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.42)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-gap * 0.5 - wRear + 0.5, topY + 0.5, wRear - 1, hRear - 1);
+    ctx.strokeRect(gap * 0.5 + 0.5, topY + 0.5, wRear - 1, hRear - 1);
 
-    ctx.fillStyle = "rgba(226, 232, 240, 0.85)";
+    // 中央前準星立柱
+    const postW = Math.max(3.2, gap * 0.28);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(-postW * 0.5, -hRear * 0.36, postW, hRear * 0.94);
+
+    // 後照門左右微光白點（對齊水平線 y = 0）
+    ctx.fillStyle = "rgba(241, 245, 249, 0.92)";
     ctx.beginPath();
-    ctx.arc(-gap * 0.5 - wRear * 0.22, hRear * 0.28, 2.8, 0, Math.PI * 2);
-    ctx.arc(gap * 0.5 + wRear * 0.22, hRear * 0.28, 2.8, 0, Math.PI * 2);
+    ctx.arc(-gap * 0.5 - wRear * 0.36, 0, 2.2, 0, Math.PI * 2);
+    ctx.arc(gap * 0.5 + wRear * 0.36, 0, 2.2, 0, Math.PI * 2);
     ctx.fill();
 
+    // 中央前準星發光綠點（精準落於 (0, 0)）
     ctx.fillStyle = "#4ade80";
     ctx.shadowColor = "#22c55e";
     ctx.shadowBlur = 6;
     ctx.beginPath();
-    ctx.arc(0, 2, 2.6, 0, Math.PI * 2);
+    ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     return;
