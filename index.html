@@ -14,6 +14,8 @@
        crossorigin="anonymous"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="style.css?v=10.5" />
+  <link rel="manifest" href="manifest.json?v=10.5.6" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
   <!--
     未來通過 Google AdSense H5 Games Ads 審核後，解除下方註解並將 ads.js 的 USE_GOOGLE_H5_ADS 改為 true 即可啟用真實獎勵廣告：
     <script>window.adsbygoogle = window.adsbygoogle || []; window.adBreak = window.adConfig = function(o){ adsbygoogle.push(o); };</script>
@@ -891,6 +893,13 @@
       }
     });
     import("./game.js?v=10.5.6").catch((err) => showBootErr("❌ 模組載入失敗：", err));
+  </script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
   </script>
 </body>
 </html>
