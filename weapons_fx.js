@@ -1,11 +1,11 @@
 // ==========================================================
-// weapons_fx.js v10.5.4（VR 雙眼透傳＋雙眼拋殼同步＋機瞄曳光對齊＋DP-12 兩發一拉上膛）
-// 1. 將 vrMode / ironSight / beltFeedPhase 完整透傳至 weapons_3d.js 真 3D 武器引擎
-// 2. VR 模式下同步於左、右眼繪製退殼與尾煙，2D 備援亦自動內縮適配單眼比例
-// 3. 修正機械瞄準 (zoom=1.12) 時泵動動畫與槍口曳光起點對齊
+// weapons_fx.js v10.5.5（真 3D 體素拋彈殼與彈鏈節串接＋VR 雙眼透傳＋機瞄曳光對齊＋DP-12 兩發一拉上膛）
+// 1. 將 vrMode / ironSight / beltFeedPhase / pendingShells3D 完整透傳至 weapons_3d.js?v=10.5.5
+// 2. 3D 模式下由 shells_3d.js 從槍身拋殼口直出 3D 彈殼與 LMG 彈鏈節；WebGL 不可用時自動退回 2D 拋殼
+// 3. 維持原有 2D 備援繪製、VR 雙眼同步與機械瞄準 (zoom=1.12) 泵動／曳光對齊
 // ==========================================================
 import { drawFirstPersonActionFx } from "./action_fx.js?v=10.0";
-import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=10.0";
+import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=10.5.5";
 
 const W = 320;
 const H = 260;
@@ -337,6 +337,7 @@ const fxState = {
   lastWeaponId: "rifle",
   lastRawWeaponId: "",
   lastLeftHand: false,
+  lastRendered3D: false,
   pumpStartMs: 0,
   pumpDurMs: 440,
   pumpShellSpawned: false,
@@ -348,6 +349,7 @@ const fxState = {
   beltFeedPhase: 0,
   shells: [],
   pendingShells: [],
+  pendingShells3D: [],
   puffs: [],
   lastEjectWorld: null,
   lastEjectWeaponId: "",
@@ -1403,8 +1405,16 @@ function emitShellAtOrigin(modelId, count = 1) {
   }
 }
 
-function spawnShell(weaponId, rawId = "", count = 1) {
+function spawnShell(weaponId, rawId = "", count = 1, withBeltLink = false) {
   const modelId = resolveWeaponModelId(weaponId);
+  if (THROWABLE_IDS.has(modelId)) return;
+
+  if (fxState.lastRendered3D) {
+    fxState.pendingShells3D.push({ modelId, count, withBeltLink: Boolean(withBeltLink) });
+    if (fxState.pendingShells3D.length > 8) fxState.pendingShells3D.shift();
+    return;
+  }
+
   const key = String(rawId || modelId);
   if (fxState.lastEjectWorld && fxState.lastEjectWeaponId === key) {
     emitShellAtOrigin(modelId, count);
@@ -1466,7 +1476,7 @@ export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}
   }
 
   if (rt !== "break_gl") {
-    spawnShell(modelId, rawId, 1);
+    spawnShell(modelId, rawId, 1, rt === "belt_lmg");
   }
   return { pumped: false };
 }
@@ -1567,7 +1577,7 @@ export function stepAndDrawWeaponFx({
         pumpSlide = Math.sin(pp * Math.PI);
         if (pp >= 0.46 && !fxState.pumpShellSpawned) {
           fxState.pumpShellSpawned = true;
-          spawnShell(modelId === "gl" ? "gl" : "shotgun", uidKey, fxState.pumpShellCount || 1);
+          spawnShell(modelId === "gl" ? "gl" : "shotgun", uidKey, fxState.pumpShellCount || 1, false);
         }
       } else if (elapsed > fxState.pumpDurMs) {
         fxState.pumpStartMs = 0;
@@ -1577,7 +1587,7 @@ export function stepAndDrawWeaponFx({
 
   const flashActive = performance.now() < fxState.flashUntil && !THROWABLE_IDS.has(modelId);
 
-  // ── 優先走 Three.js 真 3D 第一人稱武器渲染（透傳 vrMode 與 ironSight） ──
+  // ── 優先走 Three.js 真 3D 第一人稱武器與 3D 拋彈殼渲染 ──
   let rendered3D = false;
   try {
     const res3d = updateAndRenderWeapon3D({
@@ -1591,6 +1601,7 @@ export function stepAndDrawWeaponFx({
       flashActive, flashStyle: fxState.soundStyle, pumpSlide,
       glCylinderAngle: fxState.glCylinderAngle,
       beltFeedPhase: fxState.beltFeedPhase,
+      pendingShells3D: fxState.pendingShells3D,
     });
     if (res3d?.rendered) {
       rendered3D = true;
@@ -1604,8 +1615,17 @@ export function stepAndDrawWeaponFx({
     rendered3D = false;
   }
 
-  // ── WebGL 不可用時自動無縫退回高精 2D 像素槍械 ──
+  fxState.lastRendered3D = rendered3D;
+
+  // ── WebGL 不可用時自動無縫退回高精 2D 像素槍械與 2D 拋殼 ──
   if (!rendered3D) {
+    if (fxState.pendingShells3D.length > 0) {
+      while (fxState.pendingShells3D.length > 0) {
+        const sh = fxState.pendingShells3D.shift();
+        fxState.pendingShells.push({ modelId: sh.modelId, count: sh.count });
+      }
+    }
+
     if (drawGun) {
       const { canvas, spec } = getWeaponCanvas(modelId, uidKey, equippedMods);
       const tSec = now * 0.0022;
@@ -1694,14 +1714,18 @@ export function stepAndDrawWeaponFx({
     } else {
       fxState.lastMuzzleWorld = null;
     }
+
+    if (fxState.pendingShells.length > 0 && fxState.lastEjectWorld) {
+      while (fxState.pendingShells.length > 0) {
+        const item = fxState.pendingShells.shift();
+        emitShellAtOrigin(item.modelId, item.count);
+      }
+    }
+  } else {
+    fxState.pendingShells.length = 0;
   }
 
-  if (fxState.pendingShells.length > 0 && fxState.lastEjectWorld) {
-    while (fxState.pendingShells.length > 0) {
-      const item = fxState.pendingShells.shift();
-      emitShellAtOrigin(item.modelId, item.count);
-    }
-  }
+  if (fxState.shells.length === 0 && fxState.puffs.length === 0) return;
 
   const drawShellsAndPuffs = (eyeOffsetX) => {
     ctx.save();
