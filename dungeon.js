@@ -958,9 +958,12 @@ export function startSkirmishRun(playerState) {
     const kind = pool[Math.floor(Math.random() * pool.length)];
     const mob = createMobFromArchetype(kind, st.lat, st.lng, [1, 2], 0.92, floor, now, 500 + i);
     const bear = normDeg(baseHeading + (i - 1.5) * 42 + (Math.random() * 18 - 9));
-    const dist = 10 + Math.random() * 12;
+    const dist = 14 + Math.random() * 12;
     const pos = offsetLatLng(st.lat, st.lng, dist, bear);
     mob.lat = pos.lat; mob.lng = pos.lng; mob.dispLat = pos.lat; mob.dispLng = pos.lng;
+    mob.dmg = clamp(Math.round((mob.dmg || 12) * 0.42), 7, 13);
+    mob.attackMs = Math.max(1750, Math.round((mob.attackMs || 1500) * 1.18));
+    mob.nextAttackAt = now + 1800 + i * 550 + Math.round(Math.random() * 350);
     mob.isSkirmishMob = true;
     st.dungeonEnemies.push(mob);
   }
@@ -1353,8 +1356,12 @@ function spawnNextRoadMissionTarget(st, rm) {
     spawnLootCrate(roadPt.lat, roadPt.lng, 2, "道路委託物資箱", { isRoadQuestItem: true, isTestDrop: Boolean(rm.isTest) });
     ctx.showToast?.(`🎯 任務目標 (${rm.done + 1}/${rm.goal})：物資箱位於 ${rel.arrow}${rel.label}(${cardZh}) ${d}m`, 2800);
   } else {
-    const mob = createMobFromArchetype(Math.random() < 0.5 ? "grunt" : "flanker", roadPt.lat, roadPt.lng, [1, 3], 1.0, st.floor || 1, ctx.now(), rm.done);
+    const now = ctx.now();
+    const mob = createMobFromArchetype(Math.random() < 0.5 ? "grunt" : "flanker", roadPt.lat, roadPt.lng, [1, 3], 1.0, st.floor || 1, now, rm.done);
     mob.lat = roadPt.lat; mob.lng = roadPt.lng; mob.dispLat = roadPt.lat; mob.dispLng = roadPt.lng;
+    mob.dmg = clamp(Math.round((mob.dmg || 14) * 0.52), 8, 15);
+    mob.attackMs = Math.max(1650, Math.round((mob.attackMs || 1500) * 1.12));
+    mob.nextAttackAt = now + 2000;
     mob.isRoadQuestMob = true; mob.isTestMob = Boolean(rm.isTest); mob.name = rm.isTest ? "[測試]道路游擊兵" : "道路游擊兵";
     st.dungeonEnemies.push(mob);
     ctx.showToast?.(`🎯 任務目標 (${rm.done + 1}/${rm.goal})：游擊兵位於 ${rel.arrow}${rel.label}(${cardZh}) ${d}m`, 2800);
