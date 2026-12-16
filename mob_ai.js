@@ -1,0 +1,428 @@
+// ==========================================================
+// GLOBAL AR HUNT v10.5.3 - 敵軍規格、生成、移動防貼臉與戰鬥 AI 模組 (mob_ai.js)
+// 1. 強制最小交戰距離（MIN_MOB_STANDOFF_M = 3.8m）與防 0m 貼臉推離，徹底解決機械戰犬穿模打不到問題
+// 2. 邊界防卡死多方向逃逸（翻轉繞側 → 朝目標 → 朝場地中心）與攻擊冷卻防呆校正
+// 3. 集中管理 18 種敵軍原型、階級倍率、波次生成、首領增援、醫護治療與自爆／殉爆行為
+// ==========================================================
+import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
+import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
+import { isPointInPolygon } from "./parks_data.js?v=10.0";
+
+const MIN_MOB_STANDOFF_M = 3.8;
+const SUICIDE_STANDOFF_M = 3.2;
+
+export const DUNGEON_DROP_POOL = [
+  { id: "med", name: "恢復針劑", icon: "💉", weight: 28 },
+  { id: "plate", name: "抗彈板", icon: "🛡️", weight: 26 },
+  { id: "adrA", name: "腎上腺素 A 型", icon: "🔴", weight: 16 },
+  { id: "adrB", name: "腎上腺素 B 型", icon: "🟡", weight: 15 },
+  { id: "adrC", name: "腎上腺素 C 型", icon: "🔵", weight: 15 },
+];
+
+export const ENEMY_TIER_MULT = {
+  1: { hp: 0.85, armor: 0.75, dmg: 0.85 },
+  2: { hp: 1.00, armor: 1.00, dmg: 1.00 },
+  3: { hp: 1.25, armor: 1.25, dmg: 1.15 },
+  4: { hp: 1.55, armor: 1.55, dmg: 1.30 },
+  5: { hp: 1.90, armor: 1.90, dmg: 1.48 },
+  6: { hp: 2.35, armor: 2.30, dmg: 1.68 },
+  7: { hp: 2.95, armor: 2.85, dmg: 1.95 },
+};
+
+export const DIFFICULTY_TIER_RANGES = {
+  normal:            [1, 4],
+  hard:              [3, 6],
+  hell:              [5, 7],
+  extraction_normal: [1, 4],
+  extraction_hard:   [5, 7],
+};
+
+export const MOB_ARCHETYPES = {
+  grunt:      { kind: "grunt",      code: "突擊", name: "突擊步槍兵",   hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3,  range: 65,  attackMs: 1450, riot: false, preferredRange: 24, minTier: 1, maxTier: 4 },
+  rusher:     { kind: "rusher",     code: "衝鋒", name: "衝鋒突擊手",   hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6,  range: 26,  attackMs: 1050, riot: false, preferredRange: 8,  minTier: 1, maxTier: 4 },
+  drone:      { kind: "drone",      code: "飛蜂", name: "偵察無人機",   hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4,  range: 55,  attackMs: 1150, riot: false, preferredRange: 22, minTier: 1, maxTier: 4, isFlying: true },
+  flanker:    { kind: "flanker",    code: "側襲", name: "側翼獵手",     hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1,  range: 35,  attackMs: 1200, riot: false, preferredRange: 14, minTier: 2, maxTier: 5 },
+  medic:      { kind: "medic",      code: "醫護", name: "戰地醫護兵",   hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1,  range: 40,  attackMs: 1600, riot: false, preferredRange: 22, minTier: 2, maxTier: 5, nextHealAt: 0 },
+  berserker:  { kind: "berserker",  code: "狂戰", name: "雙持狂戰士",   hp: 105, armor: 25,  dmg: 17, speedMps: 4.1,  range: 18,  attackMs: 850,  riot: false, preferredRange: 6,  minTier: 2, maxTier: 5 },
+  wardog:     { kind: "wardog",     code: "戰犬", name: "機械戰犬",     hp: 75,  armor: 35,  dmg: 15, speedMps: 4.6,  range: 12,  attackMs: 820,  riot: false, preferredRange: 5,  minTier: 2, maxTier: 5, isLow: true, isZigzag: true },
+  bomber:     { kind: "bomber",     code: "爆衝", name: "爆裂衝鋒兵",   hp: 88,  armor: 15,  dmg: 42, speedMps: 4.2,  range: 6,   attackMs: 900,  riot: false, preferredRange: 4,  minTier: 2, maxTier: 5, isSuicide: true, chainBlastM: 8 },
+  shield:     { kind: "shield",     code: "盾衛", name: "重裝盾衛",     hp: 120, armor: 85,  dmg: 10, speedMps: 1.7,  range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,  minTier: 3, maxTier: 6 },
+  grenadier:  { kind: "grenadier",  code: "擲彈", name: "擲彈兵",       hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9,  range: 55,  attackMs: 2400, riot: false, preferredRange: 30, minTier: 3, maxTier: 6, splashM: 9 },
+  jammer:     { kind: "jammer",     code: "干擾", name: "電磁干擾兵",   hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2,  range: 48,  attackMs: 1750, riot: false, preferredRange: 24, minTier: 3, maxTier: 6, isJammer: true },
+  fpv_drone:  { kind: "fpv_drone",  code: "自爆機", name: "FPV 自殺無人機", hp: 42, armor: 5, dmg: 38, speedMps: 5.8, range: 5.5, attackMs: 800, riot: false, preferredRange: 3.5, minTier: 2, maxTier: 6, isFlying: true, isSuicide: true, splashM: 6 },
+  stealth:    { kind: "stealth",    code: "隱匿", name: "光學迷彩特勤", hp: 82,  armor: 25,  dmg: 19, speedMps: 3.4,  range: 42,  attackMs: 1150, riot: false, preferredRange: 14, minTier: 3, maxTier: 6, isStealth: true },
+  flamer:     { kind: "flamer",     code: "噴火", name: "噴火重裝兵",   hp: 135, armor: 95,  dmg: 20, speedMps: 1.85, range: 20,  attackMs: 1100, riot: false, preferredRange: 8,  minTier: 4, maxTier: 7, isFlamer: true },
+  sniper:     { kind: "sniper",     code: "狙擊", name: "戰術狙擊手",   hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4,  range: 110, attackMs: 2600, riot: false, preferredRange: 52, minTier: 4, maxTier: 7 },
+  heavy_mg:   { kind: "heavy_mg",   code: "重機", name: "重型機槍兵",   hp: 155, armor: 120, dmg: 13, speedMps: 1.35, range: 68,  attackMs: 780,  riot: false, preferredRange: 28, minTier: 4, maxTier: 7 },
+  commando:   { kind: "commando",   code: "精銳", name: "精銳突擊兵",   hp: 110, armor: 55,  dmg: 14, speedMps: 2.6,  range: 55,  attackMs: 1300, riot: false, preferredRange: 18, minTier: 4, maxTier: 7 },
+  juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸", hp: 260, armor: 240, dmg: 16, speedMps: 1.15, range: 52,  attackMs: 680,  riot: false, preferredRange: 16, minTier: 5, maxTier: 7, isJuggernaut: true },
+};
+
+export function rollTierInRange(lo, hi, decay = 0.58) {
+  const minT = clamp(Math.round(lo), 1, 7);
+  const maxT = clamp(Math.round(hi), minT, 7);
+  if (minT === maxT) return minT;
+  const weights = [];
+  let total = 0;
+  for (let t = minT; t <= maxT; t++) {
+    const w = Math.pow(decay, t - minT);
+    weights.push({ t, w });
+    total += w;
+  }
+  let r = Math.random() * total;
+  for (const item of weights) {
+    r -= item.w;
+    if (r <= 0) return item.t;
+  }
+  return minT;
+}
+
+export function resolveMobIndividualTier(base, diffRange) {
+  const bMin = base.minTier || 1;
+  const bMax = base.maxTier || 4;
+  const dMin = Array.isArray(diffRange) ? diffRange[0] : 1;
+  const dMax = Array.isArray(diffRange) ? diffRange[1] : 4;
+  const lo = Math.max(bMin, dMin);
+  const hi = Math.min(bMax, dMax);
+  if (lo <= hi) return rollTierInRange(lo, hi);
+  return dMin > bMax ? bMax : bMin;
+}
+
+export function getDifficultyRange(modeId, difficulty) {
+  if (modeId === "extraction") {
+    return difficulty === "hard" ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
+  }
+  if (difficulty === "hell") return DIFFICULTY_TIER_RANGES.hell;
+  if (difficulty === "hard") return DIFFICULTY_TIER_RANGES.hard;
+  return DIFFICULTY_TIER_RANGES.normal;
+}
+
+export function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, teamMult, floor, now, idx = 0, forcedTier = null) {
+  const base = MOB_ARCHETYPES[kindKey] || MOB_ARCHETYPES.grunt;
+  const tier = forcedTier != null ? clamp(forcedTier, 1, 7) : resolveMobIndividualTier(base, diffRange);
+  const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[1];
+  const dist = clamp(16 + Math.random() * 24, 12, 46);
+  const pos = offsetLatLng(siteLat, siteLng, dist, Math.random() * 360);
+  const maxHp = Math.round(base.hp * tm.hp * teamMult);
+  const maxArmor = Math.round(base.armor * tm.armor * teamMult);
+  const id = `mob_${now}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+  return {
+    id, kind: base.kind, code: base.code, name: base.name, tier,
+    appearance: generateAppearanceFromSeed(id),
+    lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, floor: floor || 1,
+    heading: Math.random() * 360, facing: Math.random() * 360,
+    hp: maxHp, maxHp, armor: maxArmor, maxArmor, dmg: Math.round(base.dmg * tm.dmg),
+    speedMps: base.speedMps, range: base.range, attackMs: base.attackMs,
+    riot: Boolean(base.riot), riotActive: Boolean(base.riot), preferredRange: base.preferredRange,
+    isFlying: Boolean(base.isFlying), isJammer: Boolean(base.isJammer), isFlamer: Boolean(base.isFlamer),
+    isLow: Boolean(base.isLow), isZigzag: Boolean(base.isZigzag),
+    isSuicide: Boolean(base.isSuicide), chainBlastM: base.chainBlastM || 0,
+    isStealth: Boolean(base.isStealth), isJuggernaut: Boolean(base.isJuggernaut),
+    strafeDir: Math.random() < 0.5 ? 1 : -1, nextStrafeAt: now + (base.isZigzag ? 750 : 2000) + Math.random() * 1800,
+    nextAttackAt: now + 1200 + Math.random() * 1000, splashM: base.splashM || 0,
+    stunUntil: 0, aggroUid: "", aggroUntil: 0, isBoss: false,
+  };
+}
+
+export function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now) {
+  const isHell = difficulty === "hell", isHard = difficulty === "hard";
+  const tier = isHell ? rollTierInRange(6, 7, 0.55) : (isHard ? rollTierInRange(5, 7, 0.55) : rollTierInRange(5, 6, 0.40));
+  const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[5];
+  const refTm = ENEMY_TIER_MULT[5];
+  const scaleHp = tm.hp / refTm.hp;
+  const scaleArm = tm.armor / refTm.armor;
+  const scaleDmg = tm.dmg / refTm.dmg;
+
+  const pos = offsetLatLng(siteLat, siteLng, 26, Math.random() * 360);
+  const baseHp = isHell ? 2400 : (isHard ? 1450 : 950);
+  const baseArm = isHell ? 820 : (isHard ? 460 : 260);
+  const maxHp = Math.round(baseHp * scaleHp * teamMult);
+  const maxArmor = Math.round(baseArm * scaleArm * teamMult);
+  return {
+    id: `boss_${now}_${Math.random().toString(36).slice(2, 5)}`,
+    kind: "boss", code: isHell ? "獄王" : "首領",
+    name: isHell ? "地獄裝甲首領" : (isHard ? "重裝突擊首領" : "據點指揮官"), tier,
+    lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, floor: floor || 1,
+    heading: Math.random() * 360, facing: Math.random() * 360,
+    hp: maxHp, maxHp, armor: maxArmor, maxArmor,
+    dmg: Math.round((isHell ? 24 : (isHard ? 18 : 14)) * scaleDmg),
+    ultDmg: Math.round((isHell ? 82 : (isHard ? 58 : 45)) * scaleDmg),
+    speedMps: isHell ? 2.2 : 1.85, range: 58, attackMs: isHell ? 1250 : 1500,
+    riot: false, riotActive: false, preferredRange: 18, strafeDir: 1,
+    nextStrafeAt: now + 2600, nextAttackAt: now + 2200, nextUltAt: now + 9000,
+    chargeEndAt: 0, enraged: false, summonMarks: isHell ? [0.7, 0.35] : [0.5],
+    stunUntil: 0, aggroUid: "", aggroUntil: 0, isBoss: true,
+  };
+}
+
+export function buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, teamCount = 1, floor = 1, now = Date.now()) {
+  const diffRange = getDifficultyRange(modeId, difficulty);
+  const extraMembers = Math.max(0, Math.floor(teamCount) - 1);
+  const teamMult = 1 + extraMembers * 0.45;
+  const extraCount = Math.min(4, extraMembers);
+  const mobs = [];
+
+  if (modeId === "boss") {
+    mobs.push(createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now));
+    const guards = difficulty === "hell"
+      ? ["juggernaut", "stealth", "medic", "fpv_drone", "jammer"]
+      : (difficulty === "hard" ? ["shield", "wardog", "medic", "bomber"] : ["grunt", "drone", "wardog", "shield"]);
+    const totalGuards = guards.length + extraCount;
+    for (let i = 0; i < totalGuards; i++) {
+      mobs.push(createMobFromArchetype(guards[i % guards.length], siteLat, siteLng, diffRange, teamMult, floor, now, i + 1));
+    }
+    return mobs;
+  }
+
+  if (modeId === "extraction") {
+    const isHard = difficulty === "hard";
+    const extRange = isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
+    const pool = isHard
+      ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
+      : ["grunt", "rusher", "drone", "wardog", "bomber", "flanker", "berserker", "medic", "shield"];
+    const initCount = (isHard ? 4 : 3) + extraCount;
+    for (let i = 0; i < initCount; i++) {
+      const k = pool[Math.floor(Math.random() * pool.length)];
+      const mob = createMobFromArchetype(k, siteLat, siteLng, extRange, teamMult, floor, now, i);
+      mob.isExtractionMob = true;
+      mobs.push(mob);
+    }
+    return mobs;
+  }
+
+  const pool = modeId === "airdrop"
+    ? (difficulty === "hard" ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "jammer", "medic"] : ["grunt", "wardog", "bomber", "drone", "shield"])
+    : (wave === 1 ? ["grunt", "rusher", "drone", "wardog", "bomber"] : ["commando", "stealth", "fpv_drone", "shield", "jammer", "juggernaut"]);
+  const baseCount = modeId === "airdrop" ? (difficulty === "hard" ? 5 : 3) : (difficulty === "hell" ? 6 : (difficulty === "hard" ? 5 : 4));
+  const count = baseCount + extraCount;
+  const waveRange = wave > 1 ? [Math.min(diffRange[1], diffRange[0] + 1), diffRange[1]] : diffRange;
+  for (let i = 0; i < count; i++) {
+    mobs.push(createMobFromArchetype(pool[i % pool.length], siteLat, siteLng, waveRange, teamMult, floor, now, i));
+  }
+  return mobs;
+}
+
+export function buildBossSummonMobs(difficulty, bossLat, bossLng, teamCount = 1, floor = 1, now = Date.now()) {
+  const diffRange = getDifficultyRange("boss", difficulty);
+  const extraMembers = Math.max(0, Math.floor(teamCount) - 1);
+  const teamMult = 1 + extraMembers * 0.35;
+  const picks = difficulty === "hell" ? ["fpv_drone", "stealth", "bomber"] : ["wardog", "fpv_drone"];
+  if (teamCount >= 3) picks.push(difficulty === "hell" ? "commando" : "bomber");
+  return picks.map((k, i) => createMobFromArchetype(k, bossLat, bossLng, diffRange, teamMult, floor, now, 80 + i));
+}
+
+export function rescaleMobsForTeamCount(mobs, oldCount, newCount) {
+  if (!Array.isArray(mobs) || newCount <= oldCount) return;
+  const ratio = (1 + Math.max(0, newCount - 1) * 0.45) / Math.max(1, 1 + Math.max(0, oldCount - 1) * 0.45);
+  mobs.forEach((m) => {
+    if (!m || m.hp <= 0) return;
+    m.maxHp = Math.round((m.maxHp || m.hp) * ratio);
+    m.hp = Math.min(m.maxHp, Math.round(m.hp * ratio));
+    if (m.maxArmor > 0) { m.maxArmor = Math.round(m.maxArmor * ratio); m.armor = Math.min(m.maxArmor, Math.round((m.armor || 0) * ratio)); }
+  });
+}
+
+export function recordMobAggro(mob, attackerUid, now = Date.now()) {
+  if (!mob || !attackerUid) return;
+  mob.aggroUid = attackerUid; mob.aggroUntil = now + 7000;
+}
+
+export function selectMobTarget(mob, aliveTargets, now = Date.now()) {
+  if (!mob || !Array.isArray(aliveTargets) || aliveTargets.length === 0) return null;
+  if (mob.aggroUid && now < (mob.aggroUntil || 0)) {
+    const aggroTgt = aliveTargets.find((t) => t.uid === mob.aggroUid);
+    if (aggroTgt) return { target: aggroTgt, dist: distMeters(mob.lat, mob.lng, aggroTgt.lat, aggroTgt.lng) };
+  }
+  let best = null, bestDist = Infinity;
+  for (const t of aliveTargets) {
+    const d = distMeters(mob.lat, mob.lng, t.lat, t.lng);
+    if (d < bestDist) { bestDist = d; best = t; }
+  }
+  return best ? { target: best, dist: bestDist } : null;
+}
+
+export function stepMedicHeal(mob, allMobs, now = Date.now()) {
+  if (!mob || mob.kind !== "medic" || now < (mob.nextHealAt || 0)) return null;
+  let target = null, lowestRatio = 0.85;
+  for (const m of allMobs) {
+    if (!m || m.hp <= 0 || m.id === mob.id) continue;
+    const ratio = m.hp / Math.max(1, m.maxHp || 100);
+    if (ratio < lowestRatio) { lowestRatio = ratio; target = m; }
+  }
+  if (!target) return null;
+  const rawAmt = Math.round(Math.max(18, (target.maxHp || 100) * 0.16));
+  const amount = target.isBoss ? Math.min(180, rawAmt) : rawAmt;
+  target.hp = Math.min(target.maxHp || 100, target.hp + amount);
+  mob.nextHealAt = now + 6500;
+  mob.healFxUntil = now + 1100;
+  return { healed: true, targetName: target.name, amount };
+}
+
+function isInsideSiteBounds(pos, site, airdropTriggerM = 50, siteTriggerM = 80) {
+  if (!site) return true;
+  if (Array.isArray(site.polygon) && site.polygon.length >= 3) {
+    return isPointInPolygon(pos.lat, pos.lng, site.polygon);
+  }
+  const maxR = site.isAirdrop ? airdropTriggerM : (site.radiusM || siteTriggerM);
+  return distMeters(site.lat, site.lng, pos.lat, pos.lng) <= maxR - 4;
+}
+
+// ── v10.5.3 強化版敵軍移動：防 0m 貼臉穿模推離 ＋ 邊界防卡死多方向逃逸 ＋ 冷卻防呆 ──
+export function stepMobMovement(mob, tgt, dist, site, now, dt) {
+  if (!mob || !tgt) return;
+  const safeDt = clamp(Number(dt) || 0.016, 0.001, 0.12);
+
+  // 攻擊冷卻防呆：避免時間戳異常導致敵軍永久發呆不開火
+  if (!Number.isFinite(mob.nextAttackAt) || mob.nextAttackAt > now + 15000) {
+    mob.nextAttackAt = now + Math.min(mob.attackMs || 1500, 1500);
+  }
+  if (!Number.isFinite(mob.stunUntil) || mob.stunUntil > now + 15000) {
+    mob.stunUntil = 0;
+  }
+
+  const curDist = Number.isFinite(dist) ? dist : distMeters(mob.lat, mob.lng, tgt.lat, tgt.lng);
+  const bearToTgt = curDist > 0.15
+    ? bearingDeg(mob.lat, mob.lng, tgt.lat, tgt.lng)
+    : normDeg((typeof mob.heading === "number" ? mob.heading : 0));
+  const awayBear = normDeg(bearToTgt + 180);
+
+  const turnRate = mob.riot ? 36 : (mob.isFlying ? 170 : (mob.isZigzag ? 160 : 95));
+  const curFacing = typeof mob.heading === "number" ? mob.heading : bearToTgt;
+  const nextFacing = normDeg(curFacing + clamp(diffDeg(bearToTgt, curFacing), -turnRate * safeDt, turnRate * safeDt));
+  mob.heading = nextFacing;
+  mob.facing = nextFacing;
+
+  if (now >= (mob.nextStrafeAt || 0)) {
+    mob.strafeDir = (mob.strafeDir || 1) * -1;
+    mob.nextStrafeAt = now + (mob.isZigzag ? 700 + Math.random() * 600 : 2000 + Math.random() * 2400);
+  }
+
+  const minStandoff = mob.isSuicide ? SUICIDE_STANDOFF_M : MIN_MOB_STANDOFF_M;
+
+  // 若已貼臉小於最小交戰距離（如機械戰犬衝過頭或玩家走進怪物），強制平滑推離避免 0m 穿模打不到
+  if (curDist < minStandoff) {
+    const pushDist = Math.max((mob.speedMps || 3.0) * safeDt * 1.4, (minStandoff - curDist) * Math.min(1, safeDt * 10));
+    const pushed = offsetLatLng(tgt.lat, tgt.lng, Math.max(minStandoff, curDist + pushDist), awayBear);
+    mob.lat = pushed.lat;
+    mob.lng = pushed.lng;
+    mob.dispLat = mob.lat;
+    mob.dispLng = mob.lng;
+    return;
+  }
+
+  let speed = mob.speedMps || 2.0;
+  if (mob.isBoss && mob.enraged) speed *= 1.35;
+  let moveBearing = bearToTgt;
+  const pref = Math.max(minStandoff + 1.2, mob.preferredRange || 18);
+
+  if (mob.isSuicide) {
+    moveBearing = curDist > SUICIDE_STANDOFF_M + 0.4 ? bearToTgt : normDeg(bearToTgt + (mob.strafeDir || 1) * 85);
+  } else if (mob.isZigzag) {
+    // 機械戰犬：> 5.5m Z字衝鋒；4.0~5.5m 繞側纏鬥；< 4.0m 拉開距離，絕不貼到 0m
+    if (curDist > 5.5) moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 40);
+    else if (curDist >= 4.0) { moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 88); speed *= 0.78; }
+    else moveBearing = normDeg(awayBear + (mob.strafeDir || 1) * 28);
+  } else if (curDist < pref * 0.65) {
+    moveBearing = normDeg(awayBear + (mob.strafeDir || 1) * 35);
+  } else if (curDist <= pref * 1.25) {
+    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 90);
+    speed *= 0.72;
+  } else if (mob.kind === "flanker" || mob.kind === "drone" || mob.isStealth) {
+    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 35);
+  }
+
+  const stepDist = speed * safeDt;
+  const tryBearings = [
+    moveBearing,
+    normDeg(bearToTgt - (mob.strafeDir || 1) * 90),
+    bearToTgt,
+    site ? bearingDeg(mob.lat, mob.lng, site.centerLat ?? site.lat, site.centerLng ?? site.lng) : awayBear,
+  ];
+
+  let moved = false;
+  for (let i = 0; i < tryBearings.length; i++) {
+    const candidate = offsetLatLng(mob.lat, mob.lng, stepDist, tryBearings[i]);
+    if (distMeters(candidate.lat, candidate.lng, tgt.lat, tgt.lng) < minStandoff) continue;
+    if (isInsideSiteBounds(candidate, site)) {
+      mob.lat = candidate.lat;
+      mob.lng = candidate.lng;
+      if (i === 1) mob.strafeDir = (mob.strafeDir || 1) * -1;
+      moved = true;
+      break;
+    }
+  }
+
+  if (!moved) {
+    mob.strafeDir = (mob.strafeDir || 1) * -1;
+  }
+  mob.dispLat = mob.lat;
+  mob.dispLng = mob.lng;
+}
+
+export function stepSpecialMobBehaviors(state, now, hooks = {}) {
+  const mobs = state?.dungeonEnemies;
+  if (!Array.isArray(mobs) || mobs.length === 0) return;
+  const playerAlive = now >= (state.deadUntil || 0) && !(state.inDungeon && state.dungeon?.spectating);
+  const playerProtected = Boolean(state.shieldOn || state.vehicleShieldOn || now < (state.forcedShieldUntil || 0));
+
+  for (const mob of mobs) {
+    if (!mob) continue;
+    if (mob.hp <= 0 && mob.chainBlastM > 0 && !mob._chainBlasted) {
+      mob._chainBlasted = true;
+      hooks.playTone?.("explosion");
+      let hitCount = 0;
+      mobs.forEach((other) => {
+        if (!other || other.id === mob.id || other.hp <= 0) return;
+        const d = distMeters(mob.lat, mob.lng, other.lat, other.lng);
+        if (d <= mob.chainBlastM) {
+          other.hp = Math.max(0, other.hp - 65);
+          hitCount += 1;
+        }
+      });
+      if (hitCount > 0) hooks.showToast?.(`💥 爆裂衝鋒兵殉爆！連鎖重創周圍 ${hitCount} 名敵軍！`, 2000);
+      continue;
+    }
+
+    if (mob.hp > 0 && mob.isSuicide && playerAlive && !playerProtected && now >= (mob.stunUntil || 0)) {
+      const d = distMeters(mob.lat, mob.lng, state.lat, state.lng);
+      const triggerR = Math.max(mob.range || 5.5, 4.5);
+      if (d <= triggerR) {
+        mob.hp = 0;
+        mob._chainBlasted = true;
+        hooks.playTone?.("explosion");
+        hooks.onPlayerHit?.(mob.dmg || 38, `${mob.name}自爆`, "torso", { isExplosive: true, isPve: true });
+      }
+    }
+  }
+}
+
+export function serializeMobs(mobs) {
+  return (mobs || []).filter((m) => m && m.hp > 0).map((m) => ({
+    id: m.id, kind: m.kind, code: m.code, name: m.name, tier: m.tier || 1,
+    lat: Number(m.lat.toFixed(6)), lng: Number(m.lng.toFixed(6)), floor: m.floor || 1,
+    heading: Math.round(m.heading || 0), hp: Math.round(m.hp), maxHp: Math.round(m.maxHp || m.hp),
+    armor: Math.round(m.armor || 0), maxArmor: Math.round(m.maxArmor || 0),
+    riot: Boolean(m.riot), isBoss: Boolean(m.isBoss), enraged: Boolean(m.enraged),
+    chargeEndAt: m.chargeEndAt || 0, stunUntil: m.stunUntil || 0,
+  }));
+}
+
+export function deserializeMobs(rawList, prevList = []) {
+  const prevMap = new Map((prevList || []).map((m) => [m.id, m]));
+  return (rawList || []).map((r) => {
+    const prev = prevMap.get(r.id);
+    return { ...r, facing: typeof r.heading === "number" ? r.heading : 0, riotActive: Boolean(r.riot), dispLat: prev ? prev.dispLat : r.lat, dispLng: prev ? prev.dispLng : r.lng };
+  });
+}
+
+export function rollRandomDropItems(minCount = 1, maxCount = 2) {
+  const totalW = DUNGEON_DROP_POOL.reduce((s, it) => s + it.weight, 0);
+  const count = minCount + Math.floor(Math.random() * Math.max(1, maxCount - minCount + 1));
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    let roll = Math.random() * totalW, picked = DUNGEON_DROP_POOL[0];
+    for (const item of DUNGEON_DROP_POOL) { roll -= item.weight; if (roll <= 0) { picked = item; break; } }
+    out.push({ id: picked.id, name: picked.name, icon: picked.icon });
+  }
+  return out;
+}
