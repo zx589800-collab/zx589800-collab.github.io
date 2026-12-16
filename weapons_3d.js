@@ -1,7 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.5 - 第一人稱真 3D 體素槍械、景深覘孔托底、VR 視角與 3D 拋殼串接 (weapons_3d.js)
+// GLOBAL AR HUNT v10.5.7 - 第一人稱真 3D 體素槍械、手槍真 3D 機瞄對齊、VR 視角與 3D 拋殼串接 (weapons_3d.js)
 // 1. 全 110 支槍械外觀規格表與構型判定已抽離至 weapons_3d_specs.js?v=10.5.3（維持原有建模不變）
 // 2. 串接 shells_3d.js?v=10.5.5：直接從 rig.ejectAnchor 3D 座標拋出體素彈殼與 LMG 可散彈鏈節
+// 3. 修正手槍機瞄高度與距離：讓 3D 手槍三點夜光準星直接對齊畫面正中央，不再下沉脫節
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -1020,7 +1021,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `v1055full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v1057full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
@@ -1523,9 +1524,14 @@ export function updateAndRenderWeapon3D({
     ? -0.60
     : (isLandscape ? -0.52 : -0.56);
 
-  // 機械瞄準舉槍位置：3D 槍身置中托底，銜接畫面中央的立體景深覘孔
-  const ironTargetY = -(rig.ironSightY || 0.078) * vrScale - 0.055;
-  const ironTargetZ = vrMode ? -0.50 : (isLandscape ? -0.40 : -0.44);
+  // 機械瞄準舉槍位置：手槍直接以 3D 三點夜光準星對齊畫面中央；長槍置中托底銜接 2D 立體覘孔
+  const isPistolIron = modelId === "pistol";
+  const ironTargetY = isPistolIron
+    ? -(rig.ironSightY || 0.056) * vrScale
+    : -(rig.ironSightY || 0.078) * vrScale - 0.055;
+  const ironTargetZ = isPistolIron
+    ? (vrMode ? -0.42 : (isLandscape ? -0.34 : -0.38))
+    : (vrMode ? -0.50 : (isLandscape ? -0.40 : -0.44));
 
   const combinedEase = Math.max(adsEase, ironEase);
   let baseX = lerp(hipX, 0.0, combinedEase);
