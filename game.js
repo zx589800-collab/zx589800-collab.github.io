@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.6 - 主戰場核心控制器 (game.js 瘦身總串接版)
-// 1. 全域狀態／常數已抽離至 state.js、AI 視覺抽離至 vision_ai.js、感測器抽離至 sensors.js、測試面板抽離至 dev_tools.js
-// 2. 串接 renderer.js?v=10.5.6（輕量彈道下墜＋開鏡佈彈縮圈＋微彎曳光）與 weapons_fx.js?v=10.5.5（真 3D 體素拋彈殼）
+// GLOBAL AR HUNT v10.5.9 - 主戰場核心控制器 (game.js 瘦身總串接版)
+// 1. 串接 renderer.js?v=10.5.9：拔除火箭／榴彈／投擲自動鎖點，改採物理拋物線＋頭手分離搖桿控距＋落點散佈 (CEP)＋核心爆傷衰減
+// 2. 新增測試模式無限復活，以及於「🏆 排名」面板點擊「✨ 復活」遠端協助其他玩家立即復活
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -42,10 +42,12 @@ import {
   useSupplyItem, attachExchangeListeners, detachExchangeListeners,
 } from "./shop.js?v=9.0";
 import {
-  calcPitchThrowDist, getLauncherRangeMeta, calcPitchLauncherDist,
+  FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
+  getEffectiveBallisticAim, calcPitchThrowDist, getLauncherRangeMeta,
+  calcPitchLauncherDist, calcImpactScatterRadiusM,
   getCrosshairCenter, calcEffectiveSpreadDeg, getMinSpreadPx, calcBulletDropPx,
   getProjectedTargets, drawRadar, renderArFrame,
-} from "./renderer.js?v=10.5.6";
+} from "./renderer.js?v=10.5.9";
 import { setVrRenderOptions } from "./scene3d.js?v=10.0";
 import {
   initGamepad, stepGamepad, getGamepadStatus, resetSplitAim, triggerGamepadRumble,
@@ -107,6 +109,23 @@ let unsubPlayers = null, unsubSelfSession = null, unsubHitEvents = null;
 let handledHitIds = new Set();
 let lastFrameMs = 0, lastSyncMs = 0, lastEnemyPruneMs = 0;
 let selectedDungeonSite = null, adTimerId = null, adState = null;
+
+function getActiveFovHNow() {
+  const canvas = $("ar-canvas");
+  const cw = canvas?.clientWidth || window.innerWidth;
+  const ch = canvas?.clientHeight || window.innerHeight;
+  const viewW = state.vrMode ? cw * 0.5 : cw;
+  return state.vrMode ? 62 : (viewW > ch ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG);
+}
+
+// ── 爆炸核心高傷＋外圈快速衰減傷害公式（核心 2.5m 內全傷，外圈二次曲線衰減） ──
+function calcShapedBlastDamage(distM, blastR, maxDmg, minDmg) {
+  if (distM > blastR) return 0;
+  const coreR = Math.min(2.5, blastR * 0.25);
+  if (distM <= coreR) return Math.round(maxDmg);
+  const t = clamp((distM - coreR) / Math.max(0.1, blastR - coreR), 0, 1);
+  return Math.max(1, Math.round(minDmg + (maxDmg - minDmg) * Math.pow(1 - t, 1.7)));
+}
 
 // ── 防篡改帳本與異常回滾 ──
 function captureAcLedger() {
@@ -439,7 +458,7 @@ async function initFirebase() {
     catch (_) { db = fsMod.getFirestore(app); }
     fb = { ...authMod, ...fsMod };
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = "GLOBAL SERVER v10.5.6 3D · CLOUD ONLINE";
+    if (pillText) pillText.textContent = "GLOBAL SERVER v10.5.9 3D · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
@@ -682,8 +701,10 @@ function getCurrentZoom() {
 function syncDistanceWheelPanel() {
   const w = getCurrentWeapon();
   if (!state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(w))) {
-    const maxR = Number(w?.range) || 120;
-    state.rocketDist = clamp(calcPitchLauncherDist(state.pitch, w), 10, maxR);
+    const meta = getLauncherRangeMeta(w);
+    const maxR = Math.min(meta.maxDist, Number(w?.range) || meta.maxDist);
+    const aim = getEffectiveBallisticAim(state, getActiveFovHNow());
+    state.rocketDist = clamp(calcPitchLauncherDist(aim.effPitch, w), meta.minDist, maxR);
   }
 }
 
@@ -779,57 +800,68 @@ function equipThrowable(type) {
   state.rocketEquipped = false; clearReloadState(); state.scopeIdx = 0; state.ironSightActive = false; state.firing = false;
   state.equipMs = 260; state.equipUntil = nowMs() + 260;
   syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
-  showToast(`${labelMap[type]}已手持：調整鏡頭仰角控距 (2~30m)，按射擊鍵投出`, 1600);
+  const hintCtrl = (state.aimSplitEnabled && state.gamepadConnected) ? "推搖桿或調整仰角控距" : "調整鏡頭仰角控距";
+  showToast(`${labelMap[type]}已手持：${hintCtrl} (2~30m)，按射擊鍵投出`, 1600);
 }
 
-function computeThrowSolution(type, now, applyRandomOffset = false) {
+// ── 物理拋物線投擲解算（拔除自動鎖點，支援頭手分離搖桿控距＋距離散佈＋純測距提示） ──
+function computeThrowSolution(type, now, applyScatter = false) {
   const canvas = $("ar-canvas");
   const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
+  const activeFovH = getActiveFovHNow();
+  const aim = getEffectiveBallisticAim(state, activeFovH);
+  const distM = clamp(calcPitchThrowDist(aim.effPitch), 2, THROW_MAX_M);
+  const errM = calcImpactScatterRadiusM(distM, true, null, state);
+
+  let dest = offsetLatLng(state.lat, state.lng, distM, aim.effHeading);
+  if (applyScatter && errM > 0.05) {
+    dest = offsetLatLng(dest.lat, dest.lng, Math.sqrt(Math.random()) * errM, Math.random() * 360);
+  }
+
+  // 僅提供準心測距參考，絕不將落點吸附到目標座標
   const chPos = getCrosshairCenter(state, cw, ch, now);
   const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
   let best = null, bestErr = 95;
   for (const t of projected) {
-    if (t.dead || t.isAlly || t.wallBlocked) continue;
+    if (t.dead || t.isAlly || t.wallBlocked || t.dist > THROW_MAX_M + 10) continue;
     const err = Math.hypot(t.sx - chPos.x, t.sy - chPos.y);
     if (err < bestErr) { bestErr = err; best = t; }
   }
-  if (best && best.dist <= THROW_MAX_M) {
-    const tLat = best.raw.dispLat ?? best.raw.lat, tLng = best.raw.dispLng ?? best.raw.lng;
-    const lockedName = best.raw.name || best.raw.codename || "目標";
-    if (type === "flash") {
-      const distM = clamp(Math.round(best.dist - 2), 2, THROW_MAX_M);
-      const dest = offsetLatLng(state.lat, state.lng, distM, bearingDeg(state.lat, state.lng, tLat, tLng));
-      return { distM, lat: dest.lat, lng: dest.lng, lockedName };
-    }
-    const jitterR = applyRandomOffset ? Math.random() : 0;
-    const dest = jitterR > 0.01 ? offsetLatLng(tLat, tLng, jitterR, Math.random() * 360) : { lat: tLat, lng: tLng };
-    return { distM: clamp(Math.round(best.dist), 2, THROW_MAX_M), lat: dest.lat, lng: dest.lng, lockedName };
-  }
-  const distM = calcPitchThrowDist(state.pitch);
-  const dest = offsetLatLng(state.lat, state.lng, distM, state.heading);
-  return { distM, lat: dest.lat, lng: dest.lng, lockedName: "" };
+  const targetName = best ? (best.raw.name || best.raw.codename || "目標") : "";
+  const targetDist = best ? Math.round(best.dist) : 0;
+
+  return { distM, errM, lat: dest.lat, lng: dest.lng, effPitch: aim.effPitch, targetName, targetDist };
 }
 
-function computeLauncherSolution(weapon, now) {
+// ── 物理拋物線火箭／40mm 榴彈解算（拔除自動鎖點，支援頭手分離搖桿控距＋距離散佈＋純測距提示） ──
+function computeLauncherSolution(weapon, now, applyScatter = false) {
   const meta = getLauncherRangeMeta(weapon);
   const effMaxDist = Math.min(meta.maxDist, Number(weapon?.range) || meta.maxDist);
   const canvas = $("ar-canvas");
   const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
+  const activeFovH = getActiveFovHNow();
+  const aim = getEffectiveBallisticAim(state, activeFovH);
+  const distM = clamp(calcPitchLauncherDist(aim.effPitch, weapon), meta.minDist, effMaxDist);
+  const errM = calcImpactScatterRadiusM(distM, false, weapon, state);
+
+  let dest = offsetLatLng(state.lat, state.lng, distM, aim.effHeading);
+  if (applyScatter && errM > 0.05) {
+    dest = offsetLatLng(dest.lat, dest.lng, Math.sqrt(Math.random()) * errM, Math.random() * 360);
+  }
+
+  // 僅提供準心測距參考，不將落點鎖死在目標身上
   const chPos = getCrosshairCenter(state, cw, ch, now);
   const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
   let best = null, bestErr = 98;
   for (const t of projected) {
-    if (t.dead || t.isAlly || t.wallBlocked || t.dist > effMaxDist) continue;
+    if (t.dead || t.isAlly || t.wallBlocked || t.dist > effMaxDist + 20) continue;
     const err = Math.hypot(t.sx - chPos.x, t.sy - chPos.y);
     if (err < bestErr) { bestErr = err; best = t; }
   }
-  if (best) {
-    const tLat = best.raw.dispLat ?? best.raw.lat, tLng = best.raw.dispLng ?? best.raw.lng;
-    return { distM: clamp(Math.round(best.dist), meta.minDist, effMaxDist), lat: tLat, lng: tLng, lockedName: best.raw.name || best.raw.codename || "目標", meta };
-  }
-  const distM = clamp(calcPitchLauncherDist(state.pitch, weapon), meta.minDist, effMaxDist);
-  const dest = offsetLatLng(state.lat, state.lng, distM, state.heading);
-  return { distM, lat: dest.lat, lng: dest.lng, lockedName: "", meta };
+  const targetName = best ? (best.raw.name || best.raw.codename || "目標") : "";
+  const targetDist = best ? Math.round(best.dist) : 0;
+
+  return { distM, errM, lat: dest.lat, lng: dest.lng, effPitch: aim.effPitch, targetName, targetDist, meta };
 }
 
 function throwGrenade(type) {
@@ -846,10 +878,10 @@ function throwGrenade(type) {
   const sol = computeThrowSolution(type, now, true);
   state.flyingGrenades.push({
     type, fromLat: state.lat, fromLng: state.lng, lat: sol.lat, lng: sol.lng,
-    pitch: state.pitch, startMs: now, detonateAt: now + THROW_FUSE_MS,
+    pitch: sol.effPitch, startMs: now, detonateAt: now + THROW_FUSE_MS,
   });
   playTone("hit"); triggerHaptic("throw");
-  showToast(sol.lockedName ? `${labelMap[type]}投向 ${sol.lockedName} (${sol.distM}m · 1s引爆)` : `${labelMap[type]}投出 (${sol.distM}m · 1s引爆)`, 1200);
+  showToast(`${labelMap[type]}投出 (${sol.distM}m ±${sol.errM}m · 1s引爆)`, 1200);
   updateHudDom(); syncSelf(true);
   return true;
 }
@@ -883,11 +915,14 @@ function fireOneShot() {
     state.ammo[state.weaponIdx] -= 1;
     state.lastShotMs = now; state.lastFireAt = now; state.fireSeq = (state.fireSeq || 0) + 1;
 
-    const lSol = computeLauncherSolution(w, now);
-    state.rocketDist = lSol.distM; state.launcherPreviewDist = lSol.distM; state.launcherLockedName = lSol.lockedName;
+    const lSol = computeLauncherSolution(w, now, true);
+    state.rocketDist = lSol.distM; state.launcherPreviewDist = lSol.distM;
+    state.launcherLockedName = lSol.targetName; state.launcherTargetDist = lSol.targetDist;
+    const speedMps = lSol.meta.flightSpeedMps || (lSol.meta.isGrenadeLauncher ? 40 : 72);
+    const flightMs = clamp(Math.round((lSol.distM / speedMps) * 1000), 300, 3200);
     state.flyingRockets.push({
       fromLat: state.lat, fromLng: state.lng, lat: lSol.lat, lng: lSol.lng,
-      startMs: now, detonateAt: now + clamp(lSol.distM * 16, 220, 1900), isGl: lSol.meta.isGrenadeLauncher,
+      startMs: now, detonateAt: now + flightMs, isGl: lSol.meta.isGrenadeLauncher,
     });
     playGunshot(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", { rawWeaponId: w.id, silenced: false });
     triggerHaptic("launcher");
@@ -895,7 +930,7 @@ function fireOneShot() {
       rawWeaponId: w.id, reloadType: w.reloadType || "", isPump: w.reloadType === "pump_gl",
     });
     if (fxRes?.pumped) setTimeout(() => { if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack"); }, 120);
-    if (lSol.lockedName) showToast(`${lSol.meta.icon} 鎖定 ${lSol.lockedName} 落彈 (${lSol.distM}m)`, 1100);
+    showToast(`${lSol.meta.icon} 落點 ${lSol.distM}m (±${lSol.errM}m · ${(flightMs / 1000).toFixed(1)}s)`, 1100);
     if (state.rocketEquipped) state.rocketEquipped = false;
     state.firing = false;
     if (state.ammo[state.weaponIdx] === 0) startReload();
@@ -928,7 +963,7 @@ function fireOneShot() {
   const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
   const viewW = state.vrMode ? cw * 0.5 : cw;
   const zoom = getCurrentZoom();
-  const activeFovH = state.vrMode ? 62 : (viewW > ch ? 74 : 58);
+  const activeFovH = state.vrMode ? 62 : (viewW > ch ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG);
   const chPos = getCrosshairCenter(state, cw, ch, now);
   const curMods = w?.id ? (state.equippedMods?.[w.id] || null) : null;
   const minSpreadPx = getMinSpreadPx(w, zoom, Boolean(state.ironSightActive));
@@ -1076,12 +1111,12 @@ function stepProjectiles(now) {
       state.explosions.push({ lat: g.lat, lng: g.lng, startMs: now, endMs: now + 540 }); playTone("explosion"); triggerHaptic("explosion");
       const v9 = getV9SceneEntities();
       (v9.vehicles || []).slice().forEach((veh) => {
-        const dmg = calcRocketDamage(distMeters(g.lat, g.lng, veh.lat, veh.lng), FRAG_BLAST_M, 85, 30);
+        const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, veh.lat, veh.lng), FRAG_BLAST_M, 85, 22);
         if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
       });
       state.dungeonEnemies.forEach((m) => {
         if (m.hp <= 0) return;
-        const dmg = calcRocketDamage(distMeters(g.lat, g.lng, m.lat, m.lng), FRAG_BLAST_M, 95, 35);
+        const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, m.lat, m.lng), FRAG_BLAST_M, 95, 24);
         if (dmg > 0) {
           m.hp = Math.max(0, m.hp - dmg);
           if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob) {
@@ -1094,14 +1129,14 @@ function stepProjectiles(now) {
         state.enemies.forEach((e, uid) => {
           if (!e || (e.deadUntil || 0) > now || e.npcSafe || isAllyPlayer(e, state)) return;
           if (!isSameExtractionPlane(e.inExtraction, e.extractionSiteId) || !isSameIndoorCqbPlane(e.inIndoorCqb)) return;
-          const dmg = calcRocketDamage(distMeters(g.lat, g.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng), FRAG_BLAST_M, 95, 35);
+          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng), FRAG_BLAST_M, 95, 22);
           if (dmg > 0) {
             state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
             sendPvpHitEvent(uid, dmg, false, "torso", { isExplosive: true, weaponName: "破片手榴彈" });
           }
         });
       }
-      const selfDmg = calcRocketDamage(distMeters(g.lat, g.lng, state.lat, state.lng), FRAG_BLAST_M, 95, 35);
+      const selfDmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, state.lat, state.lng), FRAG_BLAST_M, 95, 22);
       if (selfDmg > 0) applyPlayerDamage(selfDmg, "手榴彈爆風", "torso", { isExplosive: true });
     } else {
       playTone("flash");
@@ -1137,12 +1172,12 @@ function stepProjectiles(now) {
     const blastR = rk.isGl ? 10 : ROCKET_BLAST_M, vehMax = rk.isGl ? 110 : 185, mobMax = rk.isGl ? 105 : 130;
     const v9 = getV9SceneEntities();
     (v9.vehicles || []).slice().forEach((veh) => {
-      const dmg = calcRocketDamage(distMeters(rk.lat, rk.lng, veh.lat, veh.lng), blastR, vehMax, 55);
+      const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, veh.lat, veh.lng), blastR, vehMax, 38);
       if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
     });
     state.dungeonEnemies.forEach((m) => {
       if (m.hp <= 0) return;
-      const dmg = calcRocketDamage(distMeters(rk.lat, rk.lng, m.lat, m.lng), blastR, mobMax, 45);
+      const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, m.lat, m.lng), blastR, mobMax, 28);
       if (dmg > 0) {
         m.hp = Math.max(0, m.hp - dmg);
         if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob) {
@@ -1155,14 +1190,14 @@ function stepProjectiles(now) {
       state.enemies.forEach((e, uid) => {
         if (!e || (e.deadUntil || 0) > now || e.npcSafe || isAllyPlayer(e, state)) return;
         if (!isSameExtractionPlane(e.inExtraction, e.extractionSiteId) || !isSameIndoorCqbPlane(e.inIndoorCqb)) return;
-        const dmg = calcRocketDamage(distMeters(rk.lat, rk.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng), blastR, mobMax, 45);
+        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng), blastR, mobMax, 24);
         if (dmg > 0) {
           state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
           sendPvpHitEvent(uid, dmg, false, "torso", { isExplosive: true, weaponName: rk.isGl ? "40mm 榴彈" : "反裝甲火箭" });
         }
       });
     }
-    const selfDmg = calcRocketDamage(distMeters(rk.lat, rk.lng, state.lat, state.lng), blastR, 90, 35);
+    const selfDmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, state.lat, state.lng), blastR, 90, 22);
     if (selfDmg > 0) applyPlayerDamage(selfDmg, rk.isGl ? "40mm 榴彈爆風" : "火箭爆風", "torso", { isExplosive: true });
   }
   state.smokes = state.smokes.filter((s) => now < s.endAt);
@@ -1497,6 +1532,26 @@ function revivePlayer(hp = MAX_HP, riotHp = RIOT_MAX_HP) {
   updateHudDom(); syncSelf(true);
 }
 
+async function sendDevReviveEvent(targetUid, targetName = "玩家") {
+  if (!state.devTestMode) { showToast("⚠️ 請先開啟測試權限才能協助他人復活", 1600); return; }
+  if (!targetUid) return;
+  if (targetUid === state.uid) { revivePlayer(MAX_HP, RIOT_MAX_HP); return; }
+  if (!db || !fb?.addDoc || !fb?.collection) { showToast("⚠️ 雲端未連線，無法發送復活指令", 1600); return; }
+  try {
+    await fb.addDoc(fb.collection(db, "hit_events"), {
+      eventType: "revive",
+      fromUid: state.uid,
+      fromName: state.codename,
+      toUid: targetUid,
+      ts: nowMs(),
+    });
+    playTone("loot");
+    showToast(`✨ 已向「${targetName}」發送立即復活指令！`, 2000);
+  } catch (_) {
+    showToast("⚠️ 發送復活指令失敗，請稍後重試", 1800);
+  }
+}
+
 function syncDungeonMapPins() { setDungeonMarkers(buildDungeonMapMarkers(state, (site) => openDungeonSiteModal(site), nowMs())); }
 
 // ── 玩家即時同步與 PvP 事件監聽 ──
@@ -1628,7 +1683,16 @@ function attachHitEventsListener() {
         if (chg.type !== "added" || handledHitIds.has(chg.doc.id)) return;
         handledHitIds.add(chg.doc.id);
         const ev = chg.doc.data() || {};
-        if ((ev.ts || 0) < (state.loginTs - CLOCK_SKEW_GRACE_MS) || isNpcSafeModeActive()) return;
+        if ((ev.ts || 0) < (state.loginTs - CLOCK_SKEW_GRACE_MS)) return;
+
+        // 測試模式遠端復活指令（不受平面或保護狀態阻擋）
+        if (ev.eventType === "revive") {
+          revivePlayer(MAX_HP, RIOT_MAX_HP);
+          showToast(`✨ ${ev.fromName || "測試管理員"} 已協助你立即滿血復活！`, 2600);
+          return;
+        }
+
+        if (isNpcSafeModeActive()) return;
         if (!isSameExtractionPlane(ev.fromInExtraction, ev.fromExtractionSiteId)) return;
         if (!isSameIndoorCqbPlane(ev.fromInIndoorCqb)) return;
 
@@ -1887,9 +1951,11 @@ function updateHudDom() {
   else if (isTauntPreview && $("death-timer")) $("death-timer").textContent = "預覽中";
 
   const adRem = Math.max(0, AD_REVIVE_DAILY_MAX - daily.adReviveCount);
-  if ($("btn-use-revive")) $("btn-use-revive").textContent = `🎟️ 使用立即復活卷 (${state.revives})`;
+  const reviveBtnLabel = state.devTestMode ? "🎟️ 測試無限復活 (∞)" : `🎟️ 使用立即復活卷 (${state.revives})`;
+  if ($("btn-use-revive")) $("btn-use-revive").textContent = reviveBtnLabel;
   if ($("btn-ad-revive")) $("btn-ad-revive").textContent = `📺 看廣告復活（今日剩 ${adRem}/${AD_REVIVE_DAILY_MAX}）`;
-  if ($("btn-dg-wipe-revive")) $("btn-dg-wipe-revive").textContent = `🎟️ 使用立即復活卷 (${state.revives})`;
+  if ($("btn-dg-spec-revive")) $("btn-dg-spec-revive").textContent = state.devTestMode ? "🎟️ 測試復活 (∞)" : `🎟️ 復活卷 (${state.revives})`;
+  if ($("btn-dg-wipe-revive")) $("btn-dg-wipe-revive").textContent = reviveBtnLabel;
   if ($("btn-dg-wipe-ad")) $("btn-dg-wipe-ad").textContent = `📺 看廣告復活（今日剩 ${adRem}/${AD_REVIVE_DAILY_MAX}）`;
 
   const dgStats = getDungeonStats();
@@ -2090,10 +2156,15 @@ function mainLoop(ts) {
 
   if (state.heldThrowable) {
     const sol = computeThrowSolution(state.heldThrowable, now, false);
-    state.throwPreviewDist = sol.distM; state.throwLockedName = sol.lockedName;
+    state.throwPreviewDist = sol.distM;
+    state.throwLockedName = sol.targetName;
+    state.throwTargetDist = sol.targetDist;
   } else if (state.rocketEquipped || isLauncherWeapon(w)) {
-    const lSol = computeLauncherSolution(w, now);
-    state.launcherPreviewDist = lSol.distM; state.launcherLockedName = lSol.lockedName; state.rocketDist = lSol.distM;
+    const lSol = computeLauncherSolution(w, now, false);
+    state.launcherPreviewDist = lSol.distM;
+    state.launcherLockedName = lSol.targetName;
+    state.launcherTargetDist = lSol.targetDist;
+    state.rocketDist = lSol.distM;
   }
 
   if (!state.vehicleShieldOn && (state.speedKmh >= 7.5 || now < state.accelRunUntil)) state.moveState = "run";
@@ -2462,11 +2533,26 @@ function bindUiEvents() {
   on("btn-rank", "click", () => {
     const list = $("rank-list");
     if (list) {
+      const now = nowMs();
       const rows = [
-        { name: state.codename, kills: state.kills, pts: state.points, self: true },
-        ...Array.from(state.enemies.values()).map((e) => ({ name: e.codename || "特勤", kills: e.kills || 0, pts: e.points || 0, self: false })),
+        { uid: state.uid, name: state.codename, kills: state.kills, pts: state.points, self: true, dead: now < (state.deadUntil || 0) },
+        ...Array.from(state.enemies.values()).map((e) => ({
+          uid: e.uid, name: e.codename || "特勤", kills: e.kills || 0, pts: e.points || 0,
+          self: false, dead: (e.deadUntil || 0) > now || (e.hp ?? 100) <= 0,
+        })),
       ].sort((a, b) => b.pts - a.pts);
-      list.innerHTML = rows.map((r, i) => `<div class="rank-row"><span>#${i + 1} ${r.self ? "★ " : ""}${escHtml(r.name)}</span><b>${r.pts} 分 · ${r.kills} 殺</b></div>`).join("");
+      list.innerHTML = rows.map((r, i) => {
+        const deadTag = r.dead ? " 💀倒地" : "";
+        const revBtn = state.devTestMode
+          ? `<button type="button" class="btn-mini accent js-dev-revive" data-uid="${escHtml(r.uid)}" data-name="${escHtml(r.name)}">✨ 復活</button>`
+          : "";
+        return `<div class="rank-row"><span>#${i + 1} ${r.self ? "★ " : ""}${escHtml(r.name)}${deadTag}</span><span style="display:inline-flex;align-items:center;gap:6px;"><b>${r.pts} 分 · ${r.kills} 殺</b>${revBtn}</span></div>`;
+      }).join("");
+      if (state.devTestMode) {
+        list.querySelectorAll(".js-dev-revive").forEach((btn) => {
+          btn.addEventListener("click", () => sendDevReviveEvent(btn.dataset.uid, btn.dataset.name));
+        });
+      }
     }
     openModal("modal-rank");
   });
@@ -2594,6 +2680,7 @@ function bindUiEvents() {
   on("btn-dungeon-exit", "click", () => exitDungeon(false, false));
 
   const useReviveTicket = () => {
+    if (state.devTestMode) { revivePlayer(MAX_HP, RIOT_MAX_HP); return; }
     if (state.revives <= 0) { showToast("🎟️ 沒有立即復活卷，請至榮譽幣商店購買", 1600); return; }
     state.revives -= 1; revivePlayer(MAX_HP, RIOT_MAX_HP);
   };
@@ -2768,7 +2855,7 @@ function bindUiEvents() {
 async function boot() {
   initVisionAi({ showToast, syncSelf, hasCameraStream });
   initSensors({ showToast, updateHudDom, recordAntiCheatViolation, syncDungeonMapPins, isAuthReady: () => Boolean(auth) });
-  initDevTools({ showToast, updateHudDom, syncSelf, syncDistanceWheelPanel, renderWeaponStrip, closeAllModals, captureAcLedger });
+  initDevTools({ showToast, updateHudDom, syncSelf, syncDistanceWheelPanel, renderWeaponStrip, closeAllModals, captureAcLedger, revivePlayer, sendDevReviveEvent });
 
   initBagUi({
     getState: () => state, now: nowMs, MAX_ARMOR_HP, HELMET_TIERS, STASH_MAX_WEIGHT, STASH_MAX_SLOTS,
