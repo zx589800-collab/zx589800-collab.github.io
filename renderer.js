@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.9 - AR 渲染、手槍純 3D 機瞄、物理拋射散佈圈與輕量彈道下墜引擎 (renderer.js)
-// 1. 串接 radar.js?v=10.5.9：匯入頭手分離虛擬仰角 (getEffectiveBallisticAim) 與拋射散佈半徑 (calcImpactScatterRadiusM)
-// 2. 投擲物與火箭／榴彈準心新增落點散佈內圈 (CEP) 與測距對齊提示，移除自動鎖定字樣
-// 3. 完整保留手槍純 3D 機瞄、分槍種輕量彈道下墜、開鏡 BDC 密位刻度線與 VR 雙眼透視
+// GLOBAL AR HUNT v10.6.1 - AR 渲染、PvP 真實曳光方向、手槍純 3D 機瞄與物理拋射引擎 (renderer.js)
+// 1. 升級 PvP 其他玩家開火視覺：依 fireToLat/fireToLng 繪製真實方向曳光、全自動連發循環曳光與消音器視覺區隔
+// 2. 串接 characters_3d.js?v=10.6.1（全槍種專屬 3D 持槍姿勢）與 radar.js?v=10.6.0（建築輪廓與樓層標記）
+// 3. 完整保留手槍純 3D 機瞄、物理拋射散佈圈 (CEP)、輕量彈道下墜、開鏡 BDC 密位刻度線與 VR 雙眼透視
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer, getOnlineAllies } from "./party.js?v=9.0";
@@ -1310,22 +1310,47 @@ export function renderArFrame({
           drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, getEntityViewDir8(state, t.raw), t.isAlly);
         }
 
-        if (!t.isTest && t.raw.localFireTracerAt && (now - t.raw.localFireTracerAt) < 180) {
-          const elapsed = now - t.raw.localFireTracerAt;
-          const pFly = clamp(elapsed / 120, 0, 1);
-          const alpha = clamp(1 - elapsed / 180, 0, 1);
+        // PvP 其他玩家真實彈道方向曳光（依 fireToLat/fireToLng 投影，支援全自動連發循環與消音視覺區隔）
+        const tracerAge = t.raw.localFireTracerAt ? (now - t.raw.localFireTracerAt) : 9999;
+        const showAutoBurst = Boolean(t.raw.fireAuto && isPlayerFiring && tracerAge >= 0 && tracerAge < 900);
+        const showSingleTracer = tracerAge >= 0 && tracerAge < 200;
+        if (!t.isTest && (showSingleTracer || showAutoBurst)) {
+          const cycleDur = showAutoBurst ? 155 : 200;
+          const elapsed = showAutoBurst ? (tracerAge % cycleDur) : tracerAge;
+          const pFly = clamp(elapsed / (cycleDur * 0.72), 0, 1);
+          const alpha = clamp(1 - elapsed / cycleDur, 0, 1);
           const mx = t.sx, my = y + t.h * 0.36;
-          const endX = viewW * 0.5 + (t.sx - viewW * 0.5) * 0.12, endY = ch * 0.88;
-          const t0 = Math.max(0, pFly - 0.28);
+
+          let endX = viewW * 0.5 + (t.sx - viewW * 0.5) * 0.12;
+          let endY = ch * 0.88;
+          if (Number.isFinite(t.raw.fireToLat) && Number.isFinite(t.raw.fireToLng)) {
+            const toSelfDist = distMeters(state.lat, state.lng, t.raw.fireToLat, t.raw.fireToLng);
+            if (toSelfDist > 3.2) {
+              const toFloorDiff = isIndoorMode ? (Number(t.raw.fireToFloor ?? t.raw.floor ?? 1) - (state.floor || 1)) : 0;
+              const pTo = projectGeo(state, t.raw.fireToLat, t.raw.fireToLng, toFloorDiff, viewW, ch, zoom, (t.elevDiffM || 0) + 1.1);
+              if (pTo.sx > -9000) {
+                endX = pTo.sx;
+                endY = pTo.sy;
+              } else {
+                const dBear = diffDeg(bearingDeg(state.lat, state.lng, t.raw.fireToLat, t.raw.fireToLng), state.heading);
+                endX = viewW * 0.5 + Math.sin(toRad(dBear)) * viewW * 0.75;
+                endY = ch * 0.92;
+              }
+            }
+          }
+
+          const t0 = Math.max(0, pFly - 0.30);
+          const isSil = Boolean(t.raw.fireSilenced);
           ctx.save();
-          ctx.globalAlpha = alpha * 0.85;
-          ctx.strokeStyle = t.isAlly ? "#7dd3fc" : "#fde047";
-          ctx.lineWidth = 1.8;
+          ctx.globalAlpha = alpha * (isSil ? 0.52 : 0.88);
+          ctx.strokeStyle = t.isAlly ? "#7dd3fc" : (isSil ? "#cbd5e1" : "#fde047");
+          ctx.lineWidth = isSil ? 1.3 : 2.0;
+          ctx.lineCap = "round";
           ctx.beginPath();
           ctx.moveTo(mx + (endX - mx) * t0, my + (endY - my) * t0);
           ctx.lineTo(mx + (endX - mx) * pFly, my + (endY - my) * pFly);
           ctx.stroke();
-          if (elapsed < 75) {
+          if (!isSil && elapsed < 70) {
             ctx.fillStyle = "#fb923c";
             ctx.beginPath();
             ctx.arc(mx, my, clamp(t.w * 0.14, 3.5, 11), 0, Math.PI * 2);
