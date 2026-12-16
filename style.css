@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT v10.5 - style.css（橫屏雷達標籤防溢出修復、VR 雙眼模式、擊殺嘲諷卡片、穿著特徵掃描與 60 秒遭遇戰完整樣式） */
+/* GLOBAL AR HUNT v10.5.7 - style.css（精簡登入折疊卡、5 分頁系統設定、橫屏雷達防溢出、VR 雙眼與手把輪盤完整樣式） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -1735,7 +1735,11 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .death-taunt-card { padding: 8px 10px; margin-bottom: 10px; }
   .death-taunt-sticker { font-size: 32px; }
   .death-taunt-text { font-size: 14px; }
+
+  .settings-tabs { padding: 5px 8px; }
+  .settings-tab { padding: 5px 8px; font-size: 11px; }
 }
+
 /* ── v10.5.1 手把長壓雙輪盤、右上角快捷列與彈窗焦點游標 ── */
 .gp-wheel-overlay {
   position: fixed;
@@ -1871,4 +1875,134 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   outline: 2.5px solid #facc15 !important;
   outline-offset: 2px;
   box-shadow: 0 0 0 4px rgba(250, 204, 21, 0.32), 0 0 16px rgba(250, 204, 21, 0.75) !important;
+}
+
+/* ── v10.5.7 精簡登入折疊卡與 5 分頁系統設定 ── */
+.brand-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.brand-header .logo-badge {
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+.brand-head-txt {
+  min-width: 0;
+  flex: 1;
+}
+.brand-head-txt .brand-title {
+  font-size: 19px;
+  line-height: 1.2;
+}
+.brand-head-txt .brand-title span {
+  font-size: 14px;
+}
+.brand-head-txt .brand-sub {
+  margin: 2px 0 1px;
+  font-size: 12px;
+}
+.brand-head-txt .brand-meta {
+  margin: 0;
+  font-size: 10.5px;
+}
+
+details.lobby-fold > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.lobby-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.lobby-fold-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #e2e8f0;
+}
+.fold-chevron {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+details.lobby-fold[open] > .lobby-fold-sum .fold-chevron {
+  color: var(--muted);
+}
+.lobby-fold-body {
+  margin-top: 9px;
+}
+.party-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.party-foot-row .party-hint {
+  margin-top: 0;
+  flex: 1;
+}
+.rule-fold {
+  margin-top: 6px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(2, 6, 23, 0.48);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.rule-fold .rule-list {
+  margin-top: 8px;
+}
+.guide-fold {
+  padding: 13px 15px;
+}
+.guide-fold-sum {
+  font-size: 14px;
+  color: #e0f2fe;
+}
+.guide-fold-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
+  background: rgba(7, 11, 18, 0.92);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.settings-tabs::-webkit-scrollbar {
+  display: none;
+}
+.settings-tab {
+  flex: 1 0 auto;
+  padding: 6px 9px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--muted);
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.settings-tab.active {
+  background: rgba(2, 132, 199, 0.32);
+  border-color: rgba(56, 189, 248, 0.75);
+  color: #e0f2fe;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.22);
+}
+.settings-pane {
+  display: flex;
+  flex-direction: column;
 }
