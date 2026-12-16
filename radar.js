@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - 戰術圓形雷達、OSM 圖磚快取與拋射落點計算 (radar.js)
+// GLOBAL AR HUNT v10.5.9 - 戰術圓形雷達、OSM 圖磚快取與物理拋射落點計算 (radar.js)
 // 1. 供一般模式左上角雷達與 VR 雙眼圓形雷達共用 (renderRadarToContext / drawRadar)
-// 2. 集中管理投擲物／榴彈／火箭仰角控距公式、副本區域遮蔽與多平面隔離判斷
+// 2. 新增頭手分離虛擬仰角／方位換算 (getEffectiveBallisticAim)、拋物線物理落點與距離散佈半徑 (calcImpactScatterRadiusM)
 // ==========================================================
-import { $, clamp, toRad, distMeters, bearingDeg } from "./utils.js?v=9.0";
+import { $, clamp, toRad, normDeg, distMeters, bearingDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
 import {
   SITE_TRIGGER_M, AIRDROP_TRIGGER_M,
@@ -17,6 +17,8 @@ export const FOV_H_DEG = 58;
 export const FOV_H_LANDSCAPE_DEG = 74;
 export const FRAG_BLAST_M = 10;
 
+const LAUNCH_HEIGHT_M = 1.6;
+const GRAVITY_MPS2 = 9.81;
 const RADAR_TILE_ZOOM = 17;
 const radarTileCache = new Map();
 let radarTagSynced = false;
@@ -38,9 +40,9 @@ export const CRATE_RADAR_COLORS = {
 };
 
 export const THROW_META = {
-  frag:  { icon: "💣", name: "破片手榴彈", color: "#fb923c", blastM: FRAG_BLAST_M },
-  smoke: { icon: "💨", name: "煙霧彈",     color: "#cbd5e1", blastM: 8 },
-  flash: { icon: "⚡", name: "閃光彈",     color: "#fde047", blastM: 8 },
+  frag:  { icon: "💣", name: "破片手榴彈", color: "#fb923c", blastM: FRAG_BLAST_M, v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
+  smoke: { icon: "💨", name: "煙霧彈",     color: "#cbd5e1", blastM: 8,            v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
+  flash: { icon: "⚡", name: "閃光彈",     color: "#fde047", blastM: 8,            v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
 };
 
 export function isSameExtractionPlane(state, other) {
@@ -71,10 +73,45 @@ export function isHiddenByDungeon(state, lat, lng) {
   return distMeters(s.centerLat ?? s.lat, s.centerLng ?? s.lng, lat, lng) <= r;
 }
 
+// ── 手把頭手分離：將搖桿上下／左右偏移換算為虛擬仰角 (±35°) 與方位角 ──
+export function getEffectiveBallisticAim(state, activeFovH = FOV_H_DEG) {
+  const basePitch = Number(state?.pitch) || 0;
+  const baseHeading = Number(state?.heading) || 0;
+  const splitActive = Boolean(state?.aimSplitEnabled && state?.gamepadConnected);
+  if (!splitActive) {
+    return { effPitch: clamp(basePitch, -55, 45), effHeading: normDeg(baseHeading), splitPitchDelta: 0, splitHeadingDelta: 0 };
+  }
+  const isAiming = Boolean((state?.scopeIdx || 0) > 0 || state?.ironSightActive);
+  const maxOffX = isAiming ? 0.11 : 0.34;
+  const maxOffY = isAiming ? 0.09 : 0.26;
+  const normX = clamp(Number(state.aimOffsetX || 0), -maxOffX, maxOffX);
+  const normY = clamp(Number(state.aimOffsetY || 0), -maxOffY, maxOffY);
+
+  // 畫面座標上方為負 Y，搖桿往上推 (-normY > 0) 等同抬高仰角增加射程
+  const splitPitchDelta = (-normY / maxOffY) * 35;
+  const splitHeadingDelta = normX * (Number(activeFovH) || FOV_H_DEG);
+  return {
+    effPitch: clamp(basePitch + splitPitchDelta, -55, 45),
+    effHeading: normDeg(baseHeading + splitHeadingDelta),
+    splitPitchDelta,
+    splitHeadingDelta,
+  };
+}
+
+// ── 連續斜拋物理落地距離（h0 = 1.6m，正向仰角 1.5x 人體工學補償） ──
+function calcBallisticRangeM(pitchDeg, v0) {
+  const p = clamp(Number(pitchDeg) || 0, -55, 45);
+  const effDeg = p > 0 ? Math.min(45, p * 1.5) : p;
+  const rad = toRad(effDeg);
+  const v = Math.max(8, Number(v0) || 16.8);
+  const vy = v * Math.sin(rad);
+  const vx = v * Math.cos(rad);
+  const tFlight = (vy + Math.sqrt(Math.max(0, vy * vy + 2 * GRAVITY_MPS2 * LAUNCH_HEIGHT_M))) / GRAVITY_MPS2;
+  return Math.max(0, vx * tFlight);
+}
+
 export function calcPitchThrowDist(pitchDeg) {
-  const p = clamp(Number(pitchDeg) || 0, -45, 35);
-  if (p <= 0) return Math.round(clamp(17 + (p / 45) * 15, 2, 17));
-  return Math.round(clamp(17 + (p / 35) * 13, 17, 30));
+  return Math.round(clamp(calcBallisticRangeM(pitchDeg, 16.8), 2, 30));
 }
 
 export function getLauncherRangeMeta(weapon) {
@@ -88,18 +125,35 @@ export function getLauncherRangeMeta(weapon) {
   if (isGl) {
     const maxDist = Math.min(120, Math.max(30, Number(weapon?.range) || 120));
     const midDist = Math.round(10 + (maxDist - 10) * 0.42);
-    return { isGrenadeLauncher: true, minDist: 10, maxDist, midDist, blastM: 10, icon: "💥", label: "40mm 榴彈" };
+    return {
+      isGrenadeLauncher: true, minDist: 10, maxDist, midDist, blastM: 10,
+      v0: 34.5, errBaseM: 1.5, errRate: 0.05, flightSpeedMps: 40,
+      icon: "💥", label: "40mm 榴彈",
+    };
   }
-  return { isGrenadeLauncher: false, minDist: 15, maxDist: 300, midDist: 110, blastM: 15, icon: "🚀", label: "反裝甲火箭" };
+  const maxDist = Math.min(220, Math.max(60, Number(weapon?.range) || 220));
+  const midDist = Math.round(15 + (maxDist - 15) * 0.45);
+  return {
+    isGrenadeLauncher: false, minDist: 15, maxDist, midDist, blastM: 15,
+    v0: 52, errBaseM: 1.2, errRate: 0.035, flightSpeedMps: 72,
+    icon: "🚀", label: "反裝甲火箭",
+  };
 }
 
 export function calcPitchLauncherDist(pitchDeg, weapon) {
   const meta = getLauncherRangeMeta(weapon);
-  const p = clamp(Number(pitchDeg) || 0, -45, 35);
-  if (p <= 0) {
-    return Math.round(clamp(meta.midDist + (p / 45) * (meta.midDist - meta.minDist), meta.minDist, meta.midDist));
-  }
-  return Math.round(clamp(meta.midDist + (p / 35) * (meta.maxDist - meta.midDist), meta.midDist, meta.maxDist));
+  return Math.round(clamp(calcBallisticRangeM(pitchDeg, meta.v0), meta.minDist, meta.maxDist));
+}
+
+// ── 計算投擲物／發射器落點散佈半徑 (CEP，單位：公尺) ──
+export function calcImpactScatterRadiusM(distM, isThrowable, weapon = null, state = null) {
+  const d = Math.max(0, Number(distM) || 0);
+  const meta = isThrowable ? THROW_META.frag : getLauncherRangeMeta(weapon);
+  const baseErr = (meta.errBaseM || 1.0) + d * (meta.errRate || 0.04);
+  const moveState = state?.moveState || "idle";
+  const moveMult = moveState === "run" ? 1.55 : (moveState === "walk" ? 1.25 : 1.0);
+  const swayMult = clamp(Number(state?.swayMult || 1), 1.0, 1.75);
+  return Number((baseErr * moveMult * swayMult).toFixed(2));
 }
 
 function resolveVariantColors(v) {
@@ -249,11 +303,15 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   if (isLauncher || heldThrow) {
     const tMeta = heldThrow ? (THROW_META[heldThrow] || THROW_META.frag) : null;
     const lMeta = isLauncher ? getLauncherRangeMeta(weapon) : null;
+    const aim = getEffectiveBallisticAim(state, radarFovH);
     const aimDist = heldThrow
-      ? clamp(state.throwPreviewDist ?? calcPitchThrowDist(state.pitch), 2, 30)
-      : clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(state.pitch, weapon), lMeta.minDist, lMeta.maxDist);
+      ? clamp(state.throwPreviewDist ?? calcPitchThrowDist(aim.effPitch), 2, 30)
+      : clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(aim.effPitch, weapon), lMeta.minDist, lMeta.maxDist);
     const aimBlast = heldThrow ? tMeta.blastM : (lMeta?.blastM || rocketBlastM);
-    const ry = cy - mapRadarRadius(aimDist, R);
+    const aimAng = toRad(aim.effHeading - (state.heading || 0) - 90);
+    const aimR = mapRadarRadius(aimDist, R);
+    const rx = cx + Math.cos(aimAng) * aimR;
+    const ry = cy + Math.sin(aimAng) * aimR;
     const blastR = Math.max(3.5, (aimBlast / RADAR_RANGE_M) * R);
     const danger = (!heldThrow || heldThrow === "frag") && aimDist <= aimBlast;
     ctx.save();
@@ -263,13 +321,13 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
       : (heldThrow === "smoke" ? "rgba(100,116,139,0.3)" : (heldThrow === "flash" ? "rgba(234,179,8,0.32)" : "rgba(249,115,22,0.28)"));
     ctx.setLineDash([2, 2]);
     ctx.beginPath();
-    ctx.arc(cx, ry, blastR, 0, Math.PI * 2);
+    ctx.arc(rx, ry, blastR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.beginPath();
     ctx.moveTo(cx, cy);
-    ctx.lineTo(cx, ry);
+    ctx.lineTo(rx, ry);
     ctx.stroke();
     ctx.restore();
   }
