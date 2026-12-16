@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - 第一人稱真 3D 體素槍械、景深覘孔托底與殘血手部抖動 (weapons_3d.js 瘦身版)
+// GLOBAL AR HUNT v10.5.4 - 第一人稱真 3D 體素槍械、景深覘孔托底與 VR 雙眼視角適配 (weapons_3d.js)
 // 1. 全 110 支槍械外觀規格表與構型判定已抽離至 weapons_3d_specs.js?v=10.5.3
-// 2. 完整保留機瞄 1.12x 槍身托底校準、殘血雙頻手部抖動、拋殼口 3D 校準與輕機槍彈鏈捲動換彈
+// 2. 新增 vrMode 專用單眼槍身內縮／拉遠／0.88x 縮放與機瞄對焦距離校正，避免 VR 邊緣裁切槍身
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -1019,7 +1019,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `v1053full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v1054full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
@@ -1422,7 +1422,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
 
 export function updateAndRenderWeapon3D({
   cw, ch, dt = 0.016, now, modelId, rawWeaponId = "", reloadType = "", equippedMods = null, zoom = 1,
-  ironSight = false,
+  ironSight = false, vrMode = false,
   reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
   pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
   equipUntil = 0, equipMs = 600,
@@ -1505,13 +1505,21 @@ export function updateAndRenderWeapon3D({
   rig.root.visible = true;
 
   const isLandscape = cw > ch;
-  const hipX = isLandscape ? (riotActive ? 0.30 : 0.27) : (riotActive ? 0.25 : 0.21);
-  const hipY = isLandscape ? (riotActive ? -0.22 : -0.21) : (riotActive ? -0.25 : -0.24);
-  const hipZ = isLandscape ? -0.52 : -0.56;
+  const vrScale = vrMode ? 0.88 : 1.0;
+
+  const hipX = vrMode
+    ? (riotActive ? 0.175 : 0.145)
+    : (isLandscape ? (riotActive ? 0.30 : 0.27) : (riotActive ? 0.25 : 0.21));
+  const hipY = vrMode
+    ? (riotActive ? -0.22 : -0.20)
+    : (isLandscape ? (riotActive ? -0.22 : -0.21) : (riotActive ? -0.25 : -0.24));
+  const hipZ = vrMode
+    ? -0.60
+    : (isLandscape ? -0.52 : -0.56);
 
   // 機械瞄準舉槍位置：3D 槍身置中托底，銜接畫面中央的立體景深覘孔
-  const ironTargetY = -(rig.ironSightY || 0.078) - 0.055;
-  const ironTargetZ = isLandscape ? -0.40 : -0.44;
+  const ironTargetY = -(rig.ironSightY || 0.078) * vrScale - 0.055;
+  const ironTargetZ = vrMode ? -0.50 : (isLandscape ? -0.40 : -0.44);
 
   const combinedEase = Math.max(adsEase, ironEase);
   let baseX = lerp(hipX, 0.0, combinedEase);
@@ -1556,9 +1564,9 @@ export function updateAndRenderWeapon3D({
     baseY + swayY + tremY + equipDipY - actionHide * 0.32,
     baseZ + recZ
   );
-  rig.root.scale.set(leftHand ? -1 : 1, 1, 1);
+  rig.root.scale.set((leftHand ? -1 : 1) * vrScale, vrScale, vrScale);
 
-  const hipRotY = isLandscape ? 0.12 : 0.10;
+  const hipRotY = vrMode ? 0.16 : (isLandscape ? 0.12 : 0.10);
   rig.gunGroup.position.set(0, 0, 0);
   rig.gunGroup.rotation.set(
     lerp(0.04, 0.0, combinedEase) + equipRotX + recPitch + tremPitch - actionHide * 0.45,
