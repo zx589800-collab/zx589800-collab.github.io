@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.2 - 主機級藍牙手把控制、長壓蘑菇頭點按雙輪盤與全彈窗／NPC 游標導航模組 (gamepad.js)
+// GLOBAL AR HUNT v10.5.3 - 主機級藍牙手把控制、長壓蘑菇頭點按雙輪盤與全彈窗／NPC 游標導航模組 (gamepad.js)
 // 1. 長壓 LB + 推蘑菇頭選擇 + 按下蘑菇頭 (L3/R3) 使用：7 格戰術用品輪盤；直接放開 LB 取消；短按 LB 快速補血
 // 2. 長壓 B  + 推蘑菇頭選擇 + 按下蘑菇頭 (L3/R3) 裝備：4 格投擲物輪盤；直接放開 B 取消；短按 B 快速切換/收起
-// 3. 十字鍵右直開包包、十字鍵左直開地圖、Start 開啟右上角 8 大功能快捷列（VR 模式按 Start 退出）
+// 3. 頭手分離瞄準支援「開瞄準（機瞄／倍鏡）小幅度低速微調（±11% / ±9%）」，按 L3/R3 隨時歸中
 // 4. 全彈窗與 NPC 任務對話框通用手把導航：十字鍵/左搖桿移游標、LB/RB 切分頁、A 確認/換槍/接任務、B 關閉、右搖桿捲動
 // ==========================================================
 import { clamp, normDeg } from "./utils.js?v=9.0";
@@ -11,6 +11,8 @@ const STICK_DEADZONE = 0.16;
 const TRIGGER_THRESHOLD = 0.35;
 const MAX_OFFSET_X = 0.34;
 const MAX_OFFSET_Y = 0.26;
+const MAX_ADS_OFFSET_X = 0.11;
+const MAX_ADS_OFFSET_Y = 0.09;
 const WHEEL_HOLD_MS = 200;
 const UI_NAV_REPEAT_MS = 175;
 
@@ -779,8 +781,9 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
-  // ── 3) 頭手分離瞄準系統與視角微調 ──
+  // ── 3) 頭手分離瞄準系統與視角微調（v10.5.3 開瞄準時支援小幅度低速微調） ──
   const splitEnabled = Boolean(state.aimSplitEnabled);
+  const isAiming = Boolean((state.scopeIdx || 0) > 0 || state.ironSightActive);
   const stickSide = state.aimStickSide === "left" ? "left" : "right";
   const sens = clamp(Number(state.aimSplitSens || 1.0), 0.4, 2.2);
 
@@ -792,26 +795,32 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     }
   }
 
-  if (!splitEnabled || (state.scopeIdx || 0) > 0 || state.ironSightActive) {
+  if (!splitEnabled) {
     if (state.aimOffsetX || state.aimOffsetY) resetSplitAim(state);
   }
 
-  if (splitEnabled && (state.scopeIdx || 0) === 0 && !state.ironSightActive) {
+  if (splitEnabled) {
     const aimX = stickSide === "left" ? leftX : rightX;
     const aimY = stickSide === "left" ? leftY : rightY;
     const lookX = stickSide === "left" ? rightX : leftX;
+    const maxX = isAiming ? MAX_ADS_OFFSET_X : MAX_OFFSET_X;
+    const maxY = isAiming ? MAX_ADS_OFFSET_Y : MAX_OFFSET_Y;
+    const speedScale = isAiming ? 0.42 : 1.0;
 
     if (aimX !== 0 || aimY !== 0) {
-      state.aimOffsetX = clamp((Number(state.aimOffsetX || 0)) + aimX * safeDt * 0.85 * sens, -MAX_OFFSET_X, MAX_OFFSET_X);
-      state.aimOffsetY = clamp((Number(state.aimOffsetY || 0)) + aimY * safeDt * 0.68 * sens, -MAX_OFFSET_Y, MAX_OFFSET_Y);
+      state.aimOffsetX = clamp((Number(state.aimOffsetX || 0)) + aimX * safeDt * 0.85 * sens * speedScale, -maxX, maxX);
+      state.aimOffsetY = clamp((Number(state.aimOffsetY || 0)) + aimY * safeDt * 0.68 * sens * speedScale, -maxY, maxY);
+    } else if (isAiming) {
+      state.aimOffsetX = clamp(Number(state.aimOffsetX || 0), -maxX, maxX);
+      state.aimOffsetY = clamp(Number(state.aimOffsetY || 0), -maxY, maxY);
     }
     if (lookX !== 0) {
-      state.heading = normDeg((state.heading || 0) + lookX * safeDt * 95);
+      state.heading = normDeg((state.heading || 0) + lookX * safeDt * (isAiming ? 55 : 95));
     }
   } else {
     const yawStick = Math.abs(rightX) >= Math.abs(leftX) ? rightX : leftX;
     if (yawStick !== 0) {
-      state.heading = normDeg((state.heading || 0) + yawStick * safeDt * 105);
+      state.heading = normDeg((state.heading || 0) + yawStick * safeDt * (isAiming ? 60 : 105));
     }
   }
 
