@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.4 - 第一人稱真 3D 體素槍械、景深覘孔托底與 VR 雙眼視角適配 (weapons_3d.js)
-// 1. 全 110 支槍械外觀規格表與構型判定已抽離至 weapons_3d_specs.js?v=10.5.3
-// 2. 新增 vrMode 專用單眼槍身內縮／拉遠／0.88x 縮放與機瞄對焦距離校正，避免 VR 邊緣裁切槍身
+// GLOBAL AR HUNT v10.5.5 - 第一人稱真 3D 體素槍械、景深覘孔托底、VR 視角與 3D 拋殼串接 (weapons_3d.js)
+// 1. 全 110 支槍械外觀規格表與構型判定已抽離至 weapons_3d_specs.js?v=10.5.3（維持原有建模不變）
+// 2. 串接 shells_3d.js?v=10.5.5：直接從 rig.ejectAnchor 3D 座標拋出體素彈殼與 LMG 可散彈鏈節
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -13,6 +13,7 @@ import {
   FRONT_LOAD_ROCKET_IDS, MAG_SHOTGUN_IDS, SILENCED_INTEGRAL_IDS,
   getWeaponSpec, resolveReloadType, isPumpShotgunId, makeModSignature,
 } from "./weapons_3d_specs.js?v=10.5.3";
+import { spawnShell3D, stepShells3D } from "./shells_3d.js?v=10.5.5";
 
 const _vTmp1 = new THREE.Vector3();
 const _vTmp2 = new THREE.Vector3();
@@ -1019,7 +1020,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `v1054full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v1055full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
@@ -1430,6 +1431,7 @@ export function updateAndRenderWeapon3D({
   swayMult = 1, leftHand = false, recoil = 0,
   flashActive = false, flashStyle = "tactical", pumpSlide = 0,
   glCylinderAngle = 0, beltFeedPhase = 0,
+  pendingShells3D = null,
 }) {
   if (!isScene3DReady() && !initScene3D("ar-3d-canvas")) {
     return { rendered: false, muzzleScreen: null, ejectScreen: null };
@@ -1491,6 +1493,10 @@ export function updateAndRenderWeapon3D({
   const drawGun = !hidden && actionHide < 0.96 && adsBlend < 0.92;
   if (!drawGun) {
     if (activeRig) activeRig.root.visible = false;
+    if (Array.isArray(pendingShells3D) && pendingShells3D.length > 0) {
+      pendingShells3D.length = 0;
+    }
+    stepShells3D(safeDt);
     renderScene3D(cw, ch);
     return { rendered: true, muzzleScreen: null, ejectScreen: null };
   }
@@ -1645,6 +1651,24 @@ export function updateAndRenderWeapon3D({
   }
 
   rig.root.updateMatrixWorld(true);
+
+  if (Array.isArray(pendingShells3D) && pendingShells3D.length > 0) {
+    for (let i = 0; i < pendingShells3D.length; i++) {
+      const sh = pendingShells3D[i];
+      spawnShell3D({
+        vmRoot,
+        ejectAnchor: rig.ejectAnchor,
+        modelId: sh.modelId || modelId,
+        count: sh.count || 1,
+        leftHand: Boolean(leftHand),
+        vrMode: Boolean(vrMode),
+        withBeltLink: Boolean(sh.withBeltLink),
+      });
+    }
+    pendingShells3D.length = 0;
+  }
+  stepShells3D(safeDt);
+
   renderScene3D(cw, ch);
 
   rig.muzzleAnchor.getWorldPosition(_vWorld);
