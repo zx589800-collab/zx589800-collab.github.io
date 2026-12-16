@@ -1,9 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5 - 精細 3D 關節人物建模、全陣營 43 款服飾通用換裝與 DEM 高程系統 (characters_3d.js)
-// 1. 全面串接 apparel_data.js（帽子/頭盔、衣服、外衣/防彈背心、褲子、鞋子、包包 6 大類即時 3D 換裝）
-// 2. 新增路邊 NPC（隨機混搭 T1~T3 輕戰術／生活裝，保留紫鏡）與副本／突圍人形怪（依兵種＋T1~T5 階級自動配裝）通用 43 款新服裝
-// 3. 方案一 DEM 隱藏高程同步：戶外 3D 人物自動套用地表高程差 (elevDiffM) 並鎖定樓層差為 0；樓層差僅在室內 CQB 生效
-// 4. 完整保留全 18 種敵軍 3D 模型與特殊辨識特徵（戰犬、FPV、醫護紅十字、噴火罐、炸藥桶、迷彩等）及包包展示台共用匯出
+// GLOBAL AR HUNT v10.6.1 - 精細 3D 關節人物建模、全槍種專屬持槍姿勢、43 款服飾換裝與 DEM 高程系統 (characters_3d.js)
+// 1. 依武器類型拆出 5 組獨立 3D 持槍與戰術站姿（步槍抵肩、手槍雙手交握、舉盾探射、輕機槍斜抱、火箭筒扛肩、榴彈微仰托舉）
+// 2. 補齊火箭筒專屬 3D 筒身建模，並同步套用於背包 3D 展示台與戰場實境角色
+// 3. 完整保留全陣營 43 款服飾換裝、DEM 隱藏高程與全 18 種敵軍 3D 模型特徵
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -136,6 +135,16 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     addPart(g, 0.040, 0.095, 0.055, 0x1e293b, [0, -0.04, 0.0], { roughness: 0.8 });
     muzzleZ = -0.22;
     muzzleY = 0.02;
+  } else if (gunType === "rocket") {
+    addPart(g, 0.095, 0.095, 0.86, 0x4d7c0f, [0, 0.03, -0.04], { roughness: 0.62, metalness: 0.28 });
+    addPart(g, 0.125, 0.125, 0.14, 0x1e293b, [0, 0.03, 0.42], { roughness: 0.78 });
+    addPart(g, 0.115, 0.115, 0.08, 0x1e293b, [0, 0.03, -0.46], { roughness: 0.72 });
+    addPart(g, 0.102, 0.102, 0.06, 0xfacc15, [0, 0.03, -0.26], { roughness: 0.4 });
+    addPart(g, 0.045, 0.10, 0.055, 0x1e293b, [0, -0.05, -0.02], { roughness: 0.82 });
+    addPart(g, 0.042, 0.09, 0.050, 0x1e293b, [0, -0.045, -0.24], { roughness: 0.82 });
+    addPart(g, 0.028, 0.055, 0.035, 0x334155, [-0.045, 0.10, -0.22], { metalness: 0.65 });
+    muzzleZ = -0.54;
+    muzzleY = 0.03;
   } else if (gunType === "flamer") {
     isFlame = true;
     addPart(g, 0.085, 0.095, 0.42, 0x431407, [0, 0.02, -0.14], { metalness: 0.55, roughness: 0.45 });
@@ -145,6 +154,7 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.68;
     muzzleY = 0.03;
   } else if (gunType === "sniper") {
+    addPart(g, 0.052, 0.085, 0.20, 0x1e293b, [0, 0.01, 0.15], { roughness: 0.75 });
     addPart(g, 0.055, 0.075, 0.42, 0x365314, [0, 0.02, -0.14], { roughness: 0.65 });
     addPart(g, 0.032, 0.032, 0.48, 0x475569, [0, 0.03, -0.52], { metalness: 0.75, roughness: 0.3 });
     addPart(g, 0.045, 0.045, 0.26, 0x1e293b, [0, 0.088, -0.18], { metalness: 0.6 });
@@ -152,6 +162,7 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.78;
     muzzleY = 0.03;
   } else if (gunType === "lmg") {
+    addPart(g, 0.058, 0.095, 0.19, 0x1e293b, [0, 0.01, 0.15], { roughness: 0.76 });
     addPart(g, 0.085, 0.105, 0.48, 0x334155, [0, 0.02, -0.16], { metalness: 0.6 });
     addPart(g, 0.042, 0.042, 0.34, 0x475569, [0, 0.03, -0.50], { metalness: 0.75 });
     addPart(g, 0.12, 0.11, 0.12, 0x4d7c0f, [0, -0.08, -0.18], { roughness: 0.7 });
@@ -159,6 +170,7 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.69;
     muzzleY = 0.03;
   } else if (gunType === "shotgun") {
+    addPart(g, 0.052, 0.088, 0.19, 0x78350f, [0, 0.005, 0.14], { roughness: 0.78 });
     addPart(g, 0.058, 0.072, 0.38, 0x334155, [0, 0.02, -0.12], { metalness: 0.58, roughness: 0.4 });
     addPart(g, 0.036, 0.036, 0.34, 0x475569, [0, 0.04, -0.44], { metalness: 0.72 });
     addPart(g, 0.032, 0.032, 0.30, 0x1e293b, [0, 0.005, -0.42], { metalness: 0.6 });
@@ -166,12 +178,14 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.63;
     muzzleY = 0.04;
   } else if (gunType === "gl") {
+    addPart(g, 0.052, 0.088, 0.17, 0x1e293b, [0, 0.01, 0.12], { roughness: 0.76 });
     addPart(g, 0.11, 0.11, 0.18, 0x334155, [0, 0.02, -0.16], { metalness: 0.6 });
     addPart(g, 0.114, 0.06, 0.14, 0xeab308, [0, 0.02, -0.16], { metalness: 0.65 });
     addPart(g, 0.065, 0.065, 0.28, 0x475569, [0, 0.03, -0.38], { metalness: 0.65 });
     muzzleZ = -0.54;
     muzzleY = 0.03;
   } else if (gunType === "smg") {
+    addPart(g, 0.048, 0.075, 0.14, 0x1e293b, [0, 0.015, 0.10], { roughness: 0.75 });
     addPart(g, 0.055, 0.075, 0.34, 0x334155, [0, 0.02, -0.14], { metalness: 0.55 });
     addPart(g, 0.032, 0.15, 0.045, 0x1e293b, [0, -0.08, -0.18], { metalness: 0.45 });
     muzzleZ = -0.34;
@@ -671,7 +685,7 @@ export function createCharacterRig(profile) {
   leftArmObj.forearm.add(shieldMesh);
 
   const weaponGroup = buildHeldWeapon3D(gunType, visorCol);
-  weaponGroup.position.set(-0.02, -0.25, -0.02);
+  weaponGroup.position.set(-0.02, -0.24, -0.02);
   weaponGroup.rotation.set(-Math.PI * 0.5, 0, 0);
   weaponGroup.visible = !isNpc;
   rightArmObj.forearm.add(weaponGroup);
@@ -680,7 +694,7 @@ export function createCharacterRig(profile) {
   let leftMuzzleFlash = null;
   if (isDualWield) {
     leftWeaponGroup = buildHeldWeapon3D("smg", visorCol);
-    leftWeaponGroup.position.set(0.02, -0.25, -0.02);
+    leftWeaponGroup.position.set(0.02, -0.24, -0.02);
     leftWeaponGroup.rotation.set(-Math.PI * 0.5, 0, 0);
     leftArmObj.forearm.add(leftWeaponGroup);
     leftMuzzleFlash = leftWeaponGroup.userData.muzzleFlash || null;
@@ -731,6 +745,8 @@ export function createCharacterRig(profile) {
     shieldMesh, weaponGroup, leftWeaponGroup,
     muzzleFlash: weaponGroup.userData.muzzleFlash || null,
     leftMuzzleFlash, stunGroup, chargeAura, healCross, bomberLed, stealthMats,
+    gunType: gunType || "rifle",
+    hasShield: Boolean(profile.hasShield),
     isDrone: false, isWardog: false,
     isDualWield: Boolean(isDualWield), isJammer: Boolean(isJammer),
     isStealth: Boolean(isStealth), isBomber: Boolean(isBomber),
@@ -738,14 +754,127 @@ export function createCharacterRig(profile) {
   };
 }
 
-export function applyLowReadyPose(rig, sway = 0) {
-  rig.rightArm.rotation.set(0.28 + sway, 0.24, 0.14);
-  rig.rightForearm.rotation.set(0.92, 0.36, 0);
-  rig.leftArm.rotation.set(0.34 - sway, -0.34, -0.08);
-  rig.leftForearm.rotation.set(0.70, -0.24, 0);
+// ── 依武器大類套用專屬戰術持槍姿勢與微側身站姿（背包 3D 展示台與戰場待機共用） ──
+function applyWeaponPoseCore(rig, { aiming = false, hasShield = false, sway = 0, kick = 0, applyStance = true }) {
+  const gType = rig.gunType || "rifle";
+  const isRocket = gType === "rocket";
+  const isLmg = gType === "lmg" || gType === "flamer";
+  const isGl = gType === "gl";
+  const isPistol = gType === "pistol";
+
   if (rig.weaponGroup) {
-    rig.weaponGroup.rotation.set(-1.32, 0.22, 0.16);
+    if (isRocket) rig.weaponGroup.position.set(0.02, -0.18, 0.08);
+    else if (isPistol) rig.weaponGroup.position.set(-0.015, -0.25, -0.02);
+    else rig.weaponGroup.position.set(-0.02, -0.24, -0.02);
   }
+
+  // 待機／背包展示台戰術站姿（微側身＋雙腳微開前後錯步，頭部維持朝前）
+  if (applyStance) {
+    const bladeY = hasShield ? -0.24 : (isPistol ? -0.10 : (isRocket ? -0.26 : -0.20));
+    const leanBack = isRocket ? 0.06 : 0;
+    rig.torso.rotation.set(leanBack, bladeY, 0);
+    rig.head.rotation.set(-leanBack * 0.7, -bladeY, 0);
+
+    const spreadZ = isLmg || isRocket ? 0.075 : 0.05;
+    rig.leftLeg.rotation.set(0.10, 0, -spreadZ);
+    rig.leftShin.rotation.set(-0.09, 0, 0);
+    rig.rightLeg.rotation.set(-0.11, 0, spreadZ);
+    rig.rightShin.rotation.set(-0.07, 0, 0);
+    rig.bodyPivot.position.y = -0.01;
+  }
+
+  // 1) 舉盾＋手槍
+  if (hasShield) {
+    rig.leftArm.rotation.set(0.50, -0.28, 0.06);
+    rig.leftForearm.rotation.set(1.04, -0.22, 0);
+    if (rig.shieldMesh) rig.shieldMesh.rotation.set(-1.50, -0.18, 0);
+    rig.rightArm.rotation.set((aiming ? 1.06 : 0.86) + kick + sway * 0.5, 0.06, -0.06);
+    rig.rightForearm.rotation.set(aiming ? 0.50 - kick * 0.3 : 0.62, 0.06, 0);
+    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.55, -0.08, 0);
+    return;
+  }
+
+  // 2) 單純手槍（雙手前伸交握等腰射擊姿）
+  if (isPistol) {
+    if (aiming) {
+      rig.rightArm.rotation.set(1.26 + kick, 0.22, 0.04);
+      rig.rightForearm.rotation.set(0.30 - kick * 0.35, 0.06, 0);
+      rig.leftArm.rotation.set(1.24 + kick * 0.8, -0.24, -0.04);
+      rig.leftForearm.rotation.set(0.32 - kick * 0.3, -0.08, 0);
+      if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.57, -0.20, 0);
+    } else {
+      rig.rightArm.rotation.set(0.92 + sway, 0.22, 0.05);
+      rig.rightForearm.rotation.set(0.46, 0.06, 0);
+      rig.leftArm.rotation.set(0.92 - sway * 0.4, -0.24, -0.05);
+      rig.leftForearm.rotation.set(0.46, -0.08, 0);
+      if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.52, -0.18, 0);
+    }
+    return;
+  }
+
+  // 3) 火箭筒（右肩扛筒＋左手前托）
+  if (isRocket) {
+    rig.rightArm.rotation.set((aiming ? 1.24 : 1.14) + kick * 0.6 + sway * 0.4, 0.02, -0.14);
+    rig.rightForearm.rotation.set(aiming ? 0.36 : 0.44, 0.06, 0);
+    rig.leftArm.rotation.set((aiming ? 1.18 : 1.08) + kick * 0.4 - sway * 0.3, -0.44, 0.16);
+    rig.leftForearm.rotation.set(0.46, -0.24, 0);
+    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.57, -0.08, 0);
+    return;
+  }
+
+  // 4) 輕機槍 / 噴火器（穩固腰胸際斜抱）
+  if (isLmg) {
+    if (aiming) {
+      rig.rightArm.rotation.set(0.56 + kick, 0.10, -0.14);
+      rig.rightForearm.rotation.set(1.00 - kick * 0.35, 0.16, 0);
+      rig.leftArm.rotation.set(0.84 + kick * 0.5, -0.34, 0.16);
+      rig.leftForearm.rotation.set(0.72, -0.24, 0);
+      if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.56, -0.20, 0);
+    } else {
+      rig.rightArm.rotation.set(0.46 + sway, 0.10, -0.14);
+      rig.rightForearm.rotation.set(1.00, 0.16, 0);
+      rig.leftArm.rotation.set(0.74 - sway * 0.5, -0.32, 0.16);
+      rig.leftForearm.rotation.set(0.74, -0.24, 0);
+      if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.50, -0.16, 0);
+    }
+    return;
+  }
+
+  // 5) 40mm 榴彈發射器（微仰角托舉）
+  if (isGl) {
+    const pitchLift = aiming ? 0.12 : 0.05;
+    rig.rightArm.rotation.set(0.78 + pitchLift + kick + sway * 0.5, 0.08, -0.10);
+    rig.rightForearm.rotation.set(0.78 - kick * 0.3, 0.18, 0);
+    rig.leftArm.rotation.set(0.96 + pitchLift - sway * 0.4, -0.36, 0.14);
+    rig.leftForearm.rotation.set(0.56, -0.24, 0);
+    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.56, -0.16, 0);
+    return;
+  }
+
+  // 6) 突擊步槍 / 衝鋒槍 / 霰彈槍 / 狙擊槍（右肩抵托、雙手對位護木）
+  if (aiming) {
+    rig.rightArm.rotation.set(0.94 + kick, 0.06, -0.14);
+    rig.rightForearm.rotation.set(0.63 - kick * 0.35, 0.18, 0);
+    rig.leftArm.rotation.set(1.06 + kick * 0.5, -0.38, 0.14);
+    rig.leftForearm.rotation.set(0.50, -0.22, 0);
+    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.57, -0.20, 0);
+  } else {
+    rig.rightArm.rotation.set(0.72 + sway, 0.08, -0.10);
+    rig.rightForearm.rotation.set(0.78, 0.22, 0);
+    rig.leftArm.rotation.set(0.90 - sway * 0.5, -0.34, 0.12);
+    rig.leftForearm.rotation.set(0.58, -0.24, 0);
+    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.52, -0.12, 0.04);
+  }
+}
+
+export function applyLowReadyPose(rig, sway = 0, applyStance = true) {
+  applyWeaponPoseCore(rig, {
+    aiming: false,
+    hasShield: Boolean(rig.hasShield || rig.shieldMesh?.visible),
+    sway,
+    kick: 0,
+    applyStance,
+  });
 }
 
 export function buildProfileForPlayer(p, isAlly = false) {
@@ -795,7 +924,7 @@ export function buildProfileForPlayer(p, isAlly = false) {
   const hasShield = Boolean(p?.riotActive && (p?.riotHp || 0) > 0);
   const gunType = hasShield ? "pistol" : (p?.weaponModel || "rifle");
   const appSig = `${eq.head || ""}_${eq.shirt || ""}_${eq.vest || ""}_${eq.pants || ""}_${eq.shoes || ""}_${eq.bag || ""}`;
-  const sig = `pl2_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${appSig}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}_${gunType}`;
+  const sig = `pl3_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${appSig}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}_${gunType}`;
 
   return {
     sig, isFemale, skinCol, hairCol,
@@ -893,7 +1022,7 @@ function buildProfileForEntity(item) {
 
     const seed = mob.id || `${kindKey}_${mob.tier || 1}`;
     const mobTier = Math.max(1, Math.min(7, Number(mob.tier || (isBoss ? 6 : 2))));
-    const gearMinT = isBoss || st.isJuggernaut ? 4 : (mobTier >= 6 ? 4 : (mobTier >= 4 ? 3 : (mobTier >= 2 ? 1 : 1)));
+    const gearMinT = isBoss || st.isJuggernaut ? 4 : (mobTier >= 6 ? 4 : (mobTier >= 4 ? 3 : 1));
     const gearMaxT = isBoss || mobTier >= 6 ? 5 : (mobTier >= 4 ? 4 : (mobTier >= 3 ? 3 : 2));
 
     let headPref = null;
@@ -1040,6 +1169,7 @@ function animateCharacterRig(rig, item, now) {
   }
   if (rig.bomberLed) rig.bomberLed.visible = Math.floor(now / 140) % 2 === 0;
 
+  rig.hasShield = hasShield;
   rig.shieldMesh.visible = hasShield;
   rig.stunGroup.visible = isStunned;
   rig.chargeAura.visible = isCharging || Boolean(rig.isJammer && !isStunned);
@@ -1071,8 +1201,8 @@ function animateCharacterRig(rig, item, now) {
   if (isStunned) {
     rig.torso.rotation.set(0.10, Math.sin(tSec * 6) * 0.12, Math.cos(tSec * 5) * 0.14);
     rig.head.rotation.set(0.22, Math.sin(tSec * 8) * 0.24, 0);
-    rig.leftLeg.rotation.x = 0;
-    rig.rightLeg.rotation.x = 0;
+    rig.leftLeg.rotation.set(0, 0, 0);
+    rig.rightLeg.rotation.set(0, 0, 0);
     rig.leftShin.rotation.x = -0.08;
     rig.rightShin.rotation.x = -0.08;
     rig.leftArm.rotation.set(0.65, -0.2, -0.35);
@@ -1087,7 +1217,7 @@ function animateCharacterRig(rig, item, now) {
   let kneeAmp = 0;
   let speed = 2.2;
   let leanX = 0;
-  let bobY = Math.sin(tSec * 2.4) * 0.015;
+  let bobY = Math.sin(tSec * 2.4) * 0.012;
 
   if (moveState === "run") {
     legAmp = 0.68;
@@ -1106,17 +1236,33 @@ function animateCharacterRig(rig, item, now) {
   const phase = tSec * speed;
   const lSwing = Math.sin(phase) * legAmp;
   const rSwing = Math.sin(phase + Math.PI) * legAmp;
-  const lKnee = moveState === "idle" ? 0.04 : Math.max(0.05, -Math.sin(phase - 0.55)) * kneeAmp;
-  const rKnee = moveState === "idle" ? 0.04 : Math.max(0.05, -Math.sin(phase + Math.PI - 0.55)) * kneeAmp;
+  const lKnee = moveState === "idle" ? 0.08 : Math.max(0.05, -Math.sin(phase - 0.55)) * kneeAmp;
+  const rKnee = moveState === "idle" ? 0.06 : Math.max(0.05, -Math.sin(phase + Math.PI - 0.55)) * kneeAmp;
+
+  const isArmed = item.category !== "npc" && !rig.isDualWield && !isThrowing;
+  const aimingNow = Boolean(isPlayerFiring || isMobAiming || isCharging);
+  const gType = rig.gunType || "rifle";
+  const baseBladeY = isArmed
+    ? (hasShield ? -0.24 : (gType === "pistol" ? -0.10 : (gType === "rocket" ? -0.26 : (aimingNow ? -0.24 : -0.18))))
+    : 0;
+  const rocketLean = isArmed && gType === "rocket" ? 0.06 : 0;
 
   rig.bodyPivot.position.y = bobY;
-  rig.leftLeg.rotation.x = lSwing;
-  rig.leftShin.rotation.x = -lKnee;
-  rig.rightLeg.rotation.x = rSwing;
-  rig.rightShin.rotation.x = -rKnee;
+  if (moveState === "idle" && isArmed) {
+    const spreadZ = (gType === "lmg" || gType === "rocket" || gType === "flamer") ? 0.075 : 0.05;
+    rig.leftLeg.rotation.set(0.09, 0, -spreadZ);
+    rig.leftShin.rotation.set(-0.08, 0, 0);
+    rig.rightLeg.rotation.set(-0.10, 0, spreadZ);
+    rig.rightShin.rotation.set(-0.06, 0, 0);
+  } else {
+    rig.leftLeg.rotation.set(lSwing, 0, 0);
+    rig.leftShin.rotation.set(-lKnee, 0, 0);
+    rig.rightLeg.rotation.set(rSwing, 0, 0);
+    rig.rightShin.rotation.set(-rKnee, 0, 0);
+  }
 
-  rig.torso.rotation.set(leanX, Math.sin(phase) * (legAmp * 0.14), 0);
-  rig.head.rotation.set(-leanX * 0.5, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : 0, 0);
+  rig.torso.rotation.set(leanX + rocketLean, baseBladeY + Math.sin(phase) * (legAmp * 0.14), 0);
+  rig.head.rotation.set(-(leanX + rocketLean) * 0.6, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : -baseBladeY, 0);
 
   if (item.category === "npc") {
     rig.leftArm.rotation.set(-lSwing * 0.75, 0, -0.08);
@@ -1125,41 +1271,25 @@ function animateCharacterRig(rig, item, now) {
     rig.rightForearm.rotation.set(0.22 + Math.max(0, -rSwing) * 0.35, 0, 0);
   } else if (rig.isDualWield) {
     const kick = isMobAiming ? Math.sin(tSec * 32) * 0.12 : Math.sin(phase) * 0.12;
-    rig.rightArm.rotation.set(0.56 + kick, 0.08, -0.06);
-    rig.rightForearm.rotation.set(0.88, 0.04, 0);
-    rig.leftArm.rotation.set(0.56 - kick, -0.08, 0.06);
-    rig.leftForearm.rotation.set(0.88, -0.04, 0);
+    rig.rightArm.rotation.set(0.86 + kick, 0.08, -0.06);
+    rig.rightForearm.rotation.set(0.66, 0.04, 0);
+    rig.leftArm.rotation.set(0.86 - kick, -0.08, 0.06);
+    rig.leftForearm.rotation.set(0.66, -0.04, 0);
     if (rig.weaponGroup) rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.06, 0);
     if (rig.leftWeaponGroup) rig.leftWeaponGroup.rotation.set(-Math.PI * 0.5, 0.06, 0);
-  } else if (isCharging) {
-    rig.rightArm.rotation.set(0.62, 0.12, -0.08);
-    rig.rightForearm.rotation.set(0.95 + Math.sin(tSec * 18) * 0.06, 0.10, 0);
-    rig.leftArm.rotation.set(0.66, -0.44, 0.10);
-    rig.leftForearm.rotation.set(0.90, -0.34, 0);
-    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.22, 0);
   } else if (isThrowing) {
     rig.rightArm.rotation.set(1.65, 0.15, 0.22);
     rig.rightForearm.rotation.set(0.75, 0, 0);
     rig.leftArm.rotation.set(0.28, -0.25, -0.12);
     rig.leftForearm.rotation.set(0.65, -0.2, 0);
-  } else if (hasShield) {
-    const kick = isPlayerFiring ? Math.sin(tSec * 38) * 0.08 : 0;
-    rig.leftArm.rotation.set(0.38, -0.26, 0.06);
-    rig.leftForearm.rotation.set(1.12, -0.24, 0);
-    rig.shieldMesh.rotation.set(-1.50, -0.18, 0);
-    rig.rightArm.rotation.set(0.60 + kick, 0.08, -0.06);
-    rig.rightForearm.rotation.set(0.96, 0.06, 0);
-    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.12, 0);
-  } else if (isPlayerFiring || isMobAiming) {
-    const kick = isPlayerFiring ? Math.abs(Math.sin(tSec * 36)) * 0.10 : 0;
-    rig.rightArm.rotation.set(0.58 + kick, 0.16, -0.06);
-    rig.rightForearm.rotation.set(0.98 - kick * 0.4, 0.10, 0);
-    rig.leftArm.rotation.set(0.62 + kick * 0.6, -0.46, 0.10);
-    rig.leftForearm.rotation.set(0.92, -0.34, 0);
-    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-Math.PI * 0.5, -0.24, 0);
+  } else if (aimingNow) {
+    const kick = isPlayerFiring
+      ? Math.abs(Math.sin(tSec * 36)) * 0.09
+      : (isCharging ? Math.sin(tSec * 18) * 0.05 : 0);
+    applyWeaponPoseCore(rig, { aiming: true, hasShield, sway: 0, kick, applyStance: false });
   } else {
-    const sway = Math.sin(phase) * (moveState === "run" ? 0.12 : (moveState === "walk" ? 0.06 : 0.015));
-    applyLowReadyPose(rig, sway);
+    const sway = Math.sin(phase) * (moveState === "run" ? 0.10 : (moveState === "walk" ? 0.05 : 0.012));
+    applyWeaponPoseCore(rig, { aiming: false, hasShield, sway, kick: 0, applyStance: false });
   }
 }
 
