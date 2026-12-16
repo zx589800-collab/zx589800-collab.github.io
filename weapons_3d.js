@@ -1,8 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5 - 第一人稱真 3D 體素槍械、機械瞄準與關節雙手 (weapons_3d.js 上半部)
+// GLOBAL AR HUNT v10.5.2 - 第一人稱真 3D 體素槍械、立體中空覘孔機瞄與殘血手部抖動 (weapons_3d.js 上半部)
 // 1. 內建全 110 支槍械真實外觀規格表 (REAL_WEAPON_SPECS)，涵蓋 9 大類真實塗裝、槍管、護木、槍托與專屬特徵
-// 2. 新增機械瞄準（Iron Sight）平滑舉槍與開放式 U 型照門／1x 紅點軸線對齊，不觸發黑框倍鏡遮罩
-// 3. 完整保留拋殼口 3D 校準、輕機槍射擊彈鏈捲動進彈與左手扶鏈換彈動畫
+// 2. 新增立體中空覘孔（3D Torus 環形覘孔＋兩側護耳＋微光點），精準對齊前方準星與視野中央
+// 3. 新增殘血／高壓狀態下 3D 槍身與雙手雙頻顫抖效果（鎮靜劑可有效抑震）
+// 4. 完整保留拋殼口 3D 校準、輕機槍射擊彈鏈捲動進彈與左手扶鏈換彈動畫
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -257,14 +258,24 @@ function addMuzzleBrake(parent, zTip, yCenter, r = 0.016) {
 }
 
 function addGlowSight(parent, x, y, z, color) {
-  addBox(parent, 0.007, 0.007, 0.007, color, [x, y, z], { emissive: color, emissiveIntensity: 1.4, roughness: 0.2 });
+  addBox(parent, 0.006, 0.006, 0.006, color, [x, y, z], { emissive: color, emissiveIntensity: 1.5, roughness: 0.2 });
 }
 
-// ── v10.5 開放式 U 型照門（左右護耳＋中央鏤空，機瞄時絕不遮擋前方發光準星） ──
-function addOpenRearSight(parent, yBase, zPos, color = 0x334155) {
-  addBox(parent, 0.030, 0.008, 0.018, color, [0, yBase + 0.004, zPos], { metalness: 0.55 });
-  addBox(parent, 0.007, 0.018, 0.016, color, [-0.0115, yBase + 0.014, zPos], { metalness: 0.6 });
-  addBox(parent, 0.007, 0.018, 0.016, color, [0.0115, yBase + 0.014, zPos], { metalness: 0.6 });
+// ── v10.5.2 立體中空覘孔（3D 環形覘孔＋兩側保護護耳＋微光點，機瞄時直接透過孔洞瞄準前方準星） ──
+function addApertureRearSight(parent, yCenter, zPos, color = 0x334155, accColor = 0x2ef2b8) {
+  // 底座與兩側護耳
+  addBox(parent, 0.034, 0.008, 0.020, color, [0, yCenter - 0.015, zPos], { metalness: 0.55 });
+  addBox(parent, 0.005, 0.024, 0.016, color, [-0.0185, yCenter - 0.002, zPos], { metalness: 0.62 });
+  addBox(parent, 0.005, 0.024, 0.016, color, [0.0185, yCenter - 0.002, zPos], { metalness: 0.62 });
+  // 中央立體中空覘孔環（內徑清晰透視，絕不擋準星）
+  const ringGeom = new THREE.TorusGeometry(0.0125, 0.0028, 6, 14);
+  const ringMat = getVoxelMaterial(0x1e293b, { metalness: 0.72, roughness: 0.32 });
+  const ringMesh = new THREE.Mesh(ringGeom, ringMat);
+  ringMesh.position.set(0, yCenter, zPos);
+  parent.add(ringMesh);
+  // 覘孔左右微光基準點（夜戰／室內也能快速對齊中心）
+  addBox(parent, 0.0032, 0.0032, 0.0032, accColor, [-0.0135, yCenter, zPos + 0.0025], { emissive: accColor, emissiveIntensity: 1.15 });
+  addBox(parent, 0.0032, 0.0032, 0.0032, accColor, [0.0135, yCenter, zPos + 0.0025], { emissive: accColor, emissiveIntensity: 1.15 });
 }
 
 // ── 3D 右手與關節式左手組裝 ──
@@ -421,7 +432,7 @@ function positionBeltLink(link, t, vib = 0) {
   link.rotation.set(0, 0, rz);
 }
 
-// ── 建立單一把 3D 武器與關節手部 Rig（全 110 支實槍規格驅動＋開放式 U 型照門） ──
+// ── 建立單一把 3D 武器與關節手部 Rig（全 110 支實槍規格驅動＋立體中空覘孔） ──
 function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const root = new THREE.Group();
   const gunGroup = new THREE.Group();
@@ -455,7 +466,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const flashMesh = buildMuzzleFlash3D();
 
   let topY = 0.056;
-  let ironSightY = 0.076;
+  let ironSightY = 0.078;
   let zTip = -0.46;
   let hasMag = true;
   let topMag = false;
@@ -493,7 +504,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isDeagle = st === "deagle";
     const isAuto = st === "g18c" || st === "m93r";
     topY = isDeagle ? 0.058 : (st === "alien" ? 0.042 : 0.048);
-    ironSightY = isRevolver ? 0.054 : (topY + 0.006);
+    ironSightY = isRevolver ? 0.056 : (topY + 0.008);
     zTip = -0.24 - dL;
     gripPos = [0, -0.064, 0.02];
     restHand.set(st === "m93r" ? -0.018 : -0.020, -0.072, st === "m93r" ? -0.11 : 0.016);
@@ -511,7 +522,9 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(gunGroup, st === "revolver_hvy" ? 0.032 : 0.022, 0.032, Math.abs(zTip) - 0.10, bMain, [0, 0.032, (zTip - 0.11) * 0.5], { metalness: 0.78, roughness: 0.22 });
       if (st === "revolver_rib") addHandguardVents(gunGroup, zTip + 0.03, -0.12, 0.046, 0.012);
       if (st === "revolver_hvy") addMuzzleBrake(gunGroup, zTip, 0.032, 0.018);
-      addGlowSight(gunGroup, 0, 0.054, zTip + 0.018, acc);
+      addBox(gunGroup, 0.005, 0.010, 0.010, 0x1e293b, [-0.011, 0.054, -0.02], { metalness: 0.65 });
+      addBox(gunGroup, 0.005, 0.010, 0.010, 0x1e293b, [0.011, 0.054, -0.02], { metalness: 0.65 });
+      addGlowSight(gunGroup, 0, ironSightY, zTip + 0.018, acc);
       ejectAnchor.position.set(rCyl + 0.006, 0.028, -0.075);
     } else {
       const slideLen = Math.abs(zTip) + 0.035;
@@ -521,9 +534,12 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(boltGroup, 0.010, 0.020, 0.044, 0x0f172a, [slideW * 0.45, 0.036, -0.065]);
       addBox(boltGroup, 0.020, 0.020, 0.050, 0xcbd5e1, [0.004, 0.031, -0.068], { metalness: 0.85, roughness: 0.2 });
       if (st === "staccato" || st === "fnx45") addMuzzleBrake(gunGroup, zTip, 0.028, 0.015);
-      addGlowSight(boltGroup, -0.010, topY + 0.005, 0.028, acc);
-      addGlowSight(boltGroup, 0.010, topY + 0.005, 0.028, acc);
-      addGlowSight(boltGroup, 0, topY + 0.005, zTip + 0.016, acc);
+      // 手槍三點式缺口照門（左右護塊＋中央缺口）
+      addBox(boltGroup, 0.006, 0.011, 0.010, 0x1e293b, [-0.011, topY + 0.006, 0.028], { metalness: 0.65 });
+      addBox(boltGroup, 0.006, 0.011, 0.010, 0x1e293b, [0.011, topY + 0.006, 0.028], { metalness: 0.65 });
+      addGlowSight(boltGroup, -0.011, ironSightY, 0.031, acc);
+      addGlowSight(boltGroup, 0.011, ironSightY, 0.031, acc);
+      addGlowSight(boltGroup, 0, ironSightY, zTip + 0.016, acc);
       gunGroup.add(boltGroup);
       if (st === "m93r") {
         addBox(gunGroup, 0.020, 0.064, 0.022, 0x1e293b, [0, -0.042, -0.11], { roughness: 0.82 }, [-0.22, 0, 0]);
@@ -544,7 +560,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isMp5sd = st === "mp5sd";
 
     topY = isP90 ? 0.064 : 0.056;
-    ironSightY = topY + 0.020;
+    ironSightY = topY + 0.026;
     zTip = (isP90 ? -0.34 : (isGripMag ? -0.33 : (isMp5sd ? -0.46 : -0.40))) - dL;
     gripPos = [0, -0.072, 0.04];
     restHand.set(-0.024, isBizon ? -0.050 : -0.036, isGripMag ? -0.16 : -0.23);
@@ -611,8 +627,10 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     addBox(boltGroup, 0.024, 0.010, 0.014, 0x94a3b8, [-0.034, 0.034, -0.14], { metalness: 0.75 });
     gunGroup.add(boltGroup);
     if (!equippedMods?.optic) {
-      addOpenRearSight(gunGroup, topY + 0.004, 0.03, 0x334155);
-      addGlowSight(gunGroup, 0, topY + 0.020, isGripMag ? -0.20 : -0.29, acc);
+      const fz = isGripMag ? -0.20 : -0.29;
+      addApertureRearSight(gunGroup, ironSightY, 0.03, 0x334155, acc);
+      addBox(gunGroup, 0.008, 0.024, 0.010, 0x334155, [0, ironSightY - 0.014, fz], { metalness: 0.6 });
+      addGlowSight(gunGroup, 0, ironSightY, fz, acc);
     }
     magGroup.position.copy(magAnchor);
     gunGroup.add(magGroup);
@@ -624,7 +642,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isBullpupSg = st === "ksg" || st === "dp12";
     const isPump = !isMagSg;
     topY = st === "usas12" ? 0.092 : 0.056;
-    ironSightY = st === "usas12" ? 0.098 : 0.060;
+    ironSightY = st === "usas12" ? 0.110 : 0.078;
     zTip = (isBullpupSg ? -0.44 : -0.54) - dL;
     gripPos = [0, -0.072, 0.05];
     restHand.set(-0.024, -0.038, isBullpupSg ? -0.22 : -0.28);
@@ -685,8 +703,9 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     }
 
     if (!equippedMods?.optic) {
-      addOpenRearSight(gunGroup, topY - 0.006, 0.03, 0x334155);
-      addGlowSight(gunGroup, 0, 0.056, zTip + 0.025, acc);
+      addApertureRearSight(gunGroup, ironSightY, 0.03, 0x334155, acc);
+      addBox(gunGroup, 0.008, 0.030, 0.010, 0x334155, [0, ironSightY - 0.018, zTip + 0.025], { metalness: 0.6 });
+      addGlowSight(gunGroup, 0, ironSightY, zTip + 0.025, acc);
     }
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
     ejectAnchor.position.set(st === "dp12" ? 0.038 : 0.032, 0.024, sgBoltZ);
@@ -694,7 +713,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isBeltLmg = rt === "belt_lmg";
     const isMg36 = st === "mg36";
     topY = 0.074;
-    ironSightY = 0.088;
+    ironSightY = 0.098;
     zTip = -0.56 - dL;
     gripPos = [0, -0.078, 0.05];
     restHand.set(-0.032, -0.046, -0.28);
@@ -725,7 +744,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(topCoverPivot, 0.070, 0.018, 0.26, bMain, [0, 0.009, 0.13], { metalness: 0.58, roughness: 0.38 });
       addBox(topCoverPivot, 0.076, 0.012, 0.022, 0x1e293b, [0, 0.006, 0.245], { metalness: 0.7 });
       addRail(topCoverPivot, 0.02, 0.23, 0.018, 0.028);
-      if (!equippedMods?.optic) addOpenRearSight(topCoverPivot, 0.022, 0.21, 0x334155);
+      if (!equippedMods?.optic) addApertureRearSight(topCoverPivot, ironSightY - 0.054, 0.22, 0x334155, acc);
       gunGroup.add(topCoverPivot);
 
       if (st === "lamg") {
@@ -739,9 +758,11 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addCylinder(magGroup, 0.052, 0.052, 0.056, 12, mCol, [-0.048, -0.024, 0], { metalness: 0.5 }, [Math.PI / 2, 0, 0]);
       addCylinder(magGroup, 0.052, 0.052, 0.056, 12, mCol, [0.048, -0.024, 0], { metalness: 0.5 }, [Math.PI / 2, 0, 0]);
       addBox(magGroup, 0.040, 0.080, 0.052, 0x334155, [0, 0.01, 0], { metalness: 0.5 });
+      if (!equippedMods?.optic) addApertureRearSight(gunGroup, ironSightY, 0.03, 0x334155, acc);
     } else {
       addRail(gunGroup, -0.19, 0.07, 0.067, 0.028);
       addBox(magGroup, 0.034, 0.195, 0.064, mCol, [0, -0.03, 0], { roughness: 0.68 }, [-0.16, 0, 0]);
+      if (!equippedMods?.optic) addApertureRearSight(gunGroup, ironSightY, 0.03, 0x334155, acc);
     }
 
     if (st === "mg3") {
@@ -762,7 +783,10 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     gunGroup.add(boltGroup);
     magGroup.position.copy(magAnchor);
     gunGroup.add(magGroup);
-    if (!equippedMods?.optic) addGlowSight(gunGroup, 0, 0.086, -0.37, acc);
+    if (!equippedMods?.optic) {
+      addBox(gunGroup, 0.008, 0.036, 0.010, 0x334155, [0, ironSightY - 0.020, -0.37], { metalness: 0.6 });
+      addGlowSight(gunGroup, 0, ironSightY, -0.37, acc);
+    }
     buildRightHand(gunGroup, gripPos[0], gripPos[1], gripPos[2]);
     ejectAnchor.position.set(0.040, 0.036, -0.07);
   } else if (modelId === "sniper") {
@@ -1030,7 +1054,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     const isStraightBr = st === "scar_h" || st === "fal" || st === "g3" || st === "hk417" || st === "xm7" || st === "m14" || st === "ak308";
 
     topY = (st === "famas" || st === "g36" || st === "ash12") ? 0.088 : (isScar ? 0.068 : 0.058);
-    ironSightY = Math.max(0.076, topY + 0.016);
+    ironSightY = topY + 0.024;
     zTip = (isBullpup ? -0.48 : -0.54) - dL;
     gripPos = isBullpup ? [0, -0.072, -0.04] : [0, -0.074, 0.05];
     restHand.set(-0.026, -0.038, -0.27);
@@ -1098,9 +1122,10 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
     gunGroup.add(boltGroup);
 
     if (!equippedMods?.optic) {
-      addOpenRearSight(gunGroup, topY + 0.004, 0.03, 0x334155);
-      addBox(gunGroup, 0.014, 0.034, 0.014, 0x334155, [0, 0.056, -0.39]);
-      addGlowSight(gunGroup, 0, 0.076, -0.39, acc);
+      addApertureRearSight(gunGroup, ironSightY, 0.03, 0x334155, acc);
+      const frontZ = isBullpup ? -0.32 : -0.39;
+      addBox(gunGroup, 0.008, 0.034, 0.010, 0x334155, [0, ironSightY - 0.020, frontZ], { metalness: 0.6 });
+      addGlowSight(gunGroup, 0, ironSightY, frontZ, acc);
     }
 
     const magTiltZ = st === "an94" ? 0.26 : 0;
@@ -1172,7 +1197,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `v105full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v1052full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
@@ -1662,9 +1687,9 @@ export function updateAndRenderWeapon3D({
   const hipY = isLandscape ? (riotActive ? -0.22 : -0.21) : (riotActive ? -0.25 : -0.24);
   const hipZ = isLandscape ? -0.52 : -0.56;
 
-  // 機械瞄準舉槍位置：將槍身對齊視野正中央（X=0）與照門高度（Y = -ironSightY）
-  const ironTargetY = -(rig.ironSightY || 0.076);
-  const ironTargetZ = isLandscape ? -0.35 : -0.39;
+  // 機械瞄準舉槍位置：將 3D 中空覘孔拉近並對齊視野正中央（X=0, Y=-ironSightY）
+  const ironTargetY = -(rig.ironSightY || 0.078);
+  const ironTargetZ = isLandscape ? -0.27 : -0.31;
 
   const combinedEase = Math.max(adsEase, ironEase);
   let baseX = lerp(hipX, 0.0, combinedEase);
@@ -1676,9 +1701,20 @@ export function updateAndRenderWeapon3D({
     : lerp(hipZ, ironTargetZ, ironEase);
 
   const tSec = now * 0.0022;
-  const sw = Math.max(0.2, Math.min(3.0, Number(swayMult) || 1)) * (1 - combinedEase * 0.65);
+  const rawSway = Math.max(0.2, Math.min(3.0, Number(swayMult) || 1));
+  const sw = rawSway * (1 - combinedEase * 0.60);
   const swayX = Math.cos(tSec) * 0.006 * sw;
   const swayY = Math.sin(tSec * 2) * 0.006 * sw;
+
+  // v10.5.2 殘血／重傷雙頻手部與槍身顫抖（鎮靜劑可有效抑震；機瞄時仍保留明顯手抖）
+  const tremorIntensity = clamp01((rawSway - 1.18) / 0.85);
+  const tFast = now * 0.001;
+  const tremScale = (1 - combinedEase * 0.32) * tremorIntensity;
+  const tremX = tremScale > 0 ? (Math.sin(tFast * 8.4) * 0.55 + Math.cos(tFast * 19.3) * 0.45) * 0.011 * tremScale : 0;
+  const tremY = tremScale > 0 ? (Math.cos(tFast * 6.9) * 0.55 + Math.sin(tFast * 16.7) * 0.45) * 0.009 * tremScale : 0;
+  const tremPitch = tremScale > 0 ? Math.sin(tFast * 12.1) * 0.022 * tremScale : 0;
+  const tremYaw = tremScale > 0 ? Math.cos(tFast * 10.6) * 0.018 * tremScale : 0;
+  const tremRoll = tremScale > 0 ? Math.sin(tFast * 14.3) * 0.036 * tremScale : 0;
 
   let equipDipY = 0;
   let equipRotX = 0;
@@ -1694,8 +1730,8 @@ export function updateAndRenderWeapon3D({
   const recPitch = rec * (modelId === "shotgun" || modelId === "sniper" || modelId === "gl" ? 0.14 : 0.075) * ironRecDamp;
 
   rig.root.position.set(
-    (leftHand ? -1 : 1) * (baseX + swayX),
-    baseY + swayY + equipDipY - actionHide * 0.32,
+    (leftHand ? -1 : 1) * (baseX + swayX + tremX),
+    baseY + swayY + tremY + equipDipY - actionHide * 0.32,
     baseZ + recZ
   );
   rig.root.scale.set(leftHand ? -1 : 1, 1, 1);
@@ -1703,9 +1739,9 @@ export function updateAndRenderWeapon3D({
   const hipRotY = isLandscape ? 0.12 : 0.10;
   rig.gunGroup.position.set(0, 0, 0);
   rig.gunGroup.rotation.set(
-    lerp(0.04, 0.0, combinedEase) + equipRotX + recPitch - actionHide * 0.45,
-    lerp(hipRotY, 0.0, combinedEase),
-    0
+    lerp(0.04, 0.0, combinedEase) + equipRotX + recPitch + tremPitch - actionHide * 0.45,
+    lerp(hipRotY, 0.0, combinedEase) + tremYaw,
+    tremRoll
   );
 
   rig.flashMesh.visible = Boolean(flashActive && !THROWABLE_IDS.has(modelId));
@@ -1771,7 +1807,9 @@ export function updateAndRenderWeapon3D({
     rig.leftHandData.shellHolder.visible = false;
     if (showLeft) {
       const r = rig.anchors.restHand;
-      rig.leftHandData.handGroup.position.set(r.x, r.y - ps * 0.008, r.z + ps * 0.085);
+      const handTremX = tremScale > 0 ? Math.sin(tFast * 21.5) * 0.004 * tremScale : 0;
+      const handTremY = tremScale > 0 ? Math.cos(tFast * 18.2) * 0.004 * tremScale : 0;
+      rig.leftHandData.handGroup.position.set(r.x + handTremX, r.y - ps * 0.008 + handTremY, r.z + ps * 0.085);
       updateLeftForearm(rig.leftHandData, rig.leftHandData.handGroup.position, rig.anchors.shoulderPos);
     }
   }
