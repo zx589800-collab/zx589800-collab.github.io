@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.1 - 主機級藍牙手把控制、長壓雙輪盤與全彈窗游標導航模組 (gamepad.js)
-// 1. 長壓 LB + 蘑菇頭：7 格戰術用品輪盤（急救/抗彈/鎮靜/穿甲/腎上腺A/B/C），放開即施打；短按快速補血
-// 2. 長壓 B  + 蘑菇頭：4 格投擲物輪盤（煙霧/手榴彈/閃光/收起回槍），放開即手持；短按快速切換/收起
+// GLOBAL AR HUNT v10.5.2 - 主機級藍牙手把控制、長壓蘑菇頭點按雙輪盤與全彈窗游標導航模組 (gamepad.js)
+// 1. 長壓 LB + 推蘑菇頭選擇 + 按下蘑菇頭 (L3/R3) 使用：7 格戰術用品輪盤；直接放開 LB 取消；短按 LB 快速補血
+// 2. 長壓 B  + 推蘑菇頭選擇 + 按下蘑菇頭 (L3/R3) 裝備：4 格投擲物輪盤；直接放開 B 取消；短按 B 快速切換/收起
 // 3. 十字鍵右直開包包、十字鍵左直開地圖、Start 開啟右上角 8 大功能快捷列（VR 模式按 Start 退出）
 // 4. 全彈窗通用手把導航：十字鍵/左搖桿移游標、LB/RB 切分頁、A 確認/換槍/切下拉、B 關閉、右搖桿捲動
 // ==========================================================
@@ -151,7 +151,7 @@ function refreshConnectionSummary(pads, silent = false) {
         const modeNote = isSplitDual
           ? "（雙分離手把已自動合併）"
           : (isMiniPad ? "（單手精簡模式）" : "");
-        deps.showToast?.(`🎮 手把已連線：${names[0]}${modeNote} · 長壓LB/B開輪盤 · Start開功能列`, 2800);
+        deps.showToast?.(`🎮 手把已連線：${names[0]}${modeNote} · 長壓LB/B選後按L3/R3使用`, 2800);
       } else {
         closeWheelDom();
         closeHudBar();
@@ -163,7 +163,7 @@ function refreshConnectionSummary(pads, silent = false) {
 }
 
 // ==========================================================
-// 一、手把專屬「長壓蘑菇頭輪盤」DOM 渲染與角度選擇
+// 一、手把專屬「長壓蘑菇頭選取＋點擊蘑菇頭 (L3/R3) 使用」雙輪盤
 // ==========================================================
 function ensureWheelDom() {
   if (wheelDom) return wheelDom;
@@ -175,7 +175,7 @@ function ensureWheelDom() {
       <div class="gp-wheel-center">
         <div id="gp-wheel-title" class="gp-wheel-title">戰術用品</div>
         <div id="gp-wheel-sel" class="gp-wheel-sel">推蘑菇頭選擇</div>
-        <div class="gp-wheel-sub">放開即執行 · 回中心取消</div>
+        <div class="gp-wheel-sub">按蘑菇頭(L3/R3)使用 · 放開取消</div>
       </div>
       <div id="gp-wheel-slots" class="gp-wheel-slots"></div>
     </div>`;
@@ -228,15 +228,12 @@ function updateWheelSelection(stickX, stickY) {
   if (!padRuntime.activeWheel || !wheelDom) return;
   const items = padRuntime.activeWheel === "supply" ? SUPPLY_WHEEL_ITEMS : THROW_WHEEL_ITEMS;
   const mag = Math.hypot(stickX, stickY);
-  let nextIdx = -1;
+  if (mag < 0.28) return; // 鎖定已選項，避免點擊 L3/R3 時搖桿微回彈造成脫選
 
-  if (mag >= 0.28) {
-    // -90 度（正上方）為第 0 格，順時針等分
-    let ang = Math.atan2(stickY, stickX) + Math.PI / 2;
-    if (ang < 0) ang += Math.PI * 2;
-    const step = (Math.PI * 2) / items.length;
-    nextIdx = Math.floor((ang + step * 0.5) / step) % items.length;
-  }
+  let ang = Math.atan2(stickY, stickX) + Math.PI / 2;
+  if (ang < 0) ang += Math.PI * 2;
+  const step = (Math.PI * 2) / items.length;
+  const nextIdx = Math.floor((ang + step * 0.5) / step) % items.length;
 
   if (nextIdx !== padRuntime.wheelSelectedIdx) {
     padRuntime.wheelSelectedIdx = nextIdx;
@@ -244,10 +241,34 @@ function updateWheelSelection(stickX, stickY) {
     slots.forEach((el, idx) => el.classList.toggle("active", idx === nextIdx));
     const selEl = wheelDom.querySelector("#gp-wheel-sel");
     if (selEl) {
-      selEl.textContent = nextIdx >= 0 ? `${items[nextIdx].icon} ${items[nextIdx].label}` : "放開取消";
+      selEl.textContent = `${items[nextIdx].icon} ${items[nextIdx].label}`;
     }
-    if (nextIdx >= 0) triggerGamepadRumble("tick");
+    triggerGamepadRumble("tick");
   }
+}
+
+function confirmWheelSelection() {
+  const type = padRuntime.activeWheel;
+  const idx = padRuntime.wheelSelectedIdx;
+  if (!type || idx < 0) return false;
+
+  const items = type === "supply" ? SUPPLY_WHEEL_ITEMS : THROW_WHEEL_ITEMS;
+  const picked = items[idx];
+  if (!picked) return false;
+
+  closeWheelDom();
+  // 清空按下時間戳，放開 LB/B 時不再重複觸發短按或重開輪盤
+  padRuntime.lbDownAt = 0;
+  padRuntime.bDownAt = 0;
+  triggerGamepadRumble("reload");
+
+  if (type === "supply") {
+    deps.onUseSupply?.(picked.id);
+  } else {
+    if (picked.id === "cancel") deps.onCancelThrowable?.();
+    else deps.onEquipThrowable?.(picked.id);
+  }
+  return true;
 }
 
 function closeWheelDom() {
@@ -257,7 +278,7 @@ function closeWheelDom() {
 }
 
 // ==========================================================
-// 二、右上角 8 大功能快捷列（Start 鍵開啟，解決所有按鈕無法點擊問題）
+// 二、右上角 8 大功能快捷列（Start 鍵開啟）
 // ==========================================================
 function ensureHudBarDom() {
   if (hudBarDom) return hudBarDom;
@@ -365,7 +386,6 @@ function moveUiFocus(dirX, dirY) {
   const list = getFocusableElements(container);
   if (list.length === 0) { clearUiFocus(); return; }
 
-  // 若焦點已在 range 滑桿上，左右直接調數值
   if (padRuntime.focusedEl && padRuntime.focusedEl.tagName === "INPUT" && padRuntime.focusedEl.type === "range" && dirX !== 0) {
     const inp = padRuntime.focusedEl;
     const step = Number(inp.step) || 1;
@@ -411,7 +431,6 @@ function moveUiFocus(dirX, dirY) {
     if (score < bestScore) { bestScore = score; best = el; }
   }
 
-  // 若該方向無幾何鄰居，改採順序捲動循環
   if (!best) {
     const curIdx = list.indexOf(padRuntime.focusedEl);
     const delta = (dirY > 0 || dirX > 0) ? 1 : -1;
@@ -643,7 +662,6 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     } else if (justPressed(0)) {
       activateFocusedUiElement();
     } else {
-      // 十字鍵或左搖桿移動焦點（含連發防抖）
       let navX = 0, navY = 0;
       if (justPressed(14)) navX = -1;
       else if (justPressed(15)) navX = 1;
@@ -658,7 +676,6 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
         padRuntime.lastUiNavMs = now;
         moveUiFocus(navX, navY);
       }
-      // 右搖桿上下捲動長列表
       scrollActiveModalBody(rightY, safeDt);
     }
 
@@ -702,21 +719,19 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
   }
 
   // ── 分支 C：戰場中操作 ──
-  // Start (9)：VR 模式退出 VR；一般模式開啟右上角 8 大功能快捷列
   if (justPressed(9)) {
     if (state.vrMode) deps.onExitVr?.();
     else openHudBar();
     padRuntime.prevButtons = btns;
     return;
   }
-  // Select (8)：開關戰術地圖
   if (justPressed(8)) {
     deps.onToggleMap?.();
     padRuntime.prevButtons = btns;
     return;
   }
 
-  // ── 1) 長壓 LB (4) 戰術用品輪盤 / 短按 LB 快速補血 ──
+  // ── 1) 長壓 LB (4) 戰術用品輪盤（按 L3/R3 執行，直接放開取消）／短按 LB 快速補血 ──
   if (justPressed(4)) {
     padRuntime.lbDownAt = now;
   }
@@ -725,18 +740,14 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
   }
   if (justReleased(4)) {
     if (padRuntime.activeWheel === "supply") {
-      const idx = padRuntime.wheelSelectedIdx;
       closeWheelDom();
-      if (idx >= 0 && SUPPLY_WHEEL_ITEMS[idx]) {
-        deps.onUseSupply?.(SUPPLY_WHEEL_ITEMS[idx].id);
-      }
     } else if (padRuntime.lbDownAt > 0) {
       deps.onUseSupply?.("med");
     }
     padRuntime.lbDownAt = 0;
   }
 
-  // ── 2) 長壓 B (1) 投擲物輪盤 / 短按 B 快速切換或收起 ──
+  // ── 2) 長壓 B (1) 投擲物輪盤（按 L3/R3 裝備，直接放開取消）／短按 B 快速切換或收起 ──
   if (justPressed(1)) {
     padRuntime.bDownAt = now;
   }
@@ -745,13 +756,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
   }
   if (justReleased(1)) {
     if (padRuntime.activeWheel === "throw") {
-      const idx = padRuntime.wheelSelectedIdx;
       closeWheelDom();
-      if (idx >= 0 && THROW_WHEEL_ITEMS[idx]) {
-        const pickedId = THROW_WHEEL_ITEMS[idx].id;
-        if (pickedId === "cancel") deps.onCancelThrowable?.();
-        else deps.onEquipThrowable?.(pickedId);
-      }
     } else if (padRuntime.bDownAt > 0) {
       if (state.heldThrowable) deps.onCancelThrowable?.();
       else deps.onEquipThrowable?.(state.lastThrowableType || "flash");
@@ -759,12 +764,16 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     padRuntime.bDownAt = 0;
   }
 
-  // 若輪盤開啟中，雙搖桿皆可用來指向選項（暫停視角與分離瞄準偏移）
+  // 輪盤開啟中：雙搖桿選取，按下 L3 (10) 或 R3 (11) 立即使用／裝備
   if (padRuntime.activeWheel) {
     const lMag = Math.hypot(leftX, leftY);
     const rMag = Math.hypot(rightX, rightY);
     if (rMag > lMag) updateWheelSelection(rightX, rightY);
     else updateWheelSelection(leftX, leftY);
+
+    if (justPressed(10) || justPressed(11)) {
+      confirmWheelSelection();
+    }
     padRuntime.prevButtons = btns;
     return;
   }
@@ -782,11 +791,11 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     }
   }
 
-  if (!splitEnabled || (state.scopeIdx || 0) > 0) {
+  if (!splitEnabled || (state.scopeIdx || 0) > 0 || state.ironSightActive) {
     if (state.aimOffsetX || state.aimOffsetY) resetSplitAim(state);
   }
 
-  if (splitEnabled && (state.scopeIdx || 0) === 0) {
+  if (splitEnabled && (state.scopeIdx || 0) === 0 && !state.ironSightActive) {
     const aimX = stickSide === "left" ? leftX : rightX;
     const aimY = stickSide === "left" ? leftY : rightY;
     const lookX = stickSide === "left" ? rightX : leftX;
@@ -811,6 +820,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     padRuntime.fireHeld = true;
     deps.onFirePress?.();
   } else if (rtDown && padRuntime.fireHeld) {
+    padRuntime.fireHeld = true;
     deps.onFireHold?.();
   } else if (!rtDown && padRuntime.fireHeld) {
     padRuntime.fireHeld = false;
