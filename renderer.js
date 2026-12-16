@@ -31,7 +31,7 @@ import {
   getEffectiveBallisticAim, calcPitchThrowDist, getLauncherRangeMeta,
   calcPitchLauncherDist, calcImpactScatterRadiusM,
   renderRadarToContext, drawRadar,
-} from "./radar.js?v=10.5.9";
+} from "./radar.js?v=10.6.0";
 import {
   INDOOR_PRESENCE_MAX_M, INDOOR_CLOTHING_MAX_M,
   compareClothingSig, applyAiVisualMatching,
