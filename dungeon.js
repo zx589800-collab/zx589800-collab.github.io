@@ -1,9 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5 - 副本輪替、NPC 全遊戲幣化、週末軍火商修復、每日 3 次 60 秒遭遇戰 (dungeon.js 上半部)
-// 1. 隨機 NPC 全面刪除積分獎勵，改發更多遊戲幣（道路委託 +240幣、救灰狼 +200幣、夜鷹懸賞 +380幣）
-// 2. 修復週末夜行軍火商因 role 撞名無法觸發的 Bug（UTC+8 六日 18:00~02:00 優先刷新）
-// 3. 新增每日 3 次「⚡ 60 秒遭遇戰」個人小型即時副本（通關才扣次數，發放 +80幣＋簡易補給＋基礎材料，無積分）
-// 4. 完整保留大型公園突圍 12 梯次錯開輪替、全 18 種敵軍、全 7 種載具與 10 分鐘動態撤出口
+// GLOBAL AR HUNT v10.5.3 - 副本輪替、NPC 任務、巡邏載具與 60 秒遭遇戰 (dungeon.js 瘦身版)
+// 1. 敵軍規格、生成與防貼臉／防卡死 AI 已抽離至 mob_ai.js?v=10.5.3，完整保留所有既有匯出介面
+// 2. 維持 NPC 全遊戲幣化、週末軍火商排程修復、每日 3 次 60 秒遭遇戰與大型公園 24H 突圍
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -13,8 +11,20 @@ import {
   loadOsmCache, refreshNearbyParkSites as refreshOsmSitesRaw,
   pickRoadsidePoint,
 } from "./parks_data.js?v=10.0";
+import {
+  DUNGEON_DROP_POOL, ENEMY_TIER_MULT, DIFFICULTY_TIER_RANGES,
+  rollTierInRange, createMobFromArchetype, buildWaveMobsCore,
+  buildBossSummonMobs, rescaleMobsForTeamCount, recordMobAggro,
+  selectMobTarget, stepMedicHeal, stepMobMovement, stepSpecialMobBehaviors,
+  serializeMobs, deserializeMobs, rollRandomDropItems,
+} from "./mob_ai.js?v=10.5.3";
 
-export { isPointInPolygon, getDistanceToLargeParkBoundary };
+export {
+  isPointInPolygon, getDistanceToLargeParkBoundary,
+  DUNGEON_DROP_POOL, buildBossSummonMobs, rescaleMobsForTeamCount,
+  recordMobAggro, selectMobTarget, stepMedicHeal, stepMobMovement,
+  serializeMobs, deserializeMobs, rollRandomDropItems,
+};
 
 export const SITE_TRIGGER_M = 80;
 export const SITE_OPEN_M = 5;
@@ -32,9 +42,9 @@ export const SKIRMISH_DURATION_MS = 60 * 1000;
 export const SKIRMISH_REWARD_COINS = 80;
 
 const ROTATION_MS = 4 * 60 * 60 * 1000;
-const EXTRACTION_CYCLE_MS = 6 * 60 * 60 * 1000;   // 突圍難度 6 小時一輪（4h 普通 + 2h 困難）
+const EXTRACTION_CYCLE_MS = 6 * 60 * 60 * 1000;
 const EXTRACTION_NORMAL_MS = 4 * 60 * 60 * 1000;
-const EXTRACTION_EXIT_ROTATE_MS = 10 * 60 * 1000; // 撤出口每 10 分鐘更換一次地點
+const EXTRACTION_EXIT_ROTATE_MS = 10 * 60 * 1000;
 const TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const SLOT_EXPIRE_MS = 20 * 60 * 1000;
 const SLOT_COOLDOWN_MS = 4 * 60 * 60 * 1000;
@@ -169,53 +179,6 @@ export const DUNGEON_VARIANTS = [
   { id: "road_npc_event",  modeId: "road_npc",   difficulty: "normal", label: "AI 道路隨機 NPC 事件", shortTag: "道路NPC",   icon: "🚶", diffName: "事件", color: "#c084fc", strokeColor: "#f3e8ff" },
 ];
 
-export const DUNGEON_DROP_POOL = [
-  { id: "med", name: "恢復針劑", icon: "💉", weight: 28 },
-  { id: "plate", name: "抗彈板", icon: "🛡️", weight: 26 },
-  { id: "adrA", name: "腎上腺素 A 型", icon: "🔴", weight: 16 },
-  { id: "adrB", name: "腎上腺素 B 型", icon: "🟡", weight: 15 },
-  { id: "adrC", name: "腎上腺素 C 型", icon: "🔵", weight: 15 },
-];
-
-const ENEMY_TIER_MULT = {
-  1: { hp: 0.85, armor: 0.75, dmg: 0.85 },
-  2: { hp: 1.00, armor: 1.00, dmg: 1.00 },
-  3: { hp: 1.25, armor: 1.25, dmg: 1.15 },
-  4: { hp: 1.55, armor: 1.55, dmg: 1.30 },
-  5: { hp: 1.90, armor: 1.90, dmg: 1.48 },
-  6: { hp: 2.35, armor: 2.30, dmg: 1.68 },
-  7: { hp: 2.95, armor: 2.85, dmg: 1.95 },
-};
-
-const DIFFICULTY_TIER_RANGES = {
-  normal:            [1, 4],
-  hard:              [3, 6],
-  hell:              [5, 7],
-  extraction_normal: [1, 4],
-  extraction_hard:   [5, 7],
-};
-
-const MOB_ARCHETYPES = {
-  grunt:      { kind: "grunt",      code: "突擊", name: "突擊步槍兵",   hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3,  range: 65,  attackMs: 1450, riot: false, preferredRange: 24, minTier: 1, maxTier: 4 },
-  rusher:     { kind: "rusher",     code: "衝鋒", name: "衝鋒突擊手",   hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6,  range: 26,  attackMs: 1050, riot: false, preferredRange: 8,  minTier: 1, maxTier: 4 },
-  drone:      { kind: "drone",      code: "飛蜂", name: "偵察無人機",   hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4,  range: 55,  attackMs: 1150, riot: false, preferredRange: 22, minTier: 1, maxTier: 4, isFlying: true },
-  flanker:    { kind: "flanker",    code: "側襲", name: "側翼獵手",     hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1,  range: 35,  attackMs: 1200, riot: false, preferredRange: 14, minTier: 2, maxTier: 5 },
-  medic:      { kind: "medic",      code: "醫護", name: "戰地醫護兵",   hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1,  range: 40,  attackMs: 1600, riot: false, preferredRange: 22, minTier: 2, maxTier: 5, nextHealAt: 0 },
-  berserker:  { kind: "berserker",  code: "狂戰", name: "雙持狂戰士",   hp: 105, armor: 25,  dmg: 17, speedMps: 4.1,  range: 18,  attackMs: 850,  riot: false, preferredRange: 6,  minTier: 2, maxTier: 5 },
-  wardog:     { kind: "wardog",     code: "戰犬", name: "機械戰犬",     hp: 75,  armor: 35,  dmg: 15, speedMps: 5.2,  range: 12,  attackMs: 780,  riot: false, preferredRange: 4,  minTier: 2, maxTier: 5, isLow: true, isZigzag: true },
-  bomber:     { kind: "bomber",     code: "爆衝", name: "爆裂衝鋒兵",   hp: 88,  armor: 15,  dmg: 42, speedMps: 4.5,  range: 6,   attackMs: 900,  riot: false, preferredRange: 2,  minTier: 2, maxTier: 5, isSuicide: true, chainBlastM: 8 },
-  shield:     { kind: "shield",     code: "盾衛", name: "重裝盾衛",     hp: 120, armor: 85,  dmg: 10, speedMps: 1.7,  range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,  minTier: 3, maxTier: 6 },
-  grenadier:  { kind: "grenadier",  code: "擲彈", name: "擲彈兵",       hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9,  range: 55,  attackMs: 2400, riot: false, preferredRange: 30, minTier: 3, maxTier: 6, splashM: 9 },
-  jammer:     { kind: "jammer",     code: "干擾", name: "電磁干擾兵",   hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2,  range: 48,  attackMs: 1750, riot: false, preferredRange: 24, minTier: 3, maxTier: 6, isJammer: true },
-  fpv_drone:  { kind: "fpv_drone",  code: "自爆機", name: "FPV 自殺無人機", hp: 42, armor: 5, dmg: 38, speedMps: 6.4,  range: 5,   attackMs: 800,  riot: false, preferredRange: 1,  minTier: 2, maxTier: 6, isFlying: true, isSuicide: true, splashM: 6 },
-  stealth:    { kind: "stealth",    code: "隱匿", name: "光學迷彩特勤", hp: 82,  armor: 25,  dmg: 19, speedMps: 3.4,  range: 42,  attackMs: 1150, riot: false, preferredRange: 14, minTier: 3, maxTier: 6, isStealth: true },
-  flamer:     { kind: "flamer",     code: "噴火", name: "噴火重裝兵",   hp: 135, armor: 95,  dmg: 20, speedMps: 1.85, range: 20,  attackMs: 1100, riot: false, preferredRange: 8,  minTier: 4, maxTier: 7, isFlamer: true },
-  sniper:     { kind: "sniper",     code: "狙擊", name: "戰術狙擊手",   hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4,  range: 110, attackMs: 2600, riot: false, preferredRange: 52, minTier: 4, maxTier: 7 },
-  heavy_mg:   { kind: "heavy_mg",   code: "重機", name: "重型機槍兵",   hp: 155, armor: 120, dmg: 13, speedMps: 1.35, range: 68,  attackMs: 780,  riot: false, preferredRange: 28, minTier: 4, maxTier: 7 },
-  commando:   { kind: "commando",   code: "精銳", name: "精銳突擊兵",   hp: 110, armor: 55,  dmg: 14, speedMps: 2.6,  range: 55,  attackMs: 1300, riot: false, preferredRange: 18, minTier: 4, maxTier: 7 },
-  juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸", hp: 260, armor: 240, dmg: 16, speedMps: 1.15, range: 52,  attackMs: 680,  riot: false, preferredRange: 16, minTier: 5, maxTier: 7, isJuggernaut: true },
-};
-
 const VEHICLE_TIER_RANGES = {
   humvee: { minTier: 2, maxTier: 4, refTier: 3 },
   pickup: { minTier: 2, maxTier: 4, refTier: 3 },
@@ -262,63 +225,28 @@ export function isSkirmishActive() { return Boolean(v9Scene.skirmish); }
 export function hasActiveTestVehicle() { return v9Scene.vehicles.some((v) => v && v.isTestEntity && v.hp > 0); }
 export function clearTestVehicles() { v9Scene.vehicles = v9Scene.vehicles.filter((v) => !v?.isTestEntity); }
 
-// ── 檢查 NPC 時段排程（支援 UTC+8 星期與跨夜時段如 [18, 2]） ──
+export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCount = 1, floor = 1, now = ctx.now()) {
+  if (modeId === "extraction") {
+    v9Scene.extractionZoneTier = difficulty === "hard" ? 4 : 2;
+  }
+  return buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, teamCount, floor, now);
+}
+
 function isEventScheduleActive(evt, now = ctx.now()) {
   if (!evt) return false;
   const d = new Date(now + TZ_OFFSET_MS);
   const dow = d.getUTCDay();
   const hr = d.getUTCHours();
-  if (Array.isArray(evt.daysOfWeek) && evt.daysOfWeek.length > 0 && !evt.daysOfWeek.includes(dow)) {
-    return false;
-  }
+  if (Array.isArray(evt.daysOfWeek) && evt.daysOfWeek.length > 0 && !evt.daysOfWeek.includes(dow)) return false;
   if (Array.isArray(evt.hours) && evt.hours.length === 2) {
     const [startH, endH] = evt.hours;
     if (startH <= endH) {
       if (hr < startH || hr >= endH) return false;
-    } else {
-      if (hr < startH && hr >= endH) return false;
+    } else if (hr < startH && hr >= endH) {
+      return false;
     }
   }
   return true;
-}
-
-function rollTierInRange(lo, hi, decay = 0.58) {
-  const minT = clamp(Math.round(lo), 1, 7);
-  const maxT = clamp(Math.round(hi), minT, 7);
-  if (minT === maxT) return minT;
-  const weights = [];
-  let total = 0;
-  for (let t = minT; t <= maxT; t++) {
-    const w = Math.pow(decay, t - minT);
-    weights.push({ t, w });
-    total += w;
-  }
-  let r = Math.random() * total;
-  for (const item of weights) {
-    r -= item.w;
-    if (r <= 0) return item.t;
-  }
-  return minT;
-}
-
-function resolveMobIndividualTier(base, diffRange) {
-  const bMin = base.minTier || 1;
-  const bMax = base.maxTier || 4;
-  const dMin = Array.isArray(diffRange) ? diffRange[0] : 1;
-  const dMax = Array.isArray(diffRange) ? diffRange[1] : 4;
-  const lo = Math.max(bMin, dMin);
-  const hi = Math.min(bMax, dMax);
-  if (lo <= hi) return rollTierInRange(lo, hi);
-  return dMin > bMax ? bMax : bMin;
-}
-
-function getDifficultyRange(modeId, difficulty) {
-  if (modeId === "extraction") {
-    return difficulty === "hard" ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
-  }
-  if (difficulty === "hell") return DIFFICULTY_TIER_RANGES.hell;
-  if (difficulty === "hard") return DIFFICULTY_TIER_RANGES.hard;
-  return DIFFICULTY_TIER_RANGES.normal;
 }
 
 export function getExtractionCycleInfo(now = ctx.now(), siteId = "") {
@@ -416,12 +344,9 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
 
   if (v9Scene.roadMission) {
     const rm = v9Scene.roadMission;
-    let target = null;
-    if (rm.taskType === "collect") {
-      target = (v9Scene.crates || []).find((c) => c && !c.opened && c.isRoadQuestItem) || null;
-    } else {
-      target = (playerState.dungeonEnemies || []).find((m) => m && m.isRoadQuestMob && m.hp > 0) || null;
-    }
+    const target = rm.taskType === "collect"
+      ? (v9Scene.crates || []).find((c) => c && !c.opened && c.isRoadQuestItem) || null
+      : (playerState.dungeonEnemies || []).find((m) => m && m.isRoadQuestMob && m.hp > 0) || null;
 
     const tLat = target ? (target.dispLat ?? target.lat) : null;
     const tLng = target ? (target.dispLng ?? target.lng) : null;
@@ -429,8 +354,8 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
     const bear = tLat != null ? bearingDeg(playerState.lat, playerState.lng, tLat, tLng) : (playerState.heading || 0);
     const rel = getRelativeDirMeta(bear, playerState.heading || 0);
     const cardZh = getCardinalZh(bear);
-
     const isCollect = rm.taskType === "collect";
+
     const stepHint = target
       ? (isCollect
         ? (distM <= INTERACT_RANGE_CRATE_M
@@ -442,9 +367,7 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
     return {
       kind: "road",
       badge: rm.isTest ? "🧪 測試道路委託（無獎勵・結束還原）" : "🚶 道路委託（PvP 免傷）",
-      title: isCollect
-        ? `回收任務物資箱 (${rm.done}/${rm.goal})`
-        : `清剿道路游擊兵 (${rm.done}/${rm.goal})`,
+      title: isCollect ? `回收任務物資箱 (${rm.done}/${rm.goal})` : `清剿道路游擊兵 (${rm.done}/${rm.goal})`,
       stepHint,
       rewardText: rm.isTest ? "測試演練模式：結束自動回復狀態" : `報酬：+${rm.rewardCoins}幣 / 零件x2`,
       distM,
@@ -583,39 +506,21 @@ function rollRaidGearItem(tier = 2, isHard = false) {
     const aPool = atts.filter((a) => Number(a.tier || 1) <= targetTier);
     const aPick = (aPool.length ? aPool : atts)[Math.floor(Math.random() * (aPool.length ? aPool.length : atts.length))];
     const mName = typeof aPick.name === "object" ? (aPick.name.zh || aPick.id) : String(aPick.name || aPick.id);
-    const wgt = Number(aPick.weight || 0.28);
-    const eqCoins = Math.max(45, Math.round((Number(aPick.tier || 1) * 55)));
     return {
       id: `rmod_${wPick.id}_${aPick.id}_${Date.now().toString(36)}`,
-      kind: "raidMod",
-      tier: Number(aPick.tier || 1),
-      icon: "🔧",
-      weaponId: String(wPick.id),
-      weaponName: wName.split(" ")[0],
-      weaponCatLabel: wCatLabel,
-      modId: String(aPick.id),
-      modName: mName,
-      name: `${wName.split(" ")[0]}/${mName}`,
-      weight: wgt,
-      sellCoins: eqCoins,
-      count: 1,
+      kind: "raidMod", tier: Number(aPick.tier || 1), icon: "🔧",
+      weaponId: String(wPick.id), weaponName: wName.split(" ")[0], weaponCatLabel: wCatLabel,
+      modId: String(aPick.id), modName: mName, name: `${wName.split(" ")[0]}/${mName}`,
+      weight: Number(aPick.weight || 0.28), sellCoins: Math.max(45, Math.round(Number(aPick.tier || 1) * 55)), count: 1,
     };
   }
 
-  const wgt = Number(wPick.weight || 2.8);
-  const eqCoins = Math.max(120, Math.round(Number(wPick.tier || 1) * 140));
   return {
     id: `rwp_${wPick.id}_${Date.now().toString(36)}`,
-    kind: "raidWeapon",
-    tier: Number(wPick.tier || 1),
-    icon: "🔫",
-    weaponId: String(wPick.id),
-    weaponName: wName.split(" ")[0],
-    weaponCatLabel: wCatLabel,
-    name: wName.split(" ")[0],
-    weight: wgt,
-    sellCoins: eqCoins,
-    count: 1,
+    kind: "raidWeapon", tier: Number(wPick.tier || 1), icon: "🔫",
+    weaponId: String(wPick.id), weaponName: wName.split(" ")[0], weaponCatLabel: wCatLabel,
+    name: wName.split(" ")[0], weight: Number(wPick.weight || 2.8),
+    sellCoins: Math.max(120, Math.round(Number(wPick.tier || 1) * 140)), count: 1,
   };
 }
 
@@ -858,9 +763,7 @@ function getRawSlot(site, now = ctx.now()) {
 }
 
 export function getSiteStatus(site, playerState, now = ctx.now()) {
-  if (site?.isLargePark) {
-    return { status: "idle", isMine: false, ownerLabel: "", expiresLeftMs: 0, cooldownLeftMs: 0, slot: null };
-  }
+  if (site?.isLargePark) return { status: "idle", isMine: false, ownerLabel: "", expiresLeftMs: 0, cooldownLeftMs: 0, slot: null };
   const slot = getRawSlot(site, now);
   if (!slot) return { status: "idle", isMine: false, ownerLabel: "", expiresLeftMs: 0, cooldownLeftMs: 0, slot: null };
   if (slot.status === "active") {
@@ -907,13 +810,8 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
   }
 
   const dist = distMeters(playerState.lat, playerState.lng, site.lat, site.lng);
-  if (dist > SITE_OPEN_M) {
-    return { ok: false, error: `需走近至 ${SITE_OPEN_M}m 內才可開啟副本（目前 ${dist.toFixed(1)}m）` };
-  }
-
-  if (site.isAirdrop) {
-    return { ok: true, runId: `air_${now}_${Math.random().toString(36).slice(2, 7)}`, consumedKey: false, consumedKeyId: null, prevCooldownUntil: 0 };
-  }
+  if (dist > SITE_OPEN_M) return { ok: false, error: `需走近至 ${SITE_OPEN_M}m 內才可開啟副本（目前 ${dist.toFixed(1)}m）` };
+  if (site.isAirdrop) return { ok: true, runId: `air_${now}_${Math.random().toString(36).slice(2, 7)}`, consumedKey: false, consumedKeyId: null, prevCooldownUntil: 0 };
 
   const slot = getRawSlot(site, now);
   if (slot && slot.status === "active" && slot.ownerUid !== playerState.uid) {
@@ -925,9 +823,7 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
     prevCooldownUntil = slot.cooldownUntil;
     if (!useKey) return { ok: false, error: `場地已鎖定 4 小時（剩 ${ctx.fmtMMSS(slot.cooldownUntil - now)}）` };
     const keyMeta = getRequiredKeyMeta(difficulty);
-    if (!playerState.devTestMode && Number(playerState.inv?.[keyMeta.keyId] || 0) <= 0) {
-      return { ok: false, error: `${keyMeta.name}不足` };
-    }
+    if (!playerState.devTestMode && Number(playerState.inv?.[keyMeta.keyId] || 0) <= 0) return { ok: false, error: `${keyMeta.name}不足` };
     consumedKey = !playerState.devTestMode;
     consumedKeyId = keyMeta.keyId;
   }
@@ -1007,240 +903,6 @@ export function buildDungeonMapMarkers(playerState, onSelectSite, now = ctx.now(
     };
   });
 }
-// ====== 上半部結束（請接續貼上下半部） ======
-function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, teamMult, floor, now, idx = 0, forcedTier = null) {
-  const base = MOB_ARCHETYPES[kindKey] || MOB_ARCHETYPES.grunt;
-  const tier = forcedTier != null ? clamp(forcedTier, 1, 7) : resolveMobIndividualTier(base, diffRange);
-  const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[1];
-  const dist = clamp(16 + Math.random() * 24, 12, 46);
-  const pos = offsetLatLng(siteLat, siteLng, dist, Math.random() * 360);
-  const maxHp = Math.round(base.hp * tm.hp * teamMult);
-  const maxArmor = Math.round(base.armor * tm.armor * teamMult);
-  const id = `mob_${now}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
-  return {
-    id, kind: base.kind, code: base.code, name: base.name, tier,
-    appearance: generateAppearanceFromSeed(id),
-    lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, floor: floor || 1,
-    heading: Math.random() * 360, facing: Math.random() * 360,
-    hp: maxHp, maxHp, armor: maxArmor, maxArmor, dmg: Math.round(base.dmg * tm.dmg),
-    speedMps: base.speedMps, range: base.range, attackMs: base.attackMs,
-    riot: Boolean(base.riot), riotActive: Boolean(base.riot), preferredRange: base.preferredRange,
-    isFlying: Boolean(base.isFlying), isJammer: Boolean(base.isJammer), isFlamer: Boolean(base.isFlamer),
-    isLow: Boolean(base.isLow), isZigzag: Boolean(base.isZigzag),
-    isSuicide: Boolean(base.isSuicide), chainBlastM: base.chainBlastM || 0,
-    isStealth: Boolean(base.isStealth), isJuggernaut: Boolean(base.isJuggernaut),
-    strafeDir: Math.random() < 0.5 ? 1 : -1, nextStrafeAt: now + (base.isZigzag ? 750 : 2000) + Math.random() * 1800,
-    nextAttackAt: now + 1400 + Math.random() * 1200, splashM: base.splashM || 0,
-    stunUntil: 0, aggroUid: "", aggroUntil: 0, isBoss: false,
-  };
-}
-
-function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now) {
-  const isHell = difficulty === "hell", isHard = difficulty === "hard";
-  const tier = isHell ? rollTierInRange(6, 7, 0.55) : (isHard ? rollTierInRange(5, 7, 0.55) : rollTierInRange(5, 6, 0.40));
-  const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[5];
-  const refTm = ENEMY_TIER_MULT[5];
-  const scaleHp = tm.hp / refTm.hp;
-  const scaleArm = tm.armor / refTm.armor;
-  const scaleDmg = tm.dmg / refTm.dmg;
-
-  const pos = offsetLatLng(siteLat, siteLng, 26, Math.random() * 360);
-  const baseHp = isHell ? 2400 : (isHard ? 1450 : 950);
-  const baseArm = isHell ? 820 : (isHard ? 460 : 260);
-  const maxHp = Math.round(baseHp * scaleHp * teamMult);
-  const maxArmor = Math.round(baseArm * scaleArm * teamMult);
-  return {
-    id: `boss_${now}_${Math.random().toString(36).slice(2, 5)}`,
-    kind: "boss", code: isHell ? "獄王" : "首領",
-    name: isHell ? "地獄裝甲首領" : (isHard ? "重裝突擊首領" : "據點指揮官"), tier,
-    lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, floor: floor || 1,
-    heading: Math.random() * 360, facing: Math.random() * 360,
-    hp: maxHp, maxHp, armor: maxArmor, maxArmor,
-    dmg: Math.round((isHell ? 24 : (isHard ? 18 : 14)) * scaleDmg),
-    ultDmg: Math.round((isHell ? 82 : (isHard ? 58 : 45)) * scaleDmg),
-    speedMps: isHell ? 2.2 : 1.85, range: 58, attackMs: isHell ? 1250 : 1500,
-    riot: false, riotActive: false, preferredRange: 18, strafeDir: 1,
-    nextStrafeAt: now + 2600, nextAttackAt: now + 2200, nextUltAt: now + 9000,
-    chargeEndAt: 0, enraged: false, summonMarks: isHell ? [0.7, 0.35] : [0.5],
-    stunUntil: 0, aggroUid: "", aggroUntil: 0, isBoss: true,
-  };
-}
-
-export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCount = 1, floor = 1, now = ctx.now()) {
-  const diffRange = getDifficultyRange(modeId, difficulty);
-  const extraMembers = Math.max(0, Math.floor(teamCount) - 1);
-  const teamMult = 1 + extraMembers * 0.45;
-  const extraCount = Math.min(4, extraMembers);
-  const mobs = [];
-
-  if (modeId === "boss") {
-    mobs.push(createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now));
-    const guards = difficulty === "hell"
-      ? ["juggernaut", "stealth", "medic", "fpv_drone", "jammer"]
-      : (difficulty === "hard" ? ["shield", "wardog", "medic", "bomber"] : ["grunt", "drone", "wardog", "shield"]);
-    const totalGuards = guards.length + extraCount;
-    for (let i = 0; i < totalGuards; i++) {
-      mobs.push(createMobFromArchetype(guards[i % guards.length], siteLat, siteLng, diffRange, teamMult, floor, now, i + 1));
-    }
-    return mobs;
-  }
-
-  if (modeId === "extraction") {
-    const isHard = difficulty === "hard";
-    const extRange = isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
-    const pool = isHard
-      ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
-      : ["grunt", "rusher", "drone", "wardog", "bomber", "flanker", "berserker", "medic", "shield"];
-    v9Scene.extractionZoneTier = isHard ? 4 : 2;
-    const initCount = (isHard ? 4 : 3) + extraCount;
-    for (let i = 0; i < initCount; i++) {
-      const k = pool[Math.floor(Math.random() * pool.length)];
-      const mob = createMobFromArchetype(k, siteLat, siteLng, extRange, teamMult, floor, now, i);
-      mob.isExtractionMob = true;
-      mobs.push(mob);
-    }
-    return mobs;
-  }
-
-  const pool = modeId === "airdrop"
-    ? (difficulty === "hard" ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "jammer", "medic"] : ["grunt", "wardog", "bomber", "drone", "shield"])
-    : (wave === 1 ? ["grunt", "rusher", "drone", "wardog", "bomber"] : ["commando", "stealth", "fpv_drone", "shield", "jammer", "juggernaut"]);
-  const baseCount = modeId === "airdrop" ? (difficulty === "hard" ? 5 : 3) : (difficulty === "hell" ? 6 : (difficulty === "hard" ? 5 : 4));
-  const count = baseCount + extraCount;
-  const waveRange = wave > 1 ? [Math.min(diffRange[1], diffRange[0] + 1), diffRange[1]] : diffRange;
-  for (let i = 0; i < count; i++) {
-    mobs.push(createMobFromArchetype(pool[i % pool.length], siteLat, siteLng, waveRange, teamMult, floor, now, i));
-  }
-  return mobs;
-}
-
-export function buildBossSummonMobs(difficulty, bossLat, bossLng, teamCount = 1, floor = 1, now = ctx.now()) {
-  const diffRange = getDifficultyRange("boss", difficulty);
-  const extraMembers = Math.max(0, Math.floor(teamCount) - 1);
-  const teamMult = 1 + extraMembers * 0.35;
-  const picks = difficulty === "hell" ? ["fpv_drone", "stealth", "bomber"] : ["wardog", "fpv_drone"];
-  if (teamCount >= 3) picks.push(difficulty === "hell" ? "commando" : "bomber");
-  return picks.map((k, i) => createMobFromArchetype(k, bossLat, bossLng, diffRange, teamMult, floor, now, 80 + i));
-}
-
-export function rescaleMobsForTeamCount(mobs, oldCount, newCount) {
-  if (!Array.isArray(mobs) || newCount <= oldCount) return;
-  const ratio = (1 + Math.max(0, newCount - 1) * 0.45) / Math.max(1, 1 + Math.max(0, oldCount - 1) * 0.45);
-  mobs.forEach((m) => {
-    if (!m || m.hp <= 0) return;
-    m.maxHp = Math.round((m.maxHp || m.hp) * ratio);
-    m.hp = Math.min(m.maxHp, Math.round(m.hp * ratio));
-    if (m.maxArmor > 0) { m.maxArmor = Math.round(m.maxArmor * ratio); m.armor = Math.min(m.maxArmor, Math.round((m.armor || 0) * ratio)); }
-  });
-}
-
-export function recordMobAggro(mob, attackerUid, now = ctx.now()) {
-  if (!mob || !attackerUid) return;
-  mob.aggroUid = attackerUid; mob.aggroUntil = now + 7000;
-}
-
-export function selectMobTarget(mob, aliveTargets, now = ctx.now()) {
-  if (!mob || !Array.isArray(aliveTargets) || aliveTargets.length === 0) return null;
-  if (mob.aggroUid && now < (mob.aggroUntil || 0)) {
-    const aggroTgt = aliveTargets.find((t) => t.uid === mob.aggroUid);
-    if (aggroTgt) return { target: aggroTgt, dist: distMeters(mob.lat, mob.lng, aggroTgt.lat, aggroTgt.lng) };
-  }
-  let best = null, bestDist = Infinity;
-  for (const t of aliveTargets) {
-    const d = distMeters(mob.lat, mob.lng, t.lat, t.lng);
-    if (d < bestDist) { bestDist = d; best = t; }
-  }
-  return best ? { target: best, dist: bestDist } : null;
-}
-
-export function stepMedicHeal(mob, allMobs, now = ctx.now()) {
-  if (!mob || mob.kind !== "medic" || now < (mob.nextHealAt || 0)) return null;
-  let target = null, lowestRatio = 0.85;
-  for (const m of allMobs) {
-    if (!m || m.hp <= 0 || m.id === mob.id) continue;
-    const ratio = m.hp / Math.max(1, m.maxHp || 100);
-    if (ratio < lowestRatio) { lowestRatio = ratio; target = m; }
-  }
-  if (!target) return null;
-  const rawAmt = Math.round(Math.max(18, (target.maxHp || 100) * 0.16));
-  const amount = target.isBoss ? Math.min(180, rawAmt) : rawAmt;
-  target.hp = Math.min(target.maxHp || 100, target.hp + amount);
-  mob.nextHealAt = now + 6500;
-  mob.healFxUntil = now + 1100;
-  return { healed: true, targetName: target.name, amount };
-}
-
-export function stepMobMovement(mob, tgt, dist, site, now, dt) {
-  if (!mob || !tgt) return;
-  const bearToTgt = bearingDeg(mob.lat, mob.lng, tgt.lat, tgt.lng);
-  const turnRate = mob.riot ? 36 : (mob.isFlying ? 170 : (mob.isZigzag ? 160 : 95));
-  const curFacing = typeof mob.heading === "number" ? mob.heading : bearToTgt;
-  const nextFacing = normDeg(curFacing + clamp(diffDeg(bearToTgt, curFacing), -turnRate * dt, turnRate * dt));
-  mob.heading = nextFacing; mob.facing = nextFacing;
-
-  if (now >= (mob.nextStrafeAt || 0)) {
-    mob.strafeDir = (mob.strafeDir || 1) * -1;
-    mob.nextStrafeAt = now + (mob.isZigzag ? 700 + Math.random() * 600 : 2000 + Math.random() * 2400);
-  }
-
-  let speed = mob.speedMps || 2.0;
-  if (mob.isBoss && mob.enraged) speed *= 1.35;
-  let moveBearing = bearToTgt;
-  const pref = mob.preferredRange || 18;
-
-  if (mob.isSuicide) {
-    moveBearing = bearToTgt;
-  } else if (mob.isZigzag) {
-    moveBearing = dist > 6 ? normDeg(bearToTgt + (mob.strafeDir || 1) * 42) : bearToTgt;
-  } else if (dist < pref * 0.65) {
-    moveBearing = normDeg(bearToTgt + 180 + (mob.strafeDir || 1) * 35);
-  } else if (dist <= pref * 1.25) {
-    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 90); speed *= 0.72;
-  } else if (mob.kind === "flanker" || mob.kind === "drone" || mob.isStealth) {
-    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 35);
-  }
-
-  const nextPos = offsetLatLng(mob.lat, mob.lng, speed * dt, moveBearing);
-  if (!site) { mob.lat = nextPos.lat; mob.lng = nextPos.lng; }
-  else if (Array.isArray(site.polygon) && site.polygon.length >= 3) {
-    if (isPointInPolygon(nextPos.lat, nextPos.lng, site.polygon)) { mob.lat = nextPos.lat; mob.lng = nextPos.lng; }
-  } else {
-    const maxR = site.isAirdrop ? AIRDROP_TRIGGER_M : (site.radiusM || SITE_TRIGGER_M);
-    if (distMeters(site.lat, site.lng, nextPos.lat, nextPos.lng) <= maxR - 4) { mob.lat = nextPos.lat; mob.lng = nextPos.lng; }
-  }
-  mob.dispLat = mob.lat; mob.dispLng = mob.lng;
-}
-
-export function serializeMobs(mobs) {
-  return (mobs || []).filter((m) => m && m.hp > 0).map((m) => ({
-    id: m.id, kind: m.kind, code: m.code, name: m.name, tier: m.tier || 1,
-    lat: Number(m.lat.toFixed(6)), lng: Number(m.lng.toFixed(6)), floor: m.floor || 1,
-    heading: Math.round(m.heading || 0), hp: Math.round(m.hp), maxHp: Math.round(m.maxHp || m.hp),
-    armor: Math.round(m.armor || 0), maxArmor: Math.round(m.maxArmor || 0),
-    riot: Boolean(m.riot), isBoss: Boolean(m.isBoss), enraged: Boolean(m.enraged),
-    chargeEndAt: m.chargeEndAt || 0, stunUntil: m.stunUntil || 0,
-  }));
-}
-
-export function deserializeMobs(rawList, prevList = []) {
-  const prevMap = new Map((prevList || []).map((m) => [m.id, m]));
-  return (rawList || []).map((r) => {
-    const prev = prevMap.get(r.id);
-    return { ...r, facing: typeof r.heading === "number" ? r.heading : 0, riotActive: Boolean(r.riot), dispLat: prev ? prev.dispLat : r.lat, dispLng: prev ? prev.dispLng : r.lng };
-  });
-}
-
-export function rollRandomDropItems(minCount = 1, maxCount = 2) {
-  const totalW = DUNGEON_DROP_POOL.reduce((s, it) => s + it.weight, 0);
-  const count = minCount + Math.floor(Math.random() * Math.max(1, maxCount - minCount + 1));
-  const out = [];
-  for (let i = 0; i < count; i++) {
-    let roll = Math.random() * totalW, picked = DUNGEON_DROP_POOL[0];
-    for (const item of DUNGEON_DROP_POOL) { roll -= item.weight; if (roll <= 0) { picked = item; break; } }
-    out.push({ id: picked.id, name: picked.name, icon: picked.icon });
-  }
-  return out;
-}
 
 export function getModeReward(modeId, difficulty, isLeader = true, isTest = false) {
   if (isTest) return { coins: 0, pts: 0, dropMin: 0, dropMax: 0 };
@@ -1249,7 +911,6 @@ export function getModeReward(modeId, difficulty, isLeader = true, isTest = fals
   return { coins: r.coins || 0, pts: isLeader ? (r.pts || 0) : (r.memberPts != null ? r.memberPts : (r.pts || 0)), dropMin: r.dropMin || 0, dropMax: r.dropMax || 0 };
 }
 
-// ── v10.5 每日 3 次「⚡ 60 秒遭遇戰」個人小型即時副本（無積分，通關才扣次數） ──
 function grantSkirmishSimpleSupply(st) {
   if (!st) return "";
   const roll = Math.random();
@@ -1278,9 +939,7 @@ export function startSkirmishRun(playerState) {
   if (v9Scene.skirmish) return { ok: false, error: "目前已在 60 秒遭遇戰中！" };
   if (v9Scene.roadMission) return { ok: false, error: "請先完成或放棄目前的道路委託" };
   if (now < (st.deadUntil || 0)) return { ok: false, error: "重生倒數中無法開啟遭遇戰" };
-  if (now < (st.shieldLockUntil || 0)) {
-    return { ok: false, error: `戰鬥冷卻中，請於 ${ctx.fmtMMSS(st.shieldLockUntil - now)} 後再試` };
-  }
+  if (now < (st.shieldLockUntil || 0)) return { ok: false, error: `戰鬥冷卻中，請於 ${ctx.fmtMMSS(st.shieldLockUntil - now)} 後再試` };
 
   const used = Number(st.daily?.skirmishCount || 0);
   if (!st.devTestMode && used >= SKIRMISH_DAILY_MAX) {
@@ -1299,7 +958,7 @@ export function startSkirmishRun(playerState) {
     const kind = pool[Math.floor(Math.random() * pool.length)];
     const mob = createMobFromArchetype(kind, st.lat, st.lng, [1, 2], 0.92, floor, now, 500 + i);
     const bear = normDeg(baseHeading + (i - 1.5) * 42 + (Math.random() * 18 - 9));
-    const dist = 9 + Math.random() * 13;
+    const dist = 10 + Math.random() * 12;
     const pos = offsetLatLng(st.lat, st.lng, dist, bear);
     mob.lat = pos.lat; mob.lng = pos.lng; mob.dispLat = pos.lat; mob.dispLng = pos.lng;
     mob.isSkirmishMob = true;
@@ -1307,12 +966,8 @@ export function startSkirmishRun(playerState) {
   }
 
   v9Scene.skirmish = {
-    id: nextV9Id("skirmish"),
-    startedAt: now,
-    expiresAt: now + SKIRMISH_DURATION_MS,
-    goal,
-    done: 0,
-    rewardCoins: SKIRMISH_REWARD_COINS,
+    id: nextV9Id("skirmish"), startedAt: now, expiresAt: now + SKIRMISH_DURATION_MS,
+    goal, done: 0, rewardCoins: SKIRMISH_REWARD_COINS,
   };
   v9Scene.active = true;
   ctx.playTone?.("npc");
@@ -1369,18 +1024,12 @@ function stepSkirmishMode(state, now) {
   if (Array.isArray(state.dungeonEnemies)) {
     let killedNow = 0;
     state.dungeonEnemies = state.dungeonEnemies.filter((m) => {
-      if (m && m.isSkirmishMob && m.hp <= 0) {
-        killedNow += 1;
-        return false;
-      }
+      if (m && m.isSkirmishMob && m.hp <= 0) { killedNow += 1; return false; }
       return true;
     });
     if (killedNow > 0) {
       sk.done = Math.min(sk.goal, sk.done + killedNow);
-      if (sk.done >= sk.goal) {
-        endSkirmishRun(state, true);
-        return;
-      }
+      if (sk.done >= sk.goal) { endSkirmishRun(state, true); return; }
       ctx.showToast?.(`⚡ 遭遇戰進度 (${sk.done}/${sk.goal})`, 1400);
       ctx.updateHudDom?.();
     }
@@ -1391,7 +1040,6 @@ function stepSkirmishMode(state, now) {
   }
 }
 
-// ── V10.0 全 7 種載具生成（支援組隊人數動態強化血甲） ──
 export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playerHeading = 0, distM = 28, extra = {}) {
   const now = ctx.now();
   const validKinds = new Set(["humvee", "pickup", "ugv", "apc", "ifv", "heli", "tank"]);
@@ -1418,36 +1066,21 @@ export function spawnArmoredVehicle(kind = "humvee", playerLat, playerLng, playe
 
   const pos = offsetLatLng(playerLat, playerLng, distM, playerHeading);
   const veh = {
-    id: nextV9Id(vKey),
-    kind: vKey,
-    isTank: vKey === "tank",
-    isHumvee: vKey === "humvee" || vKey === "pickup",
-    isPickup: vKey === "pickup",
-    isIfv: vKey === "ifv",
-    isUgv: vKey === "ugv",
-    isHeli: vKey === "heli",
-    isFlying: Boolean(cfg.isFlying),
-    isLow: Boolean(cfg.isLow),
-    altitudeM: cfg.altitudeM || 0,
-    rapidFire: Boolean(cfg.rapidFire),
-    canDeployTroops: Boolean(cfg.canDeployTroops),
-    deployedTroops: false,
-    tier,
-    name: cfg.name,
+    id: nextV9Id(vKey), kind: vKey,
+    isTank: vKey === "tank", isHumvee: vKey === "humvee" || vKey === "pickup",
+    isPickup: vKey === "pickup", isIfv: vKey === "ifv", isUgv: vKey === "ugv",
+    isHeli: vKey === "heli", isFlying: Boolean(cfg.isFlying), isLow: Boolean(cfg.isLow),
+    altitudeM: cfg.altitudeM || 0, rapidFire: Boolean(cfg.rapidFire),
+    canDeployTroops: Boolean(cfg.canDeployTroops), deployedTroops: false,
+    tier, name: cfg.name,
     lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, anchorLat: playerLat, anchorLng: playerLng,
     floor: ctx.getState?.()?.aiMode === "indoor" ? (ctx.getState?.()?.floor || 1) : 1,
     heading: normDeg(playerHeading + 90), turretHeading: normDeg(playerHeading + 180),
-    orbitDir: Math.random() < 0.5 ? 1 : -1,
-    speedMps: cfg.speedMps,
-    hp: Math.round(cfg.hp * hpScale),
-    maxHp: Math.round(cfg.hp * hpScale),
-    armor: Math.round(cfg.armor * armScale),
-    maxArmor: Math.round(cfg.armor * armScale),
-    dmg: Math.round(cfg.dmg * dmgScale),
-    range: cfg.range,
-    attackMs: cfg.attackMs,
-    nextAttackAt: now + (cfg.rapidFire ? 1600 : 3000),
-    chargeEndAt: 0, recoilUntil: 0,
+    orbitDir: Math.random() < 0.5 ? 1 : -1, speedMps: cfg.speedMps,
+    hp: Math.round(cfg.hp * hpScale), maxHp: Math.round(cfg.hp * hpScale),
+    armor: Math.round(cfg.armor * armScale), maxArmor: Math.round(cfg.armor * armScale),
+    dmg: Math.round(cfg.dmg * dmgScale), range: cfg.range, attackMs: cfg.attackMs,
+    nextAttackAt: now + (cfg.rapidFire ? 1600 : 3000), chargeEndAt: 0, recoilUntil: 0,
     rewardCoins: Math.round(cfg.coins * (tm.hp / refTm.hp)),
     rewardPts: extra.isNpcBounty ? 0 : Math.max(5, Math.round(cfg.pts * dmgScale)),
     ...extra,
@@ -1474,8 +1107,7 @@ function rollLootForCrate(tier) {
         id: picked.id, tier: picked.tier, icon: picked.icon || "📦",
         name: picked.name?.zh || picked.id,
         sellCoins: Math.max(20, Math.round((picked.sellCR || 200) / 30)),
-        weight: picked.weight || 0.3,
-        count: 1,
+        weight: picked.weight || 0.3, count: 1,
       };
     }
   }
@@ -1565,8 +1197,7 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
     vehicle.deployedTroops = true;
     const st = ctx.getState?.();
     if (st && Array.isArray(st.dungeonEnemies)) {
-      const deployKinds = ["rusher", "grunt"];
-      deployKinds.forEach((k, i) => {
+      ["rusher", "grunt"].forEach((k, i) => {
         const mob = createMobFromArchetype(k, vehicle.lat, vehicle.lng, [Math.max(1, (vehicle.tier || 2) - 1), vehicle.tier || 3], 1.0, st.floor || 1, now, 300 + i);
         mob.isExtractionMob = Boolean(vehicle.isExtractionPatrol);
         st.dungeonEnemies.push(mob);
@@ -1647,8 +1278,7 @@ export function spawnRoadNpcEvent(playerLat, playerLng, playerHeading = 0, force
 
   if (forceTest) {
     v9Scene.npcs = (v9Scene.npcs || []).filter((n) => !n.isTestEntity);
-    const sideOffsetBear = normDeg(playerHeading + (side === "right" ? 32 : -32));
-    npcPos = offsetLatLng(playerLat, playerLng, distM, sideOffsetBear);
+    npcPos = offsetLatLng(playerLat, playerLng, distM, normDeg(playerHeading + (side === "right" ? 32 : -32)));
   } else {
     const roadPt = pickRoadsidePoint(playerLat, playerLng, NPC_SPAWN_MIN_M, NPC_SPAWN_MAX_M, playerHeading);
     npcPos = { lat: roadPt.lat, lng: roadPt.lng };
@@ -1712,7 +1342,7 @@ function spawnNextRoadMissionTarget(st, rm) {
   if (!rm || rm.done >= rm.goal) return;
   const wp = rm.waypoints[Math.min(rm.wpIdx, rm.waypoints.length - 1)];
   const roadPt = rm.isTest
-    ? offsetLatLng(st.lat, st.lng, 4.5, normDeg((st.heading || 0) + (rm.done - 1) * 28))
+    ? offsetLatLng(st.lat, st.lng, 5.5, normDeg((st.heading || 0) + (rm.done - 1) * 28))
     : pickRoadsidePoint(st.lat, st.lng, 22, 42, wp ? wp.bear : (st.heading || 0));
   const d = Math.round(distMeters(st.lat, st.lng, roadPt.lat, roadPt.lng));
   const bear = bearingDeg(st.lat, st.lng, roadPt.lat, roadPt.lng);
@@ -1760,9 +1390,7 @@ function checkRoadMissionComplete(st) {
 }
 
 function pickPointInsidePark(site, playerLat, playerLng, isTest) {
-  if (isTest) {
-    return offsetLatLng(playerLat, playerLng, 14 + Math.random() * 10, Math.random() * 360);
-  }
+  if (isTest) return offsetLatLng(playerLat, playerLng, 14 + Math.random() * 10, Math.random() * 360);
   const cLat = site.centerLat ?? site.lat;
   const cLng = site.centerLng ?? site.lng;
   const poly = Array.isArray(site.polygon) && site.polygon.length >= 3 ? site.polygon : null;
@@ -1779,13 +1407,7 @@ function pickPointInsidePark(site, playerLat, playerLng, isTest) {
 
 function rotateExtractionExit(site, playerLat, playerLng, now, isTest, silent = false) {
   const pt = pickPointInsidePark(site, playerLat, playerLng, isTest);
-  const ex = {
-    id: nextV9Id("ext_exit"),
-    lat: pt.lat,
-    lng: pt.lng,
-    expiresAt: now + EXTRACTION_EXIT_ROTATE_MS,
-    label: "公園撤離點",
-  };
+  const ex = { id: nextV9Id("ext_exit"), lat: pt.lat, lng: pt.lng, expiresAt: now + EXTRACTION_EXIT_ROTATE_MS, label: "公園撤離點" };
   v9Scene.extractions = [ex];
   ctx.onSitesUpdated?.();
   if (!silent) {
@@ -1823,9 +1445,7 @@ function stepExtractionParkMode(state, now) {
   }
 
   const curExit = getActiveExtractionPoint();
-  if (!curExit || now >= curExit.expiresAt) {
-    rotateExtractionExit(dg.site, state.lat, state.lng, now, isTest, false);
-  }
+  if (!curExit || now >= curExit.expiresAt) rotateExtractionExit(dg.site, state.lat, state.lng, now, isTest, false);
 
   if (cyc.remainMin <= 15) {
     const mark = cyc.remainMin <= 1 ? 1 : (cyc.remainMin <= 5 ? 5 : (cyc.remainMin <= 10 ? 10 : 15));
@@ -1841,8 +1461,7 @@ function stepExtractionParkMode(state, now) {
     v9Scene.extractionLastDiff = cyc.difficulty;
     dg.difficulty = cyc.difficulty;
     dg.variant = {
-      ...dg.variant,
-      difficulty: cyc.difficulty,
+      ...dg.variant, difficulty: cyc.difficulty,
       label: cyc.isHard ? "大型公園突圍·困難 (T5~T7)" : "大型公園突圍·普通 (T1~T4)",
     };
     ctx.showToast?.(
@@ -1884,9 +1503,7 @@ function stepExtractionParkMode(state, now) {
     if (extCrates.length < 3) {
       const cPos = offsetLatLng(state.lat, state.lng, 16 + Math.random() * 26, Math.random() * 360);
       const r = Math.random();
-      const tier = cyc.isHard
-        ? (r < 0.15 ? 5 : (r < 0.50 ? 4 : 3))
-        : (r < 0.08 ? 4 : (r < 0.30 ? 3 : (r < 0.70 ? 2 : 1)));
+      const tier = cyc.isHard ? (r < 0.15 ? 5 : (r < 0.50 ? 4 : 3)) : (r < 0.08 ? 4 : (r < 0.30 ? 3 : (r < 0.70 ? 2 : 1)));
       spawnLootCrate(cPos.lat, cPos.lng, tier, `突圍物資箱 T${tier}`, { isExtractionDrop: true });
     }
   }
@@ -1898,15 +1515,9 @@ function stepExtractionParkMode(state, now) {
     const hasVeh = v9Scene.vehicles.some((v) => v.hp > 0);
 
     if (!hasVeh && roll < (cyc.isHard ? 0.38 : 0.28)) {
-      if (cyc.isHard) {
-        const hardVehs = ["heli", "ifv", "tank", "apc"];
-        const vKind = hardVehs[Math.floor(Math.random() * hardVehs.length)];
-        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, vKind === "heli" ? 38 : 30, { isExtractionPatrol: true, isTestEntity: isTest, teamCount });
-      } else {
-        const normVehs = ["humvee", "pickup", "ugv", "apc"];
-        const vKind = normVehs[Math.floor(Math.random() * normVehs.length)];
-        spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, 26, { isExtractionPatrol: true, isTestEntity: isTest, teamCount });
-      }
+      const vehPool = cyc.isHard ? ["heli", "ifv", "tank", "apc"] : ["humvee", "pickup", "ugv", "apc"];
+      const vKind = vehPool[Math.floor(Math.random() * vehPool.length)];
+      spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, vKind === "heli" ? 38 : (cyc.isHard ? 30 : 26), { isExtractionPatrol: true, isTestEntity: isTest, teamCount });
     } else if (aliveMobs < maxAliveMobs) {
       const extRange = cyc.isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
       const pool = cyc.isHard
@@ -1965,47 +1576,16 @@ function stepRandomFieldEvents(state, now) {
   }
 }
 
-function stepSpecialMobBehaviors(state, now) {
-  const mobs = state.dungeonEnemies;
-  if (!Array.isArray(mobs) || mobs.length === 0) return;
-  const playerAlive = now >= (state.deadUntil || 0) && !(state.inDungeon && state.dungeon?.spectating);
-
-  for (const mob of mobs) {
-    if (!mob) continue;
-    if (mob.hp <= 0 && mob.chainBlastM > 0 && !mob._chainBlasted) {
-      mob._chainBlasted = true;
-      ctx.playTone?.("explosion");
-      let hitCount = 0;
-      mobs.forEach((other) => {
-        if (!other || other.id === mob.id || other.hp <= 0) return;
-        const d = distMeters(mob.lat, mob.lng, other.lat, other.lng);
-        if (d <= mob.chainBlastM) {
-          other.hp = Math.max(0, other.hp - 65);
-          hitCount += 1;
-        }
-      });
-      if (hitCount > 0) ctx.showToast?.(`💥 爆裂衝鋒兵殉爆！連鎖重創周圍 ${hitCount} 名敵軍！`, 2000);
-      continue;
-    }
-
-    if (mob.hp > 0 && mob.isSuicide && playerAlive && now >= (mob.stunUntil || 0)) {
-      const d = distMeters(mob.lat, mob.lng, state.lat, state.lng);
-      if (d <= (mob.range || 5)) {
-        mob.hp = 0;
-        mob._chainBlasted = true;
-        ctx.playTone?.("explosion");
-        ctx.onPlayerHit?.(mob.dmg || 38, `${mob.name}自爆`, "torso", { isExplosive: true, isPve: true });
-      }
-    }
-  }
-}
-
 export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
   if (!state || !state.inGame) return;
   stepExtractionParkMode(state, now);
   stepSkirmishMode(state, now);
   stepRandomFieldEvents(state, now);
-  stepSpecialMobBehaviors(state, now);
+  stepSpecialMobBehaviors(state, now, {
+    playTone: ctx.playTone,
+    showToast: ctx.showToast,
+    onPlayerHit: ctx.onPlayerHit,
+  });
 
   if (v9Scene.bounty && now > v9Scene.bounty.expiresAt) {
     v9Scene.bounty = null;
@@ -2052,13 +1632,10 @@ export function spawnNPCByRole(role, playerLat, playerLng, playerHeading = 0, fo
   if (role === "road_npc") return spawnRoadNpcEvent(playerLat, playerLng, playerHeading, forceClose);
   const now = ctx.now();
 
-  // 修復週末夜行軍火商撞名 Bug：六日 18:00~02:00 (UTC+8) 優先刷出限時軍火商
   let evt = null;
   if (role === "merchant") {
     const weekendEvt = EVENT_SCHEDULES.find((e) => e.id === "evt_weekend_night_raid");
-    if (weekendEvt && isEventScheduleActive(weekendEvt, now)) {
-      evt = weekendEvt;
-    }
+    if (weekendEvt && isEventScheduleActive(weekendEvt, now)) evt = weekendEvt;
   }
   if (!evt) {
     evt = EVENT_SCHEDULES.find((e) => e.role === role && isEventScheduleActive(e, now))
@@ -2094,9 +1671,7 @@ function executeNpcOption(npc, opt) {
   const st = ctx.getState?.();
   if (!st || !opt) return;
   if (opt.action === "close") {
-    if (npc.isTestEntity && !v9Scene.roadMission) {
-      v9Scene.npcs = (v9Scene.npcs || []).filter((n) => n.id !== npc.id);
-    }
+    if (npc.isTestEntity && !v9Scene.roadMission) v9Scene.npcs = (v9Scene.npcs || []).filter((n) => n.id !== npc.id);
     closeNPCDialog();
     return;
   }
@@ -2144,15 +1719,12 @@ function executeNpcOption(npc, opt) {
   }
   if (opt.action === "start_armor_bounty") {
     v9Scene.bounty = {
-      type: "armor",
-      expiresAt: ctx.now() + (opt.durationSec || 180) * 1000,
-      rewardCoins: opt.rewardCoins || 380,
-      rewardPts: 0,
+      type: "armor", expiresAt: ctx.now() + (opt.durationSec || 180) * 1000,
+      rewardCoins: opt.rewardCoins || 380, rewardPts: 0,
     };
     npc.completed = true;
     if (!v9Scene.vehicles.some((v) => v.hp > 0)) {
-      const bountyKind = Math.random() < 0.5 ? "humvee" : "pickup";
-      spawnArmoredVehicle(bountyKind, st.lat, st.lng, st.heading || 0, 26, { isNpcBounty: true });
+      spawnArmoredVehicle(Math.random() < 0.5 ? "humvee" : "pickup", st.lat, st.lng, st.heading || 0, 26, { isNpcBounty: true });
     }
     ctx.playTone?.("npc"); ctx.showToast?.(`🎯 懸賞啟動！${opt.durationSec || 180} 秒內擊毀巡邏載具即領 ＋${v9Scene.bounty.rewardCoins} 幣`, 2600);
     ctx.updateHudDom?.(); closeNPCDialog(); return;
