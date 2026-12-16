@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.2 - 主機級藍牙手把控制、長壓蘑菇頭點按雙輪盤與全彈窗游標導航模組 (gamepad.js)
+// GLOBAL AR HUNT v10.5.2 - 主機級藍牙手把控制、長壓蘑菇頭點按雙輪盤與全彈窗／NPC 游標導航模組 (gamepad.js)
 // 1. 長壓 LB + 推蘑菇頭選擇 + 按下蘑菇頭 (L3/R3) 使用：7 格戰術用品輪盤；直接放開 LB 取消；短按 LB 快速補血
 // 2. 長壓 B  + 推蘑菇頭選擇 + 按下蘑菇頭 (L3/R3) 裝備：4 格投擲物輪盤；直接放開 B 取消；短按 B 快速切換/收起
 // 3. 十字鍵右直開包包、十字鍵左直開地圖、Start 開啟右上角 8 大功能快捷列（VR 模式按 Start 退出）
-// 4. 全彈窗通用手把導航：十字鍵/左搖桿移游標、LB/RB 切分頁、A 確認/換槍/切下拉、B 關閉、右搖桿捲動
+// 4. 全彈窗與 NPC 任務對話框通用手把導航：十字鍵/左搖桿移游標、LB/RB 切分頁、A 確認/換槍/接任務、B 關閉、右搖桿捲動
 // ==========================================================
 import { clamp, normDeg } from "./utils.js?v=9.0";
 
@@ -95,7 +95,7 @@ const padRuntime = {
   hudBarOpen: false,
   hudBarIdx: 0,
 
-  // 彈窗通用焦點導航狀態
+  // 彈窗與 NPC 對話框通用焦點導航狀態
   focusedEl: null,
   lastUiNavMs: 0,
 };
@@ -257,7 +257,6 @@ function confirmWheelSelection() {
   if (!picked) return false;
 
   closeWheelDom();
-  // 清空按下時間戳，放開 LB/B 時不再重複觸發短按或重開輪盤
   padRuntime.lbDownAt = 0;
   padRuntime.bDownAt = 0;
   triggerGamepadRumble("reload");
@@ -334,7 +333,7 @@ function executeHudBarAction(id) {
 }
 
 // ==========================================================
-// 三、全彈窗通用手把焦點導航引擎（包包換槍／商店／設定／地圖皆通用）
+// 三、全彈窗與 NPC 任務對話框通用手把焦點導航引擎
 // ==========================================================
 function clearUiFocus() {
   if (padRuntime.focusedEl) {
@@ -344,6 +343,8 @@ function clearUiFocus() {
 }
 
 function getActiveModalContainer() {
+  const npcEl = document.getElementById("npc-dialog-box");
+  if (npcEl && !npcEl.classList.contains("hidden")) return npcEl;
   const mapEl = document.getElementById("map-overlay");
   if (mapEl && !mapEl.classList.contains("hidden")) return mapEl;
   const bd = document.getElementById("modal-backdrop");
@@ -642,7 +643,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
   const rightY = applyDeadzone(axes[3]);
   const modalOpen = Boolean(deps.isModalOpen?.());
 
-  // ── 分支 A：任何彈窗或地圖開啟中 → 啟用全彈窗手把導航 ──
+  // ── 分支 A：任何彈窗、NPC 任務對話框或地圖開啟中 → 啟用全彈窗手把導航 ──
   if (modalOpen) {
     if (padRuntime.activeWheel) closeWheelDom();
     if (padRuntime.hudBarOpen) closeHudBar();
