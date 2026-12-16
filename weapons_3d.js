@@ -1,9 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.2 - 第一人稱真 3D 體素槍械、立體中空覘孔機瞄與殘血手部抖動 (weapons_3d.js 上半部)
+// GLOBAL AR HUNT v10.5.3 - 第一人稱真 3D 體素槍械、景深覘孔機瞄托底與殘血手部抖動 (weapons_3d.js 上半部)
 // 1. 內建全 110 支槍械真實外觀規格表 (REAL_WEAPON_SPECS)，涵蓋 9 大類真實塗裝、槍管、護木、槍托與專屬特徵
-// 2. 新增立體中空覘孔（3D Torus 環形覘孔＋兩側護耳＋微光點），精準對齊前方準星與視野中央
-// 3. 新增殘血／高壓狀態下 3D 槍身與雙手雙頻顫抖效果（鎮靜劑可有效抑震）
-// 4. 完整保留拋殼口 3D 校準、輕機槍射擊彈鏈捲動進彈與左手扶鏈換彈動畫
+// 2. 修正機瞄 1.12x 誤判高倍鏡隱藏槍身問題，並校準 3D 槍身托底位置以自然銜接 2D 景深中空覘孔
+// 3. 完整保留立體中空覘孔、殘血雙頻手部抖動、拋殼口 3D 校準、輕機槍射擊彈鏈捲動與左手扶鏈換彈
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -263,17 +262,14 @@ function addGlowSight(parent, x, y, z, color) {
 
 // ── v10.5.2 立體中空覘孔（3D 環形覘孔＋兩側保護護耳＋微光點，機瞄時直接透過孔洞瞄準前方準星） ──
 function addApertureRearSight(parent, yCenter, zPos, color = 0x334155, accColor = 0x2ef2b8) {
-  // 底座與兩側護耳
   addBox(parent, 0.034, 0.008, 0.020, color, [0, yCenter - 0.015, zPos], { metalness: 0.55 });
   addBox(parent, 0.005, 0.024, 0.016, color, [-0.0185, yCenter - 0.002, zPos], { metalness: 0.62 });
   addBox(parent, 0.005, 0.024, 0.016, color, [0.0185, yCenter - 0.002, zPos], { metalness: 0.62 });
-  // 中央立體中空覘孔環（內徑清晰透視，絕不擋準星）
   const ringGeom = new THREE.TorusGeometry(0.0125, 0.0028, 6, 14);
   const ringMat = getVoxelMaterial(0x1e293b, { metalness: 0.72, roughness: 0.32 });
   const ringMesh = new THREE.Mesh(ringGeom, ringMat);
   ringMesh.position.set(0, yCenter, zPos);
   parent.add(ringMesh);
-  // 覘孔左右微光基準點（夜戰／室內也能快速對齊中心）
   addBox(parent, 0.0032, 0.0032, 0.0032, accColor, [-0.0135, yCenter, zPos + 0.0025], { emissive: accColor, emissiveIntensity: 1.15 });
   addBox(parent, 0.0032, 0.0032, 0.0032, accColor, [0.0135, yCenter, zPos + 0.0025], { emissive: accColor, emissiveIntensity: 1.15 });
 }
@@ -534,7 +530,6 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
       addBox(boltGroup, 0.010, 0.020, 0.044, 0x0f172a, [slideW * 0.45, 0.036, -0.065]);
       addBox(boltGroup, 0.020, 0.020, 0.050, 0xcbd5e1, [0.004, 0.031, -0.068], { metalness: 0.85, roughness: 0.2 });
       if (st === "staccato" || st === "fnx45") addMuzzleBrake(gunGroup, zTip, 0.028, 0.015);
-      // 手槍三點式缺口照門（左右護塊＋中央缺口）
       addBox(boltGroup, 0.006, 0.011, 0.010, 0x1e293b, [-0.011, topY + 0.006, 0.028], { metalness: 0.65 });
       addBox(boltGroup, 0.006, 0.011, 0.010, 0x1e293b, [0.011, topY + 0.006, 0.028], { metalness: 0.65 });
       addGlowSight(boltGroup, -0.011, ironSightY, 0.031, acc);
@@ -1197,7 +1192,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `v1052full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v1053full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
@@ -1638,11 +1633,12 @@ export function updateAndRenderWeapon3D({
   }
   wasPumpReloading = Boolean(pumpReloadActive && isReloading);
 
-  // 區分「高倍光學瞄準鏡 (wantAds)」與「機械瞄準 (wantIron)」
+  // 區分「高倍光學瞄準鏡 (>=1.5x)」與「機械瞄準 (1.12x)」：就算 weapons_fx.js 被快取也不會誤藏槍身
   const canSight = !hidden && !isReloading && !isEquipping && actionHide < 0.2
     && !THROWABLE_IDS.has(modelId) && !riotActive;
-  const wantAds = canSight && zoom > 1 && !ironSight;
-  const wantIron = canSight && Boolean(ironSight);
+  const isIronMode = Boolean(ironSight || (zoom > 1.01 && zoom < 1.5));
+  const wantAds = canSight && zoom >= 1.5 && !isIronMode;
+  const wantIron = canSight && isIronMode;
 
   adsBlend += ((wantAds ? 1 : 0) - adsBlend) * Math.min(1, safeDt * (wantAds ? 11.5 : 13.5));
   if (adsBlend < 0.004) adsBlend = 0;
@@ -1656,7 +1652,7 @@ export function updateAndRenderWeapon3D({
 
   const scopeEl = document.getElementById("scope-overlay");
   if (scopeEl) {
-    if (zoom > 1 && !ironSight && !hidden) {
+    if (zoom >= 1.5 && !isIronMode && !hidden) {
       const scopeAlpha = clamp01((adsBlend - 0.56) / 0.36);
       scopeEl.style.opacity = String(scopeAlpha.toFixed(3));
       scopeEl.style.transform = `scale(${(1.07 - scopeAlpha * 0.07).toFixed(3)})`;
@@ -1687,9 +1683,9 @@ export function updateAndRenderWeapon3D({
   const hipY = isLandscape ? (riotActive ? -0.22 : -0.21) : (riotActive ? -0.25 : -0.24);
   const hipZ = isLandscape ? -0.52 : -0.56;
 
-  // 機械瞄準舉槍位置：將 3D 中空覘孔拉近並對齊視野正中央（X=0, Y=-ironSightY）
-  const ironTargetY = -(rig.ironSightY || 0.078);
-  const ironTargetZ = isLandscape ? -0.27 : -0.31;
+  // 機械瞄準舉槍位置：3D 槍身置中托底，銜接畫面中央的立體景深覘孔
+  const ironTargetY = -(rig.ironSightY || 0.078) - 0.055;
+  const ironTargetZ = isLandscape ? -0.40 : -0.44;
 
   const combinedEase = Math.max(adsEase, ironEase);
   let baseX = lerp(hipX, 0.0, combinedEase);
