@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.2 - AR 渲染、VR 雙眼 HUD、自然短曳光與 AI 視覺引擎 (renderer.js 上半部)
-// 1. 移除頭手分離槍口到準心虛線；新增手把移動槍口動態擴大散射面積（splitAimSpreadDeg）
-// 2. 彈道升級為「自然短曳光」：高速短尾光束飛掠＋彈著點火花與上浮傷害字
-// 3. VR 雙眼 HUD 重做：圓形雷達移至左上角、血甲條與隊友名冊移至左下角（左手模式自動鏡像至右上／右下）
-// 4. VR 底部同步顯示多目標互動提示（支援手把 A 鍵多任務／多副本清單選擇）
+// GLOBAL AR HUNT v10.5.3 - AR 渲染、景深中空覘孔、VR 雙眼 HUD 與 AI 視覺引擎 (renderer.js 上半部)
+// 1. 新增經典 FPS 景深模糊中空覘孔（Ghost Ring）與手槍三點式缺口照門，機瞄時自動隱藏十字準心
+// 2. 頭手分離支援開瞄準（機瞄／倍鏡）小幅度搖桿微調（±11% 水平 / ±9% 垂直）與甩槍動態擴圈
+// 3. 彈道維持「自然短曳光」：高速短尾光束飛掠＋彈著點火花與上浮傷害字
+// 4. VR 雙眼 HUD：左上角圓形雷達、左下角血甲與隊友名冊（左手自動鏡像）＋底部多目標互動提示
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer, getOnlineAllies } from "./party.js?v=9.0";
@@ -293,23 +293,24 @@ export function calcPitchLauncherDist(pitchDeg, weapon) {
   return Math.round(clamp(meta.midDist + (p / 35) * (meta.maxDist - meta.midDist), meta.midDist, meta.maxDist));
 }
 
-// ── v10.5.2 準心中心計算（對齊 VR 單眼寬度 ＋ 手把頭手分離偏移 ＋ 機瞄自動歸中 ＋ 殘血抖動） ──
+// ── v10.5.3 準心中心計算（對齊 VR 單眼寬度 ＋ 手把頭手分離偏移 ＋ 開瞄準小幅度微調 ＋ 殘血抖動） ──
 export function getCrosshairCenter(state, cw, ch, now) {
   const viewW = state?.vrMode ? cw * 0.5 : cw;
   const baseCx = viewW / 2;
   const baseCy = ch / 2;
 
-  const splitActive = Boolean(
-    state?.aimSplitEnabled && state?.gamepadConnected && (state?.scopeIdx || 0) === 0 && !state?.ironSightActive
-  );
-  const normX = splitActive ? clamp(Number(state.aimOffsetX || 0), -0.34, 0.34) : 0;
-  const normY = splitActive ? clamp(Number(state.aimOffsetY || 0), -0.26, 0.26) : 0;
+  const isAiming = Boolean((state?.scopeIdx || 0) > 0 || state?.ironSightActive);
+  const splitActive = Boolean(state?.aimSplitEnabled && state?.gamepadConnected);
+  const maxOffX = isAiming ? 0.11 : 0.34;
+  const maxOffY = isAiming ? 0.09 : 0.26;
+  const normX = splitActive ? clamp(Number(state.aimOffsetX || 0), -maxOffX, maxOffX) : 0;
+  const normY = splitActive ? clamp(Number(state.aimOffsetY || 0), -maxOffY, maxOffY) : 0;
 
   const cx = baseCx + normX * viewW;
   const cy = baseCy + normY * ch;
   const hp = Number(state?.hp ?? 100);
   if (hp >= 35 || hp <= 0) {
-    return { x: cx, y: cy, jitterPx: 0, splitActive, normX, normY, baseCx, baseCy };
+    return { x: cx, y: cy, jitterPx: 0, splitActive, isAiming, normX, normY, baseCx, baseCy };
   }
 
   const sedActive = now < (state?.sedativeUntil || 0);
@@ -318,10 +319,10 @@ export function getCrosshairCenter(state, cw, ch, now) {
   const t = now * 0.001;
   const jx = (Math.sin(t * 7.3) * 0.65 + Math.cos(t * 17.1) * 0.35) * amp;
   const jy = (Math.cos(t * 5.9) * 0.65 + Math.sin(t * 14.7) * 0.35) * amp;
-  return { x: cx + jx, y: cy + jy, jitterPx: amp, splitActive, normX, normY, baseCx, baseCy };
+  return { x: cx + jx, y: cy + jy, jitterPx: amp, splitActive, isAiming, normX, normY, baseCx, baseCy };
 }
 
-// ── v10.5.2 散佈計算（機械瞄準微幅縮圈 15% ＋ 頭手分離移動槍口動態擴圈） ──
+// ── v10.5.3 散佈計算（機械瞄準微幅縮圈 15% ＋ 頭手分離移動槍口動態擴圈） ──
 export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
   const cat = weapon?.cat || "";
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
@@ -1284,6 +1285,132 @@ function drawVrVitalsAndParty(ctx, viewW, ch, state, now) {
   ctx.restore();
 }
 
+// ── v10.5.3 經典 FPS 機械瞄具（景深模糊後照門＋清晰中空覘孔＋中央準星立柱與微光點） ──
+function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
+  const shotAge = now - (state.lastShotMs || 0);
+  const recKick = (shotAge >= 0 && shotAge < 130)
+    ? Math.sin((1 - shotAge / 130) * Math.PI * 0.5)
+    : 0;
+
+  const isPistol = weapon?.cat === "pistol";
+  const minDim = Math.min(viewW, ch);
+  const scale = 1 + recKick * 0.045;
+  const sx = cx;
+  const sy = cy - recKick * 7.5;
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.scale(scale, scale);
+
+  if (isPistol) {
+    // 手槍：經典三點式缺口照門（左右照門塊＋中央準星柱與三點微光）
+    const wRear = clamp(minDim * 0.17, 46, 78);
+    const hRear = clamp(minDim * 0.075, 22, 34);
+    const gap = clamp(minDim * 0.038, 12, 18);
+
+    ctx.fillStyle = "rgba(15, 23, 34, 0.92)";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.88)";
+    ctx.shadowBlur = 10;
+    ctx.fillRect(-wRear - gap * 0.5, -hRear * 0.15, wRear, hRear * 1.45);
+    ctx.fillRect(gap * 0.5, -hRear * 0.15, wRear, hRear * 1.45);
+    ctx.fillRect(-wRear - gap * 0.5, hRear * 0.55, wRear * 2 + gap, ch * 0.25);
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#111827";
+    const postW = Math.max(4, gap * 0.34);
+    ctx.fillRect(-postW * 0.5, -2, postW, hRear * 0.9);
+
+    ctx.fillStyle = "rgba(226, 232, 240, 0.85)";
+    ctx.beginPath();
+    ctx.arc(-gap * 0.5 - wRear * 0.22, hRear * 0.28, 2.8, 0, Math.PI * 2);
+    ctx.arc(gap * 0.5 + wRear * 0.22, hRear * 0.28, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#4ade80";
+    ctx.shadowColor = "#22c55e";
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.arc(0, 2, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  // 步槍／衝鋒槍／霰彈槍／輕機槍：經典中空圓形覘孔（Ghost Ring＋準星護環＋中央立柱）
+  const peepR = clamp(minDim * 0.115, 34, 54);
+  const outerRingThick = peepR * 0.72;
+  const frontR = peepR * 0.72;
+
+  // 1) 外層帶景深模糊的黑色後照門本體與圓形覘孔框（中空完全透視）
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
+  ctx.shadowBlur = 16;
+
+  ctx.fillStyle = "rgba(10, 14, 22, 0.86)";
+  ctx.beginPath();
+  ctx.rect(-peepR * 1.42, peepR * 0.72, peepR * 2.84, ch * 0.36);
+  ctx.fill();
+
+  ctx.strokeStyle = "rgba(10, 14, 22, 0.88)";
+  ctx.lineWidth = outerRingThick;
+  ctx.beginPath();
+  ctx.arc(0, 0, peepR + outerRingThick * 0.44, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  const innerGrad = ctx.createRadialGradient(0, 0, peepR * 0.65, 0, 0, peepR * 1.08);
+  innerGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
+  innerGrad.addColorStop(0.75, "rgba(8, 12, 18, 0.18)");
+  innerGrad.addColorStop(1, "rgba(8, 12, 18, 0.78)");
+  ctx.fillStyle = innerGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, peepR * 1.08, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 2) 前方清晰圓形準星護環（Front Hood）
+  ctx.strokeStyle = "#111827";
+  ctx.lineWidth = Math.max(3, peepR * 0.085);
+  ctx.beginPath();
+  ctx.arc(0, 0, frontR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = "#0f172a";
+  ctx.beginPath();
+  ctx.moveTo(-frontR * 0.42, frontR * 0.76);
+  ctx.lineTo(frontR * 0.42, frontR * 0.76);
+  ctx.lineTo(frontR * 0.56, peepR * 1.15);
+  ctx.lineTo(-frontR * 0.56, peepR * 1.15);
+  ctx.closePath();
+  ctx.fill();
+
+  // 3) 中央清晰立柱準星（尖端精準對齊畫面中心 (0, 0)）
+  const postW = Math.max(3.2, peepR * 0.09);
+  ctx.fillStyle = "#090d16";
+  ctx.beginPath();
+  ctx.moveTo(-postW * 0.45, 0);
+  ctx.lineTo(postW * 0.45, 0);
+  ctx.lineTo(postW * 0.75, frontR * 0.92);
+  ctx.lineTo(-postW * 0.75, frontR * 0.92);
+  ctx.closePath();
+  ctx.fill();
+
+  // 準星立柱下方白色微光點＋尖端微光準星點
+  ctx.fillStyle = "rgba(241, 245, 249, 0.9)";
+  ctx.beginPath();
+  ctx.arc(0, frontR * 0.62, Math.max(1.8, peepR * 0.042), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#4ade80";
+  ctx.shadowColor = "#22c55e";
+  ctx.shadowBlur = 5;
+  ctx.beginPath();
+  ctx.arc(0, 1.2, Math.max(1.8, peepR * 0.044), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
 export function renderArFrame({
   state, now, dt, weapon, zoom, acLock, isSpectating,
   medkitPickupM, medkitHeal, riotMaxHp, rocketBlastM, calcRocketDamage,
@@ -1572,7 +1699,7 @@ export function renderArFrame({
   if (chPos.splitActive) {
     const dMove = Math.hypot((chPos.normX || 0) - lastSplitNormX, (chPos.normY || 0) - lastSplitNormY);
     const moveVel = dMove / safeDt;
-    const targetSplitSpread = clamp(moveVel * 4.2, 0, 5.2);
+    const targetSplitSpread = clamp(moveVel * (chPos.isAiming ? 2.4 : 4.2), 0, chPos.isAiming ? 2.6 : 5.2);
     const curSplit = Number(state.splitAimSpreadDeg || 0);
     const rate = targetSplitSpread > curSplit ? 14 : 7.5;
     state.splitAimSpreadDeg = curSplit + (targetSplitSpread - curSplit) * Math.min(1, safeDt * rate);
@@ -2127,14 +2254,12 @@ export function renderArFrame({
         }
       });
 
-      // v10.5.2 方案一：自然短曳光（高速短尾光束飛掠＋彈著點火花＋上浮傷害字）
       state.tracers.forEach((tr) => {
         const totalDur = tr.label ? 240 : 180;
         const remain = Math.max(0, tr.endMs - now);
         const age = clamp(1 - remain / totalDur, 0, 1);
 
         ctx.save();
-        // 前 45% 時間繪製高速短尾光束（只呈現 22% 短段漸層，不再拉整條死板直線）
         if (age < 0.46) {
           const flyT = clamp(age / 0.32, 0, 1);
           const headT = 0.16 + flyT * 0.84;
@@ -2158,7 +2283,6 @@ export function renderArFrame({
           ctx.stroke();
         }
 
-        // 彈著點火花（命中後迅速綻放消散）
         if (age >= 0.16 && age < 0.72) {
           const sparkA = clamp(1 - (age - 0.16) / 0.56, 0, 1);
           const spR = 2.5 + (age - 0.16) * 14;
@@ -2177,7 +2301,6 @@ export function renderArFrame({
           }
         }
 
-        // 上浮傷害／部位文字
         if (tr.label) {
           ctx.globalAlpha = clamp(remain / 170, 0, 1);
           ctx.font = "bold 11.5px sans-serif";
@@ -2193,8 +2316,8 @@ export function renderArFrame({
       ctx.restore();
     }
 
-    // G) 頭手分離僅保留頭部中心微小參考點（已移除槍口到準心虛線）
-    if (chPos.splitActive) {
+    // G) 頭手分離僅保留腰射時的頭部中心微小參考點（開瞄準時自動隱藏避免干擾覘孔）
+    if (chPos.splitActive && !chPos.isAiming) {
       ctx.save();
       ctx.strokeStyle = "rgba(56, 189, 248, 0.42)";
       ctx.lineWidth = 1.2;
@@ -2204,7 +2327,7 @@ export function renderArFrame({
       ctx.restore();
     }
 
-    // H) 準心、投擲／榴彈爆圈與彈藥讀數
+    // H) 準心、中空景深覘孔、投擲／榴彈爆圈與彈藥讀數
     ctx.save();
     try {
       if (heldThrow) {
@@ -2302,39 +2425,6 @@ export function renderArFrame({
         ctx.fillStyle = isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa"));
         ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
       } else {
-        const isIron = Boolean(state.ironSightActive);
-        const adrC = getActiveAdrenaline(state, now) === "adrC";
-        const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
-        const spreadPx = clamp(effSpread * (viewW / (activeFovH / zoom)), 8, Math.min(viewW, ch) * 0.44);
-        const isLowHpShake = chPos.jitterPx > 0;
-        const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
-
-        ctx.save();
-        if (isIron) ctx.globalAlpha = 0.24;
-        ctx.strokeStyle = isLowHpShake
-          ? "rgba(248, 113, 113, 0.58)"
-          : (adrC ? "rgba(96, 165, 250, 0.55)" : "rgba(46, 242, 184, 0.5)");
-        ctx.setLineDash([4, 4]);
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(chPos.x, chPos.y, spreadPx, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.strokeStyle = crossCol;
-        ctx.lineWidth = 2;
-        const g = Math.min(spreadPx * 0.55, 42);
-        ctx.beginPath();
-        ctx.moveTo(chPos.x - g - 8, chPos.y); ctx.lineTo(chPos.x - g, chPos.y);
-        ctx.moveTo(chPos.x + g, chPos.y); ctx.lineTo(chPos.x + g + 8, chPos.y);
-        ctx.moveTo(chPos.x, chPos.y - g - 8); ctx.lineTo(chPos.x, chPos.y - g);
-        ctx.moveTo(chPos.x, chPos.y + g); ctx.lineTo(chPos.x, chPos.y + g + 8);
-        ctx.stroke();
-        ctx.fillStyle = isLowHpShake ? "#ef4444" : crossCol;
-        ctx.beginPath();
-        ctx.arc(chPos.x, chPos.y, 2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode
           ? "∞"
@@ -2343,6 +2433,43 @@ export function renderArFrame({
         const isEquipping = (state.equipUntil || 0) > now;
         const isActioning = (state.actionFx?.endAt || 0) > now;
         const isPumpReloading = Boolean(state.pumpReloadActive && isReloading);
+        const isIron = Boolean(state.ironSightActive);
+        const showAperture = isIron && !isReloading && !isEquipping && !isActioning && !state.riotActive;
+
+        if (showAperture) {
+          drawIronSightAperture(ctx, chPos.x, chPos.y, weapon, state, now, viewW, ch);
+        } else {
+          const adrC = getActiveAdrenaline(state, now) === "adrC";
+          const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
+          const spreadPx = clamp(effSpread * (viewW / (activeFovH / zoom)), 8, Math.min(viewW, ch) * 0.44);
+          const isLowHpShake = chPos.jitterPx > 0;
+          const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
+
+          ctx.save();
+          ctx.strokeStyle = isLowHpShake
+            ? "rgba(248, 113, 113, 0.58)"
+            : (adrC ? "rgba(96, 165, 250, 0.55)" : "rgba(46, 242, 184, 0.5)");
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(chPos.x, chPos.y, spreadPx, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.strokeStyle = crossCol;
+          ctx.lineWidth = 2;
+          const g = Math.min(spreadPx * 0.55, 42);
+          ctx.beginPath();
+          ctx.moveTo(chPos.x - g - 8, chPos.y); ctx.lineTo(chPos.x - g, chPos.y);
+          ctx.moveTo(chPos.x + g, chPos.y); ctx.lineTo(chPos.x + g + 8, chPos.y);
+          ctx.moveTo(chPos.x, chPos.y - g - 8); ctx.lineTo(chPos.x, chPos.y - g);
+          ctx.moveTo(chPos.x, chPos.y + g); ctx.lineTo(chPos.x, chPos.y + g + 8);
+          ctx.stroke();
+          ctx.fillStyle = isLowHpShake ? "#ef4444" : crossCol;
+          ctx.beginPath();
+          ctx.arc(chPos.x, chPos.y, 2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
 
         let ammoText = reserveAmmo !== null ? `${curAmmo}/${reserveAmmo}` : String(curAmmo);
         let ammoCol = curAmmo === 0 ? "#ff4d5e" : "#e8f5f2";
