@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5 - 主戰場核心控制器 (game.js 總串接覆蓋版 - 上半部)
+// GLOBAL AR HUNT v10.5.2 - 主戰場核心控制器 (game.js 總串接覆蓋版 - 上半部)
 // 1. 方案一 DEM 隱藏高程快取：戶外自動查詢地表高程並鎖定 1F，樓層控制僅於室內空間作戰模式解鎖
 // 2. 室內雙模式（通用人形 vs. 自拍穿著特徵）：純本機抽取 HSV 直方圖（不上傳照片）、強制 AI 人形驗證與撞衫提醒
-// 3. VR 雙眼 SBS 透視＋藍牙手把／雙分離 Joy-Con＋頭手分離瞄準系統完整整合
+// 3. VR 雙眼 SBS 透視＋藍牙手把／雙分離 Joy-Con＋頭手分離甩槍擴圈＋多目標／多副本／NPC 任務搖桿選擇器
 // 4. 機械瞄準系統（ar/br/smg/lmg/shotgun/pistol 無倍鏡時啟用；狙擊/射手/火箭/榴彈維持原版）＋60 秒遭遇戰＋擊殺嘲諷
 // ==========================================================
 import {
@@ -336,7 +336,7 @@ const state = {
   pendingCompassNudge: 0,
   sensorSrc: "待機中", floor: 1, lastSyncErr: "",
 
-  // v10.5 VR 雙眼透視＋藍牙手把與頭手分離瞄準
+  // v10.5.2 VR 雙眼透視＋藍牙手把與頭手分離瞄準
   vrMode: false,
   vrIpdMm: clamp(Number(localStorage.getItem(VR_IPD_KEY) || 64) || 64, 52, 76),
   gamepadConnected: false,
@@ -346,6 +346,7 @@ const state = {
   gamepadVibrate: localStorage.getItem(GP_VIB_KEY) !== "0",
   aimOffsetX: 0,
   aimOffsetY: 0,
+  splitAimSpreadDeg: 0,
 
   // v10.5 室內雙模式與穿著特徵
   indoorMatchMode: localStorage.getItem(INDOOR_MATCH_KEY) === "clothing" ? "clothing" : "generic",
@@ -1340,7 +1341,12 @@ function closeAllModals() {
 
 function isAnyModalOpen() {
   const bd = $("modal-backdrop");
-  return Boolean((bd && !bd.classList.contains("hidden")) || isTacMapOpen());
+  const npcBox = $("npc-dialog-box");
+  return Boolean(
+    (bd && !bd.classList.contains("hidden"))
+    || (npcBox && !npcBox.classList.contains("hidden"))
+    || isTacMapOpen()
+  );
 }
 
 async function initFirebase() {
@@ -1360,7 +1366,7 @@ async function initFirebase() {
     }
     fb = { ...authMod, ...fsMod };
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = "GLOBAL SERVER v10.5 3D · CLOUD ONLINE";
+    if (pillText) pillText.textContent = "GLOBAL SERVER v10.5.2 3D · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
@@ -3452,7 +3458,7 @@ async function enterBattlefield(isGoogle = false) {
   state.isDevChen = state.codename.trim().toLowerCase() === "chen";
   state.devTestMode = false; state.devGodMode = false; state.devBackupSnapshot = null; state.testVehicleSnapshot = null; state.testRoadSnapshot = null;
   state.isGoogle = isGoogle; state.sessionId = generateSessionId(); state.loginTs = nowMs(); state.acViolations = 0;
-  state.lastDamagedAt = 0; state.hpRegenActive = false; state.floor = 1; state.ironSightActive = false;
+  state.lastDamagedAt = 0; state.hpRegenActive = false; state.floor = 1; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
   state.forcedShieldUntil = state.loginTs + FORCE_PROTECT_MS;
   coverAmbientMean = null; coverDarkStreak = 0;
 
@@ -3501,7 +3507,7 @@ async function logoutToLobby(isKicked = false) {
   if (state.testVehicleSnapshot) restoreTestVehicleSnapshot("登出取消測試");
   if (state.testRoadSnapshot) restoreTestRoadSnapshot(false);
   state.inGame = false; state.firing = false; state.riotActive = false; state.rocketEquipped = false;
-  state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false;
+  state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
   state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiCrowdWarn = false;
   state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0;
   clearReloadState();
@@ -3810,18 +3816,67 @@ function cycleScopeZoom() {
   updateHudDom();
 }
 
+// ── v10.5.2 智慧多目標互動分流（1 個目標直接執行；2 個以上彈出清單供搖桿選擇） ──
 function triggerPrimaryContextInteract() {
-  const tryClick = (id) => {
+  const now = nowMs();
+  const actions = [];
+
+  const addBtnAction = (id, fallbackLabel) => {
     const el = $(id);
-    if (el && !el.classList.contains("hidden") && !el.disabled) { el.click(); return true; }
-    return false;
+    if (el && !el.classList.contains("hidden") && !el.disabled) {
+      actions.push({ label: (el.textContent || fallbackLabel).trim(), run: () => el.click() });
+    }
   };
-  if (tryClick("btn-extract-now")) return;
-  if (tryClick("btn-open-airdrop")) return;
-  if (tryClick("btn-context-action")) return;
-  if (tryClick("btn-context-crate")) return;
-  if (tryClick("btn-pickup-med")) return;
-  tryClick("btn-near-dungeon");
+
+  addBtnAction("btn-extract-now", "🚪 安全撤離");
+  addBtnAction("btn-open-airdrop", "📦 開啟空投寶箱");
+  addBtnAction("btn-context-action", "💬 NPC 對話／任務");
+  addBtnAction("btn-context-crate", "📦 開啟戰利品箱");
+  addBtnAction("btn-pickup-med", "💚 拾取醫療包");
+
+  if (!state.inDungeon && now >= state.deadUntil) {
+    const sites = getAllDungeonSites();
+    sites.forEach((s) => {
+      const d = s.isLargePark
+        ? getDistanceToLargeParkBoundary(state.lat, state.lng, s)
+        : distMeters(state.lat, state.lng, s.lat, s.lng);
+      const openMaxD = s.isTest ? 999 : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : 5);
+      if (d <= openMaxD) {
+        const v = getSiteVariant(s, now);
+        const icon = s.icon || v.icon || "🌲";
+        const distTxt = s.isTest ? "測試" : `${d.toFixed(1)}m`;
+        actions.push({
+          label: `${icon} ${s.name} [${v.shortTag}] (${distTxt})`,
+          run: () => openDungeonSiteModal(s),
+        });
+      }
+    });
+  }
+
+  if (actions.length === 0) return;
+  if (actions.length === 1) {
+    actions[0].run();
+    return;
+  }
+
+  const modal = $("modal-calib");
+  const titleEl = modal?.querySelector(".modal-head h3");
+  const list = $("calib-list");
+  if (titleEl) titleEl.textContent = `🎮 選擇互動目標 (${actions.length})`;
+  if (list) {
+    list.innerHTML = actions
+      .map((a, idx) => `<button type="button" class="btn-secondary js-multi-act" data-idx="${idx}">${escHtml(a.label)}</button>`)
+      .join("");
+    list.querySelectorAll(".js-multi-act").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pick = actions[Number(btn.dataset.idx)];
+        closeAllModals();
+        if (titleEl) titleEl.textContent = "🧭 選擇你正對準的目標";
+        pick?.run();
+      });
+    });
+  }
+  openModal("modal-calib");
 }
 
 function bindUiEvents() {
@@ -4036,6 +4091,8 @@ function bindUiEvents() {
 
   const openCalib = () => {
     requestIosSensorPermissionsSync(false);
+    const titleEl = $("modal-calib")?.querySelector(".modal-head h3");
+    if (titleEl) titleEl.textContent = "🧭 選擇你正對準的目標";
     const list = $("calib-list");
     if (list) {
       const candidates = [
@@ -4308,13 +4365,15 @@ function bindUiEvents() {
   }
   on("btn-logout", "click", () => logoutToLobby(false));
 
-  // ── 綁定藍牙手把戰鬥、雙輪盤與全介面導航回呼 (v10.5.1) ──
+  // ── 綁定藍牙手把戰鬥、雙輪盤與全介面／NPC 對話框導航回呼 (v10.5.2) ──
   initGamepad({
     getState: () => state,
     showToast,
     playTone,
     isModalOpen: isAnyModalOpen,
     onCloseModals: () => {
+      const npcBox = $("npc-dialog-box");
+      if (npcBox && !npcBox.classList.contains("hidden")) { $("btn-npc-close")?.click(); return; }
       if (isTacMapOpen()) closeTacMap();
       else closeAllModals();
     },
