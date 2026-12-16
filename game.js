@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.9 - 主戰場核心控制器 (game.js 瘦身總串接版)
-// 1. 串接 renderer.js?v=10.5.9：拔除火箭／榴彈／投擲自動鎖點，改採物理拋物線＋頭手分離搖桿控距＋落點散佈 (CEP)＋核心爆傷衰減
-// 2. 新增測試模式無限復活，以及於「🏆 排名」面板點擊「✨ 復活」遠端協助其他玩家立即復活
+// GLOBAL AR HUNT v10.6.0 - 主戰場核心控制器 (game.js 瘦身總串接版)
+// 1. 串接 buildings.js?v=10.6.0 與 map.js?v=10.6.0：部署進場、移動與手動重掃時自動刷新附近 320m 建築輪廓與樓層
+// 2. 完整保留物理拋物線、頭手分離搖桿控距、落點散佈 (CEP)、核心爆傷衰減與測試模式無限／遠端復活
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -16,7 +16,10 @@ import {
 } from "./party.js?v=9.0";
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, showMapAlert, setDungeonMarkers, updateTacMap,
-} from "./map.js?v=10.5";
+} from "./map.js?v=10.6.0";
+import {
+  refreshNearbyBuildings, getBuildingScanStatus,
+} from "./buildings.js?v=10.6.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M, INTERACT_RANGE_EXTRACT_M, DUNGEON_MODES,
   SKIRMISH_DAILY_MAX, startSkirmishRun, isSkirmishActive,
@@ -107,7 +110,7 @@ let pendingCqbInvite = false;
 let db = null, auth = null, fb = null;
 let unsubPlayers = null, unsubSelfSession = null, unsubHitEvents = null;
 let handledHitIds = new Set();
-let lastFrameMs = 0, lastSyncMs = 0, lastEnemyPruneMs = 0;
+let lastFrameMs = 0, lastSyncMs = 0, lastEnemyPruneMs = 0, lastBldgCheckMs = 0;
 let selectedDungeonSite = null, adTimerId = null, adState = null;
 
 function getActiveFovHNow() {
@@ -458,7 +461,7 @@ async function initFirebase() {
     catch (_) { db = fsMod.getFirestore(app); }
     fb = { ...authMod, ...fsMod };
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = "GLOBAL SERVER v10.5.9 3D · CLOUD ONLINE";
+    if (pillText) pillText.textContent = "GLOBAL SERVER v10.6.0 3D · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
@@ -1959,7 +1962,7 @@ function updateHudDom() {
   if ($("btn-dg-wipe-ad")) $("btn-dg-wipe-ad").textContent = `📺 看廣告復活（今日剩 ${adRem}/${AD_REVIVE_DAILY_MAX}）`;
 
   const dgStats = getDungeonStats();
-  if ($("set-dg-status")) $("set-dg-status").textContent = `${dgStats.osmStatus} · 載具 ${dgStats.v9Vehicles} / NPC ${dgStats.v9Npcs} / 寶箱 ${dgStats.v9Crates}`;
+  if ($("set-dg-status")) $("set-dg-status").textContent = `${dgStats.osmStatus} · ${getBuildingScanStatus()} · 載具 ${dgStats.v9Vehicles} / NPC ${dgStats.v9Npcs} / 寶箱 ${dgStats.v9Crates}`;
   if ($("set-dem-elev")) $("set-dem-elev").textContent = Number.isFinite(state.groundElev) ? `海拔 ${state.groundElev.toFixed(1)} m（背景快取）` : "偵測中…";
   if ($("set-ac-speed")) $("set-ac-speed").textContent = `${Math.round(state.speedKmh)} km/h (${state.moveState})`;
   if ($("set-ac-status")) $("set-ac-status").textContent = state.lastSyncErr ? `同步異常 (${state.lastSyncErr})` : (ac.locked ? "載具保護中 (40~180)" : `正常（違規 ${state.acViolations}/${MAX_AC_VIOLATIONS}）`);
@@ -2045,6 +2048,8 @@ async function enterBattlefield(isGoogle = false) {
   refreshGroundElevation(state.lat, state.lng, true);
   attachPlayersListener(); attachHitEventsListener(); attachDungeonSlotListener(db, fb);
   refreshNearbyParkSites(state.lat, state.lng, false).then(() => syncDungeonMapPins());
+  refreshNearbyBuildings(state.lat, state.lng, false);
+  lastBldgCheckMs = nowMs();
   startTutorial(false);
 
   if (pendingCqbInvite) {
@@ -2180,6 +2185,10 @@ function mainLoop(ts) {
 
   if (state.firing) fireOneShot();
   if (now - lastSyncMs >= 2500) syncSelf(false);
+  if (now - lastBldgCheckMs >= 15000) {
+    lastBldgCheckMs = now;
+    refreshNearbyBuildings(state.lat, state.lng, false);
+  }
   if (now - lastEnemyPruneMs >= 5000) {
     lastEnemyPruneMs = now;
     state.enemies.forEach((e, uid) => {
@@ -2785,10 +2794,13 @@ function bindUiEvents() {
   const selVar = $("sel-dg-test-variant");
   if (selVar) { selVar.value = getTestSiteVariant(); selVar.addEventListener("change", (e) => { setTestSiteVariant(e.target.value); syncDungeonMapPins(); }); }
   on("btn-dg-rescan", "click", async () => {
-    showToast("🌲 第 1 段掃描 2km 中小型公園與活動中心…", 1600);
-    await refreshNearbyParkSites(state.lat, state.lng, true);
+    showToast("🌲 正在掃描附近公園據點與建築輪廓…", 1600);
+    await Promise.all([
+      refreshNearbyParkSites(state.lat, state.lng, true),
+      refreshNearbyBuildings(state.lat, state.lng, true),
+    ]);
     syncDungeonMapPins(); updateHudDom();
-    showToast(`🌲 掃描完成：${getDungeonStats().osmStatus}`, 2200);
+    showToast(`🌲 掃描完成：${getDungeonStats().osmStatus} · ${getBuildingScanStatus()}`, 2600);
   });
   on("btn-dg-spawn-airdrop", "click", () => { spawnAirdropNow(state.lat, state.lng); syncDungeonMapPins(); });
   on("btn-dg-reset-cd", "click", () => { clearTestSiteCooldown(); showToast("⏱️ 已重置室內測試冷卻", 1400); });
