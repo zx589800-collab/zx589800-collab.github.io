@@ -1067,8 +1067,34 @@ export function renderArFrame({
           ctx.textAlign = "center";
           ctx.shadowColor = "rgba(0,0,0,0.92)";
           ctx.shadowBlur = 3;
-          ctx.fillStyle = mob.isRoadQuestMob ? "#fde047" : (isCharging ? "#fde047" : (isStunned ? "#93c5fd" : (isEnraged ? "#fca5a5" : (isThrowing ? "#fb923c" : (mob.kind === "jammer" ? "#67e8f9" : (mob.kind === "flamer" || mob.kind === "bomber" ? "#fdba74" : (isAiming ? "#fde047" : (isHealing ? "#4ade80" : "#ffffff"))))))));
-          const stateTag = isCharging ? " ⚡蓄力中!" : (isStunned ? " 💫暈眩" : (isEnraged ? " 🔥狂暴" : (isThrowing ? " 💣擲彈!" : (mob.kind === "flamer" && isAiming ? " 🔥噴火!" : (mob.kind === "jammer" ? " 📡干擾" : (mob.kind === "drone" ? " 🛸浮空" : (mob.kind === "fpv_drone" ? " 💥自爆機" : (mob.kind === "bomber" ? " 💣爆衝" : (mob.kind === "wardog" ? " 🐕戰犬" : (mob.kind === "stealth" ? " 👻迷彩" : (isAiming ? " 🎯瞄準" : (isHealing ? " ⛑️治療" : (isDashing ? " 💨突進" : ""))))))))))))));
+
+          let mobColor = "#ffffff";
+          if (mob.isRoadQuestMob || isCharging) mobColor = "#fde047";
+          else if (isStunned) mobColor = "#93c5fd";
+          else if (isEnraged) mobColor = "#fca5a5";
+          else if (isThrowing) mobColor = "#fb923c";
+          else if (mob.kind === "jammer") mobColor = "#67e8f9";
+          else if (mob.kind === "flamer" || mob.kind === "bomber") mobColor = "#fdba74";
+          else if (isAiming) mobColor = "#fde047";
+          else if (isHealing) mobColor = "#4ade80";
+          ctx.fillStyle = mobColor;
+
+          let stateTag = "";
+          if (isCharging) stateTag = " ⚡蓄力中!";
+          else if (isStunned) stateTag = " 💫暈眩";
+          else if (isEnraged) stateTag = " 🔥狂暴";
+          else if (isThrowing) stateTag = " 💣擲彈!";
+          else if (mob.kind === "flamer" && isAiming) stateTag = " 🔥噴火!";
+          else if (mob.kind === "jammer") stateTag = " 📡干擾";
+          else if (mob.kind === "drone") stateTag = " 🛸浮空";
+          else if (mob.kind === "fpv_drone") stateTag = " 💥自爆機";
+          else if (mob.kind === "bomber") stateTag = " 💣爆衝";
+          else if (mob.kind === "wardog") stateTag = " 🐕戰犬";
+          else if (mob.kind === "stealth") stateTag = " 👻迷彩";
+          else if (isAiming) stateTag = " 🎯瞄準";
+          else if (isHealing) stateTag = " ⛑️治療";
+          else if (isDashing) stateTag = " 💨突進";
+
           const tierLabel = mob.tier ? `[T${mob.tier}] ` : "";
           const questPrefix = mob.isRoadQuestMob ? "🎯任務·" : (mob.isSkirmishMob ? "⚡遭遇·" : "⬛ ");
           ctx.fillText(`${questPrefix}${tierLabel}${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4));
