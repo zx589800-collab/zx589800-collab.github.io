@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT v10.6.1 - 主戰場核心控制器 (game.js 瘦身總串接版)
 // 1. 新增 PvP 真實開火彈道落點同步 (fireToLat/fireToLng/fireSilenced/fireAuto) 與同位面遠距槍聲提示
-// 2. 串接 buildings.js?v=10.6.0、map.js?v=10.6.0 與 renderer.js?v=10.6.1
+// 2. 修正野外／副本小怪 100% 必中與一般小怪普攻隨機致殘問題，改為依距離與移動狀態計算命中率
 // 3. 完整保留物理拋物線、頭手分離搖桿控距、落點散佈 (CEP)、核心爆傷衰減與測試模式無限／遠端復活
 // ==========================================================
 import {
@@ -1422,6 +1422,28 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
   captureAcLedger(); renderWeaponStrip(); syncDungeonMapPins(); updateHudDom(); syncSelf(true);
 }
 
+// ── AI 命中率與命中部位計算（取代 100% 必中與一般怪隨機致殘） ──
+function calcMobHitChance(mob, distM) {
+  const kind = mob?.kind || "grunt";
+  let base = mob?.isSkirmishMob ? 0.58 : 0.65;
+  if (mob?.isBoss || kind === "sniper") base = 0.78;
+  else if (kind === "heavy_mg" || kind === "juggernaut" || kind === "flamer") base = 0.72;
+  const distDrop = kind === "sniper"
+    ? clamp((distM - 25) / 100, 0, 0.12)
+    : clamp((distM - 12) / 55, 0, 0.22);
+  const moveEvasion = state.moveState === "run" ? 0.16 : (state.moveState === "walk" ? 0.08 : 0);
+  return clamp(base - distDrop - moveEvasion, 0.28, 0.85);
+}
+
+function resolveMobHitZone(mob) {
+  const kind = mob?.kind || "grunt";
+  if (kind === "sniper") return Math.random() < 0.28 ? "head" : "torso";
+  if (mob?.isBoss || kind === "juggernaut" || kind === "heavy_mg" || kind === "wardog") {
+    return Math.random() < 0.12 ? "limb" : "torso";
+  }
+  return "torso";
+}
+
 function stepFieldMobsAi(now, dt) {
   if (state.inDungeon || !Array.isArray(state.dungeonEnemies) || state.dungeonEnemies.length === 0) return;
   if (now < (state.deadUntil || 0)) return;
@@ -1434,7 +1456,9 @@ function stepFieldMobsAi(now, dt) {
     stepMobMovement(mob, picked.target, picked.dist, null, now, dt);
     if (now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
       mob.nextAttackAt = now + (mob.attackMs || 1500);
-      applyPlayerDamage(mob.dmg || 9, mob.name || "遭遇戰敵軍", Math.random() < 0.25 ? "limb" : "torso", { isPve: true });
+      if (Math.random() <= calcMobHitChance(mob, picked.dist)) {
+        applyPlayerDamage(mob.dmg || 9, mob.name || "遭遇戰敵軍", resolveMobHitZone(mob), { isPve: true });
+      }
     }
   }
 }
@@ -1500,11 +1524,13 @@ function stepDungeonAi(now, dt) {
     if (!mob.chargeEndAt && now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
       mob.nextAttackAt = now + (mob.attackMs || 1500);
       if (mob.kind === "jammer") state.spreadDeg = Math.min(12, state.spreadDeg + 2.4);
-      applyPlayerDamage(
-        mob.dmg || 10, mob.name,
-        mob.kind === "sniper" ? (Math.random() < 0.35 ? "head" : "torso") : (Math.random() < 0.25 ? "limb" : "torso"),
-        { isExplosive: mob.kind === "flamer" || mob.kind === "grenadier" }
-      );
+      if (Math.random() <= calcMobHitChance(mob, picked.dist)) {
+        applyPlayerDamage(
+          mob.dmg || 10, mob.name,
+          resolveMobHitZone(mob),
+          { isExplosive: mob.kind === "flamer" || mob.kind === "grenadier" }
+        );
+      }
     }
   }
   $("boss-warn-banner")?.classList.toggle("hidden", !bossCharging);
