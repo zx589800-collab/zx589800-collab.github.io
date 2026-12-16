@@ -2,7 +2,7 @@
 // GLOBAL AR HUNT v10.6.0 - 戰術圓形雷達、OSM 圖磚快取、建築輪廓樓層與物理拋射落點計算 (radar.js)
 // 1. 供一般模式左上角雷達與 VR 雙眼圓形雷達共用 (renderRadarToContext / drawRadar)
 // 2. 串接 buildings.js?v=10.6.0：即時繪製半徑 150m 內建築物輪廓與水平正立樓層標籤（含防重疊過濾）
-// 3. 保留頭手分離虛擬仰角／方位換算 (getEffectiveBallisticAim)、拋物線物理落點與距離散佈半徑 (calcImpactScatterRadiusM)
+// 3. 修正火箭筒／40mm 榴彈射程上限，改依各武器實際 range 動態演算物理初速 v0，解除 220m/120m 硬鎖
 // ==========================================================
 import { $, clamp, toRad, normDeg, distMeters, bearingDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -125,19 +125,21 @@ export function getLauncherRangeMeta(weapon) {
     )
   );
   if (isGl) {
-    const maxDist = Math.min(120, Math.max(30, Number(weapon?.range) || 120));
+    const maxDist = Math.max(40, Number(weapon?.range) || 150);
     const midDist = Math.round(10 + (maxDist - 10) * 0.42);
+    const v0 = Math.sqrt(GRAVITY_MPS2 * Math.max(10, maxDist - LAUNCH_HEIGHT_M));
     return {
       isGrenadeLauncher: true, minDist: 10, maxDist, midDist, blastM: 10,
-      v0: 34.5, errBaseM: 1.5, errRate: 0.05, flightSpeedMps: 40,
+      v0, errBaseM: 1.5, errRate: 0.05, flightSpeedMps: 42,
       icon: "💥", label: "40mm 榴彈",
     };
   }
-  const maxDist = Math.min(220, Math.max(60, Number(weapon?.range) || 220));
+  const maxDist = Math.max(80, Number(weapon?.range) || 300);
   const midDist = Math.round(15 + (maxDist - 15) * 0.45);
+  const v0 = Math.sqrt(GRAVITY_MPS2 * Math.max(10, maxDist - LAUNCH_HEIGHT_M));
   return {
     isGrenadeLauncher: false, minDist: 15, maxDist, midDist, blastM: 15,
-    v0: 52, errBaseM: 1.2, errRate: 0.035, flightSpeedMps: 72,
+    v0, errBaseM: 1.2, errRate: 0.035, flightSpeedMps: 75,
     icon: "🚀", label: "反裝甲火箭",
   };
 }
