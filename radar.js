@@ -1,0 +1,504 @@
+// ==========================================================
+// GLOBAL AR HUNT v10.5.3 - 戰術圓形雷達、OSM 圖磚快取與拋射落點計算 (radar.js)
+// 1. 供一般模式左上角雷達與 VR 雙眼圓形雷達共用 (renderRadarToContext / drawRadar)
+// 2. 集中管理投擲物／榴彈／火箭仰角控距公式、副本區域遮蔽與多平面隔離判斷
+// ==========================================================
+import { $, clamp, toRad, distMeters, bearingDeg } from "./utils.js?v=9.0";
+import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
+import {
+  SITE_TRIGGER_M, AIRDROP_TRIGGER_M,
+  getAllDungeonSites, getSiteVariant, getSiteStatus, getV9SceneEntities,
+  getActiveExtractionPoint, isPointInPolygon,
+} from "./dungeon.js?v=10.0";
+
+export const RADAR_RANGE_M = 150;
+export const RADAR_PLAYER_RANGE_M = 1200;
+export const FOV_H_DEG = 58;
+export const FOV_H_LANDSCAPE_DEG = 74;
+export const FRAG_BLAST_M = 10;
+
+const RADAR_TILE_ZOOM = 17;
+const radarTileCache = new Map();
+let radarTagSynced = false;
+
+const SITE_COLORS = {
+  airdropNormal: "#f59e0b",
+  airdropHard: "#ef4444",
+  cooldown: "#64748b",
+  active: "#facc15",
+  activeSelf: "#38bdf8",
+};
+
+export const CRATE_RADAR_COLORS = {
+  1: "#d1d5db",
+  2: "#4ade80",
+  3: "#60a5fa",
+  4: "#c084fc",
+  5: "#fbbf24",
+};
+
+export const THROW_META = {
+  frag:  { icon: "💣", name: "破片手榴彈", color: "#fb923c", blastM: FRAG_BLAST_M },
+  smoke: { icon: "💨", name: "煙霧彈",     color: "#cbd5e1", blastM: 8 },
+  flash: { icon: "⚡", name: "閃光彈",     color: "#fde047", blastM: 8 },
+};
+
+export function isSameExtractionPlane(state, other) {
+  const selfInExt = Boolean(state?.inDungeon && state.dungeon?.modeId === "extraction");
+  const otherInExt = Boolean(other?.inExtraction);
+  if (selfInExt !== otherInExt) return false;
+  if (selfInExt && otherInExt) {
+    const selfId = String(state.dungeon?.site?.id || "");
+    const otherId = String(other?.extractionSiteId || "");
+    if (selfId && otherId && selfId !== otherId) return false;
+  }
+  return true;
+}
+
+export function isSameIndoorCqbPlane(state, other) {
+  const selfIndoor = state?.aiMode === "indoor";
+  const otherIndoor = Boolean(other?.inIndoorCqb);
+  return selfIndoor === otherIndoor;
+}
+
+export function isHiddenByDungeon(state, lat, lng) {
+  if (!state?.inDungeon || !state.dungeon?.site) return false;
+  const s = state.dungeon.site;
+  if (Array.isArray(s.polygon) && s.polygon.length >= 3) {
+    return isPointInPolygon(lat, lng, s.polygon);
+  }
+  const r = s.isAirdrop ? 65 : Math.max(85, s.radiusM || 80);
+  return distMeters(s.centerLat ?? s.lat, s.centerLng ?? s.lng, lat, lng) <= r;
+}
+
+export function calcPitchThrowDist(pitchDeg) {
+  const p = clamp(Number(pitchDeg) || 0, -45, 35);
+  if (p <= 0) return Math.round(clamp(17 + (p / 45) * 15, 2, 17));
+  return Math.round(clamp(17 + (p / 35) * 13, 17, 30));
+}
+
+export function getLauncherRangeMeta(weapon) {
+  const isGl = Boolean(
+    weapon && (
+      weapon.ammo === "40mm" ||
+      String(weapon.id || "").startsWith("G") ||
+      /榴彈|40mm|MGL|M32|M79|GL/i.test(String(weapon.name || ""))
+    )
+  );
+  if (isGl) {
+    const maxDist = Math.min(120, Math.max(30, Number(weapon?.range) || 120));
+    const midDist = Math.round(10 + (maxDist - 10) * 0.42);
+    return { isGrenadeLauncher: true, minDist: 10, maxDist, midDist, blastM: 10, icon: "💥", label: "40mm 榴彈" };
+  }
+  return { isGrenadeLauncher: false, minDist: 15, maxDist: 300, midDist: 110, blastM: 15, icon: "🚀", label: "反裝甲火箭" };
+}
+
+export function calcPitchLauncherDist(pitchDeg, weapon) {
+  const meta = getLauncherRangeMeta(weapon);
+  const p = clamp(Number(pitchDeg) || 0, -45, 35);
+  if (p <= 0) {
+    return Math.round(clamp(meta.midDist + (p / 45) * (meta.midDist - meta.minDist), meta.minDist, meta.midDist));
+  }
+  return Math.round(clamp(meta.midDist + (p / 35) * (meta.maxDist - meta.midDist), meta.midDist, meta.maxDist));
+}
+
+function resolveVariantColors(v) {
+  if (v?.color) return { color: v.color, stroke: v.strokeColor || "#ffffff" };
+  const id = v?.id || "";
+  if (id === "tower_normal") return { color: "#6366f1", stroke: "#e0e7ff" };
+  if (id === "tower_hard") return { color: "#a855f7", stroke: "#f3e8ff" };
+  if (id === "tower_hell") return { color: "#dc2626", stroke: "#fef08a" };
+  if (id === "boss_normal") return { color: "#ec4899", stroke: "#fce7f3" };
+  if (id === "boss_hard") return { color: "#f97316", stroke: "#ffedd5" };
+  if (id === "boss_hell") return { color: "#991b1b", stroke: "#fde047" };
+  if (id === "extraction_park") return { color: "#10b981", stroke: "#d1fae5" };
+  return { color: "#a855f7", stroke: "#ffffff" };
+}
+
+function mapRadarRadius(distM, R) {
+  return clamp(distM / RADAR_RANGE_M, 0, 1) * R;
+}
+
+function getRadarTileImage(z, x, y) {
+  const key = `osm_${z}/${x}/${y}`;
+  const cached = radarTileCache.get(key);
+  if (cached) return cached;
+  if (radarTileCache.size >= 48) {
+    const oldestKey = radarTileCache.keys().next().value;
+    if (oldestKey) radarTileCache.delete(oldestKey);
+  }
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+  radarTileCache.set(key, img);
+  return img;
+}
+
+function drawRadarStreetTiles(ctx, lat, lng, heading, cx, cy, R) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  const z = RADAR_TILE_ZOOM;
+  const n = 1 << z;
+  const latRad = toRad(clamp(lat, -85, 85));
+  const fx = ((lng + 180) / 360) * n;
+  const fy = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  const px = fx * 256;
+  const py = fy * 256;
+  const cxTile = Math.floor(fx);
+  const cyTile = Math.floor(fy);
+
+  const metersPerTilePx = (156543.03392 * Math.cos(latRad)) / n;
+  const drawScale = metersPerTilePx * (R / RADAR_RANGE_M);
+  const tileSize = 256 * drawScale;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.translate(cx, cy);
+  ctx.rotate(-toRad(heading || 0));
+  ctx.globalAlpha = 0.92;
+
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const tx = ((cxTile + dx) % n + n) % n;
+      const ty = cyTile + dy;
+      if (ty < 0 || ty >= n) continue;
+      const img = getRadarTileImage(z, tx, ty);
+      if (img && img.complete && img.naturalWidth > 0) {
+        const drawX = ((cxTile + dx) * 256 - px) * drawScale;
+        const drawY = (ty * 256 - py) * drawScale;
+        ctx.drawImage(img, drawX, drawY, tileSize + 0.6, tileSize + 0.6);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// ── 共用圓形雷達繪製器（一般左上角雷達與 VR 雙眼圓形雷達共用） ──
+export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, dungeonSites = null, weapon = null, compact = false) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(6, 14, 22, 0.84)";
+  ctx.fill();
+  ctx.restore();
+
+  drawRadarStreetTiles(ctx, state.lat, state.lng, state.heading, cx, cy, R);
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.34)";
+  ctx.lineWidth = 1;
+  [0.33, 0.66, 1].forEach((k) => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * k, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - R);
+  ctx.lineTo(cx, cy + R);
+  ctx.moveTo(cx - R, cy);
+  ctx.lineTo(cx + R, cy);
+  ctx.stroke();
+
+  const radarFovH = state?.vrMode ? 62 : (window.innerWidth > window.innerHeight ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG);
+  ctx.fillStyle = "rgba(16, 185, 129, 0.26)";
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, R, -Math.PI / 2 - toRad(radarFovH / 2), -Math.PI / 2 + toRad(radarFovH / 2));
+  ctx.closePath();
+  ctx.fill();
+
+  const nAng = toRad(-state.heading - 90);
+  const nx = cx + Math.cos(nAng) * (R - (compact ? 7 : 9));
+  const ny = cy + Math.sin(nAng) * (R - (compact ? 7 : 9)) + 3;
+  ctx.font = compact ? "bold 8px sans-serif" : "bold 9.5px sans-serif";
+  ctx.textAlign = "center";
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.strokeText("N", nx, ny);
+  ctx.fillStyle = "#0f172a";
+  ctx.fillText("N", nx, ny);
+
+  if (state.inDungeon && state.dungeon?.site) {
+    const s = state.dungeon.site;
+    const refLat = s.centerLat ?? s.lat;
+    const refLng = s.centerLng ?? s.lng;
+    const maxR = s.isAirdrop ? AIRDROP_TRIGGER_M : (s.radiusM || SITE_TRIGGER_M);
+    const d = distMeters(state.lat, state.lng, refLat, refLng);
+    const a = toRad(bearingDeg(state.lat, state.lng, refLat, refLng) - state.heading - 90);
+    const rr = (d / RADAR_RANGE_M) * R;
+    const sx = cx + Math.cos(a) * rr;
+    const sy = cy + Math.sin(a) * rr;
+    const zoneR = (maxR / RADAR_RANGE_M) * R;
+    const isOob = Boolean(state.dungeon.oobUntil);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.strokeStyle = isOob ? "rgba(220, 38, 38, 0.95)" : "rgba(217, 119, 6, 0.85)";
+    ctx.lineWidth = isOob ? 2.0 : 1.4;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.arc(sx, sy, zoneR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
+  const isLauncher = !heldThrow && Boolean(state.rocketEquipped || weapon?.cat === "launcher" || weapon?.ammo === "40mm");
+  if (isLauncher || heldThrow) {
+    const tMeta = heldThrow ? (THROW_META[heldThrow] || THROW_META.frag) : null;
+    const lMeta = isLauncher ? getLauncherRangeMeta(weapon) : null;
+    const aimDist = heldThrow
+      ? clamp(state.throwPreviewDist ?? calcPitchThrowDist(state.pitch), 2, 30)
+      : clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(state.pitch, weapon), lMeta.minDist, lMeta.maxDist);
+    const aimBlast = heldThrow ? tMeta.blastM : (lMeta?.blastM || rocketBlastM);
+    const ry = cy - mapRadarRadius(aimDist, R);
+    const blastR = Math.max(3.5, (aimBlast / RADAR_RANGE_M) * R);
+    const danger = (!heldThrow || heldThrow === "frag") && aimDist <= aimBlast;
+    ctx.save();
+    ctx.strokeStyle = danger ? "#dc2626" : (tMeta ? tMeta.color : "#ea580c");
+    ctx.fillStyle = danger
+      ? "rgba(239,68,68,0.32)"
+      : (heldThrow === "smoke" ? "rgba(100,116,139,0.3)" : (heldThrow === "flash" ? "rgba(234,179,8,0.32)" : "rgba(249,115,22,0.28)"));
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.arc(cx, ry, blastR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx, ry);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const dotScale = compact ? 0.78 : 1.0;
+
+  const plotDot = (lat, lng, color, size, strokeCol = "#ffffff", lineW = 1.3, maxDistM = RADAR_RANGE_M) => {
+    const d = distMeters(state.lat, state.lng, lat, lng);
+    if (d > maxDistM) return;
+    const a = toRad(bearingDeg(state.lat, state.lng, lat, lng) - state.heading - 90);
+    const r = d <= RADAR_RANGE_M ? (d / RADAR_RANGE_M) * R : (R - 2.8);
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px, py, size * dotScale, 0, Math.PI * 2);
+    ctx.fill();
+    if (strokeCol) {
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = lineW * dotScale;
+      ctx.stroke();
+    }
+  };
+
+  const plotEnemyArrow = (lat, lng, color, size, strokeCol = "#ffffff", maxDistM = RADAR_PLAYER_RANGE_M, entityHeading = null) => {
+    const d = distMeters(state.lat, state.lng, lat, lng);
+    if (d > maxDistM) return;
+    const bearRad = toRad(bearingDeg(state.lat, state.lng, lat, lng) - state.heading - 90);
+    const inside = d <= RADAR_RANGE_M;
+    const r = inside ? (d / RADAR_RANGE_M) * R : (R - 2.8);
+    const px = cx + Math.cos(bearRad) * r;
+    const py = cy + Math.sin(bearRad) * r;
+    const rot = (inside && typeof entityHeading === "number" && !Number.isNaN(entityHeading))
+      ? toRad(entityHeading - state.heading - 90)
+      : bearRad;
+    const sz = clamp(size + 0.8, 3.8, 5.2) * dotScale;
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(rot);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(sz * 1.25, 0);
+    ctx.lineTo(-sz * 0.85, -sz * 0.82);
+    ctx.lineTo(-sz * 0.42, 0);
+    ctx.lineTo(-sz * 0.85, sz * 0.82);
+    ctx.closePath();
+    ctx.fill();
+    if (strokeCol) {
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 1.1 * dotScale;
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  if (state.inDungeon && state.dungeon?.modeId === "extraction") {
+    const ex = getActiveExtractionPoint();
+    if (ex) {
+      const d = distMeters(state.lat, state.lng, ex.lat, ex.lng);
+      const a = toRad(bearingDeg(state.lat, state.lng, ex.lat, ex.lng) - state.heading - 90);
+      const inside = d <= RADAR_RANGE_M;
+      const r = inside ? (d / RADAR_RANGE_M) * R : (R - 3.5);
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      const pulse = (Math.sin(now * 0.008) + 1) * 0.5;
+
+      ctx.save();
+      ctx.translate(px, py);
+      if (inside) {
+        ctx.strokeStyle = `rgba(34, 197, 94, ${0.45 + pulse * 0.5})`;
+        ctx.lineWidth = 1.4 * dotScale;
+        ctx.beginPath();
+        ctx.arc(0, 0, (5.5 + pulse * 4.5) * dotScale, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.rotate(Math.PI * 0.25);
+        const sq = 4 * dotScale;
+        ctx.fillStyle = "#22c55e";
+        ctx.fillRect(-sq, -sq, sq * 2, sq * 2);
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.4 * dotScale;
+        ctx.strokeRect(-sq, -sq, sq * 2, sq * 2);
+      } else {
+        ctx.rotate(a);
+        ctx.fillStyle = "#22c55e";
+        ctx.beginPath();
+        ctx.moveTo(6.2 * dotScale, 0);
+        ctx.lineTo(-4.2 * dotScale, -4.2 * dotScale);
+        ctx.lineTo(-2.0 * dotScale, 0);
+        ctx.lineTo(-4.2 * dotScale, 4.2 * dotScale);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.3 * dotScale;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
+  sites.forEach((s) => {
+    if (s.isAirdrop) {
+      plotDot(s.lat, s.lng, s.difficulty === "hard" ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal, 3.4, "#ffffff", 1.3, RADAR_PLAYER_RANGE_M);
+      return;
+    }
+    const v = getSiteVariant(s, now);
+    const vc = resolveVariantColors(v);
+    const st = getSiteStatus(s, state, now);
+    const pLat = s.isLargePark ? (s.centerLat ?? s.lat) : s.lat;
+    const pLng = s.isLargePark ? (s.centerLng ?? s.lng) : s.lng;
+    if (st.status === "cooldown") {
+      plotDot(pLat, pLng, SITE_COLORS.cooldown, 3.0, "#ffffff", 1.1, RADAR_PLAYER_RANGE_M);
+    } else if (st.status === "active") {
+      plotDot(pLat, pLng, vc.color, 3.6, st.isMine ? SITE_COLORS.activeSelf : SITE_COLORS.active, 1.6, RADAR_PLAYER_RANGE_M);
+    } else {
+      const isHell = v.difficulty === "hell";
+      plotDot(pLat, pLng, vc.color, isHell ? 3.8 : 3.2, "#ffffff", isHell ? 1.5 : 1.2, RADAR_PLAYER_RANGE_M);
+    }
+  });
+
+  const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
+  const v9 = getV9SceneEntities?.();
+  if (v9) {
+    if (!isTestDg) {
+      (v9.crates || []).forEach((c) => {
+        if (!c || c.opened) return;
+        if (state.inDungeon && !c.isExtractionDrop && isHiddenByDungeon(state, c.lat, c.lng)) return;
+        if (c.isRoadQuestItem) {
+          plotDot(c.lat, c.lng, "#f59e0b", Math.floor(now / 300) % 2 === 0 ? 4.4 : 3.2, "#ffffff", 1.6, RADAR_PLAYER_RANGE_M);
+        } else {
+          plotDot(c.lat, c.lng, CRATE_RADAR_COLORS[c.tier] || "#f59e0b", 3.0, "#0f172a", 1.1, RADAR_RANGE_M);
+        }
+      });
+    }
+    (v9.npcs || []).forEach((n) => {
+      if (!n) return;
+      if (state.inDungeon && isHiddenByDungeon(state, n.lat, n.lng)) return;
+      plotDot(n.lat, n.lng, PARTY_COLORS.npc || "#a855f7", 3.6, "#ffffff", 1.3, RADAR_RANGE_M);
+    });
+    (v9.vehicles || []).forEach((v) => {
+      if (!v || (v.hp ?? 0) <= 0) return;
+      const vCol = (v.isHeli || v.kind === "heli") ? "#38bdf8" : ((v.isHumvee || v.kind === "humvee" || v.kind === "pickup") ? "#eab308" : (PARTY_COLORS.vehicle || "#f97316"));
+      plotDot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, vCol, 4.4, "#ffffff", 1.4, RADAR_PLAYER_RANGE_M);
+    });
+  }
+
+  state.medkits.forEach((m) => plotDot(m.lat, m.lng, "#10b981", 2.6, "#ffffff", 1.1, RADAR_RANGE_M));
+
+  state.enemies.forEach((e) => {
+    if ((e.deadUntil || 0) > now) return;
+    const ally = isAllyPlayer(e, state);
+    if (!ally && !isSameExtractionPlane(state, e)) return;
+    if (!ally && !isSameIndoorCqbPlane(state, e)) return;
+    if (!ally && state.aiMode !== "indoor" && e.inCover && !e.peeking) return;
+    const lat = e.dispLat ?? e.lat;
+    const lng = e.dispLng ?? e.lng;
+    const shielded = Boolean(e.shieldOn || e.npcSafe || (e.riotActive && (e.riotHp || 0) > 0));
+    if (ally) {
+      plotDot(lat, lng, PARTY_COLORS.ally, 3.8, shielded ? PARTY_COLORS.shield : "#ffffff", 1.4, RADAR_PLAYER_RANGE_M);
+    } else {
+      plotEnemyArrow(
+        lat, lng,
+        shielded ? PARTY_COLORS.shield : PARTY_COLORS.enemy,
+        3.8,
+        shielded ? PARTY_COLORS.enemy : "#ffffff",
+        RADAR_PLAYER_RANGE_M,
+        typeof e.heading === "number" ? e.heading : null
+      );
+    }
+  });
+
+  if (Array.isArray(state.dungeonEnemies)) {
+    state.dungeonEnemies.forEach((mob) => {
+      if ((mob.hp ?? 1) <= 0) return;
+      const isQuestMob = Boolean(mob.isRoadQuestMob);
+      plotDot(
+        mob.dispLat ?? mob.lat,
+        mob.dispLng ?? mob.lng,
+        isQuestMob ? "#facc15" : PARTY_COLORS.dungeon,
+        mob.isBoss ? 4.6 : (isQuestMob ? 4.2 : 3.5),
+        isQuestMob ? "#dc2626" : "#ffffff",
+        1.4,
+        isQuestMob ? RADAR_PLAYER_RANGE_M : RADAR_RANGE_M
+      );
+    });
+  }
+  if (state.targetsEnabled) {
+    state.targets.forEach((t) => {
+      const sh = Boolean(t.riotActive && (t.riotHp || 0) > 0);
+      plotEnemyArrow(t.lat, t.lng, sh ? PARTY_COLORS.shield : "#f59e0b", 3.5, "#0f172a", RADAR_RANGE_M, null);
+    });
+  }
+  if (Math.floor(now / 150) % 2 === 0) {
+    state.flyingGrenades.forEach((g) => plotDot(g.lat, g.lng, g.type === "flash" ? PARTY_COLORS.flash : (g.type === "frag" ? "#ef4444" : "#64748b"), 3.4, "#ffffff", 1.1, RADAR_RANGE_M));
+    state.flyingRockets.forEach((rk) => plotDot(rk.lat, rk.lng, "#ea580c", 3.8, "#ffffff", 1.1, RADAR_RANGE_M));
+  }
+
+  ctx.fillStyle = "#22c55e";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 3.6 * dotScale, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.6 * dotScale;
+  ctx.stroke();
+
+  if (compact) {
+    ctx.strokeStyle = "rgba(46, 242, 184, 0.72)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon = null) {
+  const rc = $("radar-canvas");
+  if (!rc) return;
+  if (!radarTagSynced) {
+    const tagEl = $("radar-tag");
+    if (tagEl) tagEl.textContent = `RADAR ${RADAR_RANGE_M}m · 地圖`;
+    radarTagSynced = true;
+  }
+
+  const ctx = rc.getContext("2d");
+  const W = rc.width;
+  const H = rc.height;
+  ctx.clearRect(0, 0, W, H);
+  renderRadarToContext(ctx, W / 2, H / 2, W / 2 - 4, state, now, rocketBlastM, dungeonSites, weapon, false);
+}
