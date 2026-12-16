@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.8 - AR 渲染、手槍純 3D 機瞄微光點、VR 雙眼透視與輕量彈道下墜引擎 (renderer.js)
-// 1. 雷達與 OSM 圖磚繪製抽離至 radar.js?v=10.5.3；AI 視覺配對抽離至 ai_matcher.js?v=10.5.3
-// 2. 手槍機瞄移除 2D 照門疊圖，僅保留中央微光輔助點，完全交由 weapons_3d.js 真 3D 滑套三點夜光準星對齊
-// 3. 完整保留分槍種輕量彈道下墜、開鏡動態 BDC 密位刻度線、開鏡佈彈縮圈與 VR 雙眼透視
+// GLOBAL AR HUNT v10.5.9 - AR 渲染、手槍純 3D 機瞄、物理拋射散佈圈與輕量彈道下墜引擎 (renderer.js)
+// 1. 串接 radar.js?v=10.5.9：匯入頭手分離虛擬仰角 (getEffectiveBallisticAim) 與拋射散佈半徑 (calcImpactScatterRadiusM)
+// 2. 投擲物與火箭／榴彈準心新增落點散佈內圈 (CEP) 與測距對齊提示，移除自動鎖定字樣
+// 3. 完整保留手槍純 3D 機瞄、分槍種輕量彈道下墜、開鏡 BDC 密位刻度線與 VR 雙眼透視
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer, getOnlineAllies } from "./party.js?v=9.0";
@@ -28,9 +28,10 @@ import {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
   FRAG_BLAST_M, CRATE_RADAR_COLORS, THROW_META,
   isSameExtractionPlane, isSameIndoorCqbPlane, isHiddenByDungeon,
-  calcPitchThrowDist, getLauncherRangeMeta, calcPitchLauncherDist,
+  getEffectiveBallisticAim, calcPitchThrowDist, getLauncherRangeMeta,
+  calcPitchLauncherDist, calcImpactScatterRadiusM,
   renderRadarToContext, drawRadar,
-} from "./radar.js?v=10.5.3";
+} from "./radar.js?v=10.5.9";
 import {
   INDOOR_PRESENCE_MAX_M, INDOOR_CLOTHING_MAX_M,
   compareClothingSig, applyAiVisualMatching,
@@ -38,7 +39,8 @@ import {
 
 export {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
-  calcPitchThrowDist, getLauncherRangeMeta, calcPitchLauncherDist,
+  getEffectiveBallisticAim, calcPitchThrowDist, getLauncherRangeMeta,
+  calcPitchLauncherDist, calcImpactScatterRadiusM,
   drawRadar, compareClothingSig,
 };
 
@@ -1500,16 +1502,27 @@ export function renderArFrame({
     try {
       if (heldThrow) {
         const meta = THROW_META[heldThrow] || THROW_META.frag;
-        const aimDist = clamp(state.throwPreviewDist ?? calcPitchThrowDist(state.pitch), 2, 30);
-        const lockedLabel = state.throwLockedName || "";
+        const aim = getEffectiveBallisticAim(state, activeFovH);
+        const aimDist = clamp(state.throwPreviewDist ?? calcPitchThrowDist(aim.effPitch), 2, 30);
+        const errM = calcImpactScatterRadiusM(aimDist, true, null, state);
+        const rangedName = state.throwLockedName || "";
+        const rangedDist = Number(state.throwTargetDist || 0);
         const danger = heldThrow === "frag" && aimDist <= FRAG_BLAST_M;
-        const col = danger ? "#ff4d5e" : meta.color;
+        const distMatch = rangedDist > 0 && Math.abs(aimDist - rangedDist) <= Math.max(2, errM);
+        const col = danger ? "#ff4d5e" : (distMatch ? "#4ade80" : meta.color);
         const ringR = clamp((meta.blastM / Math.max(aimDist, 6)) * 78, 16, 74);
+        const errR = clamp(ringR * (errM / Math.max(1, meta.blastM)), 4, ringR * 0.92);
 
         ctx.strokeStyle = col;
-        ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : "rgba(56,189,248,0.10)";
+        ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : (distMatch ? "rgba(74,222,128,0.12)" : "rgba(56,189,248,0.10)");
         ctx.setLineDash([5, 4]); ctx.lineWidth = 1.8;
         ctx.beginPath(); ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+
+        ctx.save();
+        ctx.strokeStyle = "rgba(253, 224, 71, 0.58)"; ctx.lineWidth = 1.1; ctx.setLineDash([2, 3]);
+        ctx.beginPath(); ctx.arc(chPos.x, chPos.y, errR, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+
         ctx.beginPath();
         ctx.moveTo(chPos.x - 11, chPos.y); ctx.lineTo(chPos.x - 3, chPos.y);
         ctx.moveTo(chPos.x + 3, chPos.y); ctx.lineTo(chPos.x + 11, chPos.y);
@@ -1519,22 +1532,38 @@ export function renderArFrame({
 
         ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center";
         ctx.shadowColor = "rgba(0,0,0,0.9)"; ctx.shadowBlur = 4; ctx.fillStyle = col;
+        const ctrlTag = chPos.splitActive ? "搖桿/仰角" : "仰角";
         const estSelfDmg = danger ? calcRocketDamage(aimDist, FRAG_BLAST_M, 95, 35) : 0;
         const subTxt = danger
           ? `⚠️ 過近 ${aimDist}m · 預估自傷 -${estSelfDmg} HP`
-          : (lockedLabel ? `🎯 鎖定 ${lockedLabel} · ${aimDist}m（${heldThrow === "flash" ? "前方2m" : "方圓1m"}）` : `${meta.icon} ${meta.name} · 仰角預估 ${aimDist}m（按射擊投出）`);
+          : (rangedName && rangedDist > 0
+            ? `${meta.icon} 落點 ${aimDist}m (±${errM}m) · 測距 ${rangedName} ${rangedDist}m`
+            : `${meta.icon} ${meta.name} · ${ctrlTag}落點 ${aimDist}m (±${errM}m)`);
         ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
       } else if (isLauncherMode) {
         const lMeta = getLauncherRangeMeta(weapon);
-        const aimDist = clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(state.pitch, weapon), lMeta.minDist, lMeta.maxDist);
-        const blastM = lMeta.blastM, lockedLabel = state.launcherLockedName || "", danger = aimDist <= blastM;
-        const col = danger ? "#ff4d5e" : (lockedLabel ? "#fde047" : "#fb923c");
+        const aim = getEffectiveBallisticAim(state, activeFovH);
+        const aimDist = clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(aim.effPitch, weapon), lMeta.minDist, lMeta.maxDist);
+        const errM = calcImpactScatterRadiusM(aimDist, false, weapon, state);
+        const blastM = lMeta.blastM;
+        const rangedName = state.launcherLockedName || "";
+        const rangedDist = Number(state.launcherTargetDist || 0);
+        const danger = aimDist <= blastM;
+        const distMatch = rangedDist > 0 && Math.abs(aimDist - rangedDist) <= Math.max(3, errM);
+        const col = danger ? "#ff4d5e" : (distMatch ? "#4ade80" : "#fb923c");
         const ringR = clamp((blastM / Math.max(aimDist, 8)) * 92, 18, 86);
+        const errR = clamp(ringR * (errM / Math.max(1, blastM)), 4, ringR * 0.94);
 
         ctx.strokeStyle = col;
-        ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : (lockedLabel ? "rgba(253,224,71,0.12)" : "rgba(251,146,60,0.12)");
+        ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : (distMatch ? "rgba(74,222,128,0.12)" : "rgba(251,146,60,0.12)");
         ctx.setLineDash([6, 4]); ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+
+        ctx.save();
+        ctx.strokeStyle = "rgba(253, 224, 71, 0.62)"; ctx.lineWidth = 1.2; ctx.setLineDash([2, 3]);
+        ctx.beginPath(); ctx.arc(chPos.x, chPos.y, errR, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+
         ctx.beginPath();
         ctx.moveTo(chPos.x - 14, chPos.y); ctx.lineTo(chPos.x - 4, chPos.y);
         ctx.moveTo(chPos.x + 4, chPos.y); ctx.lineTo(chPos.x + 14, chPos.y);
@@ -1544,10 +1573,13 @@ export function renderArFrame({
 
         ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center";
         ctx.shadowColor = "rgba(0,0,0,0.9)"; ctx.shadowBlur = 4; ctx.fillStyle = col;
+        const ctrlTag = chPos.splitActive ? "搖桿/仰角" : "仰角";
         const estSelfDmg = danger ? calcRocketDamage(aimDist, blastM, 90, 35) : 0;
         const subTxt = danger
           ? `⚠️ 過近 ${aimDist}m · 預估誤傷自己 -${estSelfDmg} HP`
-          : (lockedLabel ? `🎯 鎖定 ${lockedLabel} · ${aimDist}m（爆傷 ${blastM}m）` : `${lMeta.icon} ${lMeta.label} · 仰角預估 ${aimDist}m（${lMeta.minDist}~${lMeta.maxDist}m）`);
+          : (rangedName && rangedDist > 0
+            ? `${lMeta.icon} 落點 ${aimDist}m (±${errM}m) · 測距 ${rangedName} ${rangedDist}m`
+            : `${lMeta.icon} ${lMeta.label} · ${ctrlTag}落點 ${aimDist}m (±${errM}m)`);
         ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
 
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
