@@ -1,7 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.9 - 戰術圓形雷達、OSM 圖磚快取與物理拋射落點計算 (radar.js)
+// GLOBAL AR HUNT v10.6.0 - 戰術圓形雷達、OSM 圖磚快取、建築輪廓樓層與物理拋射落點計算 (radar.js)
 // 1. 供一般模式左上角雷達與 VR 雙眼圓形雷達共用 (renderRadarToContext / drawRadar)
-// 2. 新增頭手分離虛擬仰角／方位換算 (getEffectiveBallisticAim)、拋物線物理落點與距離散佈半徑 (calcImpactScatterRadiusM)
+// 2. 串接 buildings.js?v=10.6.0：即時繪製半徑 150m 內建築物輪廓與水平正立樓層標籤（含防重疊過濾）
+// 3. 保留頭手分離虛擬仰角／方位換算 (getEffectiveBallisticAim)、拋物線物理落點與距離散佈半徑 (calcImpactScatterRadiusM)
 // ==========================================================
 import { $, clamp, toRad, normDeg, distMeters, bearingDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -10,6 +11,7 @@ import {
   getAllDungeonSites, getSiteVariant, getSiteStatus, getV9SceneEntities,
   getActiveExtractionPoint, isPointInPolygon,
 } from "./dungeon.js?v=10.0";
+import { getCachedBuildings } from "./buildings.js?v=10.6.0";
 
 export const RADAR_RANGE_M = 150;
 export const RADAR_PLAYER_RANGE_M = 1200;
@@ -228,6 +230,93 @@ function drawRadarStreetTiles(ctx, lat, lng, heading, cx, cy, R) {
   ctx.restore();
 }
 
+// ── 繪製 OSM 建築物輪廓與水平正立樓層標記 ──
+function drawRadarBuildings(ctx, lat, lng, heading, cx, cy, R, compact) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  const buildings = getCachedBuildings();
+  if (!Array.isArray(buildings) || buildings.length === 0) return;
+
+  const mPerDegLat = 111320;
+  const mPerDegLng = 111320 * Math.cos(toRad(clamp(lat, -85, 85)));
+  const pxPerM = R / RADAR_RANGE_M;
+  const maxDegLat = (RADAR_RANGE_M + 85) / mPerDegLat;
+  const maxDegLng = (RADAR_RANGE_M + 85) / Math.max(1000, mPerDegLng);
+
+  const theta = -toRad(heading || 0);
+  const cosT = Math.cos(theta);
+  const sinT = Math.sin(theta);
+  const labelCandidates = [];
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.clip();
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(theta);
+
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    if (!b || !Array.isArray(b.polygon) || b.polygon.length < 3) continue;
+    if (Math.abs(b.centerLat - lat) > maxDegLat || Math.abs(b.centerLng - lng) > maxDegLng) continue;
+
+    const hasFloor = Boolean(b.floorLabel);
+    ctx.beginPath();
+    for (let j = 0; j < b.polygon.length; j++) {
+      const pt = b.polygon[j];
+      const x = (pt[1] - lng) * mPerDegLng * pxPerM;
+      const y = -(pt[0] - lat) * mPerDegLat * pxPerM;
+      if (j === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = hasFloor ? "rgba(14, 165, 233, 0.24)" : "rgba(51, 65, 85, 0.22)";
+    ctx.fill();
+    ctx.strokeStyle = hasFloor ? "rgba(56, 189, 248, 0.85)" : "rgba(100, 116, 139, 0.62)";
+    ctx.lineWidth = hasFloor ? (compact ? 0.85 : 1.1) : (compact ? 0.65 : 0.8);
+    ctx.stroke();
+
+    if (!compact && hasFloor) {
+      const wx = (b.centerLng - lng) * mPerDegLng * pxPerM;
+      const wy = -(b.centerLat - lat) * mPerDegLat * pxPerM;
+      const rx = cx + wx * cosT - wy * sinT;
+      const ry = cy + wx * sinT + wy * cosT;
+      if (Math.hypot(rx - cx, ry - cy) <= R - 7) {
+        labelCandidates.push({ x: rx, y: ry, label: b.floorLabel, est: Boolean(b.levelsEstimated) });
+      }
+    }
+  }
+  ctx.restore();
+
+  if (labelCandidates.length > 0) {
+    const placed = [];
+    ctx.font = "bold 7.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = "rgba(7, 11, 18, 0.92)";
+
+    for (let i = 0; i < labelCandidates.length; i++) {
+      const c = labelCandidates[i];
+      let overlap = false;
+      for (let k = 0; k < placed.length; k++) {
+        if (Math.hypot(c.x - placed[k].x, c.y - placed[k].y) < 15) {
+          overlap = true;
+          break;
+        }
+      }
+      if (overlap) continue;
+      placed.push(c);
+      ctx.strokeText(c.label, c.x, c.y);
+      ctx.fillStyle = c.est ? "#fde68a" : "#bae6fd";
+      ctx.fillText(c.label, c.x, c.y);
+    }
+  }
+
+  ctx.restore();
+}
+
 // ── 共用圓形雷達繪製器（一般左上角雷達與 VR 雙眼圓形雷達共用） ──
 export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, dungeonSites = null, weapon = null, compact = false) {
   ctx.save();
@@ -238,6 +327,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.restore();
 
   drawRadarStreetTiles(ctx, state.lat, state.lng, state.heading, cx, cy, R);
+  drawRadarBuildings(ctx, state.lat, state.lng, state.heading, cx, cy, R, compact);
 
   ctx.save();
   ctx.strokeStyle = "rgba(15, 23, 42, 0.34)";
