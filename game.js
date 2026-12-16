@@ -1,7 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.6.0 - 主戰場核心控制器 (game.js 瘦身總串接版)
-// 1. 串接 buildings.js?v=10.6.0 與 map.js?v=10.6.0：部署進場、移動與手動重掃時自動刷新附近 320m 建築輪廓與樓層
-// 2. 完整保留物理拋物線、頭手分離搖桿控距、落點散佈 (CEP)、核心爆傷衰減與測試模式無限／遠端復活
+// GLOBAL AR HUNT v10.6.1 - 主戰場核心控制器 (game.js 瘦身總串接版)
+// 1. 新增 PvP 真實開火彈道落點同步 (fireToLat/fireToLng/fireSilenced/fireAuto) 與同位面遠距槍聲提示
+// 2. 串接 buildings.js?v=10.6.0、map.js?v=10.6.0 與 renderer.js?v=10.6.1
+// 3. 完整保留物理拋物線、頭手分離搖桿控距、落點散佈 (CEP)、核心爆傷衰減與測試模式無限／遠端復活
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -50,7 +51,7 @@ import {
   calcPitchLauncherDist, calcImpactScatterRadiusM,
   getCrosshairCenter, calcEffectiveSpreadDeg, getMinSpreadPx, calcBulletDropPx,
   getProjectedTargets, drawRadar, renderArFrame,
-} from "./renderer.js?v=10.5.9";
+} from "./renderer.js?v=10.6.1";
 import { setVrRenderOptions } from "./scene3d.js?v=10.0";
 import {
   initGamepad, stepGamepad, getGamepadStatus, resetSplitAim, triggerGamepadRumble,
@@ -461,7 +462,7 @@ async function initFirebase() {
     catch (_) { db = fsMod.getFirestore(app); }
     fb = { ...authMod, ...fsMod };
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = "GLOBAL SERVER v10.6.0 3D · CLOUD ONLINE";
+    if (pillText) pillText.textContent = "GLOBAL SERVER v10.6.1 3D · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
@@ -821,7 +822,6 @@ function computeThrowSolution(type, now, applyScatter = false) {
     dest = offsetLatLng(dest.lat, dest.lng, Math.sqrt(Math.random()) * errM, Math.random() * 360);
   }
 
-  // 僅提供準心測距參考，絕不將落點吸附到目標座標
   const chPos = getCrosshairCenter(state, cw, ch, now);
   const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
   let best = null, bestErr = 95;
@@ -852,7 +852,6 @@ function computeLauncherSolution(weapon, now, applyScatter = false) {
     dest = offsetLatLng(dest.lat, dest.lng, Math.sqrt(Math.random()) * errM, Math.random() * 360);
   }
 
-  // 僅提供準心測距參考，不將落點鎖死在目標身上
   const chPos = getCrosshairCenter(state, cw, ch, now);
   const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
   let best = null, bestErr = 98;
@@ -921,6 +920,13 @@ function fireOneShot() {
     const lSol = computeLauncherSolution(w, now, true);
     state.rocketDist = lSol.distM; state.launcherPreviewDist = lSol.distM;
     state.launcherLockedName = lSol.targetName; state.launcherTargetDist = lSol.targetDist;
+    state.lastFireToLat = Number(lSol.lat.toFixed(6));
+    state.lastFireToLng = Number(lSol.lng.toFixed(6));
+    state.lastFireToFloor = state.aiMode === "indoor" ? state.floor : 1;
+    state.lastFireSilenced = false;
+    state.lastFireWeaponId = String(w.id || "");
+    state.lastFireAuto = false;
+
     const speedMps = lSol.meta.flightSpeedMps || (lSol.meta.isGrenadeLauncher ? 40 : 72);
     const flightMs = clamp(Math.round((lSol.distM / speedMps) * 1000), 300, 3200);
     state.flyingRockets.push({
@@ -960,7 +966,6 @@ function fireOneShot() {
   if (fxRes?.pumped) setTimeout(() => { if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack"); }, 115);
   else if (w.cat === "sniper" && !w.auto) setTimeout(() => { if (state.inGame && state.reloadingUntil <= nowMs()) playReloadStage("bolt_rack"); }, 180);
   advanceTutorialIf(0);
-  syncSelf(false, true);
 
   const canvas = $("ar-canvas");
   const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
@@ -981,6 +986,7 @@ function fireOneShot() {
   const basePelletDmg = isShotgun ? Math.max(4, Math.round((w.dmg / pelletCount) * 1.25)) : w.dmg;
   const pvpBatch = new Map();
   let playedHitSound = false, blockedNpcSafeTip = false, blockedWallTip = false;
+  let primaryHitTarget = null;
 
   for (let pIdx = 0; pIdx < pelletCount; pIdx++) {
     const ang = isShotgun ? ((pIdx / pelletCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.55) : (Math.random() * Math.PI * 2);
@@ -1015,6 +1021,8 @@ function fireOneShot() {
       }
       continue;
     }
+
+    if (!primaryHitTarget || bestHit.dist < primaryHitTarget.dist) primaryHitTarget = bestHit;
 
     const hitX = aimX, hitY = bestHitY;
     const relY = (hitY - (bestHit.sy - bestHit.h / 2)) / Math.max(1, bestHit.h);
@@ -1087,6 +1095,26 @@ function fireOneShot() {
       pvpBatch.set(bestHit.raw.uid, prev);
     }
   }
+
+  // 記錄本次開火真實目標座標與消音／連發狀態供其他玩家繪製真實曳光與聽槍聲
+  const effAim = getEffectiveBallisticAim(state, activeFovH);
+  if (primaryHitTarget && primaryHitTarget.raw) {
+    const tLat = primaryHitTarget.raw.dispLat ?? primaryHitTarget.raw.lat;
+    const tLng = primaryHitTarget.raw.dispLng ?? primaryHitTarget.raw.lng;
+    state.lastFireToLat = Number.isFinite(tLat) ? Number(tLat.toFixed(6)) : null;
+    state.lastFireToLng = Number.isFinite(tLng) ? Number(tLng.toFixed(6)) : null;
+    state.lastFireToFloor = state.aiMode === "indoor" ? Number(primaryHitTarget.raw.floor ?? state.floor ?? 1) : 1;
+  } else {
+    const missDist = clamp(Math.min(Number(w.range) || 120, 120), 25, 120);
+    const missPt = offsetLatLng(state.lat, state.lng, missDist, effAim.effHeading);
+    state.lastFireToLat = Number(missPt.lat.toFixed(6));
+    state.lastFireToLng = Number(missPt.lng.toFixed(6));
+    state.lastFireToFloor = state.aiMode === "indoor" ? state.floor : 1;
+  }
+  state.lastFireSilenced = Boolean(silenced);
+  state.lastFireWeaponId = String(w.id || "");
+  state.lastFireAuto = Boolean(w.auto);
+  syncSelf(false, true);
 
   if (blockedNpcSafeTip) showToast("💬 雙方其中一方正處於 NPC 對話或任務保護中，不可互射", 1800);
   else if (blockedWallTip) showToast("🧱 目標位於隔間／牆後（AI 未見實人），無法穿透射擊", 1600);
@@ -1562,7 +1590,7 @@ async function syncSelf(force = false, fastFire = false) {
   if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return;
   verifyAntiTamperIntegrity();
   const now = nowMs();
-  const minInterval = fastFire ? 350 : 1800;
+  const minInterval = fastFire ? 260 : 1800;
   if (!force && now - lastSyncMs < minInterval) { state.syncSkipped += 1; return; }
   lastSyncMs = now;
   ensureApparelState(state);
@@ -1574,6 +1602,9 @@ async function syncSelf(force = false, fastFire = false) {
   const curW = getCurrentWeapon();
   const weaponModel = state.riotActive ? (getSlotWeapon(2)?.modelId || "pistol") : (curW?.modelId || "rifle");
   const groundElevVal = Number.isFinite(state.groundElev) ? Number(state.groundElev) : null;
+  const fireToLat = Number.isFinite(state.lastFireToLat) ? state.lastFireToLat : null;
+  const fireToLng = Number.isFinite(state.lastFireToLng) ? state.lastFireToLng : null;
+  const fireToFloor = Number.isFinite(state.lastFireToFloor) ? state.lastFireToFloor : effectiveFloor;
 
   try {
     const rawPayload = state.devTestMode
@@ -1586,6 +1617,10 @@ async function syncSelf(force = false, fastFire = false) {
           helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), bagTier: state.bagTier,
           riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
           weaponModel, lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
+          fireToLat, fireToLng, fireToFloor,
+          fireSilenced: Boolean(state.lastFireSilenced),
+          fireWeaponId: String(state.lastFireWeaponId || ""),
+          fireAuto: Boolean(state.lastFireAuto),
           shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId, inIndoorCqb,
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking),
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
@@ -1613,6 +1648,10 @@ async function syncSelf(force = false, fastFire = false) {
           craftParts: ensureCraftPartsObj(), parts: state.parts, craftMats: state.craftMats,
           techStones: Math.max(0, Math.floor(state.techStones)),
           weaponModel, lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
+          fireToLat, fireToLng, fireToFloor,
+          fireSilenced: Boolean(state.lastFireSilenced),
+          fireWeaponId: String(state.lastFireWeaponId || ""),
+          fireAuto: Boolean(state.lastFireAuto),
           shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId, inIndoorCqb,
           riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking), deadUntil: state.deadUntil,
@@ -1665,12 +1704,32 @@ function attachPlayersListener() {
         state.enemies.delete(d.uid); return;
       }
       const prev = state.enemies.get(d.uid);
-      const firedNow = prev && d.fireSeq && d.fireSeq !== prev.fireSeq;
+      const firedNow = Boolean(prev && d.fireSeq && d.fireSeq !== prev.fireSeq);
+      const fireDur = d.fireAuto ? 900 : 480;
+      let localFireAudioAt = prev?.localFireAudioAt || 0;
+
+      // 同位面玩家於聽覺範圍內開火時播放遠距槍聲（裝消音器大幅縮小聽覺半徑）
+      if (firedNow && state.inGame && (d.deadUntil || 0) <= now) {
+        const samePlane = isSameExtractionPlane(d.inExtraction, d.extractionSiteId) && isSameIndoorCqbPlane(d.inIndoorCqb);
+        if (samePlane && (now - localFireAudioAt) >= 220) {
+          const dist = distMeters(state.lat, state.lng, d.lat ?? state.lat, d.lng ?? state.lng);
+          const audibleR = d.fireSilenced ? 35 : 120;
+          if (dist <= audibleR) {
+            localFireAudioAt = now;
+            playGunshot(d.weaponModel || "rifle", {
+              rawWeaponId: d.fireWeaponId || "",
+              silenced: Boolean(d.fireSilenced),
+            });
+          }
+        }
+      }
+
       state.enemies.set(d.uid, {
         ...d, dispLat: prev?.dispLat ?? d.lat, dispLng: prev?.dispLng ?? d.lng,
         localReceivedAt: now,
-        localFireUntil: firedNow ? (now + 750) : (prev?.localFireUntil || 0),
+        localFireUntil: firedNow ? (now + fireDur) : (prev?.localFireUntil || 0),
         localFireTracerAt: firedNow ? now : (prev?.localFireTracerAt || 0),
+        localFireAudioAt,
       });
     });
   }, () => {});
