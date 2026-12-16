@@ -1,0 +1,477 @@
+// ==========================================================
+// GLOBAL AR HUNT v10.5.3 - 全域常數、武器目錄、玩家狀態與裝備工具模組 (state.js)
+// 1. 集中管理 Firebase 設定、戰鬥常數、localStorage 鍵名、擊殺嘲諷貼圖與多語系字典
+// 2. 建構 110 支實槍目錄 (WEAPON_CATALOG)、配件相容性與數值即時重算 (getComputedWeaponStats)
+// 3. 提供全域 state、nowMs()、藍圖／細項零件工具與血甲狀態快照函式
+// ==========================================================
+import { clamp, generateSessionId } from "./utils.js?v=9.0";
+import {
+  RIOT_BROKEN_RESET_MS, createDefaultInv, createDefaultQuickSupplies, createDefaultCd,
+} from "./shop.js?v=9.0";
+import { DEFAULT_APPEARANCE } from "./sprites.js?v=10.0";
+import { ensureQuickSupplies } from "./bag_ui.js?v=10.5";
+
+export const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyC1QRkAQxLVimw_xJfeUcgqZRzXiN45xIg",
+  authDomain: "ar-ggo.firebaseapp.com",
+  projectId: "ar-ggo",
+  storageBucket: "ar-ggo.firebasestorage.app",
+  messagingSenderId: "706225586807",
+  appId: "1:706225586807:web:af7f6e44acd6e60a8afc72",
+};
+
+export const ACTIVE_WINDOW_MS = 180 * 1000;
+export const CLOCK_SKEW_GRACE_MS = 10 * 60 * 1000;
+export const FORCE_PROTECT_MS = 5000;
+export const HP_REGEN_DELAY_MS = 5000;
+export const HP_REGEN_PER_SEC = 3;
+export const MEDKIT_PICKUP_M = 8;
+export const MEDKIT_HEAL = 40;
+export const MAX_HP = 100;
+export const PVP_GUN_DMG_MULT = 0.45;
+export const MAX_ARMOR_HP = 200;
+export const RIOT_MAX_HP = 300;
+export const RIOT_BROKEN_CD_MS = RIOT_BROKEN_RESET_MS;
+export const ROCKET_BLAST_M = 15;
+export const FRAG_BLAST_M = 10;
+export const THROW_MAX_M = 30;
+export const THROW_FUSE_MS = 1000;
+export const FLASH_RADIUS_M = 18;
+export const FLASH_BLIND_MS = 3500;
+export const SMOKE_RADIUS_M = 10;
+export const SMOKE_DURATION_MS = 15000;
+export const PUMP_SHELL_RELOAD_MS = 480;
+export const GL_SHELL_RELOAD_MS = 620;
+export const STASH_COMBAT_LOCK_MS = 60 * 1000;
+export const SHIELD_HIT_LOCK_MS = 2 * 60 * 1000;
+export const SHIELD_KILL_LOCK_MS = 5 * 60 * 1000;
+export const STASH_MAX_WEIGHT = 200;
+export const STASH_MAX_SLOTS = 150;
+export const VEHICLE_SHIELD_MIN_KMH = 40;
+export const TELEPORT_VIOLATION_KMH = 180;
+export const MAX_AC_VIOLATIONS = 3;
+export const RESPAWN_MS = 5 * 60 * 1000;
+export const DEVICE_LOCK_MS = 60 * 60 * 1000;
+
+export const DEVICE_LOCK_KEY = "ar_device_login_lock_v1";
+export const LEFT_HAND_KEY = "ar_left_hand_v1";
+export const SWAP_RADIALS_KEY = "ar_swap_radials_v1";
+export const COVER_DETECT_KEY = "ar_cover_detect_v1";
+export const HAPTIC_KEY = "ar_haptic_v1";
+export const ORIENTATION_MODE_KEY = "ar_orientation_mode_v1";
+export const LANG_KEY = "ar_lang_v1";
+export const COMPASS_OFFSET_KEY = "ar_compass_offset_v1";
+export const GUEST_UID_KEY = "ar_guest_uid_v1";
+export const VR_IPD_KEY = "ar_vr_ipd_v1";
+export const AIM_SPLIT_KEY = "ar_aim_split_v1";
+export const AIM_STICK_KEY = "ar_aim_stick_v1";
+export const AIM_SENS_KEY = "ar_aim_sens_v1";
+export const GP_VIB_KEY = "ar_gp_vib_v1";
+export const INDOOR_MATCH_KEY = "ar_indoor_match_v1";
+export const KILL_TAUNT_KEY = "ar_kill_taunt_v1";
+
+export const KILL_TAUNT_STICKERS = [
+  { id: "cool",    icon: "😎", label: "太輕鬆了" },
+  { id: "skull",   icon: "💀", label: "晚安瑪卡巴卡" },
+  { id: "target",  icon: "🎯", label: "眉心正中" },
+  { id: "clown",   icon: "🤡", label: "小丑竟是你" },
+  { id: "salute",  icon: "🫡", label: "感謝送頭" },
+  { id: "fire",    icon: "🔥", label: "火力碾壓" },
+  { id: "ghost",   icon: "👻", label: "背後有人" },
+  { id: "bomb",    icon: "💣", label: "藝術即爆炸" },
+  { id: "chicken", icon: "🐔", label: "大吉大利" },
+  { id: "tea",     icon: "☕", label: "喝杯茶冷靜" },
+];
+
+export const I18N = {
+  zh: {
+    brandSub: "全球實境戰術獵殺",
+    brandMeta: "VR 雙眼透視 · 手把頭手分離 · 室內 CQB 辨人 · 60 秒遭遇戰",
+    lblCodename: "輸入作戰代號 (CODENAME)",
+    lblParty: "👥 組隊入隊（選填 · 留空單人）",
+    btnGuest: "快速部署至全球戰場（遊客登入）",
+    btnGoogle: "G 使用 Google 帳號同步戰績",
+  },
+  en: {
+    brandSub: "Global Tactical AR/VR Hunt",
+    brandMeta: "VR Passthrough · Split-Aim Gamepad · Indoor CQB · 60s Skirmish",
+    lblCodename: "OPERATOR CODENAME",
+    lblParty: "👥 SQUAD (OPTIONAL · BLANK FOR SOLO)",
+    btnGuest: "QUICK DEPLOY (GUEST)",
+    btnGoogle: "G SIGN IN WITH GOOGLE",
+  },
+  ja: {
+    brandSub: "グローバルAR/VRタクティカル戦場",
+    brandMeta: "VR両眼透視 · ゲームパッド分離照準 · 室内CQB · 60秒遭遇戦",
+    lblCodename: "コードネームを入力",
+    lblParty: "👥 スクワッド参加（任意・空欄でソロ）",
+    btnGuest: "クイック出撃（ゲスト）",
+    btnGoogle: "G Googleアカウントで同期",
+  },
+};
+
+export const HELMET_TIERS = {
+  1: { tier: 1, name: "T1 戰術頭盔", maxHp: 60,  reduce: 0.40 },
+  2: { tier: 2, name: "T2 裝甲頭盔", maxHp: 100, reduce: 0.55 },
+  3: { tier: 3, name: "T3 特勤防爆盔", maxHp: 150, reduce: 0.70 },
+};
+
+const HEAVY_CATS = new Set(["lmg", "sniper", "launcher"]);
+const MAG_SHOTGUN_IDS = new Set(["SG05", "SG06", "SG07", "SG08", "SG11"]);
+const AUTO_OVERRIDE_IDS = new Set(["P07", "P17", "SG07", "SG08", "SG11"]);
+const GL_ID_SET = new Set(["P13", "P14", "R01", "R03", "R06", "R07", "R10"]);
+
+const CAT_META = {
+  pistol:   { slot: 2, modelId: "pistol",  range: 90,   auto: false, scopes: [1],    label: "副武·手槍" },
+  shotgun:  { slot: 1, modelId: "shotgun", range: 65,   auto: false, scopes: [1],    label: "主武·霰彈" },
+  smg:      { slot: 1, modelId: "smg",     range: 180,  auto: true,  scopes: [1],    label: "主武·衝鋒" },
+  ar:       { slot: 0, modelId: "rifle",   range: 420,  auto: true,  scopes: [1],    label: "主武·突擊" },
+  br:       { slot: 0, modelId: "rifle",   range: 520,  auto: true,  scopes: [1],    label: "主武·戰步" },
+  lmg:      { slot: 0, modelId: "lmg",     range: 450,  auto: true,  scopes: [1],    label: "重武·機槍" },
+  dmr:      { slot: 0, modelId: "sniper",  range: 720,  auto: false, scopes: [1, 2], label: "主武·射手" },
+  sniper:   { slot: 0, modelId: "sniper",  range: 1000, auto: false, scopes: [1, 4], label: "重武·狙擊" },
+  launcher: { slot: 0, modelId: "rocket",  range: 300,  auto: false, scopes: [1],    label: "重武·爆裂" },
+};
+
+export const DEFAULT_WEAPONS = [
+  { id: "A01", cat: "ar",     tier: 1, name: "M4A1 卡賓槍",  shortName: "M4A1",  slot: 0, modelId: "rifle",  range: 420, dmg: 38, rpm: 780, mag: 30, reloadMs: 2200, reloadType: "mag", spread: 1.9, recoil: 1.25, headMult: 2.1, limbMult: 0.75, auto: true,  scopes: [1], ammo: "556", weight: 3.1, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser", "barrel"] },
+  { id: "S01", cat: "smg",    tier: 1, name: "MP5A3 衝鋒槍", shortName: "MP5A3", slot: 1, modelId: "smg",    range: 180, dmg: 29, rpm: 800, mag: 30, reloadMs: 2100, reloadType: "mag", spread: 2.8, recoil: 1.25, headMult: 2.0, limbMult: 0.75, auto: true,  scopes: [1], ammo: "9mm", weight: 2.6, attachSlots: ["optic", "muzzle", "grip", "mag", "stock", "laser"] },
+  { id: "P01", cat: "pistol", tier: 1, name: "M9A3 貝瑞塔",  shortName: "M9A3",  slot: 2, modelId: "pistol", range: 90,  dmg: 28, rpm: 380, mag: 15, reloadMs: 1500, reloadType: "mag", spread: 2.4, recoil: 1.15, headMult: 2.0, limbMult: 0.75, auto: false, scopes: [1], ammo: "9mm", weight: 0.95, attachSlots: ["optic", "muzzle", "mag", "laser"] },
+];
+
+function buildWeaponCatalog() {
+  const rawList = Array.isArray(window.WEAPONS_DATA) ? window.WEAPONS_DATA : [];
+  if (rawList.length === 0) return DEFAULT_WEAPONS.slice();
+  return rawList.map((r) => {
+    const meta = CAT_META[r.cat] || CAT_META.ar;
+    const idStr = String(r.id);
+    const upId = idStr.toUpperCase();
+    const isGl = r.ammo === "40mm" || GL_ID_SET.has(upId) || upId.startsWith("GL");
+    const fullName = typeof r.name === "object" ? (r.name.zh || r.name.en || idStr) : String(r.name || idStr);
+    const shortName = fullName.split(" ")[0].slice(0, 6);
+    const tier = clamp(Number(r.tier || 1), 1, 5);
+    const spreadScale = (r.cat === "ar" || r.cat === "br")
+      ? 1.25 : ((r.cat === "sniper" || r.cat === "dmr") ? 1.40 : (r.cat === "shotgun" ? 1.55 : 1.75));
+    const baseSpread = Number((Number(r.spread ?? 1.5) * spreadScale).toFixed(2));
+    const ammoType = r.cat === "launcher" ? (isGl ? "40mm" : "rocket") : (r.ammo || "556");
+    const range = Number(r.range) || (r.cat === "launcher" ? (isGl ? 120 : 300) : meta.range);
+    return {
+      id: idStr, cat: r.cat || "ar", tier, name: fullName, shortName,
+      slot: meta.slot, modelId: isGl ? "gl" : meta.modelId, range,
+      dmg: Number(r.dmg || 30), rpm: Number(r.rpm || 450), mag: Math.max(1, Number(r.mag || 30)),
+      reloadMs: clamp(Math.round(Number(r.reload || 2.0) * 1000), 800, 5600),
+      reloadType: r.reloadType || "mag",
+      spread: baseSpread, recoil: Number((Number(r.recoil ?? 1.1) * 1.20).toFixed(2)),
+      headMult: Number(r.headMult || 2.0), limbMult: Number(r.limbMult || 0.75),
+      auto: AUTO_OVERRIDE_IDS.has(idStr) ? true : meta.auto, scopes: meta.scopes.slice(),
+      ammo: ammoType, weight: Number(r.weight || 2.5),
+      attachSlots: Array.isArray(r.attachSlots) ? r.attachSlots.slice() : ["optic", "muzzle", "grip", "mag", "stock", "laser", "barrel"],
+    };
+  });
+}
+
+export const WEAPON_CATALOG = buildWeaponCatalog();
+export const WEAPON_MAP = new Map(WEAPON_CATALOG.map((w) => [w.id, w]));
+export const STARTER_LOADOUT_IDS = ["A01", "S01", "P01"].map((id, idx) =>
+  WEAPON_MAP.has(id) ? id : DEFAULT_WEAPONS[idx].id
+);
+
+export function loadSavedKillTaunt() {
+  try {
+    const raw = localStorage.getItem(KILL_TAUNT_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && p.stickerId) {
+        return {
+          stickerId: String(p.stickerId),
+          text: String(p.text || "").trim().slice(0, 16) || "太輕鬆了",
+        };
+      }
+    }
+  } catch (_) {}
+  return { stickerId: "cool", text: "太輕鬆了" };
+}
+
+export function getTauntStickerMeta(id) {
+  return KILL_TAUNT_STICKERS.find((s) => s.id === id) || KILL_TAUNT_STICKERS[0];
+}
+
+export const isHeavyWeapon = (w) => Boolean(w && HEAVY_CATS.has(w.cat));
+export const isLauncherWeapon = (w) => Boolean(w && (w.cat === "launcher" || w.ammo === "40mm"));
+export const isPumpShotgun = (w) => Boolean(
+  w && (w.reloadType === "pump" || (w.cat === "shotgun" && !w.auto && !MAG_SHOTGUN_IDS.has(String(w.id).toUpperCase())))
+);
+export const isShellByShellWeapon = (w) => Boolean(
+  w && (isPumpShotgun(w) || w.reloadType === "revolver_gl" || w.reloadType === "pump_gl")
+);
+
+export function isAttachmentAllowedForWeapon(baseW, slotKey, att) {
+  if (!baseW || !att) return false;
+  const cat = baseW.cat;
+  const aid = String(att.id || "").toLowerCase();
+  const aname = String(att.name?.zh || att.name?.en || "").toLowerCase();
+  const zoom = Number(att.mods?.zoom || 1);
+  if (cat === "launcher" || (cat === "pistol" && baseW.ammo === "40mm")) {
+    return slotKey === "laser" || (slotKey === "optic" && zoom <= 1.5);
+  }
+  if (cat === "pistol") {
+    if (slotKey === "optic" && zoom >= 2) return false;
+    if (slotKey === "stock" || slotKey === "grip" || slotKey === "barrel") return false;
+  }
+  if (cat === "shotgun") {
+    if (slotKey === "optic" && zoom >= 2) return false;
+    if (slotKey === "mag" && (aid.includes("drum") || aname.includes("彈鼓") || Number(att.mods?.magMult || 1) >= 1.5)) return false;
+  }
+  if (cat === "lmg" && slotKey === "optic" && zoom > 2) return false;
+  if (cat === "sniper") {
+    if (slotKey === "bolt" || slotKey === "action" || aname.includes("槍機") || aid.includes("bolt")) return false;
+    if (slotKey === "mag" && (aid.includes("drum") || aname.includes("彈鼓") || Number(att.mods?.magMult || 1) >= 1.6)) return false;
+  }
+  return true;
+}
+
+export function sanitizeForFirestore(val, depth = 0) {
+  if (depth > 8) return null;
+  if (val === undefined || val === null) return null;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (typeof val === "boolean" || typeof val === "string") return val;
+  if (Array.isArray(val)) {
+    return val.filter((v) => v !== undefined).map((v) => sanitizeForFirestore(v, depth + 1));
+  }
+  if (typeof val === "object") {
+    const out = {};
+    Object.keys(val).forEach((k) => {
+      const v = val[k];
+      if (v !== undefined && typeof v !== "function") {
+        out[k] = sanitizeForFirestore(v, depth + 1);
+      }
+    });
+    return out;
+  }
+  return null;
+}
+
+export const state = {
+  uid: "", sessionId: generateSessionId(), isGoogle: false, codename: "獵鷹-01", boundCodename: "",
+  isDevChen: false, devTestMode: false, devGodMode: false, devBackupSnapshot: null,
+  inGame: false, loginTs: 0, lang: localStorage.getItem(LANG_KEY) || "zh",
+  orientationMode: localStorage.getItem(ORIENTATION_MODE_KEY) || "auto",
+
+  lat: 23.9739, lng: 121.6015, accuracy: 15, hasGps: false,
+  groundElev: null,
+  heading: 0, pitch: 0, smoothHeading: null, smoothPitch: null,
+  compassOffset: Number(localStorage.getItem(COMPASS_OFFSET_KEY) || 0) || 0,
+  pendingCompassNudge: 0,
+  sensorSrc: "待機中", floor: 1, lastSyncErr: "",
+
+  vrMode: false,
+  vrIpdMm: clamp(Number(localStorage.getItem(VR_IPD_KEY) || 64) || 64, 52, 76),
+  gamepadConnected: false,
+  aimSplitEnabled: localStorage.getItem(AIM_SPLIT_KEY) === "1",
+  aimStickSide: localStorage.getItem(AIM_STICK_KEY) === "left" ? "left" : "right",
+  aimSplitSens: clamp(Number(localStorage.getItem(AIM_SENS_KEY) || 1.0) || 1.0, 0.5, 2.0),
+  gamepadVibrate: localStorage.getItem(GP_VIB_KEY) !== "0",
+  aimOffsetX: 0,
+  aimOffsetY: 0,
+  splitAimSpreadDeg: 0,
+
+  indoorMatchMode: localStorage.getItem(INDOOR_MATCH_KEY) === "clothing" ? "clothing" : "generic",
+  clothingSig: null,
+
+  killTaunt: loadSavedKillTaunt(),
+  lastKillerTaunt: null,
+
+  speedKmh: 0, moveState: "idle", accelMoveUntil: 0, accelRunUntil: 0,
+  vehicleShieldOn: false, acViolations: 0, movingUntil: 0, moveSpreadMult: 1,
+  lastGpsLat: null, lastGpsLng: null, lastGpsMs: 0,
+  gpsDropped: 0, syncSkipped: 0, hitBatched: 0, clockOffsetMs: 0, mockChecked: false,
+
+  hp: MAX_HP, armorHp: MAX_ARMOR_HP, maxArmorHp: MAX_ARMOR_HP,
+  lastDamagedAt: 0, hpRegenActive: false,
+  helmetTier: 0, helmetHp: 0, helmetMaxHp: 0, hasRiotShield: false, crippledUntil: 0,
+  kills: 0, deaths: 0, points: 0, coins: 0, starterClaimed: false, starterMigratedV92: true,
+  rockets: 1, revives: 0, lotteryTicketMonth: "",
+
+  quickThrowables: { flash: 2, smoke: 2, frag: 2 },
+  quickSupplies: createDefaultQuickSupplies(),
+  shieldOn: false, forcedShieldUntil: 0, shieldLockUntil: 0, deadUntil: 0,
+  coverSystemEnabled: localStorage.getItem(COVER_DETECT_KEY) !== "0",
+  hapticEnabled: localStorage.getItem(HAPTIC_KEY) !== "0",
+  inCover: false, peeking: false, peekUntil: 0,
+
+  leftHand: localStorage.getItem(LEFT_HAND_KEY) === "1",
+  swapRadials: localStorage.getItem(SWAP_RADIALS_KEY) === "1",
+  swayMult: 1, sedativeUntil: 0, apAmmoUntil: 0,
+  appearance: { ...DEFAULT_APPEARANCE },
+  ownedApparel: [], equippedApparel: {},
+  stash: [], stashCombatLockUntil: 0,
+
+  ownedWeapons: STARTER_LOADOUT_IDS.slice(), loadoutIds: STARTER_LOADOUT_IDS.slice(),
+  equippedMods: {}, ownedMods: [],
+  ammoReserve: { "9mm": 120, "556": 180, "762": 60, "12g": 36, "338": 20, "40mm": 6 },
+  blueprints: {}, uniBlueprints: 0, tierBlueprints: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 },
+  brokenBlueprints: 0, parts: { t1: 0, t2: 0, t3: 0, t4: 0 }, craftParts: {}, craftMats: 0, techStones: 0,
+  weaponIdx: 0, ammo: STARTER_LOADOUT_IDS.map((id) => (WEAPON_MAP.get(id)?.mag || 30)),
+  reloadingUntil: 0, reloadStartAt: 0, reloadTotalMs: 1500,
+  pumpReloadActive: false, pumpNextShellAt: 0, pumpShellIntervalMs: PUMP_SHELL_RELOAD_MS,
+  equipUntil: 0, equipMs: 600, actionFx: null, scopeIdx: 0, ironSightActive: false, spreadDeg: 1.9,
+  firing: false, lastShotMs: 0, lastFireAt: 0, fireSeq: 0,
+  riotActive: false, riotHp: RIOT_MAX_HP, riotBrokenUntil: 0,
+  prevWeaponBeforeRiot: 0, rocketEquipped: false, rocketDist: 52,
+  launcherPreviewDist: 52, launcherLockedName: "",
+  heldThrowable: null, lastThrowableType: "flash", throwPreviewDist: 17, throwLockedName: "",
+  fragEquipped: false, fragDist: 15,
+
+  raidFoundWeapons: [], raidFoundMods: [], preRaidLoadoutIds: null, preDungeonVitals: null,
+  testSnapshot: null, testVehicleSnapshot: null, testRoadSnapshot: null,
+
+  inv: createDefaultInv(), itemCdUntil: createDefaultCd(), activeBuff: null, supplyOpen: false,
+  daily: null, bagTier: 1, maxBagWeight: 35, lootBag: [],
+  partyCode: "", partyPass: "", partyKey: "", partyJoinedAt: 0, partyLeaderUid: "", partyLeaderUpdatedAt: 0,
+
+  enemies: new Map(), targetsEnabled: false, targets: [], medkits: [], smokes: [],
+  flyingGrenades: [], flyingRockets: [], explosions: [], tracers: [],
+  flashBlindUntil: 0, hurtUntil: 0,
+  aiMode: "off", aiEnabled: false, aiBoxes: [], aiCrowdWarn: false,
+  inDungeon: false, dungeon: null, dungeonEnemies: [],
+  tutorial: { active: false, step: 0, highlightedEl: null },
+};
+
+export const nowMs = () => Date.now() + state.clockOffsetMs;
+
+export function canUseIronSight(w) {
+  if (!w || state.rocketEquipped || state.heldThrowable || state.riotActive) return false;
+  if (w.cat === "sniper" || w.cat === "dmr" || w.cat === "launcher" || isLauncherWeapon(w)) return false;
+  return !Array.isArray(w.scopes) || w.scopes.length <= 1;
+}
+
+export function getComputedWeaponStats(weaponId) {
+  const base = WEAPON_MAP.get(weaponId) || DEFAULT_WEAPONS[0];
+  const modsMap = state.equippedMods?.[weaponId] || {};
+  const list = Array.isArray(window.ATTACHMENTS_DATA) ? window.ATTACHMENTS_DATA : [];
+  let dmgMult = 1, spreadMult = 1, recoilMult = 1, reloadMult = 1, magMult = 1, rangeMult = 1, extraZoom = 1, extraWeight = 0;
+
+  Object.keys(modsMap).forEach((slotKey) => {
+    const attId = modsMap[slotKey];
+    if (!attId) return;
+    const att = list.find((a) => a.id === attId);
+    if (!att || !att.mods || !isAttachmentAllowedForWeapon(base, slotKey, att)) return;
+    extraWeight += Number(att.weight || 0);
+    if (att.mods.dmgMult) dmgMult *= att.mods.dmgMult;
+    if (att.mods.spreadMult) spreadMult *= att.mods.spreadMult;
+    if (att.mods.recoilMult) recoilMult *= att.mods.recoilMult;
+    if (att.mods.reloadMult) reloadMult *= att.mods.reloadMult;
+    if (att.mods.magMult) magMult *= att.mods.magMult;
+    if (att.mods.rangeMult) rangeMult *= att.mods.rangeMult;
+    if (att.mods.zoom && att.mods.zoom > extraZoom) extraZoom = att.mods.zoom;
+  });
+
+  const maxZoomAllowed = base.cat === "pistol" || base.cat === "shotgun" ? 1 : (base.cat === "lmg" ? 2 : 8);
+  const clampedZoom = Math.min(extraZoom, maxZoomAllowed);
+  const scopes = clampedZoom > 1 ? Array.from(new Set([1, clampedZoom, ...base.scopes])).sort((a, b) => a - b) : base.scopes.slice();
+  return {
+    ...base,
+    dmg: Math.round(base.dmg * dmgMult), mag: Math.max(1, Math.round(base.mag * magMult)),
+    reloadMs: clamp(Math.round(base.reloadMs * reloadMult), 650, 5600),
+    spread: Number((base.spread * spreadMult).toFixed(2)), recoil: Number((base.recoil * recoilMult).toFixed(2)),
+    range: Math.round(base.range * rangeMult), weight: Number(Math.max(0.5, base.weight + extraWeight).toFixed(2)), scopes,
+  };
+}
+
+export const getSlotWeapon = (slotIdx) => state.loadoutIds[slotIdx] ? getComputedWeaponStats(state.loadoutIds[slotIdx]) : null;
+export const getCurrentWeapon = () => getSlotWeapon(state.weaponIdx) || (state.weaponIdx = 0, getSlotWeapon(0) || DEFAULT_WEAPONS[0]);
+export const isWeaponOwned = (id) => state.devTestMode || state.ownedWeapons.includes(id) || state.raidFoundWeapons.includes(id);
+export const isModOwned = (id) => state.devTestMode || state.ownedMods.includes(id) || state.raidFoundMods.includes(id);
+
+export function clearReloadState() {
+  state.reloadingUntil = 0;
+  state.reloadStartAt = 0;
+  state.pumpReloadActive = false;
+  state.pumpNextShellAt = 0;
+}
+
+export function createVitalsSnapshot() {
+  return {
+    hp: state.hp, armorHp: state.armorHp, maxArmorHp: state.maxArmorHp,
+    helmetTier: state.helmetTier, helmetHp: state.helmetHp, helmetMaxHp: state.helmetMaxHp,
+    riotHp: state.riotHp, riotBrokenUntil: state.riotBrokenUntil,
+    ammo: state.ammo.slice(), ammoReserve: { ...state.ammoReserve },
+    rockets: state.rockets, inv: { ...state.inv },
+    quickThrowables: { ...state.quickThrowables },
+    quickSupplies: { ...ensureQuickSupplies(state) },
+  };
+}
+
+export function applyVitalsSnapshot(snap) {
+  if (!snap) return;
+  state.hp = snap.hp; state.armorHp = snap.armorHp; state.maxArmorHp = snap.maxArmorHp || MAX_ARMOR_HP;
+  state.helmetTier = snap.helmetTier; state.helmetHp = snap.helmetHp; state.helmetMaxHp = snap.helmetMaxHp;
+  state.riotHp = snap.riotHp; state.riotBrokenUntil = snap.riotBrokenUntil;
+  state.ammo = snap.ammo.slice(); state.ammoReserve = { ...snap.ammoReserve };
+  state.rockets = snap.rockets; state.inv = { ...snap.inv };
+  state.quickThrowables = { ...snap.quickThrowables };
+  if (snap.quickSupplies) state.quickSupplies = { ...snap.quickSupplies };
+}
+
+export function ensureCraftPartsObj() {
+  if (!state.craftParts || typeof state.craftParts !== "object") state.craftParts = {};
+  (Array.isArray(window.CRAFT_PARTS_DATA) ? window.CRAFT_PARTS_DATA : []).forEach((pt) => {
+    state.craftParts[pt.id] = Math.max(0, Math.floor(Number(state.craftParts[pt.id] || 0)));
+  });
+  return state.craftParts;
+}
+
+export function migrateLegacyPartsToDetailed() {
+  const cp = ensureCraftPartsObj();
+  if (!state.parts || typeof state.parts !== "object") return;
+  const mapFirst = { t1: "p1_screw", t2: "p2_carbon", t3: "p3_lens", t4: "p4_ti" };
+  Object.keys(mapFirst).forEach((k) => {
+    const oldVal = Math.max(0, Math.floor(Number(state.parts[k] || 0)));
+    if (oldVal > 0) { cp[mapFirst[k]] = (cp[mapFirst[k]] || 0) + oldVal; state.parts[k] = 0; }
+  });
+}
+
+export function ensureTierBlueprints() {
+  if (!state.tierBlueprints || typeof state.tierBlueprints !== "object") state.tierBlueprints = { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+  ["t1", "t2", "t3", "t4", "t5"].forEach((k) => { state.tierBlueprints[k] = Math.max(0, Math.floor(Number(state.tierBlueprints[k] || 0))); });
+  return state.tierBlueprints;
+}
+
+export function getWeaponCraftRecipe(w) {
+  return window.ItemDB?.getWeaponPartRecipe
+    ? window.ItemDB.getWeaponPartRecipe(w.tier || 1, isHeavyWeapon(w), w.id)
+    : [{ partId: "p1_screw", count: 2 }];
+}
+
+export function getAttachmentCraftRecipe(tier, attId = "") {
+  return window.ItemDB?.getAttachmentPartRecipe
+    ? window.ItemDB.getAttachmentPartRecipe(tier || 1, attId)
+    : [{ partId: "p1_steel", count: 1 }];
+}
+
+export function getCraftPartName(partId) {
+  const pt = window.ItemDB?.getCraftPart?.(partId);
+  return pt ? `${pt.icon}[T${pt.tier}]${pt.name?.zh || partId}` : partId;
+}
+
+export function findAvailableBlueprint(w) {
+  const tb = ensureTierBlueprints();
+  const tierKey = `t${clamp(w.tier || 1, 1, 5)}`;
+  if (Number(state.blueprints?.[w.id] || 0) >= 1) return { ok: true, kind: "specific", label: "專屬設計圖", bonusRate: 0 };
+  if ((tb[tierKey] || 0) >= 1) return { ok: true, kind: "tier", key: tierKey, label: `T${w.tier}藍圖`, bonusRate: 0 };
+  if (Number(state.uniBlueprints || 0) >= 1) return { ok: true, kind: "uni", label: "通用藍圖", bonusRate: 0 };
+  if ((tb.t5 || 0) >= 1) return { ok: true, kind: "t5", key: "t5", label: "T5珍品藍圖", bonusRate: 15 };
+  return { ok: false, kind: "none", label: `T${w.tier}藍圖`, bonusRate: 0 };
+}
+
+export function makeCodenameDocId(name) {
+  const norm = String(name || "").trim().toLowerCase();
+  return norm ? encodeURIComponent(norm).replace(/\./g, "%2E").slice(0, 80) : "";
+}
+
+export function makeIntegritySig() {
+  const raw = `${state.uid}|${Math.floor(state.coins)}|${Math.floor(state.points)}|${Math.floor(state.techStones)}|${state.ownedWeapons.length}`;
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
