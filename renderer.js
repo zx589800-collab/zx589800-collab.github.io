@@ -22,7 +22,7 @@ import {
   initScene3D, isScene3DReady, syncWorldCamera,
   geoToWorldPos, projectWorldPointToScreen, setVrRenderOptions, setViewmodelAimOffset,
 } from "./scene3d.js?v=10.0";
-import { syncCharacters3D } from "./characters_3d.js?v=10.0";
+import { syncCharacters3D } from "./characters_3d.js?v=10.6.1";
 import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=10.0";
 import {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
