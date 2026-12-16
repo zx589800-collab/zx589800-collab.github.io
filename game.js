@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - 主戰場核心控制器 (game.js 瘦身總串接版)
+// GLOBAL AR HUNT v10.5.6 - 主戰場核心控制器 (game.js 瘦身總串接版)
 // 1. 全域狀態／常數已抽離至 state.js、AI 視覺抽離至 vision_ai.js、感測器抽離至 sensors.js、測試面板抽離至 dev_tools.js
-// 2. 完整保留雲端連線、戰鬥射擊、副本與 60 秒遭遇戰、VR 雙眼透視、藍牙手把與多目標搖桿選擇器
+// 2. 串接 renderer.js?v=10.5.6（輕量彈道下墜＋開鏡佈彈縮圈＋微彎曳光）與 weapons_fx.js?v=10.5.5（真 3D 體素拋彈殼）
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -43,13 +43,14 @@ import {
 } from "./shop.js?v=9.0";
 import {
   calcPitchThrowDist, getLauncherRangeMeta, calcPitchLauncherDist,
-  getCrosshairCenter, calcEffectiveSpreadDeg, getProjectedTargets, drawRadar, renderArFrame,
-} from "./renderer.js?v=10.0";
+  getCrosshairCenter, calcEffectiveSpreadDeg, getMinSpreadPx, calcBulletDropPx,
+  getProjectedTargets, drawRadar, renderArFrame,
+} from "./renderer.js?v=10.5.6";
 import { setVrRenderOptions } from "./scene3d.js?v=10.0";
 import {
   initGamepad, stepGamepad, getGamepadStatus, resetSplitAim, triggerGamepadRumble,
 } from "./gamepad.js?v=10.5.1";
-import { getWeaponMuzzlePos, triggerWeaponFireFx } from "./weapons_fx.js?v=10.0";
+import { getWeaponMuzzlePos, triggerWeaponFireFx } from "./weapons_fx.js?v=10.5.5";
 import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE } from "./sprites.js?v=10.0";
 import {
   initTutorial, clearTutorialHighlight, startTutorial, finishTutorial, advanceTutorialIf,
@@ -438,7 +439,7 @@ async function initFirebase() {
     catch (_) { db = fsMod.getFirestore(app); }
     fb = { ...authMod, ...fsMod };
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = "GLOBAL SERVER v10.5.3 3D · CLOUD ONLINE";
+    if (pillText) pillText.textContent = "GLOBAL SERVER v10.5.6 3D · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
@@ -929,7 +930,9 @@ function fireOneShot() {
   const zoom = getCurrentZoom();
   const activeFovH = state.vrMode ? 62 : (viewW > ch ? 74 : 58);
   const chPos = getCrosshairCenter(state, cw, ch, now);
-  const spreadPx = clamp(calcEffectiveSpreadDeg(state, w, zoom, now) * (viewW / (activeFovH / zoom)), 10, Math.min(viewW, ch) * 0.44);
+  const curMods = w?.id ? (state.equippedMods?.[w.id] || null) : null;
+  const minSpreadPx = getMinSpreadPx(w, zoom, Boolean(state.ironSightActive));
+  const spreadPx = clamp(calcEffectiveSpreadDeg(state, w, zoom, now) * (viewW / (activeFovH / zoom)), minSpreadPx, Math.min(viewW, ch) * 0.44);
   const mz = getWeaponMuzzlePos(viewW, ch, w.modelId || w.id, zoom, state.riotActive, state.leftHand, Boolean(state.ironSightActive));
   const projected = getProjectedTargets(state, cw, ch, zoom, now);
   const apBoost = now < (state.apAmmoUntil || 0) ? 1.5 : 1;
@@ -944,23 +947,30 @@ function fireOneShot() {
   for (let pIdx = 0; pIdx < pelletCount; pIdx++) {
     const ang = isShotgun ? ((pIdx / pelletCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.55) : (Math.random() * Math.PI * 2);
     const rad = Math.sqrt(Math.random()) * spreadPx;
-    const hitX = chPos.x + Math.cos(ang) * rad, hitY = chPos.y + Math.sin(ang) * rad;
+    const aimX = chPos.x + Math.cos(ang) * rad, aimY = chPos.y + Math.sin(ang) * rad;
 
-    let bestHit = null, hitWallTarget = false;
+    let bestHit = null, bestHitY = aimY, bestDropPx = 0, hitWallTarget = false;
     for (const t of projected) {
       if (t.dead || t.isAlly || t.dist > w.range) continue;
       if ((t.isMob || t.isVehicle) && (t.raw.hp ?? 0) <= 0) continue;
+      const dropPx = calcBulletDropPx(w, t.dist, viewW, ch, zoom, Boolean(state.vrMode), curMods);
+      const hitYAtDist = aimY + dropPx;
       const x0 = t.sx - t.w / 2, y0 = t.sy - t.h / 2;
-      if (hitX >= x0 && hitX <= x0 + t.w && hitY >= y0 && hitY <= y0 + t.h) {
+      if (aimX >= x0 && aimX <= x0 + t.w && hitYAtDist >= y0 && hitYAtDist <= y0 + t.h) {
         if (t.wallBlocked) { hitWallTarget = true; continue; }
-        if (!bestHit || t.dist < bestHit.dist) bestHit = t;
+        if (!bestHit || t.dist < bestHit.dist) {
+          bestHit = t;
+          bestHitY = hitYAtDist;
+          bestDropPx = dropPx;
+        }
       }
     }
     if (!bestHit) {
       if (hitWallTarget) blockedWallTip = true;
       if (!isShotgun || pIdx % 2 === 0) {
+        const missDropPx = calcBulletDropPx(w, Math.min(w.range || 150, 260), viewW, ch, zoom, Boolean(state.vrMode), curMods);
         state.tracers.push({
-          x1: mz.x, y1: mz.y, x2: hitX, y2: hitY,
+          x1: mz.x, y1: mz.y, x2: aimX, y2: aimY + missDropPx, dropPx: missDropPx,
           color: hitWallTarget ? "rgba(148,163,184,0.65)" : "rgba(226,232,240,0.42)",
           label: hitWallTarget && pIdx === 0 ? "🧱牆體阻擋" : "", endMs: now + 180,
         });
@@ -968,6 +978,7 @@ function fireOneShot() {
       continue;
     }
 
+    const hitX = aimX, hitY = bestHitY;
     const relY = (hitY - (bestHit.sy - bestHit.h / 2)) / Math.max(1, bestHit.h);
     const zone = bestHit.isVehicle ? "torso" : (relY <= 0.26 ? "head" : (relY >= 0.68 ? "limb" : "torso"));
     const dmg = Math.max(1, Math.round(basePelletDmg * (zone === "head" ? (w.headMult || 2.0) : (zone === "limb" ? (w.limbMult || 0.75) : 1.0))));
@@ -977,7 +988,7 @@ function fireOneShot() {
       if (!bestHit.raw.isTestEntity) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
       const res = damageArmoredVehicle(bestHit.raw, Math.max(1, Math.round(dmg * (ammoInfo.vehicleDmgMult || 0.35) * apBoost)), apBoost > 1, now);
       if (res.hit) {
-        state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: res.armored ? "#38bdf8" : "#fb923c", label: (!isShotgun || pIdx === 0) ? (res.armored ? `🛡️-${res.effDmg}` : `-${res.effDmg}`) : "", endMs: now + 240 });
+        state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: res.armored ? "#38bdf8" : "#fb923c", label: (!isShotgun || pIdx === 0) ? (res.armored ? `🛡️-${res.effDmg}` : `-${res.effDmg}`) : "", endMs: now + 240 });
         if (!playedHitSound && !res.armored) { playTone("hit"); playedHitSound = true; }
       }
     } else if (bestHit.isMob) {
@@ -995,7 +1006,7 @@ function fireOneShot() {
         playedHitSound = true;
       }
       mob.hp = Math.max(0, mob.hp - eff);
-      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
+      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
       if (mob.hp <= 0) {
         playTone("kill"); triggerHaptic("kill");
         if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob) {
@@ -1016,7 +1027,7 @@ function fireOneShot() {
         playedHitSound = true;
       }
       tgt.hp = Math.max(0, tgt.hp - eff);
-      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
+      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
       if (tgt.hp <= 0 && !tgt._resetting) {
         tgt._resetting = true; playTone("kill"); triggerHaptic("kill");
         showToast(`🎯 擊倒 ${tgt.codename}！2 秒後重置標靶`, 1400);
@@ -1032,7 +1043,7 @@ function fireOneShot() {
         if (zone === "head") triggerHaptic("headshot");
         playedHitSound = true;
       }
-      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, color: zone === "head" ? "#facc15" : "#ff4d5e", label: isShotgun ? `-${pvpDmg}` : `${zoneTag} -${pvpDmg}`, endMs: now + 240 });
+      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : "#ff4d5e", label: isShotgun ? `-${pvpDmg}` : `${zoneTag} -${pvpDmg}`, endMs: now + 240 });
       const prev = pvpBatch.get(bestHit.raw.uid) || { dmg: 0, head: false, zone, hpEst: Number(bestHit.raw.hp ?? 100) };
       prev.dmg += pvpDmg; if (zone === "head") { prev.head = true; prev.zone = "head"; }
       pvpBatch.set(bestHit.raw.uid, prev);
