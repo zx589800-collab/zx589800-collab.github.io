@@ -15,7 +15,7 @@ import { grantRandomCraftParts } from "./dungeon.js?v=10.0";
 import { THREE } from "./scene3d.js?v=10.0";
 import {
   createCharacterRig, buildProfileForPlayer, applyLowReadyPose,
-} from "./characters_3d.js?v=10.0";
+} from "./characters_3d.js?v=10.6.1";
 
 export const QUICK_SUPPLY_LIMITS = {
   med: 3,
