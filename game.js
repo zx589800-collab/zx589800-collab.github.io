@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.6.1 - 主戰場核心控制器 (game.js 瘦身總串接版)
-// 1. 新增 PvP 真實開火彈道落點同步 (fireToLat/fireToLng/fireSilenced/fireAuto) 與同位面遠距槍聲提示
-// 2. 修正野外／副本小怪 100% 必中與一般小怪普攻隨機致殘問題，改為依距離與移動狀態計算命中率
-// 3. 完整保留物理拋物線、頭手分離搖桿控距、落點散佈 (CEP)、核心爆傷衰減與測試模式無限／遠端復活
+// GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js)
+// 1. 導入 11km 九宮格地理分區即時同步 (geoCell)、國家級戰術地圖視野與全球／五大洲 6 分頁排行
+// 2. 串接 i18n.js?v=11.0 12 國國際多語言系統、map.js?v=11.0 與 renderer.js?v=11.0
+// 3. 完整保留 PvP 真實方向曳光、AI 命中率判定、物理拋物線、頭手分離與測試模式遠端復活
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -17,10 +17,10 @@ import {
 } from "./party.js?v=9.0";
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, showMapAlert, setDungeonMarkers, updateTacMap,
-} from "./map.js?v=10.6.0";
+} from "./map.js?v=11.0";
 import {
   refreshNearbyBuildings, getBuildingScanStatus,
-} from "./buildings.js?v=10.6.0";
+} from "./buildings.js?v=11.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M, INTERACT_RANGE_EXTRACT_M, DUNGEON_MODES,
   SKIRMISH_DAILY_MAX, startSkirmishRun, isSkirmishActive,
@@ -37,21 +37,21 @@ import {
   getExtractionCycleInfo, getActiveExtractionPoint,
   isNpcSafeModeActive, hasActiveTestVehicle,
   getActiveMissionTracker, abandonActiveMission,
-} from "./dungeon.js?v=10.0";
+} from "./dungeon.js?v=11.0";
 import {
   MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, AD_REVIVE_DAILY_MAX,
   normalizeQuickSupplies, normalizeInv, ensureDailyReset,
   getActiveAdrenaline, getLootBagSummary, claimStarterCoins,
   initShopUi, openShopModal, renderShopModal, renderSupplyStrip, updateSupplyAndBuffTimers,
   useSupplyItem, attachExchangeListeners, detachExchangeListeners,
-} from "./shop.js?v=9.0";
+} from "./shop.js?v=11.0";
 import {
   FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
   getEffectiveBallisticAim, calcPitchThrowDist, getLauncherRangeMeta,
   calcPitchLauncherDist, calcImpactScatterRadiusM,
   getCrosshairCenter, calcEffectiveSpreadDeg, getMinSpreadPx, calcBulletDropPx,
   getProjectedTargets, drawRadar, renderArFrame,
-} from "./renderer.js?v=10.6.1";
+} from "./renderer.js?v=11.0";
 import { setVrRenderOptions } from "./scene3d.js?v=10.0";
 import {
   initGamepad, stepGamepad, getGamepadStatus, resetSplitAim, triggerGamepadRumble,
@@ -65,6 +65,12 @@ import {
   initBagUi, openBagModal, renderBagView, setActiveBagCat, ensureQuickSupplies, ensureApparelState,
 } from "./bag_ui.js?v=10.5";
 import { initArmoryUi, renderArmoryModal } from "./armory_ui.js?v=10.5";
+import {
+  applyI18nToDom, t, getContinentLabel,
+} from "./i18n.js?v=11.0";
+import {
+  calcGeoCell, getNeighborGeoCells, resolveGeoRegion, getCountryFlag, guessContinentByCoords,
+} from "./geo_region.js?v=11.0";
 
 import {
   FIREBASE_CONFIG, ACTIVE_WINDOW_MS, CLOCK_SKEW_GRACE_MS, FORCE_PROTECT_MS,
@@ -78,7 +84,7 @@ import {
   DEVICE_LOCK_KEY, LEFT_HAND_KEY, SWAP_RADIALS_KEY, COVER_DETECT_KEY, HAPTIC_KEY,
   LANG_KEY, COMPASS_OFFSET_KEY, GUEST_UID_KEY, VR_IPD_KEY, AIM_SPLIT_KEY,
   AIM_STICK_KEY, AIM_SENS_KEY, GP_VIB_KEY, INDOOR_MATCH_KEY, KILL_TAUNT_KEY,
-  KILL_TAUNT_STICKERS, I18N, HELMET_TIERS, DEFAULT_WEAPONS, WEAPON_CATALOG,
+  KILL_TAUNT_STICKERS, HELMET_TIERS, DEFAULT_WEAPONS, WEAPON_CATALOG,
   WEAPON_MAP, STARTER_LOADOUT_IDS,
   getTauntStickerMeta, isHeavyWeapon, isLauncherWeapon, isPumpShotgun,
   isShellByShellWeapon, isAttachmentAllowedForWeapon, sanitizeForFirestore,
@@ -112,6 +118,9 @@ let db = null, auth = null, fb = null;
 let unsubPlayers = null, unsubSelfSession = null, unsubHitEvents = null;
 let handledHitIds = new Set();
 let lastFrameMs = 0, lastSyncMs = 0, lastEnemyPruneMs = 0, lastBldgCheckMs = 0;
+let lastGeoCheckMs = 0, lastCountryFetchMs = 0, activeGeoCell = "";
+let currentRankScope = "global";
+const rankCache = new Map();
 let selectedDungeonSite = null, adTimerId = null, adState = null;
 
 function getActiveFovHNow() {
@@ -322,17 +331,9 @@ function triggerSupplyAction(itemId) {
 }
 
 function applyLanguage(lang) {
-  const code = I18N[lang] ? lang : "zh";
+  const code = applyI18nToDom(lang);
   state.lang = code;
   try { localStorage.setItem(LANG_KEY, code); } catch (_) {}
-  const t = I18N[code];
-  if ($("sel-lang")) $("sel-lang").value = code;
-  if ($("ui-brand-sub")) $("ui-brand-sub").textContent = t.brandSub;
-  if ($("ui-brand-meta")) $("ui-brand-meta").textContent = t.brandMeta;
-  if ($("ui-lbl-codename")) $("ui-lbl-codename").textContent = t.lblCodename;
-  if ($("ui-lbl-party")) $("ui-lbl-party").textContent = t.lblParty;
-  if ($("btn-guest-login")) $("btn-guest-login").textContent = t.btnGuest;
-  if ($("btn-google-login")) $("btn-google-login").textContent = t.btnGoogle;
 }
 
 // ── 裝置鎖定、代號綁定與彈窗管理 ──
@@ -462,13 +463,13 @@ async function initFirebase() {
     catch (_) { db = fsMod.getFirestore(app); }
     fb = { ...authMod, ...fsMod };
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = "GLOBAL SERVER v10.6.1 3D · CLOUD ONLINE";
+    if (pillText) pillText.textContent = "GLOBAL SERVER V11 · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
   } catch (err) {
     if (pill) pill.classList.add("err");
-    if (pillText) pillText.textContent = "CLOUD CONNECT FAILED · LOCAL FALLBACK";
+    if (pillText) pillText.textContent = "GLOBAL SERVER V11 · LOCAL FALLBACK";
     if (errBox) { errBox.classList.remove("hidden"); errBox.textContent = `⚠️ 雲端連線失敗（${err?.message || "網路異常"}），已暫時切換本機模式。`; }
     return false;
   }
@@ -502,6 +503,8 @@ async function loadCloudProfile(uid) {
     if (d.appearance && typeof d.appearance === "object") state.appearance = { ...DEFAULT_APPEARANCE, ...d.appearance };
     if (Array.isArray(d.ownedApparel)) state.ownedApparel = d.ownedApparel.slice();
     if (d.equippedApparel && typeof d.equippedApparel === "object") state.equippedApparel = { ...d.equippedApparel };
+    if (Array.isArray(d.ownedSkins)) state.ownedSkins = d.ownedSkins.slice();
+    if (typeof d.equippedSkin === "string") state.equippedSkin = d.equippedSkin;
     if (d.killTaunt && typeof d.killTaunt === "object" && d.killTaunt.stickerId) {
       state.killTaunt = { stickerId: String(d.killTaunt.stickerId), text: String(d.killTaunt.text || "太輕鬆了").slice(0, 16) };
       try { localStorage.setItem(KILL_TAUNT_KEY, JSON.stringify(state.killTaunt)); } catch (_) {}
@@ -1610,6 +1613,168 @@ async function sendDevReviveEvent(targetUid, targetName = "玩家") {
 }
 
 function syncDungeonMapPins() { setDungeonMarkers(buildDungeonMapMarkers(state, (site) => openDungeonSiteModal(site), nowMs())); }
+// ── V11 11km 九宮格地理分區、國家視野資料與全球／五大洲排行 ──
+async function updateGeoRegionState(force = false) {
+  const newCell = calcGeoCell(state.lat, state.lng);
+  const cellChanged = newCell !== state.geoCell;
+  state.geoCell = newCell;
+  state.geoNeighborCells = getNeighborGeoCells(state.lat, state.lng);
+  if (!state.continent) state.continent = guessContinentByCoords(state.lat, state.lng);
+
+  if (force || cellChanged || !state.countryCode || (nowMs() - (state.geoResolvedAt || 0)) > 6 * 60 * 60 * 1000) {
+    try {
+      const reg = await resolveGeoRegion(state.lat, state.lng, force);
+      state.geoCell = reg.geoCell;
+      state.geoNeighborCells = reg.neighborCells;
+      state.countryCode = reg.countryCode;
+      state.countryName = reg.countryName;
+      state.continent = reg.continent;
+      state.geoResolvedAt = nowMs();
+    } catch (_) {}
+  }
+
+  if (state.inGame && db && newCell !== activeGeoCell) {
+    attachPlayersListener();
+    syncSelf(true);
+  }
+}
+
+async function refreshCountryMapData(force = false) {
+  if (!db || !fb?.collection || !fb?.getDocs || !fb?.query || !fb?.where) return;
+  const now = nowMs();
+  if (!force && now - lastCountryFetchMs < 25000) return;
+  lastCountryFetchMs = now;
+
+  if (!state.countryCode || state.countryCode === "GLOBAL") {
+    await updateGeoRegionState(false);
+  }
+  const cc = state.countryCode;
+  if (!cc || cc === "GLOBAL") return;
+
+  try {
+    // 1) 查詢同國家在線玩家（單欄位 where，免建 Firestore 複合索引）
+    const pSnap = await fb.getDocs(fb.query(fb.collection(db, "players"), fb.where("countryCode", "==", cc)));
+    const nextMap = new Map();
+    pSnap.forEach((docSnap) => {
+      const d = docSnap.data();
+      if (!d || !d.uid || d.uid === state.uid || !d.online) return;
+      if (Math.abs(now - (d.lastSeenMs || 0)) > CLOCK_SKEW_GRACE_MS) return;
+      nextMap.set(d.uid, d);
+    });
+    state.countryPlayers = nextMap;
+
+    // 2) 查詢活躍副本據點（過濾有經緯度且尚未過期者）
+    const dSnap = await fb.getDocs(fb.collection(db, "dungeon_slots"));
+    const slots = [];
+    dSnap.forEach((docSnap) => {
+      const s = docSnap.data();
+      if (!s || !Number.isFinite(s.lat) || !Number.isFinite(s.lng)) return;
+      if (s.countryCode && s.countryCode !== cc) return;
+      const isAct = s.status === "active" && (!s.expiresAt || now < s.expiresAt);
+      const isCd = s.status === "cooldown" && s.cooldownUntil && now < s.cooldownUntil;
+      if (isAct || isCd) slots.push(s);
+    });
+    state.countryDungeonSlots = slots;
+
+    if (isTacMapOpen()) updateTacMap(state, true);
+  } catch (_) {}
+}
+
+async function loadAndRenderRankModal(scope = "global") {
+  currentRankScope = scope || "global";
+  const list = $("rank-list");
+  const infoEl = $("rank-scope-info");
+  document.querySelectorAll("#rank-region-tabs [data-rank-scope]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.rankScope === currentRankScope);
+  });
+  if (infoEl) infoEl.textContent = `${getContinentLabel(currentRankScope)} · ${t("rankLoading")}`;
+  if (list) list.innerHTML = `<p class="muted" style="text-align:center;padding:18px 0;">${escHtml(t("rankLoading"))}</p>`;
+
+  const now = nowMs();
+  const cached = rankCache.get(currentRankScope);
+  let rows = null;
+
+  if (cached && (now - cached.ts) < 60000) {
+    rows = cached.rows;
+  } else {
+    const mapByUid = new Map();
+    const putRow = (uid, name, kills, pts, countryCode, continent, self, dead) => {
+      if (!uid) return;
+      mapByUid.set(uid, {
+        uid,
+        name: name || "特勤",
+        kills: Number(kills || 0),
+        pts: Number(pts || 0),
+        countryCode: String(countryCode || ""),
+        continent: String(continent || ""),
+        self: Boolean(self),
+        dead: Boolean(dead),
+      });
+    };
+
+    if (currentRankScope === "global" || state.continent === currentRankScope) {
+      putRow(state.uid, state.codename, state.kills, state.points, state.countryCode, state.continent, true, now < (state.deadUntil || 0));
+    }
+    state.enemies.forEach((e) => {
+      if (currentRankScope !== "global" && e.continent && e.continent !== currentRankScope) return;
+      putRow(e.uid, e.codename, e.kills, e.points, e.countryCode, e.continent, false, (e.deadUntil || 0) > now || (e.hp ?? 100) <= 0);
+    });
+
+    if (db && fb?.collection && fb?.getDocs) {
+      try {
+        let q;
+        if (currentRankScope === "global" && fb.orderBy && fb.limit) {
+          q = fb.query(fb.collection(db, "players"), fb.orderBy("points", "desc"), fb.limit(50));
+        } else if (fb.where) {
+          q = fb.query(fb.collection(db, "players"), fb.where("continent", "==", currentRankScope));
+        } else {
+          q = fb.collection(db, "players");
+        }
+        const snap = await fb.getDocs(q);
+        snap.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (!d || !d.uid) return;
+          if (currentRankScope !== "global" && d.continent !== currentRankScope) return;
+          putRow(
+            d.uid, d.codename, d.kills, d.points, d.countryCode, d.continent,
+            d.uid === state.uid,
+            Boolean(d.online && ((d.deadUntil || 0) > now || (d.hp ?? 100) <= 0))
+          );
+        });
+      } catch (_) {}
+    }
+
+    rows = Array.from(mapByUid.values())
+      .sort((a, b) => (b.pts - a.pts) || (b.kills - a.kills))
+      .slice(0, 30);
+    rankCache.set(currentRankScope, { ts: now, rows });
+  }
+
+  if (infoEl) {
+    const myFlag = getCountryFlag(state.countryCode);
+    infoEl.textContent = `${getContinentLabel(currentRankScope)} · Top ${rows.length}（60s 快取 · 本人 ${myFlag} ${state.countryCode || "--"}）`;
+  }
+  if (!list) return;
+  if (!rows.length) {
+    list.innerHTML = `<p class="muted" style="text-align:center;padding:18px 0;">${escHtml(t("rankEmpty"))}</p>`;
+    return;
+  }
+
+  list.innerHTML = rows.map((r, i) => {
+    const flag = r.countryCode ? `${getCountryFlag(r.countryCode)} ` : "";
+    const deadTag = r.dead ? " 💀倒地" : "";
+    const revBtn = state.devTestMode
+      ? `<button type="button" class="btn-mini accent js-dev-revive" data-uid="${escHtml(r.uid)}" data-name="${escHtml(r.name)}">✨ 復活</button>`
+      : "";
+    return `<div class="rank-row"><span>#${i + 1} ${r.self ? "★ " : ""}${flag}${escHtml(r.name)}${deadTag}</span><span style="display:inline-flex;align-items:center;gap:6px;"><b>${r.pts} 分 · ${r.kills} 殺</b>${revBtn}</span></div>`;
+  }).join("");
+
+  if (state.devTestMode) {
+    list.querySelectorAll(".js-dev-revive").forEach((btn) => {
+      btn.addEventListener("click", () => sendDevReviveEvent(btn.dataset.uid, btn.dataset.name));
+    });
+  }
+}
 
 // ── 玩家即時同步與 PvP 事件監聽 ──
 async function syncSelf(force = false, fastFire = false) {
@@ -1631,12 +1796,17 @@ async function syncSelf(force = false, fastFire = false) {
   const fireToLat = Number.isFinite(state.lastFireToLat) ? state.lastFireToLat : null;
   const fireToLng = Number.isFinite(state.lastFireToLng) ? state.lastFireToLng : null;
   const fireToFloor = Number.isFinite(state.lastFireToFloor) ? state.lastFireToFloor : effectiveFloor;
+  const geoCell = state.geoCell || calcGeoCell(state.lat, state.lng);
+  const countryCode = state.countryCode || "GLOBAL";
+  const countryName = state.countryName || "Global";
+  const continent = state.continent || guessContinentByCoords(state.lat, state.lng);
 
   try {
     const rawPayload = state.devTestMode
       ? {
           uid: state.uid, sessionId: state.sessionId, codename: state.codename, online: state.inGame,
           lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)), accuracy: Math.round(state.accuracy),
+          geoCell, countryCode, countryName, continent,
           groundElev: groundElevVal, heading: Math.round(state.heading), floor: effectiveFloor,
           moveState: state.moveState, speedKmh: Math.round(state.speedKmh),
           hp: Math.round(state.hp), armorHp: Math.round(state.armorHp),
@@ -1650,12 +1820,14 @@ async function syncSelf(force = false, fastFire = false) {
           shieldOn: isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId, inIndoorCqb,
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking),
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
-          appearance: state.appearance, lastSeenMs: now,
+          appearance: state.appearance, equippedSkin: state.equippedSkin || "",
+          lastSeenMs: now,
         }
       : {
           uid: state.uid, sessionId: state.sessionId, codename: state.codename, boundCodename: state.boundCodename || "",
           online: state.inGame, lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)),
-          accuracy: Math.round(state.accuracy), groundElev: groundElevVal, heading: Math.round(state.heading),
+          accuracy: Math.round(state.accuracy), geoCell, countryCode, countryName, continent,
+          groundElev: groundElevVal, heading: Math.round(state.heading),
           floor: effectiveFloor, moveState: state.moveState, speedKmh: Math.round(state.speedKmh),
           hp: Math.round(state.hp), armorHp: Math.round(state.armorHp), maxArmorHp: Math.round(state.maxArmorHp || MAX_ARMOR_HP),
           helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), helmetMaxHp: Math.round(state.helmetMaxHp),
@@ -1667,6 +1839,8 @@ async function syncSelf(force = false, fastFire = false) {
           daily: state.daily || null, bagTier: state.bagTier, maxBagWeight: state.maxBagWeight,
           lootBag: state.lootBag.slice(0, 60), stash: state.stash.slice(0, STASH_MAX_SLOTS),
           appearance: state.appearance, ownedApparel: state.ownedApparel, equippedApparel: state.equippedApparel,
+          ownedSkins: Array.isArray(state.ownedSkins) ? state.ownedSkins : [],
+          equippedSkin: state.equippedSkin || "",
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
           ownedWeapons: state.ownedWeapons, loadoutIds: state.loadoutIds, equippedMods: state.equippedMods, ownedMods: state.ownedMods,
           ammoReserve: state.ammoReserve, blueprints: state.blueprints, uniBlueprints: state.uniBlueprints,
@@ -1718,10 +1892,22 @@ async function sendPvpFlashEvent(targetUid, lat, lng) {
   } catch (_) {}
 }
 
+// ── 11km 九宮格即時地理分區監聽（大幅降低 Firebase 讀取成本並無縫涵蓋邊界） ──
 function attachPlayersListener() {
   if (!db || !fb?.collection || !fb?.onSnapshot) return;
-  if (unsubPlayers) { try { unsubPlayers(); } catch (_) {} }
-  unsubPlayers = fb.onSnapshot(fb.collection(db, "players"), (snap) => {
+  if (unsubPlayers) { try { unsubPlayers(); } catch (_) {} unsubPlayers = null; }
+
+  const myCell = state.geoCell || calcGeoCell(state.lat, state.lng);
+  const cells = getNeighborGeoCells(state.lat, state.lng);
+  activeGeoCell = myCell;
+  state.geoCell = myCell;
+  state.geoNeighborCells = cells;
+
+  const q = (fb.query && fb.where && cells.length > 0 && cells.length <= 10)
+    ? fb.query(fb.collection(db, "players"), fb.where("geoCell", "in", cells))
+    : fb.collection(db, "players");
+
+  unsubPlayers = fb.onSnapshot(q, (snap) => {
     const now = nowMs();
     snap.docChanges().forEach((chg) => {
       const d = chg.doc.data();
@@ -1908,7 +2094,10 @@ function updateHudDom() {
   if ($("hud-floor")) $("hud-floor").textContent = `${state.floor}F`;
   if ($("hud-gps")) $("hud-gps").textContent = state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內";
   if ($("hud-heading")) $("hud-heading").textContent = `${String(Math.round(state.heading)).padStart(3, "0")}° ${cardinal(state.heading)} · ${Math.round(state.pitch)}°`;
-  if ($("hud-online")) $("hud-online").textContent = `在線 ${state.enemies.size + 1}`;
+  if ($("hud-online")) {
+    const flag = state.countryCode && state.countryCode !== "GLOBAL" ? `${getCountryFlag(state.countryCode)} ` : "";
+    $("hud-online").textContent = `${flag}分區 ${state.enemies.size + 1}`;
+  }
 
   const daily = ensureDailyReset(state);
   const skRem = Math.max(0, SKIRMISH_DAILY_MAX - Number(daily.skirmishCount || 0));
@@ -1949,7 +2138,7 @@ function updateHudDom() {
   const activeG = state.heldThrowable || state.lastThrowableType || "flash";
   const gIconMap = { flash: "⚡", smoke: "💨", frag: "💣" }, gLblMap = { flash: "閃光", smoke: "煙霧", frag: "手榴彈" };
   if ($("radial-gadget-icon")) $("radial-gadget-icon").textContent = gIconMap[activeG] || "⚡";
-  if ($("radial-gadget-lbl")) $("radial-gadget-lbl").textContent = state.heldThrowable ? (gLblMap[state.heldThrowable] || "道具") : "道具";
+  if ($("radial-gadget-lbl")) $("radial-gadget-lbl").textContent = state.heldThrowable ? (gLblMap[state.heldThrowable] || "道具") : t("lblGadget");
   if ($("radial-gadget-cnt")) $("radial-gadget-cnt").textContent = fmtQ(qt[activeG]);
   $("btn-radial-gadget")?.classList.toggle("frag-armed", Boolean(state.heldThrowable));
   if ($("fan-cnt-smoke")) $("fan-cnt-smoke").textContent = fmtQ(qt.smoke);
@@ -2047,6 +2236,10 @@ function updateHudDom() {
   if ($("btn-dg-wipe-ad")) $("btn-dg-wipe-ad").textContent = `📺 看廣告復活（今日剩 ${adRem}/${AD_REVIVE_DAILY_MAX}）`;
 
   const dgStats = getDungeonStats();
+  if ($("set-geo-region")) {
+    const flag = getCountryFlag(state.countryCode);
+    $("set-geo-region").textContent = `${flag} ${state.countryName || state.countryCode || "解析中"} · ${getContinentLabel(state.continent)} · 網格 ${state.geoCell || "--"} (11km九宮格)`;
+  }
   if ($("set-dg-status")) $("set-dg-status").textContent = `${dgStats.osmStatus} · ${getBuildingScanStatus()} · 載具 ${dgStats.v9Vehicles} / NPC ${dgStats.v9Npcs} / 寶箱 ${dgStats.v9Crates}`;
   if ($("set-dem-elev")) $("set-dem-elev").textContent = Number.isFinite(state.groundElev) ? `海拔 ${state.groundElev.toFixed(1)} m（背景快取）` : "偵測中…";
   if ($("set-ac-speed")) $("set-ac-speed").textContent = `${Math.round(state.speedKmh)} km/h (${state.moveState})`;
@@ -2126,6 +2319,7 @@ async function enterBattlefield(isGoogle = false) {
     2800
   );
 
+  await updateGeoRegionState(false);
   syncDistanceWheelPanel(); renderWeaponStrip(); renderSupplyStrip(); syncAiModeUi(); updateHudDom();
   await syncSelf(true);
   attachSessionGuard(); attachExchangeListeners(db, fb);
@@ -2135,6 +2329,7 @@ async function enterBattlefield(isGoogle = false) {
   refreshNearbyParkSites(state.lat, state.lng, false).then(() => syncDungeonMapPins());
   refreshNearbyBuildings(state.lat, state.lng, false);
   lastBldgCheckMs = nowMs();
+  lastGeoCheckMs = nowMs();
   startTutorial(false);
 
   if (pendingCqbInvite) {
@@ -2153,6 +2348,7 @@ async function logoutToLobby(isKicked = false) {
   state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
   state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiCrowdWarn = false;
   state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0;
+  activeGeoCell = "";
   clearReloadState(); syncAiModeUi();
   clearTutorialHighlight(); clearV9Scene(); closeAllModals(); closeTacMap();
   detachSessionGuard(); detachExchangeListeners(); stopCamera();
@@ -2270,6 +2466,10 @@ function mainLoop(ts) {
 
   if (state.firing) fireOneShot();
   if (now - lastSyncMs >= 2500) syncSelf(false);
+  if (now - lastGeoCheckMs >= 10000) {
+    lastGeoCheckMs = now;
+    updateGeoRegionState(false);
+  }
   if (now - lastBldgCheckMs >= 15000) {
     lastBldgCheckMs = now;
     refreshNearbyBuildings(state.lat, state.lng, false);
@@ -2624,32 +2824,16 @@ function bindUiEvents() {
   });
 
   on("btn-shop", "click", () => { if (state.inDungeon) { showToast("🚫 副本與突圍進行中嚴禁購買或販售物品，請先撤離！", 2000); return; } openShopModal("coins"); });
+
+  // 全球與五大洲 6 分頁排行
   on("btn-rank", "click", () => {
-    const list = $("rank-list");
-    if (list) {
-      const now = nowMs();
-      const rows = [
-        { uid: state.uid, name: state.codename, kills: state.kills, pts: state.points, self: true, dead: now < (state.deadUntil || 0) },
-        ...Array.from(state.enemies.values()).map((e) => ({
-          uid: e.uid, name: e.codename || "特勤", kills: e.kills || 0, pts: e.points || 0,
-          self: false, dead: (e.deadUntil || 0) > now || (e.hp ?? 100) <= 0,
-        })),
-      ].sort((a, b) => b.pts - a.pts);
-      list.innerHTML = rows.map((r, i) => {
-        const deadTag = r.dead ? " 💀倒地" : "";
-        const revBtn = state.devTestMode
-          ? `<button type="button" class="btn-mini accent js-dev-revive" data-uid="${escHtml(r.uid)}" data-name="${escHtml(r.name)}">✨ 復活</button>`
-          : "";
-        return `<div class="rank-row"><span>#${i + 1} ${r.self ? "★ " : ""}${escHtml(r.name)}${deadTag}</span><span style="display:inline-flex;align-items:center;gap:6px;"><b>${r.pts} 分 · ${r.kills} 殺</b>${revBtn}</span></div>`;
-      }).join("");
-      if (state.devTestMode) {
-        list.querySelectorAll(".js-dev-revive").forEach((btn) => {
-          btn.addEventListener("click", () => sendDevReviveEvent(btn.dataset.uid, btn.dataset.name));
-        });
-      }
-    }
     openModal("modal-rank");
+    loadAndRenderRankModal(currentRankScope);
   });
+  document.querySelectorAll("#rank-region-tabs [data-rank-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => loadAndRenderRankModal(btn.dataset.rankScope || "global"));
+  });
+
   on("btn-settings", "click", () => { renderTauntSettingsUi(); syncAiModeUi(); updateHudDom(); openModal("modal-settings"); });
   on("btn-map", "click", () => { syncDungeonMapPins(); openTacMap(); advanceTutorialIf(4); });
   on("radar-wrap", "click", () => { syncDungeonMapPins(); openTacMap(); advanceTutorialIf(4); });
@@ -2883,6 +3067,7 @@ function bindUiEvents() {
     await Promise.all([
       refreshNearbyParkSites(state.lat, state.lng, true),
       refreshNearbyBuildings(state.lat, state.lng, true),
+      updateGeoRegionState(true),
     ]);
     syncDungeonMapPins(); updateHudDom();
     showToast(`🌲 掃描完成：${getDungeonStats().osmStatus} · ${getBuildingScanStatus()}`, 2600);
@@ -2980,7 +3165,12 @@ async function boot() {
       showToast("🚪 已退出組隊，強制開啟 30 秒被動保護", 2400); updateHudDom(); syncSelf(true);
     },
   });
-  initTacMap({ getState: () => state, now: nowMs, isAlly: (p) => isAllyPlayer(p, state), distMeters, bearingDeg, offsetLatLng, showToast, onSetRocketDist: (d) => setActiveWheelDist(d) });
+  initTacMap({
+    getState: () => state, now: nowMs, isAlly: (p) => isAllyPlayer(p, state),
+    distMeters, bearingDeg, offsetLatLng, showToast,
+    onSetRocketDist: (d) => setActiveWheelDist(d),
+    onRefreshCountryView: (force) => refreshCountryMapData(force),
+  });
   initDungeon({
     getState: () => state, now: nowMs, distMeters, offsetLatLng, fmtMMSS, showToast, playTone, updateHudDom, syncSelf, renderSupplyStrip,
     onSitesUpdated: syncDungeonMapPins, onPlayerHit: applyPlayerDamage,
