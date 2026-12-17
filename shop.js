@@ -1,12 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5 - 遊戲幣經濟、商店、純重量負重、補給配額消耗與交易所模組 (shop.js)
-// 更新：
-// 1. 移除商店內舊版「戰術背包升級／購買」項目（背包、防彈背心與服飾統一移入工作台與包包管理）
-// 2. 修正戰利品變現卡標題與防呆過濾，防止誤將服飾／背包／防彈背心視為戰利品變現或上架
-// 3. ensureDailyReset() 新增 skirmishCount（每日 3 次 60 秒遭遇戰）跨日重置支援
-// 4. 完整保留副本／突圍交易鎖定、純重量制負重、交易所與月度續獎池同步
+// GLOBAL AR HUNT V11 - 遊戲幣經濟、商店、積分造型商店、純重量負重與交易所模組 (shop.js)
+// 1. 串接 skin_ui.js?v=11.0 與 skins_data.js?v=11.0：商店新增「🎭 造型商店」分頁與黃金指揮官變現加成
+// 2. 完整保留副本／突圍交易鎖定、純重量制負重、交易所、月度續獎池與每日 60 秒遭遇戰重置
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
+import { renderSkinShop } from "./skin_ui.js?v=11.0";
+import { getEquippedSkinMeta } from "./skins_data.js?v=11.0";
 
 export const STARTER_COINS = 500;
 export const DAILY_SIGNIN_COIN = 100;
@@ -308,13 +307,16 @@ export function sellAllLootInShop(bonusMult = 1) {
     deps.showToast("🎒 背包內目前沒有可變現的戰利品", 1500);
     return 0;
   }
+  const skinBonus = Number(getEquippedSkinMeta(st)?.perk?.coinBonus || 0);
+  const effMult = bonusMult * (1 + skinBonus);
   const baseCoins = sellable.reduce((s, it) => s + Number(it?.sellCoins || 25) * Math.max(1, Number(it?.count || 1)), 0);
-  const earned = Math.round(baseCoins * bonusMult);
+  const earned = Math.round(baseCoins * effMult);
   const count = sellable.reduce((s, it) => s + Math.max(1, Number(it?.count || 1)), 0);
   st.lootBag = bag.filter((it) => isProtectedWearableLoot(it));
   if (!st.devTestMode) st.coins = (st.coins || 0) + earned;
   deps.playTone?.("loot");
-  deps.showToast(`💰 已出售 ${count} 件戰利品！${st.devTestMode ? "（測試模式無限信用）" : `獲得 ＋${earned} 戰爭信用`}`, 2000);
+  const bonusTag = skinBonus > 0 ? `（含造型 +${Math.round(skinBonus * 100)}%）` : "";
+  deps.showToast(`💰 已出售 ${count} 件戰利品！${st.devTestMode ? "（測試模式無限信用）" : `獲得 ＋${earned} 戰爭信用${bonusTag}`}`, 2000);
   renderShopModal();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
@@ -405,7 +407,7 @@ async function buyMonthlyLotteryTicket() {
 }
 
 // ==========================================================
-// V10.5 交易所與月度續獎池（支援 Firestore 雲端同步＋本機備援）
+// V11 交易所與月度續獎池（支援 Firestore 雲端同步＋本機備援）
 // ==========================================================
 function loadLocalExchangeState() {
   try {
@@ -867,6 +869,7 @@ export function initShopUi(options) {
   ensureExchangeTabDom();
   $("tab-shop-pts")?.addEventListener("click", () => switchShopTab("pts"));
   $("tab-shop-coins")?.addEventListener("click", () => switchShopTab("coins"));
+  $("tab-shop-skins")?.addEventListener("click", () => switchShopTab("skins"));
 
   $("btn-daily-signin")?.addEventListener("click", () => {
     const st = deps.getState();
@@ -901,12 +904,14 @@ function updateSupplyDockVisibility(st) {
 
 export function switchShopTab(tab) {
   ensureExchangeTabDom();
-  currentTab = tab === "pts" ? "pts" : (tab === "exchange" ? "exchange" : "coins");
+  currentTab = ["pts", "skins", "exchange"].includes(tab) ? tab : "coins";
   $("tab-shop-pts")?.classList.toggle("active", currentTab === "pts");
   $("tab-shop-coins")?.classList.toggle("active", currentTab === "coins");
+  $("tab-shop-skins")?.classList.toggle("active", currentTab === "skins");
   $("tab-shop-exchange")?.classList.toggle("active", currentTab === "exchange");
   $("shop-panel-pts")?.classList.toggle("hidden", currentTab !== "pts");
   $("shop-panel-coins")?.classList.toggle("hidden", currentTab !== "coins");
+  $("shop-panel-skins")?.classList.toggle("hidden", currentTab !== "skins");
   $("shop-panel-exchange")?.classList.toggle("hidden", currentTab !== "exchange");
   renderShopModal();
 }
@@ -928,6 +933,10 @@ export function renderShopModal() {
 
   if (currentTab === "exchange") {
     renderExchangePanel();
+    return;
+  }
+  if (currentTab === "skins") {
+    renderSkinShop(deps);
     return;
   }
 
