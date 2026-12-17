@@ -1,13 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.6.1 - 精細 3D 關節人物建模、雙骨 IK 精準持槍姿勢、43 款服飾換裝與 DEM 高程系統 (characters_3d.js)
-// 1. 導入雙骨逆向運動學 (solveTwoBoneArm)：右手收肘抵肩、左手精準貼合各槍種護木／握把，解決雙手懸空與錯位
-// 2. 補齊火箭筒專屬 3D 筒身建模，並同步套用於背包 3D 展示台與戰場實境角色
-// 3. 完整保留全陣營 43 款服飾換裝、DEM 隱藏高程與全 18 種敵軍 3D 模型特徵
+// GLOBAL AR HUNT V11 - 精細 3D 關節人物建模、積分造型覆蓋、雙骨 IK 持槍姿勢與 DEM 高程系統 (characters_3d.js)
+// 1. 串接 skins_data.js?v=11.0：穿戴積分造型時即時覆蓋 3D 角色外觀（100% 保留原有防甲、頭盔與負重數值）
+// 2. 完整保留雙骨逆向運動學 (solveTwoBoneArm) 精準持槍姿勢、全陣營 43 款服飾換裝與全 18 種敵軍 3D 特徵
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
   getVoxelMaterial, geoToWorldPos,
 } from "./scene3d.js?v=10.0";
+import { getSkinById } from "./skins_data.js?v=11.0";
 
 const DEG2RAD = Math.PI / 180;
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -692,7 +692,7 @@ export function createCharacterRig(profile) {
   addPart(head, 0.265, 0.265, 0.265, skinCol, [0, 0.17, 0], { roughness: 0.78 });
   addPart(head, 0.282, 0.082, 0.05, 0x0f172a, [0, 0.195, -0.125], { metalness: 0.5 });
   addPart(head, 0.228, 0.054, 0.056, visorCol, [0, 0.195, -0.132], {
-    emissive: visorCol, emissiveIntensity: isNpc || isQuest || isBoss || isAlly || isJammer || isFlamer || isStealth ? 0.95 : 0.6, roughness: 0.2,
+    emissive: visorCol, emissiveIntensity: isNpc || isQuest || isBoss || isAlly || isJammer || isFlamer || isStealth || profile.hasSkin ? 0.95 : 0.6, roughness: 0.2,
   });
   buildHeadgear3D(head, profile);
 
@@ -972,38 +972,65 @@ export function buildProfileForPlayer(p, isAlly = false) {
   const skinCol = pickColor(SKIN_PALETTE, app.skin ?? 0, 0xf3c6a5);
   const hairCol = pickColor(HAIR_PALETTE, app.hair ?? 1, 0x1e293b);
 
-  const shirtCol = sh ? parseHexColor(sh.color, 0x334155) : pickColor(SHIRT_PALETTE, app.shirt ?? 0, 0x334155);
-  const shirtAcc = sh ? parseHexColor(sh.accent, 0x1e293b) : 0x1e293b;
-  const shirtStyle = sh?.style || "long";
+  let shirtCol = sh ? parseHexColor(sh.color, 0x334155) : pickColor(SHIRT_PALETTE, app.shirt ?? 0, 0x334155);
+  let shirtAcc = sh ? parseHexColor(sh.accent, 0x1e293b) : 0x1e293b;
+  let shirtStyle = sh?.style || "long";
 
-  const pantsCol = pt ? parseHexColor(pt.color, 0x1e293b) : pickColor(PANTS_PALETTE, app.pants ?? 0, 0x1e293b);
-  const pantsAcc = pt ? parseHexColor(pt.accent, 0x0f172a) : 0x1e293b;
-  const pantsStyle = pt?.style || "cargo";
+  let pantsCol = pt ? parseHexColor(pt.color, 0x1e293b) : pickColor(PANTS_PALETTE, app.pants ?? 0, 0x1e293b);
+  let pantsAcc = pt ? parseHexColor(pt.accent, 0x0f172a) : 0x1e293b;
+  let pantsStyle = pt?.style || "cargo";
 
-  const shoeCol = ft ? parseHexColor(ft.color, 0x0f172a) : pickColor(SHOE_PALETTE, app.shoes ?? 0, 0x0f172a);
-  const shoeAcc = ft ? parseHexColor(ft.accent, 0x334155) : 0x334155;
-  const shoeStyle = ft?.style || "boot";
+  let shoeCol = ft ? parseHexColor(ft.color, 0x0f172a) : pickColor(SHOE_PALETTE, app.shoes ?? 0, 0x0f172a);
+  let shoeAcc = ft ? parseHexColor(ft.accent, 0x334155) : 0x334155;
+  let shoeStyle = ft?.style || "boot";
 
-  const hasArmor = (p?.armorHp || 0) > 0 || Boolean(vs);
-  const vestCol = vs ? parseHexColor(vs.color, 0x1e293b) : (isAlly ? 0x1e3a8a : 0x1e293b);
-  const vestAcc = vs ? parseHexColor(vs.accent, 0x0f172a) : 0x0f172a;
-  const vestStyle = vs?.style || (hasArmor ? "plate" : "");
+  let hasArmor = (p?.armorHp || 0) > 0 || Boolean(vs);
+  let vestCol = vs ? parseHexColor(vs.color, 0x1e293b) : (isAlly ? 0x1e3a8a : 0x1e293b);
+  let vestAcc = vs ? parseHexColor(vs.accent, 0x0f172a) : 0x0f172a;
+  let vestStyle = vs?.style || (hasArmor ? "plate" : "");
 
   const helmetTier = (p?.helmetHp || 0) > 0 ? Math.max(1, Number(p?.helmetTier || 1)) : 0;
-  const headStyle = hd?.style || (helmetTier >= 3 ? "altyn" : (helmetTier === 2 ? "fast" : (helmetTier === 1 ? "helmet" : "none")));
-  const headCol = hd ? parseHexColor(hd.color, 0x334155) : null;
-  const headAcc = hd ? parseHexColor(hd.accent, 0x1e293b) : null;
+  let headStyle = hd?.style || (helmetTier >= 3 ? "altyn" : (helmetTier === 2 ? "fast" : (helmetTier === 1 ? "helmet" : "none")));
+  let headCol = hd ? parseHexColor(hd.color, 0x334155) : null;
+  let headAcc = hd ? parseHexColor(hd.accent, 0x1e293b) : null;
 
   const bagTier = bg ? Number(bg.stats?.bagTier || bg.tier || 1) : Math.max(1, Math.min(4, Number(p?.bagTier || 1)));
-  const bagStyle = bg?.style || "";
-  const bagCol = bg ? parseHexColor(bg.color, 0x334155) : null;
-  const bagAcc = bg ? parseHexColor(bg.accent, 0x1e293b) : null;
+  let bagStyle = bg?.style || "";
+  let bagCol = bg ? parseHexColor(bg.color, 0x334155) : null;
+  let bagAcc = bg ? parseHexColor(bg.accent, 0x1e293b) : null;
 
-  const visorCol = isAlly ? 0x38bdf8 : 0xef4444;
+  let visorCol = isAlly ? 0x38bdf8 : 0xef4444;
+
+  // V11 積分造型外觀覆蓋（僅覆蓋 3D 外觀，保留原有防甲／頭盔／負重數值）
+  const skinId = String(p?.equippedSkin || "");
+  const skinObj = skinId ? getSkinById(skinId) : null;
+  const sv = skinObj?.visual || null;
+  if (sv) {
+    if (sv.headStyle) headStyle = sv.headStyle;
+    if (sv.headCol != null) headCol = sv.headCol;
+    if (sv.headAcc != null) headAcc = sv.headAcc;
+    if (sv.visorCol != null) visorCol = sv.visorCol;
+    if (sv.shirtStyle) shirtStyle = sv.shirtStyle;
+    if (sv.shirtCol != null) shirtCol = sv.shirtCol;
+    if (sv.shirtAcc != null) shirtAcc = sv.shirtAcc;
+    if (sv.vestStyle) { vestStyle = sv.vestStyle; hasArmor = true; }
+    if (sv.vestCol != null) vestCol = sv.vestCol;
+    if (sv.vestAcc != null) vestAcc = sv.vestAcc;
+    if (sv.pantsStyle) pantsStyle = sv.pantsStyle;
+    if (sv.pantsCol != null) pantsCol = sv.pantsCol;
+    if (sv.pantsAcc != null) pantsAcc = sv.pantsAcc;
+    if (sv.shoeStyle) shoeStyle = sv.shoeStyle;
+    if (sv.shoeCol != null) shoeCol = sv.shoeCol;
+    if (sv.shoeAcc != null) shoeAcc = sv.shoeAcc;
+    if (sv.bagStyle) bagStyle = sv.bagStyle;
+    if (sv.bagCol != null) bagCol = sv.bagCol;
+    if (sv.bagAcc != null) bagAcc = sv.bagAcc;
+  }
+
   const hasShield = Boolean(p?.riotActive && (p?.riotHp || 0) > 0);
   const gunType = hasShield ? "pistol" : (p?.weaponModel || "rifle");
   const appSig = `${eq.head || ""}_${eq.shirt || ""}_${eq.vest || ""}_${eq.pants || ""}_${eq.shoes || ""}_${eq.bag || ""}`;
-  const sig = `pl4_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${appSig}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}_${gunType}`;
+  const sig = `pl5_${skinId}_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${appSig}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}_${gunType}`;
 
   return {
     sig, isFemale, skinCol, hairCol,
@@ -1013,7 +1040,7 @@ export function buildProfileForPlayer(p, isAlly = false) {
     vestCol, vestAcc, vestStyle, hasVest: hasArmor,
     headStyle, headCol, headAcc, helmetTier,
     bagTier, bagStyle, bagCol, bagAcc,
-    visorCol, gunType,
+    visorCol, gunType, hasSkin: Boolean(sv),
     isBoss: false, isMedic: false, isNpc: false, isQuest: false, isAlly, hasShield,
     isDrone: false, isFpv: false, isWardog: false, isFlamer: false, isHeavyMg: false,
     isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
@@ -1082,7 +1109,6 @@ function buildProfileForEntity(item) {
     const isQuest = Boolean(mob.isRoadQuestMob);
     const visorCol = isQuest ? 0xfde047 : st.visor;
 
-    // 機械戰犬／無人機直接走專屬機體
     if (st.isDrone || st.isWardog) {
       const sig = `mob_mech_${kindKey}_${st.isFpv ? 1 : 0}`;
       return {
