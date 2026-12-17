@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - 全域常數、武器目錄、玩家狀態與裝備工具模組 (state.js)
-// 1. 集中管理 Firebase 設定、戰鬥常數、localStorage 鍵名、擊殺嘲諷貼圖與多語系字典
-// 2. 建構 110 支實槍目錄 (WEAPON_CATALOG)、配件相容性與數值即時重算 (getComputedWeaponStats)
-// 3. 提供全域 state、nowMs()、藍圖／細項零件工具與血甲狀態快照函式
+// GLOBAL AR HUNT V11 - 全域常數、武器目錄、地理分區狀態與裝備工具模組 (state.js)
+// 1. 串接 i18n.js?v=11.0 12 國語言與 geo_region.js 地理分區欄位 (geoCell/countryCode/continent)
+// 2. 預置階段一積分造型狀態 (ownedSkins / equippedSkin) 與國家級戰術地圖快取欄位
+// 3. 完整保留 110 支實槍目錄 (WEAPON_CATALOG)、配件相容性與數值即時重算 (getComputedWeaponStats)
 // ==========================================================
 import { clamp, generateSessionId } from "./utils.js?v=9.0";
 import {
@@ -10,6 +10,9 @@ import {
 } from "./shop.js?v=9.0";
 import { DEFAULT_APPEARANCE } from "./sprites.js?v=10.0";
 import { ensureQuickSupplies } from "./bag_ui.js?v=10.5";
+import { I18N_DICT, detectBrowserLang, normalizeLang } from "./i18n.js?v=11.0";
+
+export const I18N = I18N_DICT;
 
 export const FIREBASE_CONFIG = {
   apiKey: "AIzaSyC1QRkAQxLVimw_xJfeUcgqZRzXiN45xIg",
@@ -82,33 +85,6 @@ export const KILL_TAUNT_STICKERS = [
   { id: "chicken", icon: "🐔", label: "大吉大利" },
   { id: "tea",     icon: "☕", label: "喝杯茶冷靜" },
 ];
-
-export const I18N = {
-  zh: {
-    brandSub: "全球實境戰術獵殺",
-    brandMeta: "VR 雙眼透視 · 手把頭手分離 · 室內 CQB 辨人 · 60 秒遭遇戰",
-    lblCodename: "輸入作戰代號 (CODENAME)",
-    lblParty: "👥 組隊入隊（選填 · 留空單人）",
-    btnGuest: "快速部署至全球戰場（遊客登入）",
-    btnGoogle: "G 使用 Google 帳號同步戰績",
-  },
-  en: {
-    brandSub: "Global Tactical AR/VR Hunt",
-    brandMeta: "VR Passthrough · Split-Aim Gamepad · Indoor CQB · 60s Skirmish",
-    lblCodename: "OPERATOR CODENAME",
-    lblParty: "👥 SQUAD (OPTIONAL · BLANK FOR SOLO)",
-    btnGuest: "QUICK DEPLOY (GUEST)",
-    btnGoogle: "G SIGN IN WITH GOOGLE",
-  },
-  ja: {
-    brandSub: "グローバルAR/VRタクティカル戦場",
-    brandMeta: "VR両眼透視 · ゲームパッド分離照準 · 室内CQB · 60秒遭遇戦",
-    lblCodename: "コードネームを入力",
-    lblParty: "👥 スクワッド参加（任意・空欄でソロ）",
-    btnGuest: "クイック出撃（ゲスト）",
-    btnGoogle: "G Googleアカウントで同期",
-  },
-};
 
 export const HELMET_TIERS = {
   1: { tier: 1, name: "T1 戰術頭盔", maxHp: 60,  reduce: 0.40 },
@@ -254,7 +230,8 @@ export function sanitizeForFirestore(val, depth = 0) {
 export const state = {
   uid: "", sessionId: generateSessionId(), isGoogle: false, codename: "獵鷹-01", boundCodename: "",
   isDevChen: false, devTestMode: false, devGodMode: false, devBackupSnapshot: null,
-  inGame: false, loginTs: 0, lang: localStorage.getItem(LANG_KEY) || "zh",
+  inGame: false, loginTs: 0,
+  lang: normalizeLang(localStorage.getItem(LANG_KEY) || detectBrowserLang()),
   orientationMode: localStorage.getItem(ORIENTATION_MODE_KEY) || "auto",
 
   lat: 23.9739, lng: 121.6015, accuracy: 15, hasGps: false,
@@ -263,6 +240,21 @@ export const state = {
   compassOffset: Number(localStorage.getItem(COMPASS_OFFSET_KEY) || 0) || 0,
   pendingCompassNudge: 0,
   sensorSrc: "待機中", floor: 1, lastSyncErr: "",
+
+  // V11 11km 九宮格地理分區、國家與洲際資訊
+  geoCell: "",
+  geoNeighborCells: [],
+  countryCode: "",
+  countryName: "",
+  continent: "asia",
+  geoResolvedAt: 0,
+  mapCountryView: true,
+  countryPlayers: new Map(),
+  countryDungeonSlots: [],
+
+  // V11 階段一：積分造型商店狀態（外觀覆蓋、原有防甲與負重數值 100% 保留）
+  ownedSkins: [],
+  equippedSkin: "",
 
   vrMode: false,
   vrIpdMm: clamp(Number(localStorage.getItem(VR_IPD_KEY) || 64) || 64, 52, 76),
@@ -280,6 +272,7 @@ export const state = {
 
   killTaunt: loadSavedKillTaunt(),
   lastKillerTaunt: null,
+  tauntPreviewUntil: 0,
 
   speedKmh: 0, moveState: "idle", accelMoveUntil: 0, accelRunUntil: 0,
   vehicleShieldOn: false, acViolations: 0, movingUntil: 0, moveSpreadMult: 1,
@@ -316,10 +309,12 @@ export const state = {
   pumpReloadActive: false, pumpNextShellAt: 0, pumpShellIntervalMs: PUMP_SHELL_RELOAD_MS,
   equipUntil: 0, equipMs: 600, actionFx: null, scopeIdx: 0, ironSightActive: false, spreadDeg: 1.9,
   firing: false, lastShotMs: 0, lastFireAt: 0, fireSeq: 0,
+  lastFireToLat: null, lastFireToLng: null, lastFireToFloor: 1,
+  lastFireSilenced: false, lastFireWeaponId: "", lastFireAuto: false,
   riotActive: false, riotHp: RIOT_MAX_HP, riotBrokenUntil: 0,
   prevWeaponBeforeRiot: 0, rocketEquipped: false, rocketDist: 52,
-  launcherPreviewDist: 52, launcherLockedName: "",
-  heldThrowable: null, lastThrowableType: "flash", throwPreviewDist: 17, throwLockedName: "",
+  launcherPreviewDist: 52, launcherLockedName: "", launcherTargetDist: 0,
+  heldThrowable: null, lastThrowableType: "flash", throwPreviewDist: 17, throwLockedName: "", throwTargetDist: 0,
   fragEquipped: false, fragDist: 15,
 
   raidFoundWeapons: [], raidFoundMods: [], preRaidLoadoutIds: null, preDungeonVitals: null,
