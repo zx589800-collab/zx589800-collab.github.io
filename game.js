@@ -850,7 +850,7 @@ function computeThrowSolution(type, now, applyScatter = false) {
   return { distM, errM, lat: dest.lat, lng: dest.lng, effPitch: aim.effPitch, targetName, targetDist };
 }
 
-// ── 物理拋物線火箭／40mm 榴彈解算（拔除自動鎖點，支援頭手分離搖桿控距＋距離散佈＋純測距提示） ──
+// ── 物理拋物線火箭／40mm 榴彈解算（支援對空直瞄近炸＋地面仰角拋物線控距） ──
 function computeLauncherSolution(weapon, now, applyScatter = false) {
   const meta = getLauncherRangeMeta(weapon);
   const effMaxDist = Math.min(meta.maxDist, Number(weapon?.range) || meta.maxDist);
@@ -858,16 +858,9 @@ function computeLauncherSolution(weapon, now, applyScatter = false) {
   const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
   const activeFovH = getActiveFovHNow();
   const aim = getEffectiveBallisticAim(state, activeFovH);
-  const distM = clamp(calcPitchLauncherDist(aim.effPitch, weapon), meta.minDist, effMaxDist);
-  const errM = calcImpactScatterRadiusM(distM, false, weapon, state);
-
-  let dest = offsetLatLng(state.lat, state.lng, distM, aim.effHeading);
-  if (applyScatter && errM > 0.05) {
-    dest = offsetLatLng(dest.lat, dest.lng, Math.sqrt(Math.random()) * errM, Math.random() * 360);
-  }
-
   const chPos = getCrosshairCenter(state, cw, ch, now);
   const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
+
   let best = null, bestErr = 98;
   for (const t of projected) {
     if (t.dead || t.isAlly || t.wallBlocked || t.dist > effMaxDist + 20) continue;
@@ -877,9 +870,24 @@ function computeLauncherSolution(weapon, now, applyScatter = false) {
   const targetName = best ? (best.raw.name || best.raw.codename || "目標") : "";
   const targetDist = best ? Math.round(best.dist) : 0;
 
-  return { distM, errM, lat: dest.lat, lng: dest.lng, effPitch: aim.effPitch, targetName, targetDist, meta };
-}
+  // 若準心對準飛行載具（如武裝攻擊直升機），改以目標實測距離近炸引爆，避免高仰角算到 300m 飛越
+  const isAirTarget = Boolean(best && best.isVehicle && best.raw?.isFlying && best.dist > 0);
+  const distM = isAirTarget
+    ? clamp(Math.round(best.dist), meta.minDist, effMaxDist)
+    : clamp(calcPitchLauncherDist(aim.effPitch, weapon), meta.minDist, effMaxDist);
+  const errM = isAirTarget
+    ? Math.max(2, Math.round(calcImpactScatterRadiusM(distM, false, weapon, state) * 0.5))
+    : calcImpactScatterRadiusM(distM, false, weapon, state);
 
+  let dest = (isAirTarget && Number.isFinite(best.raw.lat) && Number.isFinite(best.raw.lng))
+    ? { lat: best.raw.lat, lng: best.raw.lng }
+    : offsetLatLng(state.lat, state.lng, distM, aim.effHeading);
+  if (applyScatter && errM > 0.05) {
+    dest = offsetLatLng(dest.lat, dest.lng, Math.sqrt(Math.random()) * errM, Math.random() * 360);
+  }
+
+  return { distM, errM, lat: dest.lat, lng: dest.lng, effPitch: aim.effPitch, targetName, targetDist, meta, isAirTarget };
+}
 function throwGrenade(type) {
   const now = nowMs();
   if (isProtectionActive(now)) { showToast("🛡️ 自動保護啟動中，無法投擲", 1400); return false; }
