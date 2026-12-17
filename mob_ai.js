@@ -1,12 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 敵軍規格、生成、移動防貼臉與喪屍近戰追擊 AI 模組 (mob_ai.js)
-// 1. 修復 V11 近戰喪屍（行屍、狂奔、自爆毒屍、重裝暴君）主動逼近貼身撲咬與毒爆，毒液噴吐者維持 15m 射程
-// 2. 維持一般敵軍最小交戰距離（MIN_MOB_STANDOFF_M = 3.8m）與防 0m 貼臉推離，徹底解決機械戰犬穿模問題
-// 3. 完整保留邊界防卡死多方向逃逸、18 種敵軍原型、波次生成、首領增援、醫護治療與自爆／殉爆行為
+// GLOBAL AR HUNT V11 - 敵軍規格、生成、移動防貼臉、樓層轉換與建築掩護 AI 模組 (mob_ai.js)
+// 1. 新增室內樓層差／門框與入口轉換點路徑導引，以及戶外建築物後方掩護躲避 AI
+// 2. 修復 V11 近戰喪屍（行屍、狂奔、自爆毒屍、重裝暴君）主動逼近貼身撲咬與毒爆，毒液噴吐者維持 15m 射程
+// 3. 完整保留最小交戰距離（MIN_MOB_STANDOFF_M = 3.8m）、防 0m 貼臉推離、18 種敵軍原型、波次生成與首領增援
 // ==========================================================
 import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
 import { isPointInPolygon } from "./parks_data.js?v=10.0";
+import { computeBuildingRearCoverPoint, isPointInsideAnyBuilding } from "./buildings.js?v=11.0";
 
 const MIN_MOB_STANDOFF_M = 3.8;
 const SUICIDE_STANDOFF_M = 3.2;
@@ -268,7 +269,59 @@ function isInsideSiteBounds(pos, site, airdropTriggerM = 50, siteTriggerM = 80) 
   return distMeters(site.lat, site.lng, pos.lat, pos.lng) <= maxR - 4;
 }
 
-// ── V11 強化版敵軍移動：近戰喪屍主動逼近撲咬 ＋ 防 0m 貼臉推離 ＋ 邊界防卡死多方向逃逸 ──
+// ── V11 室內樓層／出入口轉換點與戶外建築後方掩護點解析 ──
+function resolveNavGoal(mob, tgt, curDist, now) {
+  if (typeof window !== "undefined" && window.state) {
+    const st = window.state;
+    const mobFloor = Number(mob.floor || 1);
+    const tgtFloor = Number(tgt.floor || st.floor || 1);
+
+    // 1) 室內模式：若樓層不同，先往最近之門口／入口轉換點移動並逐步切換樓層
+    if (st.aiMode === "indoor" && mobFloor !== tgtFloor) {
+      const portals = Array.isArray(st.aiEntryPortals) ? st.aiEntryPortals : [];
+      if (portals.length > 0) {
+        const p = portals[0];
+        const sideOffsetM = (p.x || 0.5) < 0.5 ? -5 : 5;
+        const portalPt = offsetLatLng(tgt.lat, tgt.lng, Math.abs(sideOffsetM), normDeg((tgt.heading || 0) + (sideOffsetM < 0 ? -90 : 90)));
+        const dPortal = distMeters(mob.lat, mob.lng, portalPt.lat, portalPt.lng);
+        if (dPortal <= 3.5) {
+          mob.floor = mobFloor + (tgtFloor > mobFloor ? 1 : -1);
+          mob._navMode = "portal_step";
+        } else {
+          mob._navMode = "to_portal";
+          return { lat: portalPt.lat, lng: portalPt.lng, dist: dPortal, usingCover: false };
+        }
+      } else {
+        mob.floor = mobFloor + (tgtFloor > mobFloor ? 1 : -1);
+      }
+    }
+
+    // 2) 戶外／副本建築後方躲避 AI：血量低於 45% 或處於攻擊冷卻／換彈空檔時，繞至建築物背對玩家後方
+    const lowHp = (mob.hp || 100) < (mob.maxHp || 100) * 0.45;
+    const coolingDown = (mob.nextAttackAt || 0) - now > 650 && curDist < 42;
+    if (!mob.isSuicide && !mob.isZombie && (lowHp || coolingDown)) {
+      if (!mob._coverUntil || now > mob._coverUntil) {
+        const cover = computeBuildingRearCoverPoint(mob.lat, mob.lng, tgt.lat, tgt.lng, 36);
+        if (cover && distMeters(cover.lat, cover.lng, tgt.lat, tgt.lng) > 5) {
+          mob._coverLat = cover.lat;
+          mob._coverLng = cover.lng;
+          mob._coverUntil = now + 2600;
+        }
+      }
+      if (mob._coverUntil && now <= mob._coverUntil && Number.isFinite(mob._coverLat) && Number.isFinite(mob._coverLng)) {
+        const dCover = distMeters(mob.lat, mob.lng, mob._coverLat, mob._coverLng);
+        if (dCover > 1.8) {
+          mob._navMode = "building_cover";
+          return { lat: mob._coverLat, lng: mob._coverLng, dist: dCover, usingCover: true };
+        }
+      }
+    }
+  }
+  mob._navMode = "combat";
+  return { lat: tgt.lat, lng: tgt.lng, dist: curDist, usingCover: false };
+}
+
+// ── V11 強化版敵軍移動：近戰喪屍主動逼近撲咬 ＋ 樓層／建築掩護 ＋ 防 0m 貼臉推離 ──
 export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   if (!mob || !tgt) return;
   const safeDt = clamp(Number(dt) || 0.016, 0.001, 0.12);
@@ -281,10 +334,15 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
     mob.stunUntil = 0;
   }
 
-  const curDist = Number.isFinite(dist) ? dist : distMeters(mob.lat, mob.lng, tgt.lat, tgt.lng);
+  const rawDist = Number.isFinite(dist) ? dist : distMeters(mob.lat, mob.lng, tgt.lat, tgt.lng);
+  const nav = resolveNavGoal(mob, tgt, rawDist, now);
+  const curDist = nav.dist;
   const bearToTgt = curDist > 0.15
-    ? bearingDeg(mob.lat, mob.lng, tgt.lat, tgt.lng)
+    ? bearingDeg(mob.lat, mob.lng, nav.lat, nav.lng)
     : normDeg((typeof mob.heading === "number" ? mob.heading : 0));
+  const lookBear = rawDist > 0.15
+    ? bearingDeg(mob.lat, mob.lng, tgt.lat, tgt.lng)
+    : bearToTgt;
   const awayBear = normDeg(bearToTgt + 180);
 
   const isZombie = Boolean(mob.isZombie || String(mob.kind || "").startsWith("z_"));
@@ -292,8 +350,8 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   const isMeleeZombie = isZombie && !isRangedZombie;
 
   const turnRate = mob.riot ? 36 : (mob.isFlying ? 170 : (mob.isZigzag || isMeleeZombie ? 150 : 95));
-  const curFacing = typeof mob.heading === "number" ? mob.heading : bearToTgt;
-  const nextFacing = normDeg(curFacing + clamp(diffDeg(bearToTgt, curFacing), -turnRate * safeDt, turnRate * safeDt));
+  const curFacing = typeof mob.heading === "number" ? mob.heading : lookBear;
+  const nextFacing = normDeg(curFacing + clamp(diffDeg(lookBear, curFacing), -turnRate * safeDt, turnRate * safeDt));
   mob.heading = nextFacing;
   mob.facing = nextFacing;
 
@@ -307,14 +365,16 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
     : (mob.isSuicide ? SUICIDE_STANDOFF_M : MIN_MOB_STANDOFF_M);
 
   // 若已貼臉小於最小交戰距離（如機械戰犬衝過頭或玩家走進怪物），強制平滑推離避免 0m 穿模打不到
-  if (curDist < minStandoff) {
-    const pushDist = Math.max((mob.speedMps || 3.0) * safeDt * 1.4, (minStandoff - curDist) * Math.min(1, safeDt * 10));
-    const pushed = offsetLatLng(tgt.lat, tgt.lng, Math.max(minStandoff, curDist + pushDist), awayBear);
-    mob.lat = pushed.lat;
-    mob.lng = pushed.lng;
-    mob.dispLat = mob.lat;
-    mob.dispLng = mob.lng;
-    return;
+  if (!nav.usingCover && rawDist < minStandoff) {
+    const pushDist = Math.max((mob.speedMps || 3.0) * safeDt * 1.4, (minStandoff - rawDist) * Math.min(1, safeDt * 10));
+    const pushed = offsetLatLng(tgt.lat, tgt.lng, Math.max(minStandoff, rawDist + pushDist), normDeg(lookBear + 180));
+    if (!isPointInsideAnyBuilding(pushed.lat, pushed.lng)) {
+      mob.lat = pushed.lat;
+      mob.lng = pushed.lng;
+      mob.dispLat = mob.lat;
+      mob.dispLng = mob.lng;
+      return;
+    }
   }
 
   let speed = mob.speedMps || 2.0;
@@ -323,7 +383,10 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   const defaultPref = isRangedZombie ? 15 : (mob.preferredRange || 18);
   const pref = Math.max(minStandoff + 1.2, defaultPref);
 
-  if (isMeleeZombie) {
+  if (nav.usingCover) {
+    moveBearing = bearToTgt;
+    speed *= 1.12;
+  } else if (isMeleeZombie) {
     // 近戰喪屍（行屍、狂奔喪屍、自爆毒屍、重裝暴君）：持續直衝逼近至近戰／毒爆範圍內才微繞側
     const engageDist = Math.max(minStandoff + 0.5, (mob.range || 4.2) - 0.5);
     if (curDist > engageDist) {
@@ -352,6 +415,7 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   const tryBearings = [
     moveBearing,
     normDeg(bearToTgt - (mob.strafeDir || 1) * 90),
+    normDeg(bearToTgt + (mob.strafeDir || 1) * 65),
     bearToTgt,
     site ? bearingDeg(mob.lat, mob.lng, site.centerLat ?? site.lat, site.centerLng ?? site.lng) : awayBear,
   ];
@@ -359,7 +423,9 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   let moved = false;
   for (let i = 0; i < tryBearings.length; i++) {
     const candidate = offsetLatLng(mob.lat, mob.lng, stepDist, tryBearings[i]);
-    if (distMeters(candidate.lat, candidate.lng, tgt.lat, tgt.lng) < minStandoff) continue;
+    if (!nav.usingCover && distMeters(candidate.lat, candidate.lng, tgt.lat, tgt.lng) < minStandoff) continue;
+    // 戶外非飛行單位避開建築物內部多邊形（躲掩護時允許靠近建築邊界）
+    if (!mob.isFlying && !nav.usingCover && isPointInsideAnyBuilding(candidate.lat, candidate.lng)) continue;
     if (isInsideSiteBounds(candidate, site)) {
       mob.lat = candidate.lat;
       mob.lng = candidate.lng;
