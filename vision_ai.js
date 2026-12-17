@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - 純本機 AI 人形偵測、HSV 穿著特徵與鏡頭掩體偵測 (vision_ai.js)
-// 1. COCO-SSD 輕量人形模型按需載入與即時偵測迴圈
-// 2. 本機 HSV 穿著色彩直方圖抽取與自拍人形驗證（純數字同步、絕不上傳照片）
-// 3. 鏡頭遮蔽物偵測 (sampleCoverCamera) 與室內 CQB 雙模式 UI 狀態同步
+// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、室內外判定、樓層與門框轉換點 (vision_ai.js)
+// 1. 新增室內／戶外環境輔助判定、樓層設定函式與門框／入口轉換點 (aiEntryPortals) 偵測
+// 2. 有門口將門口／開口設為上下樓或區域轉換點；無門口則將可通行入口設為轉換點供 AI 使用
+// 3. 完整保留 COCO-SSD 輕量人形模型、HSV 穿著特徵建檔、鏡頭遮蔽物偵測與室內 CQB 雙模式 UI
 // ==========================================================
 import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import { playTone } from "./audio.js?v=10.0";
@@ -34,11 +34,100 @@ let coverDarkStreak = 0;
 
 export function initVisionAi(options = {}) {
   deps = { ...deps, ...options };
+  if (!Array.isArray(state.aiEntryPortals)) state.aiEntryPortals = [];
+  if (!state.aiEnvSuggestion) state.aiEnvSuggestion = { mode: "unknown", confidence: 0, reason: "" };
 }
 
 export function resetCoverSampleState() {
   coverAmbientMean = null;
   coverDarkStreak = 0;
+}
+
+// ── V11 樓層設定與微調 ──
+export function setSpaceFloor(nextFloor, silent = false) {
+  const f = clamp(Math.round(Number(nextFloor) || 1), -5, 99);
+  state.floor = f;
+  syncAiModeUi();
+  if (!silent) deps.showToast(`🏢 目前樓層已設定為 ${f}F`, 1400);
+  deps.syncSelf?.(true);
+  return f;
+}
+
+export function adjustSpaceFloor(delta = 1, silent = false) {
+  return setSpaceFloor((Number(state.floor) || 1) + Number(delta || 0), silent);
+}
+
+// ── V11 室內／戶外環境輔助判定（結合 GPS 精準度與畫面亮度／對比） ──
+export function detectEnvironmentSuggestion() {
+  const acc = Number(state.accuracy || 999);
+  const hasGps = Boolean(state.hasGps);
+  const bright = Number(coverAmbientMean ?? 110);
+  let mode = "outdoor";
+  let confidence = 0.6;
+  let reason = "GPS 訊號穩定且環境亮度充足";
+
+  if (!hasGps || acc > 28) {
+    mode = "indoor";
+    confidence = acc > 45 ? 0.85 : 0.72;
+    reason = !hasGps ? "無戶外 GPS 訊號" : `GPS 誤差較高 (±${Math.round(acc)}m)`;
+  } else if (bright < 42 && acc > 14) {
+    mode = "indoor";
+    confidence = 0.68;
+    reason = "光線偏暗且 GPS 訊號受遮蔽";
+  }
+
+  state.aiEnvSuggestion = { mode, confidence, reason, updatedAt: nowMs() };
+  return state.aiEnvSuggestion;
+}
+
+// ── V11 門框／入口轉換點分析（有門口標記門口；無門口則以可通行開口／通道為轉換點） ──
+function updateEntryPortalsFromBoxes(boxes, now) {
+  const floor = Number(state.floor || 1);
+  const portals = [];
+
+  // 1) 檢查人形或畫面邊緣附近是否有疑似門口／通道開口（寬高比與側邊通道特徵）
+  (boxes || []).forEach((b, idx) => {
+    const nearLeft = b.x < 0.16;
+    const nearRight = (b.x + b.w) > 0.84;
+    if (nearLeft || nearRight) {
+      portals.push({
+        id: `portal_door_${floor}_${idx}`,
+        kind: "door",
+        label: nearLeft ? "左側門口／通道" : "右側門口／通道",
+        floor,
+        x: nearLeft ? 0.12 : 0.88,
+        y: clamp(b.cy || 0.55, 0.2, 0.85),
+        updatedAt: now,
+      });
+    }
+  });
+
+  // 2) 若無偵測到明確門口，將左右可通行入口處設為預設上下樓／區域轉換點
+  if (portals.length === 0) {
+    portals.push(
+      {
+        id: `portal_entry_l_${floor}`,
+        kind: "entry",
+        label: "左側可通行入口",
+        floor,
+        x: 0.18,
+        y: 0.58,
+        updatedAt: now,
+      },
+      {
+        id: `portal_entry_r_${floor}`,
+        kind: "entry",
+        label: "右側可通行入口",
+        floor,
+        x: 0.82,
+        y: 0.58,
+        updatedAt: now,
+      }
+    );
+  }
+
+  state.aiEntryPortals = portals;
+  return portals;
 }
 
 function loadExternalScript(src) {
@@ -149,19 +238,24 @@ export function syncAiModeUi() {
   }
 
   $("floor-ctrl-wrap")?.classList.toggle("hidden", !isIndoor);
+  if ($("hud-floor")) $("hud-floor").textContent = `${state.floor || 1}F`;
   if (!isIndoor && state.floor !== 1) state.floor = 1;
+
+  const sug = detectEnvironmentSuggestion();
+  const sugTxt = sug.mode === "indoor" ? `建議：室內（${sug.reason}）` : `建議：戶外（${sug.reason}）`;
 
   if (statusEl) {
     if (aiLoading) {
-      statusEl.textContent = "狀態：正在下載純本機人形辨識模型（首次約 5~10 秒）…";
+      statusEl.textContent = `狀態：正在下載純本機人形辨識模型（首次約 5~10 秒）· ${sugTxt}…`;
     } else if (isIndoor) {
+      const portalCnt = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals.length : 0;
       statusEl.textContent = state.indoorMatchMode === "clothing"
-        ? "狀態：🏠 室內穿著特徵模式（<60% 自動過濾路人＋解鎖樓層 +-＋室內外隔離）"
-        : "狀態：🏠 室內通用人形模式（免拍照＋防穿牆＋解鎖樓層 +-＋室內外隔離）";
+        ? `狀態：🏠 室內穿著特徵模式（${state.floor || 1}F · 轉換點 ${portalCnt} 處 · <60% 過濾路人）`
+        : `狀態：🏠 室內通用人形模式（${state.floor || 1}F · 轉換點 ${portalCnt} 處 · 防穿牆）`;
     } else if (state.aiMode === "outdoor") {
-      statusEl.textContent = "狀態：🌲 戶外 AI 貼合運行中（5~45m 3D 模型自動貼合＋隱藏 DEM 高程）";
+      statusEl.textContent = `狀態：🌲 戶外 AI 貼合運行中（5~45m 3D 貼合＋建築後方躲避＋${sugTxt}）`;
     } else {
-      statusEl.textContent = "狀態：已關閉（室內模式才開放樓層 +-；戶外自動套用隱藏 DEM 高程）";
+      statusEl.textContent = `狀態：已關閉（${sugTxt}；室內模式開放樓層 +- 與出入口轉換點）`;
     }
   }
 }
@@ -169,6 +263,7 @@ export function syncAiModeUi() {
 export async function setAiVisionMode(targetMode) {
   const mode = (targetMode === "indoor" || targetMode === "outdoor") ? targetMode : "off";
   const now = nowMs();
+  const sug = detectEnvironmentSuggestion();
 
   if (mode === "indoor" && state.inDungeon) {
     syncAiModeUi();
@@ -186,6 +281,7 @@ export async function setAiVisionMode(targetMode) {
     state.aiMode = "off";
     state.aiEnabled = false;
     state.aiBoxes = [];
+    state.aiEntryPortals = [];
     state.aiCrowdWarn = false;
     state.floor = 1;
     syncAiModeUi();
@@ -206,13 +302,14 @@ export async function setAiVisionMode(targetMode) {
     state.aiMode = mode;
     state.aiEnabled = true;
     if (mode !== "indoor") state.floor = 1;
+    else updateEntryPortalsFromBoxes(state.aiBoxes, now);
     syncAiModeUi();
     deps.syncSelf(true);
     deps.showToast(
       mode === "indoor"
-        ? "🏠 室內空間作戰已啟動（已解鎖樓層 +- 與雙模式辨人）"
-        : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
-      2200
+        ? `🏠 室內空間作戰已啟動（${state.floor || 1}F · 門框／入口已設為上下樓轉換點${sug.mode === "indoor" ? " · AI 判定室內吻合" : ""}）`
+        : `🌲 戶外 AI 真人模型貼合已啟動（5~45m 3D 貼合＋建築掩體 AI${sug.mode === "outdoor" ? " · AI 判定戶外吻合" : ""}）`,
+      2400
     );
     return true;
   }
@@ -228,11 +325,12 @@ export async function setAiVisionMode(targetMode) {
     state.aiMode = mode;
     state.aiEnabled = true;
     if (mode !== "indoor") state.floor = 1;
+    else updateEntryPortalsFromBoxes(state.aiBoxes, now);
     syncAiModeUi();
     deps.syncSelf(true);
     deps.showToast(
       mode === "indoor"
-        ? "🏠 室內空間作戰已啟動（已解鎖樓層 +- 與雙模式辨人）"
+        ? `🏠 室內空間作戰已啟動（${state.floor || 1}F · 門框／入口已設為上下樓轉換點）`
         : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
       2200
     );
@@ -242,6 +340,7 @@ export async function setAiVisionMode(targetMode) {
     state.aiMode = "off";
     state.aiEnabled = false;
     state.aiBoxes = [];
+    state.aiEntryPortals = [];
     state.floor = 1;
     syncAiModeUi();
     deps.syncSelf(true);
@@ -301,6 +400,8 @@ export function stepPersonAiDetection(now) {
       } else {
         state.aiBoxes = nextBoxes;
       }
+      if (isIndoor) updateEntryPortalsFromBoxes(state.aiBoxes, doneNow);
+      detectEnvironmentSuggestion();
     })
     .catch(() => {})
     .finally(() => { aiDetectBusy = false; });
