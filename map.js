@@ -1,17 +1,18 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.6.0 (獨立戰術地圖模組 map.js)
+// GLOBAL AR HUNT V11 (獨立戰術地圖模組 map.js)
 // 更新：
-// 1. 串接 buildings.js?v=10.6.0：於戰術地圖繪製半透明建築物輪廓，並於縮放 >= 16 時在建物中央標示樓層（如 3F / 5F/B1）
-// 2. 建築圖層自動適應「暗黑／街道」底圖配色，並設為非攔截層以確保量距與據點圖釘點擊順暢
-// 3. 完整保留雙位面隔離、大型公園獨立輪替、全 7 種載具與突圍動態撤出口標記
+// 1. 新增國家級戰術視野（🌐 國家視野）：整合同國在線玩家 (countryPlayers) 與全國活躍副本據點 (countryDungeonSlots)
+// 2. 串接 buildings.js?v=11.0：繪製半透明建築物輪廓與樓層標記（縮放 >= 16 顯示），自動適應暗黑／街道底圖
+// 3. 完整保留雙位面隔離、大型公園獨立輪替、全 7 種載具、突圍動態撤出口與 8 秒事件氣泡
 // ==========================================================
 import {
   getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
   isPointInPolygon, INTERACT_RANGE_EXTRACT_M,
-} from "./dungeon.js?v=10.0";
+} from "./dungeon.js?v=11.0";
 import {
   getCachedBuildings, subscribeBuildingsUpdated, refreshNearbyBuildings,
-} from "./buildings.js?v=10.6.0";
+} from "./buildings.js?v=11.0";
+import { getCountryFlag } from "./geo_region.js?v=11.0";
 
 const TILE_URLS = {
   dark: {
@@ -30,6 +31,7 @@ const COLORS = {
   self: "#2ef2b8",
   ally: "#38bdf8",
   enemy: "#ff4d5e",
+  countryEnemy: "#fb7185",
   shield: "#22c55e",
   dungeonEnemy: "#0a0a0a",
   medkit: "#10b981",
@@ -80,6 +82,7 @@ let buildingGroup = null;
 let fxGroup = null;
 let rocketGroup = null;
 let dungeonGroup = null;
+let countryGroup = null;
 let entityGroup = null;
 let customTapMarker = null;
 let pendingDungeonItems = [];
@@ -105,6 +108,11 @@ function fmtRemainMMSS(ms) {
   const m = String(Math.floor(sec / 60)).padStart(2, "0");
   const s = String(sec % 60).padStart(2, "0");
   return `${m}:${s}`;
+}
+
+function fmtDistLabel(distM) {
+  const d = Math.max(0, Math.round(Number(distM) || 0));
+  return d >= 1000 ? `${(d / 1000).toFixed(1)}km` : `${d}m`;
 }
 
 function isHiddenByDungeon(state, lat, lng) {
@@ -270,6 +278,15 @@ function applyTileLayer() {
   renderBuildingOverlay();
 }
 
+function updateCountryBtn(st = deps?.getState?.()) {
+  const btn = $("btn-map-country");
+  if (!btn || !st) return;
+  const on = Boolean(st.mapCountryView);
+  const flag = getCountryFlag(st.countryCode);
+  btn.classList.toggle("active", on);
+  btn.textContent = on ? `${flag} 國家：開` : "🌐 國家：關";
+}
+
 function ensureMapInstance(state) {
   if (mapInst) return true;
   if (!window.L) {
@@ -310,7 +327,7 @@ function ensureMapInstance(state) {
 
     const info = $("map-dist-info");
     if (info) {
-      info.textContent = `標記：${rounded}m · ${String(br).padStart(3, "0")}°`;
+      info.textContent = `標記：${fmtDistLabel(rounded)} · ${String(br).padStart(3, "0")}°`;
     }
 
     if (customTapMarker) mapInst.removeLayer(customTapMarker);
@@ -371,6 +388,7 @@ function ensureMapInstance(state) {
   }).addTo(mapInst);
 
   fxGroup = L.layerGroup().addTo(mapInst);
+  countryGroup = L.layerGroup().addTo(mapInst);
   dungeonGroup = L.layerGroup().addTo(mapInst);
   rocketGroup = L.layerGroup().addTo(mapInst);
   entityGroup = L.layerGroup().addTo(mapInst);
@@ -408,7 +426,7 @@ function renderDungeonMarkers() {
     const isLargePark = Boolean(item.isLargePark || item.variantId === "extraction_park");
     const col = resolveDungeonMarkerColor(item);
 
-    // 1) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘（依各自 item.id 獨立計算 4h 普通 / 2h 困難輪替）
+    // 1) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘
     if (isLargePark && Array.isArray(item.polygon) && item.polygon.length >= 3) {
       const extCyc = getExtractionCycleInfo(now, item.id);
       const parkCol = extCyc.isHard ? "#f97316" : "#10b981";
@@ -508,6 +526,20 @@ export function initTacMap(options) {
     }
   });
 
+  $("btn-map-country")?.addEventListener("click", () => {
+    const st = deps.getState();
+    if (!st) return;
+    st.mapCountryView = !st.mapCountryView;
+    updateCountryBtn(st);
+    if (st.mapCountryView) {
+      deps.onRefreshCountryView?.(true);
+      deps.showToast?.(`${getCountryFlag(st.countryCode)} 已開啟國家視野：可縮放檢視同國在線敵人與活躍副本`, 2000);
+    } else {
+      deps.showToast?.("📍 已切換為 11km 鄰近區域視野", 1500);
+    }
+    updateTacMap(st, true);
+  });
+
   $("btn-map-style")?.addEventListener("click", () => {
     tileMode = tileMode === "dark" ? "street" : "dark";
     localStorage.setItem("ar_map_style", tileMode);
@@ -515,6 +547,7 @@ export function initTacMap(options) {
   });
 
   updateFollowBtn();
+  updateCountryBtn();
 }
 
 export function openTacMap() {
@@ -527,6 +560,7 @@ export function openTacMap() {
   isOpen = true;
   autoFollow = true;
   updateFollowBtn();
+  updateCountryBtn(st);
 
   const ok = ensureMapInstance(st);
   if (!ok) return;
@@ -534,6 +568,8 @@ export function openTacMap() {
   renderBuildingOverlay();
   renderDungeonMarkers();
   refreshNearbyBuildings(st.lat, st.lng, false);
+  if (st.mapCountryView) deps.onRefreshCountryView?.(false);
+
   mapInst.setView([st.lat, st.lng], 17, { animate: false });
   requestAnimationFrame(() => mapInst?.invalidateSize());
   setTimeout(() => mapInst?.invalidateSize(), 100);
@@ -587,6 +623,7 @@ export function updateTacMap(state, force = false) {
   }
 
   entityGroup.clearLayers();
+  if (countryGroup) countryGroup.clearLayers();
 
   const bindClickTip = (marker, lat, lng, text) => {
     marker.on("click", (ev) => {
@@ -623,6 +660,29 @@ export function updateTacMap(state, force = false) {
       }).addTo(entityGroup);
       bindClickTip(exMk, ex.lat, ex.lng, `🚪 公園撤離點 · ${d}m · 剩 ${remTxt} 更換地點（靠近 ${INTERACT_RANGE_EXTRACT_M}m 撤離）`);
     }
+  }
+
+  // 0.5) 國家視野：繪製同國其他地區的活躍副本據點（跳過已在本地 pendingDungeonItems 繪製的據點）
+  if (state.mapCountryView && countryGroup && Array.isArray(state.countryDungeonSlots) && state.countryDungeonSlots.length > 0) {
+    const localIds = new Set(pendingDungeonItems.map((it) => String(it.id || "")));
+    state.countryDungeonSlots.forEach((slot) => {
+      if (!slot || !Number.isFinite(slot.lat) || !Number.isFinite(slot.lng)) return;
+      if (localIds.has(String(slot.siteId || ""))) return;
+      const d = deps.distMeters(state.lat, state.lng, slot.lat, slot.lng);
+      const col = resolveDungeonMarkerColor({ status: slot.status, difficulty: slot.difficulty, variantId: `${slot.mode}_${slot.difficulty}` });
+      const mk = L.circleMarker([slot.lat, slot.lng], {
+        radius: 7,
+        color: "#fef08a",
+        weight: 2,
+        fillColor: col,
+        fillOpacity: 0.88,
+      }).addTo(countryGroup);
+      const statusTxt = slot.status === "active"
+        ? `挑戰中 (${slot.ownerName || "特勤"})`
+        : "冷卻中";
+      const flag = getCountryFlag(slot.countryCode || state.countryCode);
+      bindClickTip(mk, slot.lat, slot.lng, `${flag} 🏰 ${slot.siteName || "副本據點"} [${slot.difficulty || "normal"}] · ${statusTxt} · ${fmtDistLabel(d)}`);
+    });
   }
 
   // 1) 戰場隨機事件（副本進行中自動隱藏副本範圍內的野外寶箱與路邊 NPC）
@@ -694,9 +754,19 @@ export function updateTacMap(state, force = false) {
     bindClickTip(mk, m.lat, m.lng, `💚 醫療包 · ${d}m`);
   });
 
-  // 3) 隊友與真人敵人（非隊友套用突圍／室內 CQB 雙位面隔離與遮蔽隱藏）
+  // 3) 隊友與真人敵人（合併 11km 即時玩家 ＋ 同國遠距玩家）
+  const mergedPlayers = new Map();
+  state.enemies.forEach((e, uid) => mergedPlayers.set(uid, { ...e, _isLocalCell: true }));
+  if (state.mapCountryView && state.countryPlayers instanceof Map) {
+    state.countryPlayers.forEach((cp, uid) => {
+      if (uid === state.uid || mergedPlayers.has(uid)) return;
+      mergedPlayers.set(uid, { ...cp, _isLocalCell: false });
+    });
+  }
+
   let allyCount = 0;
-  state.enemies.forEach((e) => {
+  let visibleOnlineCount = 1;
+  mergedPlayers.forEach((e) => {
     const isAlly = checkIsAlly(e, state);
     if (isAlly) allyCount += 1;
     if ((e.deadUntil || 0) > now) return;
@@ -704,13 +774,16 @@ export function updateTacMap(state, force = false) {
       if (!isSameCombatPlane(state, e)) return;
       if (e.inCover && !e.peeking) return;
     }
+    visibleOnlineCount += 1;
 
     const lat = e.dispLat ?? e.lat;
     const lng = e.dispLng ?? e.lng;
-    const d = Math.round(deps.distMeters(state.lat, state.lng, lat, lng));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const d = deps.distMeters(state.lat, state.lng, lat, lng);
     const shielded = Boolean(e.shieldOn || (e.riotActive && (e.riotHp || 0) > 0));
     const shieldTag = shielded ? " 🛡️" : "";
     const peekTag = e.peeking ? " 👀" : "";
+    const flagTag = !e._isLocalCell && e.countryCode ? `${getCountryFlag(e.countryCode)} ` : "";
 
     if (isAlly) {
       const mk = L.circleMarker([lat, lng], {
@@ -720,16 +793,16 @@ export function updateTacMap(state, force = false) {
         fillColor: COLORS.ally,
         fillOpacity: 0.98,
       }).addTo(entityGroup);
-      bindClickTip(mk, lat, lng, `[隊] ${e.codename || "隊友"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${d}m`);
+      bindClickTip(mk, lat, lng, `${flagTag}[隊] ${e.codename || "隊友"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
     } else {
       const mk = L.circleMarker([lat, lng], {
-        radius: 7,
+        radius: e._isLocalCell ? 7 : 6,
         color: shielded ? COLORS.enemy : "#ffffff",
-        weight: shielded ? 2.4 : 1.8,
-        fillColor: shielded ? COLORS.shield : COLORS.enemy,
-        fillOpacity: 0.95,
+        weight: shielded ? 2.4 : 1.6,
+        fillColor: shielded ? COLORS.shield : (e._isLocalCell ? COLORS.enemy : COLORS.countryEnemy),
+        fillOpacity: e._isLocalCell ? 0.95 : 0.85,
       }).addTo(entityGroup);
-      bindClickTip(mk, lat, lng, `${e.codename || "敵人"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${d}m`);
+      bindClickTip(mk, lat, lng, `${flagTag}${e.codename || "敵人"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
     }
   });
 
@@ -740,7 +813,10 @@ export function updateTacMap(state, force = false) {
     const allyStr = allyCount > 0 ? ` · 隊友 ${allyCount}` : "";
     const hasAirdrop = pendingDungeonItems.some((it) => it.isAirdrop && (!it.expiresAt || now < it.expiresAt));
     const dropStr = hasAirdrop ? " · 📦空投中" : "";
-    gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · 在線 ${state.enemies.size + 1}${allyStr}${dropStr}${extractHudTxt}`;
+    const regionTag = state.mapCountryView
+      ? `${getCountryFlag(state.countryCode)} ${state.countryCode || "全國"} ${visibleOnlineCount}人`
+      : `附近 ${state.enemies.size + 1}人`;
+    gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · ${regionTag}${allyStr}${dropStr}${extractHudTxt}`;
   }
 
   // 4) 副本敵人
@@ -771,7 +847,7 @@ export function updateTacMap(state, force = false) {
         fillColor: shielded ? COLORS.shield : COLORS.target,
         fillOpacity: 0.9,
       }).addTo(entityGroup);
-      bindClickTip(mk, t.codename ? t.lat : t.lat, t.lng, `${t.codename}${shielded ? " 🛡️" : ""} · ${d}m`);
+      bindClickTip(mk, t.lat, t.lng, `${t.codename}${shielded ? " 🛡️" : ""} · ${d}m`);
     });
   }
 
