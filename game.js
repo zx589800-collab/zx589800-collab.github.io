@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js)
-// 1. 導入 11km 九宮格地理分區即時同步 (geoCell)、國家級戰術地圖視野與全球／五大洲 6 分頁排行
-// 2. 串接 i18n.js?v=11.0 12 國國際多語言系統、map.js?v=11.0 與 renderer.js?v=11.0
+// 1. 導入 11km 九宮格地理分區即時同步 (geoCell)、國家級戰術地圖視野與全球／五大洲 6 分頁排行（含 Google/遊客標章）
+// 2. 支援 Google 帳號忘記代號自動帶入直登與雙寫防重複綁定；串接 i18n.js?v=11.0、map.js?v=11.0 與 renderer.js?v=11.0
 // 3. 完整保留 PvP 真實方向曳光、AI 命中率判定、物理拋物線、頭手分離與測試模式遠端復活
 // ==========================================================
 import {
@@ -380,14 +380,19 @@ function refreshLobbyDeviceLockBanner() {
 }
 
 async function verifyAndBindCodename(isGoogle, uid, codename) {
+  // Google 帳號若已有綁定代號，忘記原名或輸入不同字時直接自動帶入原綁定代號直登
+  if (isGoogle && state.boundCodename) {
+    const boundId = makeCodenameDocId(state.boundCodename);
+    const inputId = makeCodenameDocId(codename);
+    const autoRestored = Boolean(boundId && inputId !== boundId);
+    if ($("input-codename")) $("input-codename").value = state.boundCodename;
+    return { ok: true, codename: state.boundCodename, autoRestored };
+  }
+
   const docId = makeCodenameDocId(codename);
   if (!docId) return { ok: false, error: "請輸入有效的作戰代號" };
-  if (!db || !fb?.doc || !fb?.getDoc || !fb?.setDoc) return { ok: true, codename };
+  if (!db || !fb?.doc || !fb?.getDoc || !fb?.setDoc) return { ok: true, codename, autoRestored: false };
   try {
-    if (isGoogle && state.boundCodename && makeCodenameDocId(state.boundCodename) !== docId) {
-      if ($("input-codename")) $("input-codename").value = state.boundCodename;
-      return { ok: false, error: `🔒 此 Google 帳號已綁定專屬代號【${state.boundCodename}】，無法更改為其他名字。` };
-    }
     const nameRef = fb.doc(db, "codenames", docId);
     const snap = await fb.getDoc(nameRef);
     if (snap.exists()) {
@@ -395,13 +400,15 @@ async function verifyAndBindCodename(isGoogle, uid, codename) {
       if (!isGoogle) return { ok: false, error: `🚫 代號【${data.codename || codename}】已被 Google 帳號綁定，遊客無法使用！` };
       if (data.ownerUid && data.ownerUid !== uid) return { ok: false, error: `🚫 代號【${data.codename || codename}】已被其他 Google 帳號綁定，請更換其他代號！` };
       state.boundCodename = data.codename || codename;
-      return { ok: true, codename: state.boundCodename };
+      await fb.setDoc(fb.doc(db, "players", uid), { boundCodename: state.boundCodename, isGoogle: true }, { merge: true }).catch(() => {});
+      return { ok: true, codename: state.boundCodename, autoRestored: false };
     }
     if (isGoogle) {
       await fb.setDoc(nameRef, { ownerUid: uid, codename, normName: docId, isGoogle: true, boundAt: nowMs() });
+      await fb.setDoc(fb.doc(db, "players", uid), { boundCodename: codename, isGoogle: true }, { merge: true }).catch(() => {});
       state.boundCodename = codename;
     }
-    return { ok: true, codename };
+    return { ok: true, codename, autoRestored: false };
   } catch (err) {
     return { ok: false, error: `⚠️ 無法驗證代號綁定狀態（${err?.code || "連線異常"}），請稍後重試` };
   }
@@ -1698,7 +1705,7 @@ async function loadAndRenderRankModal(scope = "global") {
     rows = cached.rows;
   } else {
     const mapByUid = new Map();
-    const putRow = (uid, name, kills, pts, countryCode, continent, self, dead) => {
+    const putRow = (uid, name, kills, pts, countryCode, continent, self, dead, isGoogle) => {
       if (!uid) return;
       mapByUid.set(uid, {
         uid,
@@ -1709,15 +1716,22 @@ async function loadAndRenderRankModal(scope = "global") {
         continent: String(continent || ""),
         self: Boolean(self),
         dead: Boolean(dead),
+        isGoogle: Boolean(isGoogle),
       });
     };
 
     if (currentRankScope === "global" || state.continent === currentRankScope) {
-      putRow(state.uid, state.codename, state.kills, state.points, state.countryCode, state.continent, true, now < (state.deadUntil || 0));
+      putRow(
+        state.uid, state.codename, state.kills, state.points, state.countryCode, state.continent,
+        true, now < (state.deadUntil || 0), Boolean(state.isGoogle || state.boundCodename)
+      );
     }
     state.enemies.forEach((e) => {
       if (currentRankScope !== "global" && e.continent && e.continent !== currentRankScope) return;
-      putRow(e.uid, e.codename, e.kills, e.points, e.countryCode, e.continent, false, (e.deadUntil || 0) > now || (e.hp ?? 100) <= 0);
+      putRow(
+        e.uid, e.codename, e.kills, e.points, e.countryCode, e.continent,
+        false, (e.deadUntil || 0) > now || (e.hp ?? 100) <= 0, Boolean(e.isGoogle || e.boundCodename)
+      );
     });
 
     if (db && fb?.collection && fb?.getDocs) {
@@ -1738,7 +1752,8 @@ async function loadAndRenderRankModal(scope = "global") {
           putRow(
             d.uid, d.codename, d.kills, d.points, d.countryCode, d.continent,
             d.uid === state.uid,
-            Boolean(d.online && ((d.deadUntil || 0) > now || (d.hp ?? 100) <= 0))
+            Boolean(d.online && ((d.deadUntil || 0) > now || (d.hp ?? 100) <= 0)),
+            Boolean(d.isGoogle || d.boundCodename)
           );
         });
       } catch (_) {}
@@ -1763,10 +1778,13 @@ async function loadAndRenderRankModal(scope = "global") {
   list.innerHTML = rows.map((r, i) => {
     const flag = r.countryCode ? `${getCountryFlag(r.countryCode)} ` : "";
     const deadTag = r.dead ? " 💀倒地" : "";
+    const acctBadge = r.isGoogle
+      ? `<span style="display:inline-block;padding:1px 5px;margin-left:5px;border-radius:4px;font-size:10px;font-weight:800;background:rgba(56,189,248,0.22);color:#7dd3fc;border:1px solid rgba(56,189,248,0.55);vertical-align:middle;">G</span>`
+      : `<span style="display:inline-block;padding:1px 5px;margin-left:5px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(148,163,184,0.16);color:#94a3b8;border:1px solid rgba(148,163,184,0.35);vertical-align:middle;">遊客</span>`;
     const revBtn = state.devTestMode
       ? `<button type="button" class="btn-mini accent js-dev-revive" data-uid="${escHtml(r.uid)}" data-name="${escHtml(r.name)}">✨ 復活</button>`
       : "";
-    return `<div class="rank-row"><span>#${i + 1} ${r.self ? "★ " : ""}${flag}${escHtml(r.name)}${deadTag}</span><span style="display:inline-flex;align-items:center;gap:6px;"><b>${r.pts} 分 · ${r.kills} 殺</b>${revBtn}</span></div>`;
+    return `<div class="rank-row"><span>#${i + 1} ${r.self ? "★ " : ""}${flag}${escHtml(r.name)}${acctBadge}${deadTag}</span><span style="display:inline-flex;align-items:center;gap:6px;"><b>${r.pts} 分 · ${r.kills} 殺</b>${revBtn}</span></div>`;
   }).join("");
 
   if (state.devTestMode) {
@@ -1804,7 +1822,9 @@ async function syncSelf(force = false, fastFire = false) {
   try {
     const rawPayload = state.devTestMode
       ? {
-          uid: state.uid, sessionId: state.sessionId, codename: state.codename, online: state.inGame,
+          uid: state.uid, sessionId: state.sessionId, codename: state.codename,
+          isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
+          online: state.inGame,
           lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)), accuracy: Math.round(state.accuracy),
           geoCell, countryCode, countryName, continent,
           groundElev: groundElevVal, heading: Math.round(state.heading), floor: effectiveFloor,
@@ -1824,7 +1844,8 @@ async function syncSelf(force = false, fastFire = false) {
           lastSeenMs: now,
         }
       : {
-          uid: state.uid, sessionId: state.sessionId, codename: state.codename, boundCodename: state.boundCodename || "",
+          uid: state.uid, sessionId: state.sessionId, codename: state.codename,
+          isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
           online: state.inGame, lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)),
           accuracy: Math.round(state.accuracy), geoCell, countryCode, countryName, continent,
           groundElev: groundElevVal, heading: Math.round(state.heading),
@@ -2281,10 +2302,14 @@ async function enterBattlefield(isGoogle = false) {
     try { localStorage.setItem(GUEST_UID_KEY, guestUid); } catch (_) {}
     state.uid = guestUid;
   }
-  const lockCheck = checkDeviceLoginLock(isGoogle, state.uid, candidateName);
+
+  // 先讀取雲端資料以確認 Google 是否已有綁定代號（忘記原名也能自動帶入並通過裝置鎖定檢查）
+  const { cloudClaimed } = await loadCloudProfile(state.uid);
+  const effectiveCandidate = (isGoogle && state.boundCodename) ? state.boundCodename : candidateName;
+
+  const lockCheck = checkDeviceLoginLock(isGoogle, state.uid, effectiveCandidate);
   if (!lockCheck.ok) { if (isGoogle && auth && fb?.signOut) try { await fb.signOut(auth); } catch (_) {} showLobbyError(lockCheck.error); return; }
 
-  const { cloudClaimed } = await loadCloudProfile(state.uid);
   const nameCheck = await verifyAndBindCodename(isGoogle, state.uid, candidateName);
   if (!nameCheck.ok) { if (isGoogle && auth && fb?.signOut) try { await fb.signOut(auth); } catch (_) {} showLobbyError(nameCheck.error); return; }
 
@@ -2312,6 +2337,9 @@ async function enterBattlefield(isGoogle = false) {
   state.inGame = true;
   $("login-screen")?.classList.remove("active"); $("game-screen")?.classList.add("active");
   setupChenTesterPanel();
+  if (nameCheck.autoRestored) {
+    showToast(`🔑 已自動帶入此 Google 帳號綁定代號【${state.codename}】`, 2600);
+  }
   showToast(
     state.isDevChen
       ? "🛠️ 歡迎 Chen！剛上線強制開啟 5 秒自動保護，可於「⚙️ 設定」啟用測試權限"
