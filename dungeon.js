@@ -1,6 +1,6 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 副本輪替、NPC 任務、巡邏載具、60 秒遭遇戰與喪屍圍城 (dungeon.js)
-// 1. 新增「🧟 喪屍圍城 (Zombie Horde)」無限波次生存模式，隨時隨地單人／組隊開打
+// 1. 新增「🧟 喪屍圍城 (Zombie Horde)」無限波次生存模式（每日限 3 次，守住第 1 波即扣次）
 // 2. 串接 zombie_mode.js?v=11.0（5 大喪屍與毒爆行為）並保留 mob_ai.js?v=10.5.3 所有既有敵軍
 // 3. 完整保留公園副本輪替、大型公園 24H 突圍、NPC 任務、7 種載具與每日 3 次 60 秒遭遇戰
 // ==========================================================
@@ -44,6 +44,7 @@ export const INTERACT_RANGE_EXTRACT_M = 10;
 export const SKIRMISH_DAILY_MAX = 3;
 export const SKIRMISH_DURATION_MS = 60 * 1000;
 export const SKIRMISH_REWARD_COINS = 80;
+export const ZOMBIE_DAILY_MAX = 3;
 
 const ROTATION_MS = 4 * 60 * 60 * 1000;
 const EXTRACTION_CYCLE_MS = 6 * 60 * 60 * 1000;
@@ -460,7 +461,11 @@ export function getActiveMissionTracker(playerState, now = ctx.now()) {
 
 export function abandonActiveMission(playerState) {
   if (v9Scene.zombieHorde) {
-    endZombieHordeRun(playerState, "🚪 已撤離喪屍圍城（已保留所有波次獎勵，附 5 秒保護）");
+    const zh = v9Scene.zombieHorde;
+    const note = zh.countDeducted
+      ? "🚪 已撤離喪屍圍城（已保留所有波次獎勵，附 5 秒保護）"
+      : "🚪 已撤離喪屍圍城（未扣今日次數，附 5 秒保護）";
+    endZombieHordeRun(playerState, note);
     return true;
   }
   if (v9Scene.skirmish) {
@@ -982,7 +987,7 @@ function grantSkirmishSimpleSupply(st) {
   return ammoId === "556" ? "🔫5.56彈藥x20" : "🔫9mm彈藥x20";
 }
 
-// ── V11 喪屍圍城（無限波次單人生存，隨時隨地開打） ──
+// ── V11 喪屍圍城（無限波次單人生存，每日限 3 次，守住第 1 波即扣次） ──
 export function startZombieHordeRun(playerState) {
   const st = playerState || ctx.getState?.();
   const now = ctx.now();
@@ -992,6 +997,12 @@ export function startZombieHordeRun(playerState) {
   if (v9Scene.skirmish) return { ok: false, error: "請先完成或撤出目前的 60 秒遭遇戰" };
   if (v9Scene.roadMission) return { ok: false, error: "請先完成或放棄目前的道路委託" };
   if (now < (st.deadUntil || 0)) return { ok: false, error: "重生倒數中無法開啟喪屍圍城" };
+  if (now < (st.shieldLockUntil || 0)) return { ok: false, error: `戰鬥冷卻中，請於 ${ctx.fmtMMSS(st.shieldLockUntil - now)} 後再試` };
+
+  const used = Number(st.daily?.zombieCount || 0);
+  if (!st.devTestMode && used >= ZOMBIE_DAILY_MAX) {
+    return { ok: false, error: `今日喪屍圍城已達上限 (${ZOMBIE_DAILY_MAX}/${ZOMBIE_DAILY_MAX})，明日 00:00 重置` };
+  }
 
   if (!Array.isArray(st.dungeonEnemies)) st.dungeonEnemies = [];
   st.dungeonEnemies = st.dungeonEnemies.filter((m) => !m?.isZombieHordeMob);
@@ -1007,6 +1018,7 @@ export function startZombieHordeRun(playerState) {
     waveTotal: mobs.length,
     totalKills: 0,
     nextWaveAt: 0,
+    countDeducted: false,
   };
   v9Scene.active = true;
   ctx.playTone?.("npc");
@@ -1038,7 +1050,8 @@ function stepZombieHordeMode(state, now) {
   if (!zh || !state) return;
 
   if (now < (state.deadUntil || 0)) {
-    endZombieHordeRun(state, `💀 在喪屍圍城第 ${zh.wave} 波陣亡（累計擊殺 ${zh.totalKills} 隻，無裝備損失）`);
+    const countNote = zh.countDeducted ? "已保留過關獎勵" : "未扣今日次數";
+    endZombieHordeRun(state, `💀 在喪屍圍城第 ${zh.wave} 波陣亡（累計擊殺 ${zh.totalKills} 隻 · ${countNote}）`);
     return;
   }
 
@@ -1059,6 +1072,13 @@ function stepZombieHordeMode(state, now) {
 
   if (aliveCnt === 0) {
     if (!zh.nextWaveAt) {
+      if (!zh.countDeducted) {
+        zh.countDeducted = true;
+        if (!state.devTestMode) {
+          if (!state.daily || typeof state.daily !== "object") state.daily = {};
+          state.daily.zombieCount = Number(state.daily.zombieCount || 0) + 1;
+        }
+      }
       const waveCoins = 45 + zh.wave * 15;
       const wavePts = 6 + zh.wave * 3;
       if (!state.devTestMode) {
@@ -1068,8 +1088,10 @@ function stepZombieHordeMode(state, now) {
       const sup = grantSkirmishSimpleSupply(state);
       const parts = grantRandomCraftParts(state, zh.wave >= 3 ? 2 : 1, clamp(Math.ceil(zh.wave / 2), 1, 5), 1);
       const tags = [`+${waveCoins}幣`, `+${wavePts}分`, sup, ...parts].filter(Boolean);
+      const rem = Math.max(0, ZOMBIE_DAILY_MAX - Number(state.daily?.zombieCount || 0));
+      const remTag = zh.wave === 1 ? ` · 今日剩 ${rem}/${ZOMBIE_DAILY_MAX} 次` : "";
       ctx.playTone?.("loot");
-      ctx.showToast?.(`🎉 守住第 ${zh.wave} 波屍潮！${tags.join(" · ")}（4 秒後下一波）`, 3200);
+      ctx.showToast?.(`🎉 守住第 ${zh.wave} 波屍潮！${tags.join(" · ")}${remTag}（4 秒後下一波）`, 3200);
       zh.nextWaveAt = now + 4000;
       ctx.renderSupplyStrip?.();
       ctx.updateHudDom?.();
