@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js)
 // 1. 導入 11km 九宮格地理分區即時同步 (geoCell)、國家級戰術地圖視野與全球／五大洲 6 分頁排行（含 Google/遊客標章）
-// 2. 支援 Google 帳號忘記代號自動帶入直登與雙寫防重複綁定；串接 i18n.js?v=11.0、map.js?v=11.0 與 renderer.js?v=11.0
-// 3. 完整保留 PvP 真實方向曳光、AI 命中率判定、物理拋物線、頭手分離與測試模式遠端復活
+// 2. 串接 analytics.js?v=11.0（內建瀏覽器防呆提示＋5 節點新手漏斗紀錄）與 dev_tools.js?v=11.0（手機端漏斗報表）
+// 3. 支援 Google 帳號忘記代號自動帶入直登、PvP 真實方向曳光、AI 命中率判定、物理拋物線與頭手分離
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -71,6 +71,9 @@ import {
 import {
   calcGeoCell, getNeighborGeoCells, resolveGeoRegion, getCountryFlag, guessContinentByCoords,
 } from "./geo_region.js?v=11.0";
+import {
+  initFunnelAnalytics, renderWebViewWarningBanner, trackFunnelStep, flushFunnelQueue,
+} from "./analytics.js?v=11.0";
 
 import {
   FIREBASE_CONFIG, ACTIVE_WINDOW_MS, CLOCK_SKEW_GRACE_MS, FORCE_PROTECT_MS,
@@ -108,7 +111,7 @@ import {
   initDevTools, restoreTestVehicleSnapshot, restoreTestVehicleSession,
   captureTestRoadSnapshot, restoreTestRoadSnapshot, exitDevTestMode,
   setupChenTesterPanel,
-} from "./dev_tools.js?v=10.5.3";
+} from "./dev_tools.js?v=11.0";
 
 let acLedger = null;
 let acLoadingCloud = false;
@@ -926,6 +929,7 @@ function fireOneShot() {
     if ((state.ammo[state.weaponIdx] || 0) <= 0) { playTone("empty"); startReload(); state.firing = false; return; }
     state.ammo[state.weaponIdx] -= 1;
     state.lastShotMs = now; state.lastFireAt = now; state.fireSeq = (state.fireSeq || 0) + 1;
+    trackFunnelStep("first_shot");
 
     const lSol = computeLauncherSolution(w, now, true);
     state.rocketDist = lSol.distM; state.launcherPreviewDist = lSol.distM;
@@ -964,6 +968,7 @@ function fireOneShot() {
   state.lastShotMs = now; state.lastFireAt = now; state.fireSeq = (state.fireSeq || 0) + 1;
   state.peekUntil = Math.max(state.peekUntil, now + 1500);
   state.ammo[state.weaponIdx] -= 1;
+  trackFunnelStep("first_shot");
 
   const isPump = isPumpShotgun(w);
   const silenced = isWeaponSilencedNow(w);
@@ -2335,6 +2340,7 @@ async function enterBattlefield(isGoogle = false) {
   renderTauntSettingsUi();
 
   state.inGame = true;
+  trackFunnelStep("battle_enter", { isGoogle: Boolean(isGoogle) });
   $("login-screen")?.classList.remove("active"); $("game-screen")?.classList.add("active");
   setupChenTesterPanel();
   if (nameCheck.autoRestored) {
@@ -2395,6 +2401,8 @@ function mainLoop(ts) {
   const dt = Math.min(0.1, lastFrameMs ? (ts - lastFrameMs) / 1000 : 0.016);
   lastFrameMs = ts;
   const now = nowMs();
+
+  if (state.loginTs > 0 && now - state.loginTs >= 180000) trackFunnelStep("stay_3min");
 
   stepGamepad(state, dt, now);
 
@@ -3165,7 +3173,10 @@ function bindUiEvents() {
 async function boot() {
   initVisionAi({ showToast, syncSelf, hasCameraStream });
   initSensors({ showToast, updateHudDom, recordAntiCheatViolation, syncDungeonMapPins, isAuthReady: () => Boolean(auth) });
-  initDevTools({ showToast, updateHudDom, syncSelf, syncDistanceWheelPanel, renderWeaponStrip, closeAllModals, captureAcLedger, revivePlayer, sendDevReviveEvent });
+  initDevTools({
+    getDb: () => db, getFb: () => fb,
+    showToast, updateHudDom, syncSelf, syncDistanceWheelPanel, renderWeaponStrip, closeAllModals, captureAcLedger, revivePlayer, sendDevReviveEvent,
+  });
 
   initBagUi({
     getState: () => state, now: nowMs, MAX_ARMOR_HP, HELMET_TIERS, STASH_MAX_WEIGHT, STASH_MAX_SLOTS,
@@ -3212,6 +3223,11 @@ async function boot() {
   syncAiModeUi();
   renderTauntSettingsUi();
 
+  // 內建瀏覽器警告與 5 節點新手漏斗追蹤
+  renderWebViewWarningBanner();
+  initFunnelAnalytics({ getDb: () => db, getFb: () => fb });
+  trackFunnelStep("lobby_open");
+
   const inviteInfo = applyPartyInviteFromUrl();
   if (inviteInfo.invited) {
     pendingCqbInvite = Boolean(inviteInfo.isCqb);
@@ -3224,7 +3240,18 @@ async function boot() {
     }
   }
 
-  await initFirebase(); refreshLobbyDeviceLockBanner(); runGpsMockCheck();
+  await initFirebase();
+  await flushFunnelQueue();
+  refreshLobbyDeviceLockBanner();
+  runGpsMockCheck();
+  const gpsPassPoll = setInterval(() => {
+    if (state.mockChecked) {
+      trackFunnelStep("gps_passed");
+      clearInterval(gpsPassPoll);
+    }
+  }, 500);
+  setTimeout(() => clearInterval(gpsPassPoll), 15000);
+
   requestAnimationFrame(mainLoop);
 }
 
