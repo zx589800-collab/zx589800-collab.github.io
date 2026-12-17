@@ -1,21 +1,21 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.1 - 整合式背包、服飾穿戴、工作台材料合成、配額與倉庫 UI 模組 (bag_ui.js)
-// 1. 新增「服飾」分頁（帽子/頭盔、衣服、外衣/防彈背心、褲子、鞋子、包包 6 大類即時換裝與數值套用）
-// 2. 新增「工作台」分頁（槍械＋6 大類服飾裝備全材料合成，支援 T1~T5 分階顯示與一鍵打造穿戴）
-// 3. 升級包包分解系統：搜刮防具／服飾戰利品拆解可直接獲得對應紡織／防彈材料
-// 4. 完整保留 3D 角色展示台、純重量顯示、自選數量販售、補給配額與純重量個人倉庫
+// GLOBAL AR HUNT V11 - 整合式背包、服飾穿戴、工作台材料合成、配額與倉庫 UI 模組 (bag_ui.js)
+// 1. 升級串接 characters_3d.js?v=11.0、skins_data.js?v=11.0、shop.js?v=11.0 與 dungeon.js?v=11.0
+// 2. 背包 3D 角色展示台即時同步預覽已穿戴的 V11 積分造型，服飾頁同步顯示造型覆蓋狀態
+// 3. 完整保留 6 大類服飾換裝、7 大類工作台合成、拆解系統、純重量負重、配額與個人倉庫
 // ==========================================================
 import { $, clamp, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import {
   QUICK_THROWABLE_MAX, THROWABLE_SHOP_ITEMS, getMonthKey, getLootBagSummary,
   SUPPLY_UNIT_WEIGHT, AMMO_UNIT_WEIGHT,
-} from "./shop.js?v=9.0";
+} from "./shop.js?v=11.0";
 import { drawPaperdollPreview } from "./sprites.js?v=10.0";
-import { grantRandomCraftParts } from "./dungeon.js?v=10.0";
+import { grantRandomCraftParts } from "./dungeon.js?v=11.0";
 import { THREE } from "./scene3d.js?v=10.0";
 import {
   createCharacterRig, buildProfileForPlayer, applyLowReadyPose,
-} from "./characters_3d.js?v=10.6.1";
+} from "./characters_3d.js?v=11.0";
+import { getEquippedSkinMeta } from "./skins_data.js?v=11.0";
 
 export const QUICK_SUPPLY_LIMITS = {
   med: 3,
@@ -181,7 +181,7 @@ function equipApparelItem(st, item, isFreshCraft = false) {
   }
 }
 
-// ── 包包內 3D 角色展示台（鎖定 110x146px，支援 360° 拖曳旋轉） ──
+// ── 包包內 3D 角色展示台（鎖定 110x146px，支援 360° 拖曳旋轉與 V11 積分造型即時預覽） ──
 const DOLL_W = 110;
 const DOLL_H = 146;
 
@@ -440,6 +440,7 @@ export function renderWardrobeView() {
 
   wrap.innerHTML = "";
   const eq = st.equippedApparel;
+  const activeSkin = getEquippedSkinMeta(st);
 
   const summary = document.createElement("div");
   summary.className = "stats-box";
@@ -448,9 +449,12 @@ export function renderWardrobeView() {
     const it = db.getById(eq[s.id]);
     return `${s.icon} <b>${escHtml(it?.name?.zh || "未穿戴")}</b>`;
   }).join(" · ");
+  const skinNote = activeSkin
+    ? `<div style="margin-top:4px;font-size:11px;color:#fde047;">🎭 目前穿戴積分造型：<b>${activeSkin.icon} ${escHtml(activeSkin.name)}</b>（覆蓋 3D 外觀，保留下方裝備數值；可至「商店 → 🎭 造型」卸下）</div>`
+    : "";
   summary.innerHTML = `
     <div style="font-weight:800;margin-bottom:4px;color:#7dd3fc;">👕 目前穿戴配置（同步顯示於 3D 角色）</div>
-    <div style="font-size:11px;line-height:1.6;">${eqLines}</div>`;
+    <div style="font-size:11px;line-height:1.6;">${eqLines}</div>${skinNote}`;
   wrap.appendChild(summary);
 
   const pills = document.createElement("div");
