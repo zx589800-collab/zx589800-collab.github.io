@@ -2,7 +2,7 @@
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js)
 // 1. 串接喪屍圍城 (ZOMBIE_DAILY_MAX / startZombieHordeRun / isZombieHordeActive) 與右上角快捷按鈕
 // 2. 導入 11km 九宮格地理分區即時同步 (geoCell)、國家級戰術地圖視野與全球／五大洲 6 分頁排行（含 Google/遊客標章）
-// 3. 串接 analytics.js?v=11.0（內建瀏覽器防呆提示＋5 節點新手漏斗紀錄）與 dev_tools.js?v=11.0（手機端漏斗報表）
+// 3. 串接 analytics.js?v=11.0（內建瀏覽器防呆提示＋5 節點新手漏斗紀錄）、dev_tools.js?v=11.0 與 vision_ai.js?v=11.0（室內外判定／樓層／門框轉換點）
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -101,8 +101,9 @@ import {
 } from "./state.js?v=10.5.3";
 import {
   initVisionAi, resetCoverSampleState, syncAiModeUi, setAiVisionMode,
+  setSpaceFloor, detectEnvironmentSuggestion,
   stepPersonAiDetection, captureSelfClothingFeature, sampleCoverCamera,
-} from "./vision_ai.js?v=10.5.3";
+} from "./vision_ai.js?v=11.0";
 import {
   initSensors, hasCameraStream, refreshGroundElevation, applyOrientationMode,
   runGpsMockCheck, startGpsWatch, startCamera, stopCamera,
@@ -705,7 +706,6 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
   }
   updateHudDom(); syncSelf(true);
 }
-
 function getCurrentZoom() {
   if (state.rocketEquipped || state.heldThrowable) return 1;
   const w = getCurrentWeapon();
@@ -888,6 +888,7 @@ function computeLauncherSolution(weapon, now, applyScatter = false) {
 
   return { distM, errM, lat: dest.lat, lng: dest.lng, effPitch: aim.effPitch, targetName, targetDist, meta, isAirTarget };
 }
+
 function throwGrenade(type) {
   const now = nowMs();
   if (isProtectionActive(now)) { showToast("🛡️ 自動保護啟動中，無法投擲", 1400); return false; }
@@ -1635,6 +1636,7 @@ async function sendDevReviveEvent(targetUid, targetName = "玩家") {
 }
 
 function syncDungeonMapPins() { setDungeonMarkers(buildDungeonMapMarkers(state, (site) => openDungeonSiteModal(site), nowMs())); }
+
 // ── V11 11km 九宮格地理分區、國家視野資料與全球／五大洲排行 ──
 async function updateGeoRegionState(force = false) {
   const newCell = calcGeoCell(state.lat, state.lng);
@@ -2150,7 +2152,21 @@ function updateHudDom() {
   if ($("hud-weight-pill")) $("hud-weight-pill").textContent = `${Number(bagSum.totalWeight).toFixed(1)}kg · ${bagSum.pct}%`;
 
   $("floor-ctrl-wrap")?.classList.toggle("hidden", state.aiMode !== "indoor");
-  if ($("hud-floor")) $("hud-floor").textContent = `${state.floor}F`;
+  if ($("hud-floor")) $("hud-floor").textContent = `${state.floor || 1}F`;
+  if ($("input-space-floor") && document.activeElement !== $("input-space-floor")) {
+    $("input-space-floor").value = String(state.floor || 1);
+  }
+  if ($("ai-portal-summary")) {
+    const portals = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [];
+    const sug = detectEnvironmentSuggestion();
+    const sugLabel = sug.mode === "indoor" ? "室內" : "戶外";
+    if (portals.length > 0) {
+      const pTxt = portals.map((p) => `${p.label}(${p.floor || state.floor || 1}F)`).join("、");
+      $("ai-portal-summary").textContent = `AI 建議：${sugLabel}（${sug.reason}） · 轉換點：${pTxt}`;
+    } else {
+      $("ai-portal-summary").textContent = `AI 建議：${sugLabel}（${sug.reason}） · 轉換點：有門口設門外為樓梯，無門口設可通行入口為樓梯`;
+    }
+  }
   if ($("hud-gps")) $("hud-gps").textContent = state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內";
   if ($("hud-heading")) $("hud-heading").textContent = `${String(Math.round(state.heading)).padStart(3, "0")}° ${cardinal(state.heading)} · ${Math.round(state.pitch)}°`;
   if ($("hud-online")) {
@@ -2423,7 +2439,7 @@ async function logoutToLobby(isKicked = false) {
   if (state.testRoadSnapshot) restoreTestRoadSnapshot(false);
   state.inGame = false; state.firing = false; state.riotActive = false; state.rocketEquipped = false;
   state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
-  state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiCrowdWarn = false;
+  state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiEntryPortals = []; state.aiCrowdWarn = false;
   state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0;
   activeGeoCell = "";
   clearReloadState(); syncAiModeUi();
@@ -2858,7 +2874,33 @@ function bindUiEvents() {
     state.tauntPreviewUntil = nowMs() + 2600; updateHudDom();
   });
 
-  // 室內雙模式與穿著掃描
+  // 室內雙模式、室內外選擇、樓層輸入與穿著掃描
+  on("btn-ai-pick-indoor", "click", async () => {
+    const f = Number($("input-space-floor")?.value || state.floor || 1);
+    setSpaceFloor(f, true);
+    await setAiVisionMode("indoor");
+    updateHudDom();
+  });
+  on("btn-ai-pick-outdoor", "click", async () => {
+    await setAiVisionMode("outdoor");
+    updateHudDom();
+  });
+  on("btn-ai-apply-suggest", "click", async () => {
+    const sug = detectEnvironmentSuggestion();
+    if (sug.mode === "indoor") {
+      const f = Number($("input-space-floor")?.value || state.floor || 1);
+      setSpaceFloor(f, true);
+      await setAiVisionMode("indoor");
+    } else {
+      await setAiVisionMode("outdoor");
+    }
+    updateHudDom();
+  });
+  on("input-space-floor", "change", (e) => {
+    setSpaceFloor(e.target.value, false);
+    updateHudDom();
+  });
+
   const selIndoorMatch = $("sel-indoor-match-mode");
   if (selIndoorMatch) {
     selIndoorMatch.value = state.indoorMatchMode;
@@ -2919,8 +2961,8 @@ function bindUiEvents() {
   on("radar-wrap", "click", () => { syncDungeonMapPins(); openTacMap(); advanceTutorialIf(4); });
   on("btn-mt-map", "click", () => { syncDungeonMapPins(); openTacMap(); });
   on("btn-mt-abandon", "click", () => abandonActiveMission(state));
-  on("btn-floor-up", "click", () => { if (state.aiMode !== "indoor") return; state.floor = clamp(state.floor + 1, -5, 99); updateHudDom(); syncSelf(true); });
-  on("btn-floor-down", "click", () => { if (state.aiMode !== "indoor") return; state.floor = clamp(state.floor - 1, -5, 99); updateHudDom(); syncSelf(true); });
+  on("btn-floor-up", "click", () => { if (state.aiMode !== "indoor") return; setSpaceFloor((state.floor || 1) + 1, true); updateHudDom(); });
+  on("btn-floor-down", "click", () => { if (state.aiMode !== "indoor") return; setSpaceFloor((state.floor || 1) - 1, true); updateHudDom(); });
 
   const openCalib = () => {
     requestIosSensorPermissionsSync(false);
@@ -3197,9 +3239,8 @@ function bindUiEvents() {
     onInteract: triggerPrimaryContextInteract,
     onFloorDelta: (delta) => {
       if (state.aiMode !== "indoor") return;
-      state.floor = clamp(state.floor + delta, -5, 99);
-      showToast(`🏢 室內樓層切換至 ${state.floor}F`, 1000);
-      updateHudDom(); syncSelf(true);
+      setSpaceFloor((state.floor || 1) + delta, false);
+      updateHudDom();
     },
     onToggleMap: () => { if (isTacMapOpen()) closeTacMap(); else { syncDungeonMapPins(); openTacMap(); } },
     onOpenBag: () => openBagModal("bag"),
