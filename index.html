@@ -8,13 +8,13 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="AR Hunt" />
   <meta name="theme-color" content="#070b12" />
-  <meta name="description" content="GLOBAL AR HUNT v10.5 是一款免下載的 HTML5 實境定位（GPS + AR + VR）多人戰術網頁遊戲，支援室內 CQB 雙模式辨人、藍牙手把與頭手分離瞄準、每日 60 秒遭遇戰與大型公園突圍。" />
-  <title>GLOBAL AR HUNT v10.5 3D | 全球實境戰術獵殺</title>
+  <meta name="description" content="GLOBAL AR HUNT 是一款免下載的 HTML5 實境定位（GPS + AR + VR）多人戰術網頁遊戲，支援全球地理分區、多國語言、室內 CQB 雙模式辨人、藍牙手把與頭手分離瞄準、每日 60 秒遭遇戰與大型公園突圍。" />
+  <title>GLOBAL AR HUNT | 全球實境戰術獵殺</title>
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
        crossorigin="anonymous"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=10.5.7" />
-  <link rel="manifest" href="manifest.json?v=10.5.6" />
+  <link rel="stylesheet" href="style.css?v=11.0" />
+  <link rel="manifest" href="manifest.json?v=11.0" />
   <link rel="apple-touch-icon" href="icon-192.png" />
   <!--
     未來通過 Google AdSense H5 Games Ads 審核後，解除下方註解並將 ads.js 的 USE_GOOGLE_H5_ADS 改為 true 即可啟用真實獎勵廣告：
@@ -28,80 +28,89 @@
         <div class="login-top-bar">
           <div id="server-pill" class="server-pill">
             <span class="dot"></span>
-            <span id="server-pill-text">GLOBAL SERVER v10.5 3D · CONNECTING</span>
+            <span id="server-pill-text">GLOBAL SERVER V11 · CONNECTING</span>
           </div>
-          <select id="sel-lang" class="lang-select" aria-label="語言選擇">
+          <select id="sel-lang" class="lang-select" aria-label="Language">
             <option value="zh">繁體中文</option>
+            <option value="zh-CN">简体中文</option>
             <option value="en">English</option>
             <option value="ja">日本語</option>
+            <option value="ko">한국어</option>
+            <option value="es">Español</option>
+            <option value="fr">Français</option>
+            <option value="de">Deutsch</option>
+            <option value="pt">Português</option>
+            <option value="ru">Русский</option>
+            <option value="th">ไทย</option>
+            <option value="vi">Tiếng Việt</option>
           </select>
         </div>
 
         <div class="brand-header">
           <div class="logo-badge" aria-hidden="true">◎</div>
           <div class="brand-head-txt">
-            <h1 class="brand-title">GLOBAL AR HUNT <span>v10.5 3D</span></h1>
-            <p id="ui-brand-sub" class="brand-sub">全球實境戰術獵殺</p>
+            <h1 class="brand-title">GLOBAL AR HUNT</h1>
+            <p id="ui-brand-sub" class="brand-sub" data-i18n="brandSub">全球實境戰術獵殺</p>
           </div>
         </div>
 
         <div id="mock-box" class="mock-box checking">
           <div class="mock-info">
-            <div id="mock-title" class="mock-title">🛡️ 反假造定位檢測：偵測中…</div>
-            <div id="mock-sub" class="mock-sub">正在驗證裝置真實 GPS 訊號（最慢 4 秒完成）</div>
+            <div id="mock-title" class="mock-title" data-i18n="mockChecking">🛡️ 反假造定位檢測：偵測中…</div>
+            <div id="mock-sub" class="mock-sub" data-i18n="mockCheckingSub">正在驗證裝置真實 GPS 訊號（最慢 4 秒完成）</div>
           </div>
-          <button id="btn-recheck-gps" type="button" class="btn-mini">重新檢測</button>
+          <button id="btn-recheck-gps" type="button" class="btn-mini" data-i18n="btnRecheck">重新檢測</button>
         </div>
 
         <div id="boot-error-box" class="boot-error hidden"></div>
         <div id="lobby-invite-banner" class="invite-banner hidden"></div>
 
-        <label id="ui-lbl-codename" class="field-label" for="input-codename">輸入作戰代號 (CODENAME)</label>
-        <input id="input-codename" class="text-input" type="text" maxlength="14" placeholder="例如：獵鷹-01" autocomplete="off" />
+        <label id="ui-lbl-codename" class="field-label" for="input-codename" data-i18n="lblCodename">輸入作戰代號 (CODENAME)</label>
+        <input id="input-codename" class="text-input" type="text" maxlength="14" placeholder="例如：獵鷹-01" autocomplete="off" data-i18n-ph="phCodename" />
 
         <!-- 選填組隊折疊區塊（預設收合，點擊展開或透過邀請連結自動展開） -->
         <details id="lobby-party-details" class="party-box lobby-fold">
           <summary class="lobby-fold-sum">
-            <span id="ui-lbl-party" class="field-label ally-text">👥 組隊入隊（選填 · 留空單人）</span>
-            <span class="fold-chevron">展開 ▾</span>
+            <span id="ui-lbl-party" class="field-label ally-text" data-i18n="lblParty">👥 組隊入隊（選填 · 留空單人）</span>
+            <span class="fold-chevron" data-i18n="expand">展開 ▾</span>
           </summary>
           <div class="lobby-fold-body">
             <div class="party-grid">
-              <input id="input-party-code" class="text-input compact-input" type="text" maxlength="12" placeholder="隊號（例：A01）" autocomplete="off" />
-              <input id="input-party-pass" class="text-input compact-input" type="text" maxlength="16" placeholder="隊伍密碼" autocomplete="off" />
+              <input id="input-party-code" class="text-input compact-input" type="text" maxlength="12" placeholder="隊號（例：A01）" autocomplete="off" data-i18n-ph="phPartyCode" />
+              <input id="input-party-pass" class="text-input compact-input" type="text" maxlength="16" placeholder="隊伍密碼" autocomplete="off" data-i18n-ph="phPartyPass" />
             </div>
             <div class="party-foot-row">
-              <div class="party-hint">同隊號＋同密碼即入隊（上限 6 人）</div>
-              <button id="btn-lobby-copy-invite" type="button" class="btn-mini ally">🔗 複製邀請連結</button>
+              <div class="party-hint" data-i18n="partyHint">同隊號＋同密碼即入隊（上限 6 人）</div>
+              <button id="btn-lobby-copy-invite" type="button" class="btn-mini ally" data-i18n="btnCopyInvite">🔗 複製邀請連結</button>
             </div>
           </div>
         </details>
 
-        <button id="btn-guest-login" type="button" class="btn-primary" disabled>快速部署至全球戰場（遊客登入）</button>
-        <button id="btn-google-login" type="button" class="btn-secondary" disabled>G 使用 Google 帳號同步戰績</button>
+        <button id="btn-guest-login" type="button" class="btn-primary" data-i18n="btnGuest" disabled>快速部署至全球戰場（遊客登入）</button>
+        <button id="btn-google-login" type="button" class="btn-secondary" data-i18n="btnGoogle" disabled>G 使用 Google 帳號同步戰績</button>
 
         <details class="lobby-fold rule-fold">
           <summary class="lobby-fold-sum">
-            <span>📜 版本重點與戰場安全規則</span>
-            <span class="fold-chevron">展開 ▾</span>
+            <span data-i18n="rulesTitle">📜 戰場機制與安全規則</span>
+            <span class="fold-chevron" data-i18n="expand">展開 ▾</span>
           </summary>
           <ul class="rule-list">
-            <li><b>V10.5 VR 透視與手把頭手分離：</b>支援手機 VR 眼鏡雙眼 SBS 立體顯示、藍牙手把／雙分離 Joy-Con 自動合併，以及自由指派左／右搖桿獨立控制 3D 槍口指向。</li>
+            <li><b>全球 11km 地理分區與多國戰場：</b>實戰採 11km 九宮格無縫即時同步；戰術地圖支援國家級視野檢視同國玩家與據點，排行涵蓋全球與五大洲。</li>
+            <li><b>VR 透視與手把頭手分離：</b>支援手機 VR 眼鏡雙眼 SBS 立體顯示、藍牙手把／雙分離 Joy-Con 自動合併，以及自由指派左／右搖桿獨立控制 3D 槍口指向。</li>
             <li><b>每日 3 次 60 秒遭遇戰與隨機 NPC：</b>免找公園即可隨時開打 60 秒個人遭遇戰（+80 幣＋簡易補給與材料）；野外隨機 NPC 全面改發高額遊戲幣，積分回歸副本與 PvP 專屬。</li>
-            <li><b>室內 CQB 雙模式與隱藏等高線：</b>室內作戰支援「通用人形」與「本機 HSV 穿著特徵（過濾 &lt;60% 旁人，不上傳照片）」；戶外鎖定 1F 並自動套用背景 DEM 地形高程差，杜絕飛天作弊。</li>
             <li><b>安全與補給：</b>剛上線、剛復活、副本與遭遇戰結束皆強制開啟 <b>5 秒保護</b>；時速 <b>40～180 km/h</b> 自動載具保護（<b>&gt;180 km/h</b> 違規 3 次踢出）；背包／防彈衣與服飾統一於工作台製作。</li>
           </ul>
         </details>
       </div>
 
-      <!-- 遊戲完整圖鑑與戰術介紹（預設收合，保留完整內容不影響首屏清爽度） -->
+      <!-- 遊戲完整圖鑑與戰術介紹（預設收合） -->
       <details class="landing-guide lobby-fold guide-fold">
         <summary class="lobby-fold-sum guide-fold-sum">
-          <span>📖 遊戲簡介與戰術圖鑑</span>
-          <span class="fold-chevron">展開 ▾</span>
+          <span data-i18n="guideTitle">📖 遊戲簡介與戰術圖鑑</span>
+          <span class="fold-chevron" data-i18n="expand">展開 ▾</span>
         </summary>
         <article class="guide-fold-body" aria-label="遊戲介紹與戰術指南">
-          <p><strong>GLOBAL AR HUNT v10.5</strong> 是一款結合真實 GPS 地理位置、手機 AR 實境與 VR 雙眼透視的多人即時戰術網頁遊戲。無需下載 App，開啟瀏覽器即可與好友進行室內 CQB 槍戰、隨時開打 60 秒遭遇戰或挑戰大型公園無限突圍。</p>
+          <p><strong>GLOBAL AR HUNT</strong> 是一款結合真實 GPS 地理位置、手機 AR 實境與 VR 雙眼透視的多人即時戰術網頁遊戲。無需下載 App，開啟瀏覽器即可與好友進行室內 CQB 槍戰、隨時開打 60 秒遭遇戰或挑戰大型公園無限突圍。</p>
 
           <h3>一、五大槍械與戰術裝備圖鑑</h3>
           <div class="guide-grid">
@@ -114,8 +123,8 @@
               <span>放入露鏡頭手機 VR 眼鏡並配對藍牙手把或雙 Joy-Con，即可自由轉頭觀察四周，並以指定搖桿獨立瞄準與開火，支援分級震動回饋。</span>
             </div>
             <div class="guide-item">
-              <b>👕 43 款 3D 服飾與全陣營換裝</b>
-              <span>於工作台以材料打造多階頭盔、防彈背心與高負重戰術包，即時同步至 3D 人物外觀；路邊 NPC 與副本敵軍亦全面套用 43 款隨機配裝。</span>
+              <b>👕 43 款 3D 服飾與積分造型商店</b>
+              <span>於工作台以材料打造多階頭盔、防彈背心與高負重戰術包，亦可於造型商店以積分兌換專屬外觀與戰術造型，即時同步至 3D 人物。</span>
             </div>
             <div class="guide-item">
               <b>😈 擊殺嘲諷貼圖與一鍵開房團戰</b>
@@ -130,11 +139,11 @@
 
       <footer class="landing-footer">
         <div class="footer-links">
-          <a href="./privacy.html">隱私權政策</a>
+          <a href="./privacy.html" data-i18n="privacy">隱私權政策</a>
           <span>·</span>
-          <a href="./about.html">關於與聯絡我們</a>
+          <a href="./about.html" data-i18n="about">關於與聯絡我們</a>
         </div>
-        <div class="footer-copy">© 2026 GLOBAL AR HUNT v10.5 · HTML5 GPS + AR/VR Tactical Web Game</div>
+        <div class="footer-copy">© 2026 GLOBAL AR HUNT · HTML5 GPS + AR/VR Tactical Web Game</div>
       </footer>
     </div>
   </main>
@@ -145,7 +154,7 @@
     <canvas id="ar-canvas"></canvas>
 
     <!-- VR 模式右上角快捷退出鈕 -->
-    <button id="btn-vr-exit" type="button" class="vr-exit-btn hidden">✕ 退出 VR</button>
+    <button id="btn-vr-exit" type="button" class="vr-exit-btn hidden" data-i18n="btnExitVr">✕ 退出 VR</button>
 
     <div id="riot-overlay" class="overlay-fx"></div>
     <div id="smoke-fog-overlay" class="overlay-fx"></div>
@@ -166,7 +175,7 @@
     <aside id="tut-box" class="tut-box hidden" aria-live="polite">
       <div class="tut-head">
         <span id="tut-step-badge" class="tut-step-badge">🎓 新手訓練 1 / 5</span>
-        <button id="btn-tut-skip" type="button" class="tut-skip-btn">跳過教學</button>
+        <button id="btn-tut-skip" type="button" class="tut-skip-btn" data-i18n="btnSkipTut">跳過教學</button>
       </div>
       <div id="tut-title" class="tut-title">🎯 轉動手機瞄準並開火</div>
       <div id="tut-desc" class="tut-desc">已為你刷出室內測試標靶，轉動鏡頭將準心對準紅框，按下右下角 <b>FIRE</b> 射擊！</div>
@@ -180,8 +189,8 @@
       <div class="mt-head">
         <span id="mt-badge" class="mt-badge">🎯 任務追蹤</span>
         <div class="mt-actions">
-          <button id="btn-mt-map" type="button" class="mt-btn">🗺️ 地圖</button>
-          <button id="btn-mt-abandon" type="button" class="mt-btn danger">✕ 放棄</button>
+          <button id="btn-mt-map" type="button" class="mt-btn" data-i18n="btnMap">🗺️ 地圖</button>
+          <button id="btn-mt-abandon" type="button" class="mt-btn danger" data-i18n="btnAbandon">✕ 放棄</button>
         </div>
       </div>
       <div id="mt-title" class="mt-title">回收任務物資箱 (0/3)</div>
@@ -198,7 +207,7 @@
     <!-- 副本戰鬥狀態橫幅 & Boss 大招警示 -->
     <div id="dungeon-banner" class="dungeon-banner hidden">
       <span id="dg-banner-text">📡 訊號塔守護 · 第 1/2 波 · 剩 4 隻（PvP 保護）</span>
-      <button id="btn-dungeon-exit" type="button" class="dg-exit-btn">撤退</button>
+      <button id="btn-dungeon-exit" type="button" class="dg-exit-btn" data-i18n="btnRetreat">撤退</button>
     </div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">⚠️ Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
 
@@ -216,18 +225,19 @@
     <section id="map-overlay" class="map-overlay hidden" aria-label="戰術大地圖">
       <div class="map-topbar">
         <div class="map-title-group">
-          <b>🗺️ 戰術地圖</b>
+          <b data-i18n="mapTitle">🗺️ 戰術地圖</b>
           <span id="map-gps-info" class="map-gps-info">GPS --</span>
         </div>
-        <button id="btn-map-close" type="button" class="btn-mini accent">✕ 返回戰場</button>
+        <button id="btn-map-close" type="button" class="btn-mini accent" data-i18n="btnReturnBattle">✕ 返回戰場</button>
       </div>
       <button id="map-alert-banner" type="button" class="map-alert-banner hidden">⚠️ 遭受攻擊！點此立即返回戰場</button>
       <div id="tac-map" class="tac-map"></div>
       <div class="map-bottombar">
-        <div id="map-dist-info" class="map-dist-info">點擊地圖可量距 · 點擊彩色公園圖釘可開啟副本（中小型 5m／大型突圍任一邊界 3m）</div>
+        <div id="map-dist-info" class="map-dist-info" data-i18n="mapHint">點擊地圖可量距 · 支援國家級敵人與副本據點視野</div>
         <div class="map-ctrl-row">
           <button id="btn-map-follow" type="button" class="map-ctrl-btn active">🔒 跟隨：開</button>
-          <button id="btn-map-center" type="button" class="map-ctrl-btn">🎯 置中</button>
+          <button id="btn-map-center" type="button" class="map-ctrl-btn" data-i18n="btnMapCenter">🎯 置中</button>
+          <button id="btn-map-country" type="button" class="map-ctrl-btn active" data-i18n="btnMapCountry">🌐 國家視野</button>
           <button id="btn-map-style" type="button" class="map-ctrl-btn">☀️ 街道</button>
         </div>
         <div class="map-legend">
@@ -298,23 +308,22 @@
               <button id="btn-party" type="button" class="icon-btn party-icon-btn" title="小隊管理">
                 👥<span id="party-badge" class="party-badge hidden">1</span>
               </button>
-              <button id="btn-map" type="button" class="map-edge-btn" title="展開戰術地圖">🗺️ 地圖</button>
+              <button id="btn-map" type="button" class="map-edge-btn" data-i18n="btnMap" title="展開戰術地圖">🗺️ 地圖</button>
             </div>
 
             <div class="right-edge-row">
-              <!-- 方案一：樓層控制僅在開啟室內空間作戰時顯示 -->
               <div id="floor-ctrl-wrap" class="floor-ctrl hidden">
                 <button id="btn-floor-down" type="button">−</button>
                 <span id="hud-floor">1F</span>
                 <button id="btn-floor-up" type="button">+</button>
               </div>
-              <button id="btn-settings" type="button" class="map-edge-btn settings-edge-btn" title="系統設定">⚙️ 設定</button>
+              <button id="btn-settings" type="button" class="map-edge-btn settings-edge-btn" data-i18n="btnSettings" title="系統設定">⚙️ 設定</button>
             </div>
           </div>
 
           <div class="btn-row util-row">
-            <button id="btn-shop" type="button" class="pill-btn">🛒 商店</button>
-            <button id="btn-rank" type="button" class="pill-btn">🏆 排名</button>
+            <button id="btn-shop" type="button" class="pill-btn" data-i18n="btnShop">🛒 商店</button>
+            <button id="btn-rank" type="button" class="pill-btn" data-i18n="btnRank">🏆 排名</button>
             <button id="btn-calib" type="button" class="icon-btn" title="面對面羅盤校準">🧭</button>
           </div>
           <div class="btn-row util-row">
@@ -340,13 +349,13 @@
             <div id="radial-gadget-wrap" class="radial-node" data-side="left">
               <button id="btn-radial-gadget" type="button" class="radial-origin gadget-origin" title="短按手持預設投擲物 · 長壓滑選煙霧／手榴彈／閃光">
                 <span id="radial-gadget-icon" class="ro-icon">⚡</span>
-                <span id="radial-gadget-lbl" class="ro-lbl">道具</span>
+                <span id="radial-gadget-lbl" class="ro-lbl" data-i18n="lblGadget">道具</span>
                 <span id="radial-gadget-cnt" class="ro-cnt">2</span>
               </button>
               <div id="radial-gadget-fan" class="radial-fan fan-arc hidden">
-                <button type="button" class="fan-item" data-gadget="smoke"><span class="fi-ic">💨</span><span class="fi-tx">煙霧</span><b id="fan-cnt-smoke">2</b></button>
-                <button type="button" class="fan-item" data-gadget="frag"><span class="fi-ic">💣</span><span class="fi-tx">手榴彈</span><b id="fan-cnt-frag">2</b></button>
-                <button type="button" class="fan-item" data-gadget="flash"><span class="fi-ic">⚡</span><span class="fi-tx">閃光</span><b id="fan-cnt-flash">2</b></button>
+                <button type="button" class="fan-item" data-gadget="smoke"><span class="fi-ic">💨</span><span class="fi-tx" data-i18n="smoke">煙霧</span><b id="fan-cnt-smoke">2</b></button>
+                <button type="button" class="fan-item" data-gadget="frag"><span class="fi-ic">💣</span><span class="fi-tx" data-i18n="frag">手榴彈</span><b id="fan-cnt-frag">2</b></button>
+                <button type="button" class="fan-item" data-gadget="flash"><span class="fi-ic">⚡</span><span class="fi-tx" data-i18n="flash">閃光</span><b id="fan-cnt-flash">2</b></button>
               </div>
             </div>
           </div>
@@ -355,8 +364,8 @@
             <div id="riot-pill" class="riot-pill">🛡️ 300/300</div>
             <button id="btn-riot" type="button" class="round-btn riot-btn">
               <span class="rb-icon">🛡️</span>
-              <span class="rb-title">舉盾</span>
-              <span class="rb-sub">副武手槍</span>
+              <span class="rb-title" data-i18n="btnRiot">舉盾</span>
+              <span class="rb-sub" data-i18n="btnRiotSub">副武手槍</span>
             </button>
           </div>
         </div>
@@ -368,14 +377,14 @@
             <div id="radial-supply-wrap" class="radial-node" data-side="right">
               <button id="btn-radial-supply" type="button" class="radial-origin supply-origin" title="短按醫療針劑 · 長壓滑選抗彈板／鎮靜／穿甲／腎上腺素">
                 <span class="ro-icon">💉</span>
-                <span class="ro-lbl">用品</span>
+                <span class="ro-lbl" data-i18n="lblSupply">用品</span>
                 <span id="radial-supply-cnt" class="ro-cnt">0</span>
               </button>
               <div id="radial-supply-fan" class="radial-fan fan-arc hidden">
-                <button type="button" class="fan-item" data-supply="plate"><span class="fi-ic">🛡️</span><span class="fi-tx">抗彈</span><b id="fan-cnt-plate">0</b></button>
-                <button type="button" class="fan-item" data-supply="sedative"><span class="fi-ic">🧪</span><span class="fi-tx">鎮靜</span><b id="fan-cnt-sedative">0</b></button>
-                <button type="button" class="fan-item" data-supply="apAmmo"><span class="fi-ic">🔥</span><span class="fi-tx">穿甲</span><b id="fan-cnt-apAmmo">0</b></button>
-                <button type="button" class="fan-item" data-supply="adr_group"><span class="fi-ic">💉</span><span class="fi-tx">腎上腺</span><b id="fan-cnt-adr">0</b></button>
+                <button type="button" class="fan-item" data-supply="plate"><span class="fi-ic">🛡️</span><span class="fi-tx" data-i18n="plate">抗彈</span><b id="fan-cnt-plate">0</b></button>
+                <button type="button" class="fan-item" data-supply="sedative"><span class="fi-ic">🧪</span><span class="fi-tx" data-i18n="sedative">鎮靜</span><b id="fan-cnt-sedative">0</b></button>
+                <button type="button" class="fan-item" data-supply="apAmmo"><span class="fi-ic">🔥</span><span class="fi-tx" data-i18n="apAmmo">穿甲</span><b id="fan-cnt-apAmmo">0</b></button>
+                <button type="button" class="fan-item" data-supply="adr_group"><span class="fi-ic">💉</span><span class="fi-tx" data-i18n="adrenaline">腎上腺</span><b id="fan-cnt-adr">0</b></button>
               </div>
               <div id="radial-adr-subfan" class="radial-adr-subfan hidden" aria-label="腎上腺素類型選擇">
                 <button type="button" class="fan-item adr-sub-item" data-supply="adrA"><span class="fi-ic">🔴</span><span class="fi-tx">A型·體型</span><b id="fan-cnt-adrA">0</b></button>
@@ -387,7 +396,7 @@
 
           <div class="fire-cluster">
             <div class="mini-pair">
-              <button id="btn-reload" type="button" class="sub-btn">🔄 換彈</button>
+              <button id="btn-reload" type="button" class="sub-btn" data-i18n="btnReload">🔄 換彈</button>
               <button id="btn-scope" type="button" class="sub-btn">🔍 1x</button>
             </div>
             <button id="btn-fire" type="button" class="round-btn fire-btn">
@@ -422,8 +431,8 @@
             <div id="death-taunt-text" class="death-taunt-text">太輕鬆了</div>
           </div>
         </div>
-        <h2>💀 你已被擊倒</h2>
-        <p>重生倒數：<b id="death-timer">05:00</b></p>
+        <h2 data-i18n="deathTitle">💀 你已被擊倒</h2>
+        <p><span data-i18n="respawnIn">重生倒數：</span><b id="death-timer">05:00</b></p>
         <div class="death-actions">
           <button id="btn-use-revive" type="button" class="btn-primary">🎟️ 使用立即復活卷 (0)</button>
           <button id="btn-ad-revive" type="button" class="btn-gold">📺 看廣告復活（今日剩 3/3）</button>
@@ -476,17 +485,17 @@
     <div id="modal-bag" class="modal bag-shell hidden">
       <div class="bag-layout">
         <nav class="bag-side-tabs" aria-label="裝備選單">
-          <button type="button" class="bag-side-tab active" data-bag-nav="bag">🎒<span>包包</span></button>
-          <button type="button" class="bag-side-tab" data-bag-nav="wardrobe">👕<span>服飾</span></button>
-          <button type="button" class="bag-side-tab" data-bag-nav="workbench">🛠️<span>工作台</span></button>
-          <button type="button" class="bag-side-tab" data-bag-nav="quota">🧰<span>配額</span></button>
-          <button type="button" class="bag-side-tab" data-bag-nav="armory">🔫<span>槍械</span></button>
-          <button type="button" class="bag-side-tab" data-bag-nav="stash">📦<span>倉庫</span></button>
+          <button type="button" class="bag-side-tab active" data-bag-nav="bag">🎒<span data-i18n="bagTabBag">包包</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="wardrobe">👕<span data-i18n="bagTabWardrobe">服飾</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="workbench">🛠️<span data-i18n="bagTabBench">工作台</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="quota">🧰<span data-i18n="bagTabQuota">配額</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="armory">🔫<span data-i18n="bagTabArmory">槍械</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="stash">📦<span data-i18n="bagTabStash">倉庫</span></button>
         </nav>
 
         <div class="bag-main">
           <div class="modal-head">
-            <h3 id="bag-modal-title">🎒 戰術背包與角色外觀</h3>
+            <h3 id="bag-modal-title" data-i18n="bagModalTitle">🎒 戰術背包與角色外觀</h3>
             <button type="button" class="modal-close" data-close="1">✕</button>
           </div>
 
@@ -494,39 +503,39 @@
             <div class="mc-top-stage">
               <div class="mc-equip-slots">
                 <div class="mc-slot" id="slot-equip-helmet" title="帽子／頭盔插槽">
-                  <span class="mc-slot-lbl">頭盔</span>
+                  <span class="mc-slot-lbl" data-i18n="slotHelmet">頭盔</span>
                   <b id="slot-helmet-val">無</b>
                 </div>
                 <div class="mc-slot" id="slot-equip-vest" title="外衣／防彈背心插槽">
-                  <span class="mc-slot-lbl">防彈衣</span>
+                  <span class="mc-slot-lbl" data-i18n="slotVest">防彈衣</span>
                   <b id="slot-vest-val">200/200</b>
                 </div>
                 <div class="mc-slot" id="slot-equip-pack" title="戰術包包插槽">
-                  <span class="mc-slot-lbl">包包</span>
+                  <span class="mc-slot-lbl" data-i18n="slotPack">包包</span>
                   <b id="slot-pack-val">35kg</b>
                 </div>
               </div>
 
               <div class="mc-doll-wrap">
                 <canvas id="paperdoll-canvas" width="110" height="146"></canvas>
-                <div class="muted" style="font-size:10px;">外觀同步至 3D 角色</div>
+                <div class="muted" style="font-size:10px;" data-i18n="syncTo3d">外觀同步至 3D 角色</div>
               </div>
 
               <div class="mc-appearance-ctrl">
-                <button type="button" class="btn-mini js-app-cycle" data-part="gender">性別</button>
-                <button type="button" class="btn-mini js-app-cycle" data-part="skin">膚色</button>
-                <button type="button" class="btn-mini js-app-cycle" data-part="hair">髮型</button>
-                <button type="button" class="btn-mini accent" id="btn-jump-wardrobe">👕 服飾</button>
-                <button type="button" class="btn-mini gold" id="btn-jump-workbench">🛠️ 打造</button>
+                <button type="button" class="btn-mini js-app-cycle" data-part="gender" data-i18n="appGender">性別</button>
+                <button type="button" class="btn-mini js-app-cycle" data-part="skin" data-i18n="appSkin">膚色</button>
+                <button type="button" class="btn-mini js-app-cycle" data-part="hair" data-i18n="appHair">髮型</button>
+                <button type="button" class="btn-mini accent" id="btn-jump-wardrobe" data-i18n="btnJumpWardrobe">👕 服飾</button>
+                <button type="button" class="btn-mini gold" id="btn-jump-workbench" data-i18n="btnJumpBench">🛠️ 打造</button>
               </div>
             </div>
 
             <div class="bag-cat-tabs">
-              <button type="button" class="style-pill active" data-bag-cat="all">全部</button>
-              <button type="button" class="style-pill" data-bag-cat="tactical">戰術物資</button>
-              <button type="button" class="style-pill" data-bag-cat="parts">零件材料</button>
-              <button type="button" class="style-pill" data-bag-cat="blueprint">設計圖</button>
-              <button type="button" class="style-pill" data-bag-cat="special">重要物品</button>
+              <button type="button" class="style-pill active" data-bag-cat="all" data-i18n="catAll">全部</button>
+              <button type="button" class="style-pill" data-bag-cat="tactical" data-i18n="catTactical">戰術物資</button>
+              <button type="button" class="style-pill" data-bag-cat="parts" data-i18n="catParts">零件材料</button>
+              <button type="button" class="style-pill" data-bag-cat="blueprint" data-i18n="catBlueprint">設計圖</button>
+              <button type="button" class="style-pill" data-bag-cat="special" data-i18n="catSpecial">重要物品</button>
             </div>
 
             <div id="bag-item-grid" class="bag-item-grid"></div>
@@ -603,20 +612,20 @@
     <!-- 小隊管理彈窗 -->
     <div id="modal-party" class="modal hidden">
       <div class="modal-head">
-        <h3>👥 小隊管理</h3>
+        <h3 data-i18n="partyTitle">👥 小隊管理</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="modal-body">
         <div class="party-summary-card">
           <div>
-            <div class="muted">目前隊號</div>
+            <div class="muted" data-i18n="partyCurrent">目前隊號</div>
             <div class="party-code-title"><b id="party-modal-code">單人作戰</b> <span id="party-modal-count" class="party-count-chip">1 / 6 人</span></div>
           </div>
-          <button id="btn-copy-party" type="button" class="btn-mini ally hidden">🔗 複製邀請連結</button>
+          <button id="btn-copy-party" type="button" class="btn-mini ally hidden" data-i18n="btnCopyInvite">🔗 複製邀請連結</button>
         </div>
         <div class="muted center-note">隊長永遠置頂，並可於隊員右側「👑 交接隊長」；室內穿著模式將顯示隊員主色塊供開戰前核對。</div>
         <div id="party-member-list" class="party-member-list"></div>
-        <button id="btn-leave-party" type="button" class="btn-danger hidden">🚪 退出組隊（強制保護 30 秒）</button>
+        <button id="btn-leave-party" type="button" class="btn-danger hidden" data-i18n="btnLeaveParty">🚪 退出組隊（強制保護 30 秒）</button>
         <div class="party-rule-foot">
           <div>• 隊友槍枝與火箭傷害<b>免傷</b>，閃光彈仍會致盲</div>
           <div>• 擊殺真人 <b>+3 積分歸擊殺者</b>，遊戲幣依在線隊員人數<b>平分（四捨五入）</b></div>
@@ -627,21 +636,22 @@
 
     <div id="modal-shop" class="modal hidden">
       <div class="modal-head">
-        <h3>🛒 戰術補給商店</h3>
+        <h3 data-i18n="shopTitle">🛒 戰術補給商店</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="shop-tabs">
-        <button id="tab-shop-coins" type="button" class="shop-tab active">🪙 遊戲幣商店</button>
-        <button id="tab-shop-pts" type="button" class="shop-tab">🏆 積分商店</button>
+        <button id="tab-shop-coins" type="button" class="shop-tab active" data-i18n="shopTabCoins">🪙 遊戲幣商店</button>
+        <button id="tab-shop-pts" type="button" class="shop-tab" data-i18n="shopTabPts">🏆 積分商店</button>
+        <button id="tab-shop-skins" type="button" class="shop-tab" data-i18n="shopTabSkins">🎭 造型商店</button>
       </div>
       <div class="modal-body">
         <div id="shop-panel-coins" class="shop-panel">
           <div class="coin-banner">
             <div>
-              <div class="muted">目前遊戲幣</div>
+              <div class="muted" data-i18n="curCoins">目前遊戲幣</div>
               <div class="coin-balance">🪙 <b id="shop-coins">0</b></div>
             </div>
-            <button id="btn-daily-signin" type="button" class="btn-mini gold">📅 每日簽到 +100</button>
+            <button id="btn-daily-signin" type="button" class="btn-mini gold" data-i18n="btnDailySign">📅 每日簽到 +100</button>
           </div>
           <div id="daily-med-info" class="muted center-note">今日醫療包賺幣：0/10 次（每次 +10）</div>
           <div id="coin-shop-list" class="shop-list"></div>
@@ -657,18 +667,32 @@
             <button id="btn-buy-revive" type="button" class="btn-mini accent">100 分</button>
           </div>
         </div>
+
+        <div id="shop-panel-skins" class="shop-panel hidden">
+          <div id="skin-shop-container"></div>
+        </div>
       </div>
     </div>
 
+    <!-- 全球與五大洲排行榜彈窗 -->
     <div id="modal-rank" class="modal hidden">
       <div class="modal-head">
-        <h3>🏆 全球戰績排行（60s 快取）</h3>
+        <h3 data-i18n="rankTitle">🏆 全球與五大洲戰績排行</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
+      <div id="rank-region-tabs" class="bag-cat-tabs" style="padding:8px 12px 2px;margin:0;flex-wrap:wrap;">
+        <button type="button" class="style-pill active" data-rank-scope="global" data-i18n="scopeGlobal">🌍 全球</button>
+        <button type="button" class="style-pill" data-rank-scope="asia" data-i18n="scopeAsia">🌏 亞洲</button>
+        <button type="button" class="style-pill" data-rank-scope="europe" data-i18n="scopeEurope">🌍 歐洲</button>
+        <button type="button" class="style-pill" data-rank-scope="americas" data-i18n="scopeAmericas">🌎 美洲</button>
+        <button type="button" class="style-pill" data-rank-scope="africa" data-i18n="scopeAfrica">🌍 非洲</button>
+        <button type="button" class="style-pill" data-rank-scope="oceania" data-i18n="scopeOceania">🌏 大洋洲</button>
+      </div>
+      <div id="rank-scope-info" class="muted center-note" style="padding:4px 12px 0;font-size:11px;">正在載入排行…</div>
       <div id="rank-list" class="modal-body"></div>
     </div>
 
-    <!-- v10.5 室內穿著特徵本機建檔彈窗（僅抽 1KB HSV 色彩直方圖，絕不上傳照片） -->
+    <!-- 室內穿著特徵本機建檔彈窗（僅抽 1KB HSV 色彩直方圖，絕不上傳照片） -->
     <div id="modal-clothing-scan" class="modal hidden">
       <div class="modal-head">
         <h3>👕 本人穿著特徵建檔（純本機）</h3>
@@ -693,15 +717,15 @@
     <!-- 分頁式系統設定彈窗（5 大分頁，完整保留既有所有 ID） -->
     <div id="modal-settings" class="modal hidden">
       <div class="modal-head">
-        <h3>⚙️ 系統設定</h3>
+        <h3 data-i18n="settingsTitle">⚙️ 系統設定</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="settings-tabs" role="tablist" aria-label="設定分頁">
-        <button type="button" class="settings-tab active" data-set-tab="ctrl">🎮 操作</button>
-        <button type="button" class="settings-tab" data-set-tab="vr">🥽 VR/手把</button>
-        <button type="button" class="settings-tab" data-set-tab="ai">🤖 AI/羅盤</button>
-        <button type="button" class="settings-tab" data-set-tab="dev">😈 個人/測試</button>
-        <button type="button" class="settings-tab" data-set-tab="sys">📊 系統</button>
+        <button type="button" class="settings-tab active" data-set-tab="ctrl" data-i18n="setTabCtrl">🎮 操作</button>
+        <button type="button" class="settings-tab" data-set-tab="vr" data-i18n="setTabVr">🥽 VR/手把</button>
+        <button type="button" class="settings-tab" data-set-tab="ai" data-i18n="setTabAi">🤖 AI/羅盤</button>
+        <button type="button" class="settings-tab" data-set-tab="dev" data-i18n="setTabDev">😈 個人/測試</button>
+        <button type="button" class="settings-tab" data-set-tab="sys" data-i18n="setTabSys">📊 系統</button>
       </div>
       <div class="modal-body">
         <!-- 分頁 1：操作與保護 -->
@@ -884,6 +908,7 @@
         <!-- 分頁 5：系統診斷與帳號 -->
         <div class="settings-pane hidden" data-set-pane="sys">
           <div class="stats-box" style="margin-top:0;">
+            <div>地理分區：<b id="set-geo-region">偵測中…</b></div>
             <div>公園副本掃描：<b id="set-dg-status">尚未掃描</b></div>
             <div>地表高程 (DEM)：<b id="set-dem-elev">偵測中…</b></div>
             <div>目前判定時速：<b id="set-ac-speed">0 km/h</b>（40~180 載具保護 / &gt;180 違規踢出）</div>
@@ -896,11 +921,11 @@
             <div>登入帳號：<b id="set-account-info">--</b></div>
           </div>
 
-          <button id="btn-logout" type="button" class="btn-danger">登出返回大廳</button>
+          <button id="btn-logout" type="button" class="btn-danger" data-i18n="btnLogout">登出返回大廳</button>
         </div>
       </div>
       <div class="modal-foot">
-        <button id="btn-settings-close" type="button" class="btn-primary">← 返回戰場</button>
+        <button id="btn-settings-close" type="button" class="btn-primary" data-i18n="btnReturnBattle">← 返回戰場</button>
       </div>
     </div>
 
@@ -915,9 +940,9 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <!-- 三大資料庫（掛載至 window.ItemDB / window.ApparelDB / window.WeaponDB） -->
-  <script src="items_data.js?v=10.1"></script>
-  <script src="apparel_data.js?v=10.1"></script>
-  <script src="weapons_data.js?v=10.0"></script>
+  <script src="items_data.js?v=11.0"></script>
+  <script src="apparel_data.js?v=11.0"></script>
+  <script src="weapons_data.js?v=11.0"></script>
   <script type="module">
     const showBootErr = (prefix, err) => {
       const box = document.getElementById("boot-error-box");
@@ -939,7 +964,7 @@
         showBootErr("❌ 非同步錯誤：", e.reason);
       }
     });
-    import("./game.js?v=10.6.1").catch((err) => showBootErr("❌ 模組載入失敗：", err));
+    import("./game.js?v=11.0").catch((err) => showBootErr("❌ 模組載入失敗：", err));
   </script>
   <script>
     // 設定分頁切換與邀請連結自動展開組隊折疊區
