@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.6.1 - AR 渲染、PvP 真實曳光方向、手槍純 3D 機瞄與物理拋射引擎 (renderer.js)
-// 1. 升級 PvP 其他玩家開火視覺：依 fireToLat/fireToLng 繪製真實方向曳光、全自動連發循環曳光與消音器視覺區隔
-// 2. 串接 characters_3d.js?v=10.6.1（全槍種專屬 3D 持槍姿勢）與 radar.js?v=10.6.0（建築輪廓與樓層標記）
-// 3. 完整保留手槍純 3D 機瞄、物理拋射散佈圈 (CEP)、輕量彈道下墜、開鏡 BDC 密位刻度線與 VR 雙眼透視
+// GLOBAL AR HUNT V11 - AR 渲染、PvP 真實曳光方向、手槍純 3D 機瞄與物理拋射引擎 (renderer.js)
+// 1. 修正火箭筒／40mm 榴彈準心彈藥讀數與落點提示重疊問題（彈藥移至爆圈正右側、落點文字保留安全下距）
+// 2. 串接 characters_3d.js?v=11.0（雙骨 IK 精準持槍姿勢）與 radar.js?v=11.0（建築輪廓樓層＋解除射程上限）
+// 3. 完整保留 PvP 真實方向曳光、消音器區隔、手槍純 3D 機瞄、開鏡 BDC 密位刻度線與 VR 雙眼透視
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer, getOnlineAllies } from "./party.js?v=9.0";
@@ -11,18 +11,18 @@ import {
   INTERACT_RANGE_NPC_M, INTERACT_RANGE_CRATE_M, INTERACT_RANGE_EXTRACT_M,
   getAllDungeonSites, getSiteVariant, canJoinActiveSlot, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint,
-} from "./dungeon.js?v=10.0";
+} from "./dungeon.js?v=11.0";
 import {
   drawPixelMob, drawArmoredVehicle, drawFieldNPC, drawLootCrate,
   drawPlayerAvatar, resolveViewDir8,
 } from "./sprites.js?v=10.0";
-import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=9.0";
+import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=11.0";
 import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=10.5.5";
 import {
   initScene3D, isScene3DReady, syncWorldCamera,
   geoToWorldPos, projectWorldPointToScreen, setVrRenderOptions, setViewmodelAimOffset,
 } from "./scene3d.js?v=10.0";
-import { syncCharacters3D } from "./characters_3d.js?v=10.6.1";
+import { syncCharacters3D } from "./characters_3d.js?v=11.0";
 import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=10.0";
 import {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
@@ -31,7 +31,7 @@ import {
   getEffectiveBallisticAim, calcPitchThrowDist, getLauncherRangeMeta,
   calcPitchLauncherDist, calcImpactScatterRadiusM,
   renderRadarToContext, drawRadar,
-} from "./radar.js?v=10.6.0";
+} from "./radar.js?v=11.0";
 import {
   INDOOR_PRESENCE_MAX_M, INDOOR_CLOTHING_MAX_M,
   compareClothingSig, applyAiVisualMatching,
@@ -652,7 +652,6 @@ function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   ctx.scale(scale, scale);
 
   if (isPistol) {
-    // 手槍已由 weapons_3d.js 以真 3D 三點夜光準星對齊中央，2D 僅留極簡微光中心點
     ctx.fillStyle = "#4ade80";
     ctx.shadowColor = "#22c55e";
     ctx.shadowBlur = 6;
@@ -1555,7 +1554,7 @@ export function renderArFrame({
         ctx.moveTo(chPos.x, chPos.y + 3); ctx.lineTo(chPos.x, chPos.y + 11);
         ctx.stroke();
 
-        ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center";
+        ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
         ctx.shadowColor = "rgba(0,0,0,0.9)"; ctx.shadowBlur = 4; ctx.fillStyle = col;
         const ctrlTag = chPos.splitActive ? "搖桿/仰角" : "仰角";
         const estSelfDmg = danger ? calcRocketDamage(aimDist, FRAG_BLAST_M, 95, 35) : 0;
@@ -1564,7 +1563,7 @@ export function renderArFrame({
           : (rangedName && rangedDist > 0
             ? `${meta.icon} 落點 ${aimDist}m (±${errM}m) · 測距 ${rangedName} ${rangedDist}m`
             : `${meta.icon} ${meta.name} · ${ctrlTag}落點 ${aimDist}m (±${errM}m)`);
-        ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
+        ctx.fillText(subTxt, chPos.x, chPos.y + Math.max(ringR + 14, 38));
       } else if (isLauncherMode) {
         const lMeta = getLauncherRangeMeta(weapon);
         const aim = getEffectiveBallisticAim(state, activeFovH);
@@ -1596,7 +1595,8 @@ export function renderArFrame({
         ctx.moveTo(chPos.x, chPos.y + 4); ctx.lineTo(chPos.x, chPos.y + 14);
         ctx.stroke();
 
-        ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center";
+        // 下方落點文字保留安全下距，不與彈藥重疊
+        ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
         ctx.shadowColor = "rgba(0,0,0,0.9)"; ctx.shadowBlur = 4; ctx.fillStyle = col;
         const ctrlTag = chPos.splitActive ? "搖桿/仰角" : "仰角";
         const estSelfDmg = danger ? calcRocketDamage(aimDist, blastM, 90, 35) : 0;
@@ -1605,8 +1605,9 @@ export function renderArFrame({
           : (rangedName && rangedDist > 0
             ? `${lMeta.icon} 落點 ${aimDist}m (±${errM}m) · 測距 ${rangedName} ${rangedDist}m`
             : `${lMeta.icon} ${lMeta.label} · ${ctrlTag}落點 ${aimDist}m (±${errM}m)`);
-        ctx.fillText(subTxt, chPos.x, chPos.y + ringR + 18);
+        ctx.fillText(subTxt, chPos.x, chPos.y + Math.max(ringR + 18, 44));
 
+        // 彈藥讀數移至爆圈正右側水平置中，完全錯開下方落點文字
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode ? "∞" : (lMeta.isGrenadeLauncher ? (state.ammoReserve?.["40mm"] ?? 0) : (state.rockets ?? 0));
         const isReloading = (state.reloadingUntil || 0) > now;
@@ -1614,11 +1615,12 @@ export function renderArFrame({
         const ammoText = isShellReloading
           ? (curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`)
           : (isReloading ? `裝填 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s` : `${curAmmo}/${reserveAmmo}`);
+        const ammoX = chPos.x + Math.max(ringR, 26) + 12;
         ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
-        ctx.textAlign = "right"; ctx.textBaseline = "top"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
-        ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
+        ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
+        ctx.strokeText(ammoText, ammoX, chPos.y);
         ctx.fillStyle = isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa"));
-        ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
+        ctx.fillText(ammoText, ammoX, chPos.y);
       } else {
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode ? "∞" : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
