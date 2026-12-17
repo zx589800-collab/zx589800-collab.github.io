@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="AR Hunt" />
   <meta name="theme-color" content="#070b12" />
-  <meta name="description" content="GLOBAL AR HUNT 是一款免下載的 HTML5 實境定位（GPS + AR + VR）多人戰術網頁遊戲，支援全球地理分區、多國語言、室內 CQB 雙模式辨人、藍牙手把與頭手分離瞄準、每日 60 秒遭遇戰與大型公園突圍。" />
+  <meta name="description" content="GLOBAL AR HUNT 是一款免下載的 HTML5 實境定位（GPS + AR + VR）多人戰術網頁遊戲，支援全球地理分區、多國語言、室內 CQB 雙模式辨人、藍牙手把與頭手分離瞄準、每日 60 秒遭遇戰、喪屍圍城與大型公園突圍。" />
   <title>GLOBAL AR HUNT | 全球實境戰術獵殺</title>
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
        crossorigin="anonymous"></script>
@@ -97,7 +97,7 @@
           <ul class="rule-list">
             <li><b>全球 11km 地理分區與多國戰場：</b>實戰採 11km 九宮格無縫即時同步；戰術地圖支援國家級視野檢視同國玩家與據點，排行涵蓋全球與五大洲。</li>
             <li><b>VR 透視與手把頭手分離：</b>支援手機 VR 眼鏡雙眼 SBS 立體顯示、藍牙手把／雙分離 Joy-Con 自動合併，以及自由指派左／右搖桿獨立控制 3D 槍口指向。</li>
-            <li><b>每日 3 次 60 秒遭遇戰與隨機 NPC：</b>免找公園即可隨時開打 60 秒個人遭遇戰（+80 幣＋簡易補給與材料）；野外隨機 NPC 全面改發高額遊戲幣，積分回歸副本與 PvP 專屬。</li>
+            <li><b>每日 3 次 60 秒遭遇戰與喪屍圍城：</b>免找公園即可隨時開打 60 秒遭遇戰或無限波次喪屍圍城；野外隨機 NPC 全面改發高額遊戲幣，積分回歸副本與 PvP 專屬。</li>
             <li><b>安全與補給：</b>剛上線、剛復活、副本與遭遇戰結束皆強制開啟 <b>5 秒保護</b>；時速 <b>40～180 km/h</b> 自動載具保護（<b>&gt;180 km/h</b> 違規 3 次踢出）；背包／防彈衣與服飾統一於工作台製作。</li>
           </ul>
         </details>
@@ -133,7 +133,7 @@
           </div>
 
           <h3>二、全副本、60 秒遭遇戰與 AI 道路隨機 NPC</h3>
-          <p>涵蓋<strong>每日 3 次 60 秒遭遇戰</strong>、<strong>訊號塔守護</strong>、<strong>攻堅陣地 Boss 戰</strong>、<strong>高價值空投</strong>、<strong>大型公園 24H 無限突圍（4h 普通 T1~T4 / 2h 困難 T5~T7，每 10 分鐘動態撤出口）</strong>，以及沿道路兩側行走 500～800m 的 <strong>AI 道路隨機 NPC 委託</strong>。</p>
+          <p>涵蓋<strong>每日 3 次 60 秒遭遇戰</strong>、<strong>喪屍圍城生存戰</strong>、<strong>訊號塔守護</strong>、<strong>攻堅陣地 Boss 戰</strong>、<strong>高價值空投</strong>、<strong>大型公園 24H 無限突圍（4h 普通 T1~T4 / 2h 困難 T5~T7，每 10 分鐘動態撤出口）</strong>，以及沿道路兩側行走 500～800m 的 <strong>AI 道路隨機 NPC 委託</strong>。</p>
         </article>
       </details>
 
@@ -184,24 +184,22 @@
       </div>
     </aside>
 
-    <!-- 常駐任務追蹤卡片（道路委託 / 載具懸賞 / 60 秒遭遇戰） -->
-    <aside id="mission-tracker" class="mission-tracker hidden" aria-live="polite">
-      <div class="mt-head">
-        <span id="mt-badge" class="mt-badge">🎯 任務追蹤</span>
-        <div class="mt-actions">
-          <button id="btn-mt-map" type="button" class="mt-btn" data-i18n="btnMap">🗺️ 地圖</button>
-          <button id="btn-mt-abandon" type="button" class="mt-btn danger" data-i18n="btnAbandon">✕ 放棄</button>
+    <!-- 瘦身版常駐任務追蹤卡片（精簡高度，不擋橫向畫面） -->
+    <aside id="mission-tracker" class="mission-tracker hidden" aria-live="polite" style="padding:5px 8px;max-width:290px;font-size:11px;line-height:1.25;opacity:0.9;">
+      <div class="mt-head" style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:2px;">
+        <span id="mt-badge" class="mt-badge" style="font-size:10.5px;font-weight:800;">🎯 任務追蹤</span>
+        <div class="mt-actions" style="display:inline-flex;gap:3px;">
+          <button id="btn-mt-map" type="button" class="mt-btn" style="padding:1px 5px;font-size:10px;" data-i18n="btnMap">🗺️</button>
+          <button id="btn-mt-abandon" type="button" class="mt-btn danger" style="padding:1px 5px;font-size:10px;" data-i18n="btnAbandon">✕</button>
         </div>
       </div>
-      <div id="mt-title" class="mt-title">回收任務物資箱 (0/3)</div>
-      <div id="mt-hint" class="mt-hint">正在定位下一個任務目標…</div>
-      <div class="mt-foot">
-        <span id="mt-reward" class="mt-reward">報酬：+240幣 / 零件x2</span>
-        <span id="mt-dist" class="mt-dist">⬆️ --m</span>
+      <div id="mt-title" class="mt-title" style="font-weight:700;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">回收任務物資箱 (0/3)</div>
+      <div id="mt-hint" class="mt-hint" style="font-size:10px;opacity:0.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">正在定位下一個任務目標…</div>
+      <div class="mt-foot" style="display:flex;justify-content:space-between;gap:6px;margin-top:2px;font-size:10px;">
+        <span id="mt-reward" class="mt-reward" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">報酬：+240幣</span>
+        <span id="mt-dist" class="mt-dist" style="font-weight:700;white-space:nowrap;">⬆️ --m</span>
       </div>
-      <div class="mt-progress">
-        <div id="mt-progress-fill" class="mt-progress-fill"></div>
-      </div>
+      <div id="mt-progress-fill" class="hidden"></div>
     </aside>
 
     <!-- 副本戰鬥狀態橫幅 & Boss 大招警示 -->
@@ -326,7 +324,7 @@
             <button id="btn-rank" type="button" class="pill-btn" data-i18n="btnRank">🏆 排名</button>
             <button id="btn-calib" type="button" class="icon-btn" title="面對面羅盤校準">🧭</button>
           </div>
-          <div class="btn-row util-row">
+          <div class="btn-row util-row" style="gap:4px;">
             <button id="btn-skirmish" type="button" class="pill-btn skirmish-pill-btn" title="每日 3 次 60 秒個人即時遭遇戰">⚡ 遭遇戰 (3/3)</button>
           </div>
         </div>
