@@ -1,7 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 遊戲幣經濟、商店、積分造型商店、純重量負重與交易所模組 (shop.js)
 // 1. 串接 skin_ui.js?v=11.0 與 skins_data.js?v=11.0：商店新增「🎭 造型商店」分頁與黃金指揮官變現加成
-// 2. 完整保留副本／突圍交易鎖定、純重量制負重、交易所、月度續獎池與每日 60 秒遭遇戰重置
+// 2. ensureDailyReset() 新增 zombieCount（喪屍圍城每日次數）與 skirmishCount 跨日重置支援
+// 3. 完整保留副本／突圍交易鎖定、純重量制負重、交易所與月度續獎池
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 import { renderSkinShop } from "./skin_ui.js?v=11.0";
@@ -185,12 +186,14 @@ export function ensureDailyReset(state) {
       hellKeyBought: 0,
       adReviveCount: 0,
       skirmishCount: 0,
+      zombieCount: 0,
     };
   } else {
     if (typeof state.daily.medCoinCount !== "number") state.daily.medCoinCount = 0;
     if (typeof state.daily.hellKeyBought !== "number") state.daily.hellKeyBought = 0;
     if (typeof state.daily.adReviveCount !== "number") state.daily.adReviveCount = 0;
     if (typeof state.daily.skirmishCount !== "number") state.daily.skirmishCount = 0;
+    if (typeof state.daily.zombieCount !== "number") state.daily.zombieCount = 0;
   }
   return state.daily;
 }
