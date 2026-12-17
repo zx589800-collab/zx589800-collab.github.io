@@ -817,6 +817,14 @@
         <div class="settings-pane hidden" data-set-pane="ai">
           <div class="settings-section-box" style="margin-top:0;">
             <div class="settings-sec-title">🏠 室內空間作戰與 AI 視覺貼合</div>
+            <div class="dg-tool-row" style="margin:0 0 6px 0;align-items:center;flex-wrap:wrap;">
+              <button id="btn-ai-pick-indoor" type="button" class="btn-mini ally">🏠 設為室內</button>
+              <button id="btn-ai-pick-outdoor" type="button" class="btn-mini">🌲 設為戶外</button>
+              <button id="btn-ai-apply-suggest" type="button" class="btn-mini gold">✨ AI 建議套用</button>
+              <span class="muted" style="font-size:11px;">樓層：</span>
+              <input id="input-space-floor" type="number" class="text-input compact-input" min="-5" max="99" value="1" style="width:56px;padding:3px 6px;" aria-label="樓層" />
+            </div>
+            <div id="ai-portal-summary" class="muted small-note" style="margin-bottom:4px;">門框／入口轉換點：尚未掃描</div>
             <label class="toggle-row">
               <span>🏠 室內空間作戰（解鎖樓層 +- · 防穿牆＋視覺測距）</span>
               <input id="chk-ai" type="checkbox" />
