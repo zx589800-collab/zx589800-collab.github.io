@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js)
-// 1. 導入 11km 九宮格地理分區即時同步 (geoCell)、國家級戰術地圖視野與全球／五大洲 6 分頁排行（含 Google/遊客標章）
-// 2. 串接 analytics.js?v=11.0（內建瀏覽器防呆提示＋5 節點新手漏斗紀錄）與 dev_tools.js?v=11.0（手機端漏斗報表）
-// 3. 支援 Google 帳號忘記代號自動帶入直登、PvP 真實方向曳光、AI 命中率判定、物理拋物線與頭手分離
+// 1. 串接喪屍圍城 (ZOMBIE_DAILY_MAX / startZombieHordeRun / isZombieHordeActive) 與右上角快捷按鈕
+// 2. 導入 11km 九宮格地理分區即時同步 (geoCell)、國家級戰術地圖視野與全球／五大洲 6 分頁排行（含 Google/遊客標章）
+// 3. 串接 analytics.js?v=11.0（內建瀏覽器防呆提示＋5 節點新手漏斗紀錄）與 dev_tools.js?v=11.0（手機端漏斗報表）
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -24,6 +24,7 @@ import {
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M, INTERACT_RANGE_EXTRACT_M, DUNGEON_MODES,
   SKIRMISH_DAILY_MAX, startSkirmishRun, isSkirmishActive,
+  ZOMBIE_DAILY_MAX, startZombieHordeRun, isZombieHordeActive,
   initDungeon, getDungeonStats, getTestSiteVariant, setTestSiteVariant, setTestSiteEnabled,
   clearTestSiteCooldown, refreshNearbyParkSites, spawnAirdropNow, removeActiveAirdrop,
   stepAirdropSpawner, getAllDungeonSites, getSiteById, getNextRotationMs, getSiteVariant,
@@ -1054,7 +1055,7 @@ function fireOneShot() {
       }
     } else if (bestHit.isMob) {
       const mob = bestHit.raw;
-      if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+      if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
       recordMobAggro(mob, state.uid, now);
       let eff = dmg;
       if (zone !== "limb" && (mob.armor || 0) > 0) {
@@ -1070,7 +1071,7 @@ function fireOneShot() {
       state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
       if (mob.hp <= 0) {
         playTone("kill"); triggerHaptic("kill");
-        if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob) {
+        if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) {
           state.kills += 1;
           if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, mob);
         }
@@ -1165,7 +1166,7 @@ function stepProjectiles(now) {
         const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, m.lat, m.lng), FRAG_BLAST_M, 95, 24);
         if (dmg > 0) {
           m.hp = Math.max(0, m.hp - dmg);
-          if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob) {
+          if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob && !m.isZombieHordeMob) {
             state.kills += 1;
             if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, m);
           }
@@ -1226,7 +1227,7 @@ function stepProjectiles(now) {
       const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, m.lat, m.lng), blastR, mobMax, 28);
       if (dmg > 0) {
         m.hp = Math.max(0, m.hp - dmg);
-        if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob) {
+        if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob && !m.isZombieHordeMob) {
           state.kills += 1;
           if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, m);
         }
@@ -1313,6 +1314,7 @@ function openDungeonSiteModal(site) {
 async function enterDungeon(useKey = false, isJoin = false) {
   if (!selectedDungeonSite) return;
   if (isSkirmishActive()) { showToast("⚡ 請先完成或撤出目前的 60 秒遭遇戰再進入副本", 2000); return; }
+  if (isZombieHordeActive()) { showToast("🧟 請先撤離目前的喪屍圍城再進入副本", 2000); return; }
   const site = selectedDungeonSite, now = nowMs(), v = getSiteVariant(site, now);
   const res = isJoin
     ? { ok: true, runId: getSiteStatus(site, state, now).slot?.runId || `join_${now}` }
@@ -1799,6 +1801,29 @@ async function loadAndRenderRankModal(scope = "global") {
   }
 }
 
+// ── 動態掛載「🧟 喪屍圍城」按鈕於「⚡ 遭遇戰」旁（免改 index.html） ──
+function ensureZombieHordeButton() {
+  let btn = $("btn-zombie-horde");
+  if (btn) return btn;
+  const skBtn = $("btn-skirmish");
+  if (!skBtn || !skBtn.parentNode) return null;
+  btn = document.createElement("button");
+  btn.id = "btn-zombie-horde";
+  btn.type = "button";
+  btn.className = skBtn.className || "hud-pill-btn";
+  btn.style.marginLeft = "4px";
+  btn.style.borderColor = "rgba(74, 222, 128, 0.72)";
+  btn.style.color = "#86efac";
+  btn.textContent = `🧟 喪屍圍城 (${ZOMBIE_DAILY_MAX}/${ZOMBIE_DAILY_MAX})`;
+  btn.addEventListener("click", () => {
+    unlockAudio();
+    const res = startZombieHordeRun(state);
+    if (!res.ok && res.error) showToast(`⚠️ ${res.error}`, 2400);
+  });
+  skBtn.insertAdjacentElement("afterend", btn);
+  return btn;
+}
+
 // ── 玩家即時同步與 PvP 事件監聽 ──
 async function syncSelf(force = false, fastFire = false) {
   if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return;
@@ -2129,11 +2154,21 @@ function updateHudDom() {
   const skRem = Math.max(0, SKIRMISH_DAILY_MAX - Number(daily.skirmishCount || 0));
   const skBtn = $("btn-skirmish");
   if (skBtn) {
-    const skBusy = isSkirmishActive() || state.inDungeon;
+    const skBusy = isSkirmishActive() || isZombieHordeActive() || state.inDungeon;
     skBtn.classList.toggle("hidden", Boolean(state.inDungeon));
     skBtn.classList.toggle("exhausted", !state.devTestMode && skRem <= 0);
     skBtn.disabled = skBusy || (!state.devTestMode && skRem <= 0);
     skBtn.textContent = isSkirmishActive() ? "⚡ 遭遇戰進行中" : `⚡ 遭遇戰 (${state.devTestMode ? "∞" : `${skRem}/${SKIRMISH_DAILY_MAX}`})`;
+  }
+
+  const zhBtn = ensureZombieHordeButton();
+  if (zhBtn) {
+    const zhRem = Math.max(0, ZOMBIE_DAILY_MAX - Number(daily.zombieCount || 0));
+    const zhBusy = isZombieHordeActive() || isSkirmishActive() || state.inDungeon;
+    zhBtn.classList.toggle("hidden", Boolean(state.inDungeon));
+    zhBtn.classList.toggle("exhausted", !state.devTestMode && zhRem <= 0);
+    zhBtn.disabled = zhBusy || (!state.devTestMode && zhRem <= 0);
+    zhBtn.textContent = isZombieHordeActive() ? "🧟 喪屍圍城中" : `🧟 喪屍圍城 (${state.devTestMode ? "∞" : `${zhRem}/${ZOMBIE_DAILY_MAX}`})`;
   }
 
   const hasShieldAccess = state.hasRiotShield || state.devTestMode;
@@ -2349,7 +2384,7 @@ async function enterBattlefield(isGoogle = false) {
   showToast(
     state.isDevChen
       ? "🛠️ 歡迎 Chen！剛上線強制開啟 5 秒自動保護，可於「⚙️ 設定」啟用測試權限"
-      : "🛡️ 已部署至戰場！剛上線強制開啟 5 秒自動保護（隨時可按右上角「⚡ 遭遇戰」開打）",
+      : "🛡️ 已部署至戰場！剛上線強制開啟 5 秒自動保護（隨時可按右上角「⚡ 遭遇戰」或「🧟 喪屍圍城」開打）",
     2800
   );
 
@@ -2841,6 +2876,7 @@ function bindUiEvents() {
   });
 
   on("btn-skirmish", "click", () => { unlockAudio(); const res = startSkirmishRun(state); if (!res.ok && res.error) showToast(`⚠️ ${res.error}`, 2400); });
+  ensureZombieHordeButton();
   on("btn-bag-dock", "click", () => openBagModal("bag"));
   document.querySelectorAll(".bag-side-tab").forEach((btn) => btn.addEventListener("click", () => openBagModal(btn.dataset.bagNav)));
   document.querySelectorAll("[data-bag-cat]").forEach((btn) => {
