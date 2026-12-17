@@ -1,7 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 精細 3D 關節人物建模、積分造型覆蓋、雙骨 IK 持槍姿勢與 DEM 高程系統 (characters_3d.js)
-// 1. 串接 skins_data.js?v=11.0：穿戴積分造型時即時覆蓋 3D 角色外觀（100% 保留原有防甲、頭盔與負重數值）
-// 2. 完整保留雙骨逆向運動學 (solveTwoBoneArm) 精準持槍姿勢、全陣營 43 款服飾換裝與全 18 種敵軍 3D 特徵
+// GLOBAL AR HUNT V11 - 精細 3D 關節人物建模、積分造型覆蓋、5 大喪屍建模與雙骨 IK 持槍姿勢 (characters_3d.js)
+// 1. 新增 5 種喪屍 3D 建模與動畫（感染行屍、狂奔喪屍、毒液噴吐者、自爆毒屍、重裝暴君）
+// 2. 串接 skins_data.js?v=11.0：穿戴積分造型時即時覆蓋 3D 角色外觀（100% 保留原有防甲、頭盔與負重數值）
+// 3. 完整保留雙骨逆向運動學 (solveTwoBoneArm) 精準持槍姿勢、全陣營 43 款服飾換裝與 DEM 高程系統
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -39,6 +40,12 @@ const MOB_STYLE_MAP = {
   stealth:    { body: 0x1e293b, vest: 0x0f172a, visor: 0x38bdf8, helmet: 2, gun: "smg", isStealth: true },
   bomber:     { body: 0x7f1d1d, vest: 0x450a0a, visor: 0xfacc15, helmet: 1, gun: "pistol", isBomber: true },
   boss:       { body: 0x18181b, vest: 0x991b1b, visor: 0xfde047, helmet: 3, gun: "lmg", isBoss: true },
+  // V11 5 大喪屍
+  z_walker:   { skin: 0x6b8e5e, body: 0x3f3f46, vest: 0x27272a, visor: 0xef4444, helmet: 0, gun: "pistol", isZombie: true },
+  z_runner:   { skin: 0x7c9070, body: 0x7f1d1d, vest: 0x450a0a, visor: 0xfacc15, helmet: 0, gun: "pistol", isZombie: true, isZombieRunner: true },
+  z_spitter:  { skin: 0x4d7c0f, body: 0x1a2e05, vest: 0x365314, visor: 0x4ade80, helmet: 0, gun: "pistol", isZombie: true, isSpitter: true },
+  z_bloater:  { skin: 0x5c7a49, body: 0x365314, vest: 0x4d7c0f, visor: 0x84cc16, helmet: 0, gun: "pistol", isZombie: true, isBloater: true },
+  z_brute:    { skin: 0x3f4f3c, body: 0x18181b, vest: 0x450a0a, visor: 0xf97316, helmet: 2, gun: "pistol", isZombie: true, isBoss: true, isZombieBrute: true },
 };
 
 const characterPool = new Map();
@@ -599,10 +606,11 @@ export function createCharacterRig(profile) {
     visorCol, gunType, isFemale,
     isNpc, isQuest, isBoss, isAlly,
     isFlamer, isJammer, isDualWield, isStealth, isBomber,
+    isZombie, isBloater, isSpitter, isZombieRunner,
   } = profile;
 
-  const torsoW = isFemale ? 0.38 : 0.42;
-  const shoulderX = isFemale ? 0.265 : 0.285;
+  const torsoW = isBloater ? 0.54 : (isFemale ? 0.38 : 0.42);
+  const shoulderX = isBloater ? 0.33 : (isFemale ? 0.265 : 0.285);
   const isShortSleeve = shirtStyle === "tee";
 
   // 骨盆＋戰術腰帶＋腿掛槍套＋雜物袋
@@ -610,10 +618,12 @@ export function createCharacterRig(profile) {
   pelvis.position.set(0, 0.78, 0);
   bodyPivot.add(pelvis);
   addPart(pelvis, torsoW - 0.02, 0.14, 0.23, pantsCol, [0, 0.02, 0], { roughness: 0.82 });
-  addPart(pelvis, torsoW + 0.01, 0.055, 0.25, 0x1e293b, [0, 0.075, 0], { roughness: 0.7, metalness: 0.25 });
-  addPart(pelvis, 0.085, 0.065, 0.055, 0x64748b, [0, 0.075, -0.125], { metalness: 0.75 });
-  addPart(pelvis, 0.065, 0.13, 0.10, 0x1e293b, [torsoW * 0.52, -0.04, 0.01], { roughness: 0.75 });
-  addPart(pelvis, 0.06, 0.11, 0.11, 0x334155, [-torsoW * 0.52, -0.02, 0.02], { roughness: 0.78 });
+  if (!isZombie) {
+    addPart(pelvis, torsoW + 0.01, 0.055, 0.25, 0x1e293b, [0, 0.075, 0], { roughness: 0.7, metalness: 0.25 });
+    addPart(pelvis, 0.085, 0.065, 0.055, 0x64748b, [0, 0.075, -0.125], { metalness: 0.75 });
+    addPart(pelvis, 0.065, 0.13, 0.10, 0x1e293b, [torsoW * 0.52, -0.04, 0.01], { roughness: 0.75 });
+    addPart(pelvis, 0.06, 0.11, 0.11, 0x334155, [-torsoW * 0.52, -0.02, 0.02], { roughness: 0.78 });
+  }
 
   // 雙腿
   const pAcc = pantsAcc ?? 0x1e293b;
@@ -625,11 +635,11 @@ export function createCharacterRig(profile) {
     addPart(hip, 0.165, 0.36, 0.175, pantsCol, [0, -0.18, 0], { roughness: 0.84 });
     if (pantsStyle === "armor" || pantsStyle === "exo") {
       addPart(hip, 0.182, 0.19, 0.188, pAcc, [0, -0.17, 0], { metalness: 0.52, roughness: 0.42 });
-    } else {
+    } else if (!isZombie) {
       addPart(hip, 0.036, 0.13, 0.11, pAcc, [side * 0.088, -0.17, 0.01], { roughness: 0.8 });
     }
     const kneeCol = (pantsStyle === "kneepad" || pantsStyle === "armor" || pantsStyle === "exo") ? pAcc : 0x1e293b;
-    addPart(hip, 0.172, 0.105, 0.048, kneeCol, [0, -0.34, -0.086], { roughness: 0.52, metalness: 0.28 });
+    if (!isZombie) addPart(hip, 0.172, 0.105, 0.048, kneeCol, [0, -0.34, -0.086], { roughness: 0.52, metalness: 0.28 });
 
     const shin = new THREE.Group();
     shin.position.set(0, -0.36, 0);
@@ -657,13 +667,25 @@ export function createCharacterRig(profile) {
   const torso = new THREE.Group();
   torso.position.set(0, 0.85, 0);
   bodyPivot.add(torso);
-  addPart(torso, torsoW, 0.50, 0.23, shirtCol, [0, 0.25, 0], { roughness: 0.82 });
+  addPart(torso, torsoW, 0.50, isBloater ? 0.36 : 0.23, shirtCol, [0, 0.25, 0], { roughness: 0.85 });
   addPart(torso, 0.19, 0.06, 0.19, shirtAcc ?? shirtCol, [0, 0.505, 0], { roughness: 0.78 });
 
   buildVest3D(torso, profile, torsoW);
 
+  let bloaterGlow = null;
   let bomberLed = null;
-  if (isBomber) {
+  if (isBloater) {
+    // 自爆毒屍：膨脹發光毒囊
+    bloaterGlow = new THREE.Group();
+    addPart(bloaterGlow, 0.38, 0.30, 0.20, 0x84cc16, [0, 0.22, -0.18], { emissive: 0x65a30d, emissiveIntensity: 1.5, roughness: 0.3 });
+    addPart(bloaterGlow, 0.20, 0.20, 0.16, 0xa3e635, [-0.14, 0.34, 0.19], { emissive: 0x84cc16, emissiveIntensity: 1.8, roughness: 0.25 });
+    addPart(bloaterGlow, 0.22, 0.22, 0.18, 0xfacc15, [0.13, 0.24, 0.20], { emissive: 0xeab308, emissiveIntensity: 1.8, roughness: 0.25 });
+    torso.add(bloaterGlow);
+  } else if (isSpitter) {
+    // 毒液噴吐者：胸口與背部發光毒腺
+    addPart(torso, 0.22, 0.18, 0.14, 0x4ade80, [0, 0.34, -0.14], { emissive: 0x22c55e, emissiveIntensity: 1.6, roughness: 0.25 });
+    addPart(torso, 0.26, 0.26, 0.16, 0x22c55e, [0, 0.32, 0.18], { emissive: 0x16a34a, emissiveIntensity: 1.3, roughness: 0.3 });
+  } else if (isBomber) {
     addPart(torso, 0.34, 0.46, 0.28, 0xdc2626, [0, 0.30, 0.24], { roughness: 0.45, metalness: 0.25 });
     addPart(torso, 0.36, 0.08, 0.30, 0xfacc15, [0, 0.34, 0.24], { roughness: 0.4 });
     bomberLed = addPart(torso, 0.12, 0.12, 0.12, 0xef4444, [0, 0.58, 0.24], {
@@ -679,48 +701,60 @@ export function createCharacterRig(profile) {
     addPart(torso, 0.03, 0.52, 0.03, 0x94a3b8, [0.11, 0.66, 0.21], { metalness: 0.8 });
     addPart(torso, 0.07, 0.07, 0.07, 0x22d3ee, [-0.11, 0.92, 0.21], { emissive: 0x22d3ee, emissiveIntensity: 1.8 });
     addPart(torso, 0.07, 0.07, 0.07, 0x22d3ee, [0.11, 0.92, 0.21], { emissive: 0x22d3ee, emissiveIntensity: 1.8 });
-  } else {
+  } else if (!isZombie) {
     buildBackpack3D(torso, profile);
   }
 
-  // 頭部＋護目鏡＋帽子／頭盔
+  // 頭部＋護目鏡／喪屍發光雙眼＋帽子／頭盔
   const head = new THREE.Group();
   head.position.set(0, 0.54, 0);
   torso.add(head);
 
-  addPart(head, 0.14, 0.08, 0.14, skinCol, [0, 0.01, 0], { roughness: 0.8 });
-  addPart(head, 0.265, 0.265, 0.265, skinCol, [0, 0.17, 0], { roughness: 0.78 });
-  addPart(head, 0.282, 0.082, 0.05, 0x0f172a, [0, 0.195, -0.125], { metalness: 0.5 });
-  addPart(head, 0.228, 0.054, 0.056, visorCol, [0, 0.195, -0.132], {
-    emissive: visorCol, emissiveIntensity: isNpc || isQuest || isBoss || isAlly || isJammer || isFlamer || isStealth || profile.hasSkin ? 0.95 : 0.6, roughness: 0.2,
-  });
+  addPart(head, 0.14, 0.08, 0.14, skinCol, [0, 0.01, 0], { roughness: 0.85 });
+  addPart(head, 0.265, 0.265, 0.265, skinCol, [0, 0.17, 0], { roughness: 0.85 });
+  if (isZombie) {
+    // 喪屍雙眼與血口／毒顎
+    addPart(head, 0.055, 0.042, 0.035, visorCol, [-0.06, 0.20, -0.132], { emissive: visorCol, emissiveIntensity: 2.2 });
+    addPart(head, 0.055, 0.042, 0.035, visorCol, [0.06, 0.20, -0.132], { emissive: visorCol, emissiveIntensity: 2.2 });
+    const mouthCol = isSpitter || isBloater ? 0x4ade80 : 0x7f1d1d;
+    addPart(head, 0.13, 0.055, 0.035, mouthCol, [0, 0.10, -0.13], {
+      emissive: (isSpitter || isBloater) ? 0x22c55e : 0x000000,
+      emissiveIntensity: (isSpitter || isBloater) ? 1.5 : 0,
+    });
+  } else {
+    addPart(head, 0.282, 0.082, 0.05, 0x0f172a, [0, 0.195, -0.125], { metalness: 0.5 });
+    addPart(head, 0.228, 0.054, 0.056, visorCol, [0, 0.195, -0.132], {
+      emissive: visorCol, emissiveIntensity: isNpc || isQuest || isBoss || isAlly || isJammer || isFlamer || isStealth || profile.hasSkin ? 0.95 : 0.6, roughness: 0.2,
+    });
+  }
   buildHeadgear3D(head, profile);
 
   // 雙臂
-  const armSleeveCol = isShortSleeve ? skinCol : (shirtAcc ?? shirtCol);
-  const hasElbowPad = shirtStyle === "combat" || shirtStyle === "frog" || shirtStyle === "tactical" || shirtStyle === "exo";
+  const armSleeveCol = (isShortSleeve || isZombie) ? skinCol : (shirtAcc ?? shirtCol);
+  const hasElbowPad = !isZombie && (shirtStyle === "combat" || shirtStyle === "frog" || shirtStyle === "tactical" || shirtStyle === "exo");
   const makeArm = (side) => {
     const shoulder = new THREE.Group();
     shoulder.position.set(side * shoulderX, 0.44, 0);
     torso.add(shoulder);
     addPart(shoulder, 0.132, 0.26, 0.138, shirtCol, [0, -0.13, 0], { roughness: 0.82 });
-    if (shirtStyle === "frog" || shirtStyle === "tactical" || shirtStyle === "exo") {
+    if (!isZombie && (shirtStyle === "frog" || shirtStyle === "tactical" || shirtStyle === "exo")) {
       addPart(shoulder, 0.142, 0.075, 0.146, shirtAcc ?? 0x1e293b, [0, -0.07, 0], { roughness: 0.72 });
     }
 
     const forearm = new THREE.Group();
     forearm.position.set(0, -0.26, 0);
     shoulder.add(forearm);
-    addPart(forearm, 0.114, 0.23, 0.118, armSleeveCol, [0, -0.115, 0], { roughness: 0.78 });
+    addPart(forearm, 0.114, 0.23, 0.118, armSleeveCol, [0, -0.115, 0], { roughness: 0.82 });
     if (hasElbowPad) {
       addPart(forearm, 0.124, 0.075, 0.042, 0x1e293b, [0, -0.03, 0.055], { roughness: 0.6, metalness: 0.25 });
     }
-    if (side === -1) {
+    if (!isZombie && side === -1) {
       addPart(forearm, 0.122, 0.032, 0.124, 0x0f172a, [0, -0.195, 0], { metalness: 0.65 });
       addPart(forearm, 0.045, 0.024, 0.025, 0x2ef2b8, [-0.055, -0.195, -0.01], { emissive: 0x2ef2b8, emissiveIntensity: 1.0 });
     }
-    addPart(forearm, 0.112, 0.095, 0.118, 0x334155, [0, -0.255, -0.01], { roughness: 0.7 });
-    addPart(forearm, 0.116, 0.032, 0.05, 0x475569, [0, -0.24, -0.045], { metalness: 0.35 });
+    const handCol = isZombie ? skinCol : 0x334155;
+    addPart(forearm, 0.112, 0.095, 0.118, handCol, [0, -0.255, -0.01], { roughness: 0.78 });
+    if (!isZombie) addPart(forearm, 0.116, 0.032, 0.05, 0x475569, [0, -0.24, -0.045], { metalness: 0.35 });
     return { shoulder, forearm };
   };
   const leftArmObj = makeArm(-1);
@@ -733,7 +767,7 @@ export function createCharacterRig(profile) {
 
   const weaponGroup = buildHeldWeapon3D(gunType, visorCol);
   weaponGroup.position.set(0, -0.245, 0);
-  weaponGroup.visible = !isNpc;
+  weaponGroup.visible = !isNpc && !isZombie;
   rightArmObj.forearm.add(weaponGroup);
 
   let leftWeaponGroup = null;
@@ -790,12 +824,14 @@ export function createCharacterRig(profile) {
     rightLeg: rightLegObj.hip, rightShin: rightLegObj.shin,
     shieldMesh, weaponGroup, leftWeaponGroup,
     muzzleFlash: weaponGroup.userData.muzzleFlash || null,
-    leftMuzzleFlash, stunGroup, chargeAura, healCross, bomberLed, stealthMats,
+    leftMuzzleFlash, stunGroup, chargeAura, healCross, bomberLed, bloaterGlow, stealthMats,
     gunType: gunType || "rifle",
     hasShield: Boolean(profile.hasShield),
     isDrone: false, isWardog: false,
     isDualWield: Boolean(isDualWield), isJammer: Boolean(isJammer),
     isStealth: Boolean(isStealth), isBomber: Boolean(isBomber),
+    isZombie: Boolean(isZombie), isBloater: Boolean(isBloater),
+    isSpitter: Boolean(isSpitter), isZombieRunner: Boolean(isZombieRunner),
     curPos: null, curYaw: null, sig: profile.sig,
   };
 }
@@ -1044,6 +1080,7 @@ export function buildProfileForPlayer(p, isAlly = false) {
     isBoss: false, isMedic: false, isNpc: false, isQuest: false, isAlly, hasShield,
     isDrone: false, isFpv: false, isWardog: false, isFlamer: false, isHeavyMg: false,
     isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
+    isZombie: false, isBloater: false, isSpitter: false, isZombieRunner: false,
   };
 }
 
@@ -1095,15 +1132,60 @@ function buildProfileForEntity(item) {
       isBoss: false, isMedic: false, isNpc: true, isQuest: false, isAlly: false, hasShield: false,
       isDrone: false, isFpv: false, isWardog: false, isFlamer: false, isHeavyMg: false,
       isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
+      isZombie: false, isBloater: false, isSpitter: false, isZombieRunner: false,
     };
   }
 
-  // ── 2) 敵對生物與測試標靶：依兵種＋階級 (T1~T7) 通用 43 款新服裝 ──
+  // ── 2) 敵對生物與測試標靶（含 V11 5 大喪屍） ──
   if (item.category === "mob" || item.category === "test") {
     const mob = item.raw;
+    const rawKind = String(mob.kind || "grunt");
+    const isZombie = Boolean(mob.isZombie || rawKind.startsWith("z_"));
     const isBoss = Boolean(mob.isBoss);
-    const kindKey = isBoss ? "boss" : (MOB_STYLE_MAP[mob.kind] ? mob.kind : "grunt");
+    const kindKey = isZombie
+      ? (MOB_STYLE_MAP[rawKind] ? rawKind : "z_walker")
+      : (isBoss ? "boss" : (MOB_STYLE_MAP[rawKind] ? rawKind : "grunt"));
     const st = MOB_STYLE_MAP[kindKey];
+
+    // V11 喪屍專屬外觀（不套用特勤服飾，保留純粹喪屍辨識度）
+    if (isZombie) {
+      const isBrute = Boolean(st.isZombieBrute);
+      const sig = `zmb_${kindKey}_${mob.tier || 1}`;
+      return {
+        sig, isFemale: false,
+        skinCol: st.skin || 0x6b8e5e,
+        hairCol: 0x18181b,
+        shirtCol: st.body,
+        shirtAcc: st.vest,
+        shirtStyle: "tee",
+        pantsCol: 0x1f2937,
+        pantsAcc: 0x0f172a,
+        pantsStyle: "cargo",
+        shoeCol: 0x18181b,
+        shoeAcc: 0x090d16,
+        shoeStyle: "boot",
+        vestCol: st.vest,
+        vestAcc: 0x090d16,
+        vestStyle: isBrute ? "heavy" : "",
+        hasVest: isBrute,
+        headStyle: isBrute ? "helmet" : "none",
+        headCol: isBrute ? 0x18181b : null,
+        headAcc: isBrute ? 0x7f1d1d : null,
+        helmetTier: isBrute ? 2 : 0,
+        bagTier: 0, bagStyle: "", bagCol: null, bagAcc: null,
+        visorCol: st.visor || 0xef4444,
+        gunType: "pistol",
+        isBoss: Boolean(st.isBoss || isBoss),
+        isMedic: false, isNpc: false, isQuest: false, isAlly: false, hasShield: false,
+        isDrone: false, isFpv: false, isWardog: false, isFlamer: false, isHeavyMg: false,
+        isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
+        isZombie: true,
+        isBloater: Boolean(st.isBloater || mob.isBloater),
+        isSpitter: Boolean(st.isSpitter),
+        isZombieRunner: Boolean(st.isZombieRunner),
+      };
+    }
+
     const hasArmor = (mob.armor || mob.armorHp || 0) > 0;
     const hasShield = Boolean(st.hasShield || (mob.riotActive && (mob.riotHp || 0) > 0));
     const isQuest = Boolean(mob.isRoadQuestMob);
@@ -1122,6 +1204,7 @@ function buildProfileForEntity(item) {
         visorCol, gunType: st.gun, isBoss: false, isMedic: false, isNpc: false, isQuest, isAlly: false, hasShield: false,
         isDrone: Boolean(st.isDrone), isFpv: Boolean(st.isFpv), isWardog: Boolean(st.isWardog),
         isFlamer: false, isHeavyMg: false, isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
+        isZombie: false, isBloater: false, isSpitter: false, isZombieRunner: false,
       };
     }
 
@@ -1197,6 +1280,7 @@ function buildProfileForEntity(item) {
       isFlamer: Boolean(st.isFlamer), isHeavyMg: Boolean(st.isHeavyMg), isJammer: Boolean(st.isJammer),
       isDualWield: Boolean(st.isDualWield), isJuggernaut: Boolean(st.isJuggernaut),
       isStealth: Boolean(st.isStealth), isBomber: Boolean(st.isBomber),
+      isZombie: false, isBloater: false, isSpitter: false, isZombieRunner: false,
     };
   }
 
@@ -1249,6 +1333,43 @@ function animateCharacterRig(rig, item, now) {
       rig.muzzleFlash.visible = !isStunned && timeToAtk < 160;
       if (rig.muzzleFlash.visible) rig.muzzleFlash.rotation.z = tSec * 36;
     }
+    return;
+  }
+
+  // ── V11 喪屍專屬動作（前伸撲抓、蹣跚搖擺、狂奔前傾、毒囊脈動） ──
+  if (rig.isZombie) {
+    rig.stunGroup.visible = isStunned;
+    if (rig.bloaterGlow) {
+      const pulse = 1 + Math.sin(tSec * 7.5) * 0.12;
+      rig.bloaterGlow.scale.set(pulse, pulse, pulse);
+    }
+    if (isStunned) {
+      rig.stunGroup.rotation.y = tSec * 4.5;
+      rig.torso.rotation.set(0.15, Math.sin(tSec * 6) * 0.15, Math.cos(tSec * 5) * 0.16);
+      rig.head.rotation.set(0.25, Math.sin(tSec * 8) * 0.25, 0);
+      rig.leftArm.rotation.set(0.7, 0, -0.3);
+      rig.rightArm.rotation.set(0.7, 0, 0.3);
+      return;
+    }
+    const isRun = Boolean(rig.isZombieRunner);
+    const speed = isRun ? 11.5 : 4.8;
+    const phase = tSec * speed;
+    const legAmp = isRun ? 0.72 : 0.42;
+    const lunge = timeToAtk < 420 ? Math.sin((1 - timeToAtk / 420) * Math.PI) * 0.55 : 0;
+
+    rig.bodyPivot.position.y = Math.abs(Math.sin(phase)) * (isRun ? 0.075 : 0.032);
+    rig.leftLeg.rotation.set(Math.sin(phase) * legAmp, 0, 0);
+    rig.leftShin.rotation.set(-Math.max(0.06, -Math.sin(phase - 0.5)) * (isRun ? 0.85 : 0.45), 0, 0);
+    rig.rightLeg.rotation.set(Math.sin(phase + Math.PI) * legAmp, 0, 0);
+    rig.rightShin.rotation.set(-Math.max(0.06, -Math.sin(phase + Math.PI - 0.5)) * (isRun ? 0.85 : 0.45), 0, 0);
+
+    rig.torso.rotation.set(isRun ? -0.26 : -0.14, Math.sin(phase) * 0.12, Math.sin(phase) * 0.08);
+    rig.head.rotation.set(isRun ? 0.18 : 0.08, Math.sin(tSec * 3.2) * 0.15, Math.cos(phase) * 0.10);
+
+    rig.leftArm.rotation.set(1.32 + Math.sin(phase) * 0.18 + lunge, -0.08, -0.10);
+    rig.leftForearm.rotation.set(0.22 + lunge * 0.3, 0, 0);
+    rig.rightArm.rotation.set(1.32 - Math.sin(phase) * 0.18 + lunge, 0.08, 0.10);
+    rig.rightForearm.rotation.set(0.22 + lunge * 0.3, 0, 0);
     return;
   }
 
@@ -1487,7 +1608,7 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       ? 1.35
       : (item.category === "mob" && item.raw.kind === "juggernaut"
         ? 1.25
-        : (item.category === "mob" && (item.raw.kind === "heavy_mg" || item.raw.kind === "flamer") ? 1.12 : 1));
+        : (item.category === "mob" && (item.raw.kind === "heavy_mg" || item.raw.kind === "flamer" || item.raw.kind === "z_bloater") ? 1.14 : 1));
     const boostMult = (item.category === "npc" || item.isAlly) ? 1 : sizeBoost;
     const finalScale = bossMult * boostMult;
     rig.root.scale.set(finalScale, finalScale, finalScale);
