@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - 敵軍規格、生成、移動防貼臉與戰鬥 AI 模組 (mob_ai.js)
-// 1. 強制最小交戰距離（MIN_MOB_STANDOFF_M = 3.8m）與防 0m 貼臉推離，徹底解決機械戰犬穿模打不到問題
-// 2. 邊界防卡死多方向逃逸（翻轉繞側 → 朝目標 → 朝場地中心）與攻擊冷卻防呆校正
-// 3. 集中管理 18 種敵軍原型、階級倍率、波次生成、首領增援、醫護治療與自爆／殉爆行為
+// GLOBAL AR HUNT V11 - 敵軍規格、生成、移動防貼臉與喪屍近戰追擊 AI 模組 (mob_ai.js)
+// 1. 修復 V11 近戰喪屍（行屍、狂奔、自爆毒屍、重裝暴君）主動逼近貼身撲咬與毒爆，毒液噴吐者維持 15m 射程
+// 2. 維持一般敵軍最小交戰距離（MIN_MOB_STANDOFF_M = 3.8m）與防 0m 貼臉推離，徹底解決機械戰犬穿模問題
+// 3. 完整保留邊界防卡死多方向逃逸、18 種敵軍原型、波次生成、首領增援、醫護治療與自爆／殉爆行為
 // ==========================================================
 import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
@@ -10,6 +10,7 @@ import { isPointInPolygon } from "./parks_data.js?v=10.0";
 
 const MIN_MOB_STANDOFF_M = 3.8;
 const SUICIDE_STANDOFF_M = 3.2;
+const ZOMBIE_MELEE_STANDOFF_M = 2.6;
 
 export const DUNGEON_DROP_POOL = [
   { id: "med", name: "恢復針劑", icon: "💉", weight: 28 },
@@ -267,7 +268,7 @@ function isInsideSiteBounds(pos, site, airdropTriggerM = 50, siteTriggerM = 80) 
   return distMeters(site.lat, site.lng, pos.lat, pos.lng) <= maxR - 4;
 }
 
-// ── v10.5.3 強化版敵軍移動：防 0m 貼臉穿模推離 ＋ 邊界防卡死多方向逃逸 ＋ 冷卻防呆 ──
+// ── V11 強化版敵軍移動：近戰喪屍主動逼近撲咬 ＋ 防 0m 貼臉推離 ＋ 邊界防卡死多方向逃逸 ──
 export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   if (!mob || !tgt) return;
   const safeDt = clamp(Number(dt) || 0.016, 0.001, 0.12);
@@ -286,7 +287,11 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
     : normDeg((typeof mob.heading === "number" ? mob.heading : 0));
   const awayBear = normDeg(bearToTgt + 180);
 
-  const turnRate = mob.riot ? 36 : (mob.isFlying ? 170 : (mob.isZigzag ? 160 : 95));
+  const isZombie = Boolean(mob.isZombie || String(mob.kind || "").startsWith("z_"));
+  const isRangedZombie = isZombie && mob.kind === "z_spitter";
+  const isMeleeZombie = isZombie && !isRangedZombie;
+
+  const turnRate = mob.riot ? 36 : (mob.isFlying ? 170 : (mob.isZigzag || isMeleeZombie ? 150 : 95));
   const curFacing = typeof mob.heading === "number" ? mob.heading : bearToTgt;
   const nextFacing = normDeg(curFacing + clamp(diffDeg(bearToTgt, curFacing), -turnRate * safeDt, turnRate * safeDt));
   mob.heading = nextFacing;
@@ -297,7 +302,9 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
     mob.nextStrafeAt = now + (mob.isZigzag ? 700 + Math.random() * 600 : 2000 + Math.random() * 2400);
   }
 
-  const minStandoff = mob.isSuicide ? SUICIDE_STANDOFF_M : MIN_MOB_STANDOFF_M;
+  const minStandoff = isMeleeZombie
+    ? ZOMBIE_MELEE_STANDOFF_M
+    : (mob.isSuicide ? SUICIDE_STANDOFF_M : MIN_MOB_STANDOFF_M);
 
   // 若已貼臉小於最小交戰距離（如機械戰犬衝過頭或玩家走進怪物），強制平滑推離避免 0m 穿模打不到
   if (curDist < minStandoff) {
@@ -313,9 +320,19 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt) {
   let speed = mob.speedMps || 2.0;
   if (mob.isBoss && mob.enraged) speed *= 1.35;
   let moveBearing = bearToTgt;
-  const pref = Math.max(minStandoff + 1.2, mob.preferredRange || 18);
+  const defaultPref = isRangedZombie ? 15 : (mob.preferredRange || 18);
+  const pref = Math.max(minStandoff + 1.2, defaultPref);
 
-  if (mob.isSuicide) {
+  if (isMeleeZombie) {
+    // 近戰喪屍（行屍、狂奔喪屍、自爆毒屍、重裝暴君）：持續直衝逼近至近戰／毒爆範圍內才微繞側
+    const engageDist = Math.max(minStandoff + 0.5, (mob.range || 4.2) - 0.5);
+    if (curDist > engageDist) {
+      moveBearing = bearToTgt;
+    } else {
+      moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 85);
+      speed *= 0.45;
+    }
+  } else if (mob.isSuicide) {
     moveBearing = curDist > SUICIDE_STANDOFF_M + 0.4 ? bearToTgt : normDeg(bearToTgt + (mob.strafeDir || 1) * 85);
   } else if (mob.isZigzag) {
     // 機械戰犬：> 5.5m Z字衝鋒；4.0~5.5m 繞側纏鬥；< 4.0m 拉開距離，絕不貼到 0m
