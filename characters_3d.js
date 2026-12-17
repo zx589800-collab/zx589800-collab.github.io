@@ -1,6 +1,6 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.6.1 - 精細 3D 關節人物建模、全槍種專屬持槍姿勢、43 款服飾換裝與 DEM 高程系統 (characters_3d.js)
-// 1. 依武器類型拆出 5 組獨立 3D 持槍與戰術站姿（步槍抵肩、手槍雙手交握、舉盾探射、輕機槍斜抱、火箭筒扛肩、榴彈微仰托舉）
+// GLOBAL AR HUNT v10.6.1 - 精細 3D 關節人物建模、雙骨 IK 精準持槍姿勢、43 款服飾換裝與 DEM 高程系統 (characters_3d.js)
+// 1. 導入雙骨逆向運動學 (solveTwoBoneArm)：右手收肘抵肩、左手精準貼合各槍種護木／握把，解決雙手懸空與錯位
 // 2. 補齊火箭筒專屬 3D 筒身建模，並同步套用於背包 3D 展示台與戰場實境角色
 // 3. 完整保留全陣營 43 款服飾換裝、DEM 隱藏高程與全 18 種敵軍 3D 模型特徵
 // ==========================================================
@@ -43,6 +43,54 @@ const MOB_STYLE_MAP = {
 
 const characterPool = new Map();
 const _targetPos = new THREE.Vector3();
+
+// 雙骨 IK 共用暫存向量與四元數（零每幀記憶體配置）
+const _vDown = new THREE.Vector3(0, -1, 0);
+const _vDir1 = new THREE.Vector3();
+const _vDir2 = new THREE.Vector3();
+const _vPole = new THREE.Vector3();
+const _vTmp = new THREE.Vector3();
+const _vElbow = new THREE.Vector3();
+const _vHandR = new THREE.Vector3();
+const _vHandL = new THREE.Vector3();
+const _vGrip = new THREE.Vector3();
+const _vRightPole = new THREE.Vector3(0.65, -0.65, 0.42);
+const _vLeftPole = new THREE.Vector3(-0.55, -0.78, 0.32);
+const _qArm = new THREE.Quaternion();
+const _qFore = new THREE.Quaternion();
+const _qWep = new THREE.Quaternion();
+const _qInv = new THREE.Quaternion();
+const _eulWep = new THREE.Euler(0, 0, 0, "YXZ");
+
+function solveTwoBoneArm(shoulder, forearm, targetPos, poleDir, L1 = 0.26, L2 = 0.255) {
+  _vDir1.subVectors(targetPos, shoulder.position);
+  const rawD = _vDir1.length();
+  const d = Math.max(0.08, Math.min(L1 + L2 - 0.004, rawD));
+  if (rawD > 1e-5) _vDir1.divideScalar(rawD);
+  else _vDir1.set(0, -1, 0);
+
+  const cosA = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d)));
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+  _vPole.copy(poleDir).addScaledVector(_vDir1, -poleDir.dot(_vDir1));
+  if (_vPole.lengthSq() < 1e-5) _vPole.set(0, -1, 0);
+  else _vPole.normalize();
+
+  _vTmp.copy(_vDir1).multiplyScalar(cosA).addScaledVector(_vPole, sinA).normalize();
+  _vElbow.copy(shoulder.position).addScaledVector(_vTmp, L1);
+
+  _qArm.setFromUnitVectors(_vDown, _vTmp);
+  shoulder.quaternion.copy(_qArm);
+
+  _vDir2.subVectors(targetPos, _vElbow);
+  if (_vDir2.lengthSq() > 1e-6) _vDir2.normalize();
+  else _vDir2.copy(_vTmp);
+
+  _qInv.copy(_qArm).invert();
+  _vDir2.applyQuaternion(_qInv);
+  _qFore.setFromUnitVectors(_vDown, _vDir2);
+  forearm.quaternion.copy(_qFore);
+}
 
 function hashSeed(str) {
   const s = String(str || "0");
@@ -136,15 +184,15 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.22;
     muzzleY = 0.02;
   } else if (gunType === "rocket") {
-    addPart(g, 0.095, 0.095, 0.86, 0x4d7c0f, [0, 0.03, -0.04], { roughness: 0.62, metalness: 0.28 });
-    addPart(g, 0.125, 0.125, 0.14, 0x1e293b, [0, 0.03, 0.42], { roughness: 0.78 });
-    addPart(g, 0.115, 0.115, 0.08, 0x1e293b, [0, 0.03, -0.46], { roughness: 0.72 });
-    addPart(g, 0.102, 0.102, 0.06, 0xfacc15, [0, 0.03, -0.26], { roughness: 0.4 });
-    addPart(g, 0.045, 0.10, 0.055, 0x1e293b, [0, -0.05, -0.02], { roughness: 0.82 });
-    addPart(g, 0.042, 0.09, 0.050, 0x1e293b, [0, -0.045, -0.24], { roughness: 0.82 });
-    addPart(g, 0.028, 0.055, 0.035, 0x334155, [-0.045, 0.10, -0.22], { metalness: 0.65 });
+    addPart(g, 0.095, 0.095, 0.86, 0x4d7c0f, [0, 0.08, -0.04], { roughness: 0.62, metalness: 0.28 });
+    addPart(g, 0.125, 0.125, 0.14, 0x1e293b, [0, 0.08, 0.42], { roughness: 0.78 });
+    addPart(g, 0.115, 0.115, 0.08, 0x1e293b, [0, 0.08, -0.46], { roughness: 0.72 });
+    addPart(g, 0.102, 0.102, 0.06, 0xfacc15, [0, 0.08, -0.26], { roughness: 0.4 });
+    addPart(g, 0.045, 0.10, 0.055, 0x1e293b, [0, 0.0, 0.0], { roughness: 0.82 });
+    addPart(g, 0.042, 0.09, 0.050, 0x1e293b, [0, 0.005, -0.18], { roughness: 0.82 });
+    addPart(g, 0.028, 0.055, 0.035, 0x334155, [-0.045, 0.15, -0.22], { metalness: 0.65 });
     muzzleZ = -0.54;
-    muzzleY = 0.03;
+    muzzleY = 0.08;
   } else if (gunType === "flamer") {
     isFlame = true;
     addPart(g, 0.085, 0.095, 0.42, 0x431407, [0, 0.02, -0.14], { metalness: 0.55, roughness: 0.45 });
@@ -154,7 +202,7 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.68;
     muzzleY = 0.03;
   } else if (gunType === "sniper") {
-    addPart(g, 0.052, 0.085, 0.20, 0x1e293b, [0, 0.01, 0.15], { roughness: 0.75 });
+    addPart(g, 0.052, 0.085, 0.22, 0x1e293b, [0, 0.01, 0.14], { roughness: 0.75 });
     addPart(g, 0.055, 0.075, 0.42, 0x365314, [0, 0.02, -0.14], { roughness: 0.65 });
     addPart(g, 0.032, 0.032, 0.48, 0x475569, [0, 0.03, -0.52], { metalness: 0.75, roughness: 0.3 });
     addPart(g, 0.045, 0.045, 0.26, 0x1e293b, [0, 0.088, -0.18], { metalness: 0.6 });
@@ -162,7 +210,7 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.78;
     muzzleY = 0.03;
   } else if (gunType === "lmg") {
-    addPart(g, 0.058, 0.095, 0.19, 0x1e293b, [0, 0.01, 0.15], { roughness: 0.76 });
+    addPart(g, 0.058, 0.095, 0.20, 0x1e293b, [0, 0.01, 0.14], { roughness: 0.76 });
     addPart(g, 0.085, 0.105, 0.48, 0x334155, [0, 0.02, -0.16], { metalness: 0.6 });
     addPart(g, 0.042, 0.042, 0.34, 0x475569, [0, 0.03, -0.50], { metalness: 0.75 });
     addPart(g, 0.12, 0.11, 0.12, 0x4d7c0f, [0, -0.08, -0.18], { roughness: 0.7 });
@@ -170,28 +218,28 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8) {
     muzzleZ = -0.69;
     muzzleY = 0.03;
   } else if (gunType === "shotgun") {
-    addPart(g, 0.052, 0.088, 0.19, 0x78350f, [0, 0.005, 0.14], { roughness: 0.78 });
+    addPart(g, 0.052, 0.088, 0.21, 0x78350f, [0, 0.005, 0.13], { roughness: 0.78 });
     addPart(g, 0.058, 0.072, 0.38, 0x334155, [0, 0.02, -0.12], { metalness: 0.58, roughness: 0.4 });
     addPart(g, 0.036, 0.036, 0.34, 0x475569, [0, 0.04, -0.44], { metalness: 0.72 });
     addPart(g, 0.032, 0.032, 0.30, 0x1e293b, [0, 0.005, -0.42], { metalness: 0.6 });
-    addPart(g, 0.064, 0.055, 0.16, 0x78350f, [0, 0.005, -0.36], { roughness: 0.78 });
+    addPart(g, 0.064, 0.055, 0.16, 0x78350f, [0, 0.005, -0.34], { roughness: 0.78 });
     muzzleZ = -0.63;
     muzzleY = 0.04;
   } else if (gunType === "gl") {
-    addPart(g, 0.052, 0.088, 0.17, 0x1e293b, [0, 0.01, 0.12], { roughness: 0.76 });
+    addPart(g, 0.052, 0.088, 0.19, 0x1e293b, [0, 0.01, 0.12], { roughness: 0.76 });
     addPart(g, 0.11, 0.11, 0.18, 0x334155, [0, 0.02, -0.16], { metalness: 0.6 });
     addPart(g, 0.114, 0.06, 0.14, 0xeab308, [0, 0.02, -0.16], { metalness: 0.65 });
     addPart(g, 0.065, 0.065, 0.28, 0x475569, [0, 0.03, -0.38], { metalness: 0.65 });
     muzzleZ = -0.54;
     muzzleY = 0.03;
   } else if (gunType === "smg") {
-    addPart(g, 0.048, 0.075, 0.14, 0x1e293b, [0, 0.015, 0.10], { roughness: 0.75 });
+    addPart(g, 0.048, 0.075, 0.16, 0x1e293b, [0, 0.015, 0.10], { roughness: 0.75 });
     addPart(g, 0.055, 0.075, 0.34, 0x334155, [0, 0.02, -0.14], { metalness: 0.55 });
     addPart(g, 0.032, 0.15, 0.045, 0x1e293b, [0, -0.08, -0.18], { metalness: 0.45 });
     muzzleZ = -0.34;
     muzzleY = 0.02;
   } else {
-    addPart(g, 0.052, 0.09, 0.18, 0x1e293b, [0, 0.01, 0.14], { roughness: 0.72 });
+    addPart(g, 0.052, 0.09, 0.20, 0x1e293b, [0, 0.01, 0.14], { roughness: 0.72 });
     addPart(g, 0.058, 0.078, 0.44, 0x334155, [0, 0.02, -0.16], { metalness: 0.55, roughness: 0.42 });
     addPart(g, 0.030, 0.030, 0.26, 0x475569, [0, 0.025, -0.46], { metalness: 0.72 });
     addPart(g, 0.036, 0.14, 0.062, 0x1e293b, [0, -0.075, -0.20], { metalness: 0.45 }, [-0.15, 0, 0]);
@@ -679,14 +727,12 @@ export function createCharacterRig(profile) {
   const rightArmObj = makeArm(1);
 
   const shieldMesh = buildRiotShield3D();
-  shieldMesh.position.set(-0.04, -0.18, -0.10);
-  shieldMesh.rotation.set(-1.50, -0.18, 0);
+  shieldMesh.position.set(0, -0.22, -0.06);
   shieldMesh.visible = Boolean(profile.hasShield);
   leftArmObj.forearm.add(shieldMesh);
 
   const weaponGroup = buildHeldWeapon3D(gunType, visorCol);
-  weaponGroup.position.set(-0.02, -0.24, -0.02);
-  weaponGroup.rotation.set(-Math.PI * 0.5, 0, 0);
+  weaponGroup.position.set(0, -0.245, 0);
   weaponGroup.visible = !isNpc;
   rightArmObj.forearm.add(weaponGroup);
 
@@ -754,7 +800,7 @@ export function createCharacterRig(profile) {
   };
 }
 
-// ── 依武器大類套用專屬戰術持槍姿勢與微側身站姿（背包 3D 展示台與戰場待機共用） ──
+// ── 依武器大類以雙骨 IK 精準鎖定右手抵肩＋左手托護木（背包 3D 展示台與戰場共用） ──
 function applyWeaponPoseCore(rig, { aiming = false, hasShield = false, sway = 0, kick = 0, applyStance = true }) {
   const gType = rig.gunType || "rifle";
   const isRocket = gType === "rocket";
@@ -762,109 +808,142 @@ function applyWeaponPoseCore(rig, { aiming = false, hasShield = false, sway = 0,
   const isGl = gType === "gl";
   const isPistol = gType === "pistol";
 
-  if (rig.weaponGroup) {
-    if (isRocket) rig.weaponGroup.position.set(0.02, -0.18, 0.08);
-    else if (isPistol) rig.weaponGroup.position.set(-0.015, -0.25, -0.02);
-    else rig.weaponGroup.position.set(-0.02, -0.24, -0.02);
-  }
-
-  // 待機／背包展示台戰術站姿（微側身＋雙腳微開前後錯步，頭部維持朝前）
   if (applyStance) {
-    const bladeY = hasShield ? -0.24 : (isPistol ? -0.10 : (isRocket ? -0.26 : -0.20));
-    const leanBack = isRocket ? 0.06 : 0;
+    const bladeY = hasShield ? -0.22 : (isPistol ? -0.08 : (isRocket ? -0.24 : -0.20));
+    const leanBack = isRocket ? 0.05 : 0;
     rig.torso.rotation.set(leanBack, bladeY, 0);
     rig.head.rotation.set(-leanBack * 0.7, -bladeY, 0);
 
     const spreadZ = isLmg || isRocket ? 0.075 : 0.05;
-    rig.leftLeg.rotation.set(0.10, 0, -spreadZ);
-    rig.leftShin.rotation.set(-0.09, 0, 0);
-    rig.rightLeg.rotation.set(-0.11, 0, spreadZ);
-    rig.rightShin.rotation.set(-0.07, 0, 0);
+    rig.leftLeg.rotation.set(0.09, 0, -spreadZ);
+    rig.leftShin.rotation.set(-0.08, 0, 0);
+    rig.rightLeg.rotation.set(-0.10, 0, spreadZ);
+    rig.rightShin.rotation.set(-0.06, 0, 0);
     rig.bodyPivot.position.y = -0.01;
   }
 
-  // 1) 舉盾＋手槍
+  // 1) 舉盾＋手槍（左手平舉防爆盾護胸，右手探出射擊）
   if (hasShield) {
-    rig.leftArm.rotation.set(0.50, -0.28, 0.06);
-    rig.leftForearm.rotation.set(1.04, -0.22, 0);
-    if (rig.shieldMesh) rig.shieldMesh.rotation.set(-1.50, -0.18, 0);
-    rig.rightArm.rotation.set((aiming ? 1.06 : 0.86) + kick + sway * 0.5, 0.06, -0.06);
-    rig.rightForearm.rotation.set(aiming ? 0.50 - kick * 0.3 : 0.62, 0.06, 0);
-    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.55, -0.08, 0);
+    _vHandL.set(-0.18, 0.28 + sway * 0.04, -0.34);
+    solveTwoBoneArm(rig.leftArm, rig.leftForearm, _vHandL, _vLeftPole);
+    if (rig.shieldMesh) {
+      _eulWep.set(0, 0.22, 0);
+      _qWep.setFromEuler(_eulWep);
+      _qArm.copy(rig.leftArm.quaternion).multiply(rig.leftForearm.quaternion);
+      _qInv.copy(_qArm).invert();
+      rig.shieldMesh.position.set(0, -0.22, -0.06);
+      rig.shieldMesh.quaternion.copy(_qInv).multiply(_qWep);
+    }
+
+    _vHandR.set(0.20, (aiming ? 0.34 : 0.27) + kick * 0.05 + sway * 0.04, aiming ? -0.35 : -0.29);
+    solveTwoBoneArm(rig.rightArm, rig.rightForearm, _vHandR, _vRightPole);
+    if (rig.weaponGroup) {
+      _eulWep.set(kick * 0.35, 0.20, 0);
+      _qWep.setFromEuler(_eulWep);
+      _qArm.copy(rig.rightArm.quaternion).multiply(rig.rightForearm.quaternion);
+      _qInv.copy(_qArm).invert();
+      rig.weaponGroup.position.set(0, -0.245, 0);
+      rig.weaponGroup.quaternion.copy(_qInv).multiply(_qWep);
+    }
     return;
   }
 
-  // 2) 單純手槍（雙手前伸交握等腰射擊姿）
+  // 2) 單純手槍（雙手胸前交握等腰射擊姿）
   if (isPistol) {
-    if (aiming) {
-      rig.rightArm.rotation.set(1.26 + kick, 0.22, 0.04);
-      rig.rightForearm.rotation.set(0.30 - kick * 0.35, 0.06, 0);
-      rig.leftArm.rotation.set(1.24 + kick * 0.8, -0.24, -0.04);
-      rig.leftForearm.rotation.set(0.32 - kick * 0.3, -0.08, 0);
-      if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.57, -0.20, 0);
-    } else {
-      rig.rightArm.rotation.set(0.92 + sway, 0.22, 0.05);
-      rig.rightForearm.rotation.set(0.46, 0.06, 0);
-      rig.leftArm.rotation.set(0.92 - sway * 0.4, -0.24, -0.05);
-      rig.leftForearm.rotation.set(0.46, -0.08, 0);
-      if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.52, -0.18, 0);
+    _vHandR.set(0.02, (aiming ? 0.35 : 0.26) + kick * 0.05 + sway * 0.04, (aiming ? -0.38 : -0.33) + kick * 0.03);
+    solveTwoBoneArm(rig.rightArm, rig.rightForearm, _vHandR, _vRightPole);
+
+    _eulWep.set((aiming ? 0.0 : -0.12) + kick * 0.45, 0.08, 0);
+    _qWep.setFromEuler(_eulWep);
+    if (rig.weaponGroup) {
+      _qArm.copy(rig.rightArm.quaternion).multiply(rig.rightForearm.quaternion);
+      _qInv.copy(_qArm).invert();
+      rig.weaponGroup.position.set(0, -0.245, 0);
+      rig.weaponGroup.quaternion.copy(_qInv).multiply(_qWep);
     }
+
+    _vGrip.set(-0.025, -0.02, 0.005).applyQuaternion(_qWep).add(_vHandR);
+    solveTwoBoneArm(rig.leftArm, rig.leftForearm, _vGrip, _vLeftPole);
     return;
   }
 
-  // 3) 火箭筒（右肩扛筒＋左手前托）
+  // 3) 火箭筒（右肩扛筒＋左手托前握把）
   if (isRocket) {
-    rig.rightArm.rotation.set((aiming ? 1.24 : 1.14) + kick * 0.6 + sway * 0.4, 0.02, -0.14);
-    rig.rightForearm.rotation.set(aiming ? 0.36 : 0.44, 0.06, 0);
-    rig.leftArm.rotation.set((aiming ? 1.18 : 1.08) + kick * 0.4 - sway * 0.3, -0.44, 0.16);
-    rig.leftForearm.rotation.set(0.46, -0.24, 0);
-    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.57, -0.08, 0);
+    _vHandR.set(0.16, 0.43 + kick * 0.04 + sway * 0.03, -0.17 + kick * 0.04);
+    solveTwoBoneArm(rig.rightArm, rig.rightForearm, _vHandR, _vRightPole);
+
+    _eulWep.set((aiming ? 0.06 : 0.02) + kick * 0.25, 0.24, 0);
+    _qWep.setFromEuler(_eulWep);
+    if (rig.weaponGroup) {
+      _qArm.copy(rig.rightArm.quaternion).multiply(rig.rightForearm.quaternion);
+      _qInv.copy(_qArm).invert();
+      rig.weaponGroup.position.set(0, -0.245, 0);
+      rig.weaponGroup.quaternion.copy(_qInv).multiply(_qWep);
+    }
+
+    _vGrip.set(-0.02, 0.0, -0.17).applyQuaternion(_qWep).add(_vHandR);
+    solveTwoBoneArm(rig.leftArm, rig.leftForearm, _vGrip, _vLeftPole);
     return;
   }
 
-  // 4) 輕機槍 / 噴火器（穩固腰胸際斜抱）
+  // 4) 輕機槍 / 噴火器（腰胸際穩固斜抱）
   if (isLmg) {
-    if (aiming) {
-      rig.rightArm.rotation.set(0.56 + kick, 0.10, -0.14);
-      rig.rightForearm.rotation.set(1.00 - kick * 0.35, 0.16, 0);
-      rig.leftArm.rotation.set(0.84 + kick * 0.5, -0.34, 0.16);
-      rig.leftForearm.rotation.set(0.72, -0.24, 0);
-      if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.56, -0.20, 0);
-    } else {
-      rig.rightArm.rotation.set(0.46 + sway, 0.10, -0.14);
-      rig.rightForearm.rotation.set(1.00, 0.16, 0);
-      rig.leftArm.rotation.set(0.74 - sway * 0.5, -0.32, 0.16);
-      rig.leftForearm.rotation.set(0.74, -0.24, 0);
-      if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.50, -0.16, 0);
+    _vHandR.set(0.12, (aiming ? 0.24 : 0.20) + kick * 0.03 + sway * 0.04, -0.16 + kick * 0.03);
+    solveTwoBoneArm(rig.rightArm, rig.rightForearm, _vHandR, _vRightPole);
+
+    _eulWep.set((aiming ? 0.02 : -0.08) + kick * 0.22, aiming ? 0.24 : 0.36, 0);
+    _qWep.setFromEuler(_eulWep);
+    if (rig.weaponGroup) {
+      _qArm.copy(rig.rightArm.quaternion).multiply(rig.rightForearm.quaternion);
+      _qInv.copy(_qArm).invert();
+      rig.weaponGroup.position.set(0, -0.245, 0);
+      rig.weaponGroup.quaternion.copy(_qInv).multiply(_qWep);
     }
+
+    _vGrip.set(-0.02, -0.02, -0.18).applyQuaternion(_qWep).add(_vHandR);
+    solveTwoBoneArm(rig.leftArm, rig.leftForearm, _vGrip, _vLeftPole);
     return;
   }
 
   // 5) 40mm 榴彈發射器（微仰角托舉）
   if (isGl) {
-    const pitchLift = aiming ? 0.12 : 0.05;
-    rig.rightArm.rotation.set(0.78 + pitchLift + kick + sway * 0.5, 0.08, -0.10);
-    rig.rightForearm.rotation.set(0.78 - kick * 0.3, 0.18, 0);
-    rig.leftArm.rotation.set(0.96 + pitchLift - sway * 0.4, -0.36, 0.14);
-    rig.leftForearm.rotation.set(0.56, -0.24, 0);
-    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.56, -0.16, 0);
+    _vHandR.set(0.10, (aiming ? 0.31 : 0.27) + kick * 0.04 + sway * 0.04, -0.16 + kick * 0.03);
+    solveTwoBoneArm(rig.rightArm, rig.rightForearm, _vHandR, _vRightPole);
+
+    _eulWep.set((aiming ? 0.16 : 0.08) + kick * 0.25, aiming ? 0.24 : 0.36, 0);
+    _qWep.setFromEuler(_eulWep);
+    if (rig.weaponGroup) {
+      _qArm.copy(rig.rightArm.quaternion).multiply(rig.rightForearm.quaternion);
+      _qInv.copy(_qArm).invert();
+      rig.weaponGroup.position.set(0, -0.245, 0);
+      rig.weaponGroup.quaternion.copy(_qInv).multiply(_qWep);
+    }
+
+    _vGrip.set(-0.02, -0.02, -0.17).applyQuaternion(_qWep).add(_vHandR);
+    solveTwoBoneArm(rig.leftArm, rig.leftForearm, _vGrip, _vLeftPole);
     return;
   }
 
-  // 6) 突擊步槍 / 衝鋒槍 / 霰彈槍 / 狙擊槍（右肩抵托、雙手對位護木）
-  if (aiming) {
-    rig.rightArm.rotation.set(0.94 + kick, 0.06, -0.14);
-    rig.rightForearm.rotation.set(0.63 - kick * 0.35, 0.18, 0);
-    rig.leftArm.rotation.set(1.06 + kick * 0.5, -0.38, 0.14);
-    rig.leftForearm.rotation.set(0.50, -0.22, 0);
-    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.57, -0.20, 0);
-  } else {
-    rig.rightArm.rotation.set(0.72 + sway, 0.08, -0.10);
-    rig.rightForearm.rotation.set(0.78, 0.22, 0);
-    rig.leftArm.rotation.set(0.90 - sway * 0.5, -0.34, 0.12);
-    rig.leftForearm.rotation.set(0.58, -0.24, 0);
-    if (rig.weaponGroup) rig.weaponGroup.rotation.set(-1.52, -0.12, 0.04);
+  // 6) 突擊步槍 / 衝鋒槍 / 霰彈槍 / 狙擊槍（右肘收肋抵肩、左手精準貼合護木）
+  const gripZ = gType === "smg" ? -0.15 : -0.18;
+  _vHandR.set(
+    aiming ? 0.10 : 0.09,
+    (aiming ? 0.35 : 0.30) + kick * 0.035 + sway * 0.035,
+    -0.17 + kick * 0.03
+  );
+  solveTwoBoneArm(rig.rightArm, rig.rightForearm, _vHandR, _vRightPole);
+
+  _eulWep.set((aiming ? 0.0 : -0.10) + kick * 0.24, aiming ? 0.22 : 0.36, 0);
+  _qWep.setFromEuler(_eulWep);
+  if (rig.weaponGroup) {
+    _qArm.copy(rig.rightArm.quaternion).multiply(rig.rightForearm.quaternion);
+    _qInv.copy(_qArm).invert();
+    rig.weaponGroup.position.set(0, -0.245, 0);
+    rig.weaponGroup.quaternion.copy(_qInv).multiply(_qWep);
   }
+
+  _vGrip.set(-0.015, -0.015, gripZ).applyQuaternion(_qWep).add(_vHandR);
+  solveTwoBoneArm(rig.leftArm, rig.leftForearm, _vGrip, _vLeftPole);
 }
 
 export function applyLowReadyPose(rig, sway = 0, applyStance = true) {
@@ -924,7 +1003,7 @@ export function buildProfileForPlayer(p, isAlly = false) {
   const hasShield = Boolean(p?.riotActive && (p?.riotHp || 0) > 0);
   const gunType = hasShield ? "pistol" : (p?.weaponModel || "rifle");
   const appSig = `${eq.head || ""}_${eq.shirt || ""}_${eq.vest || ""}_${eq.pants || ""}_${eq.shoes || ""}_${eq.bag || ""}`;
-  const sig = `pl3_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${appSig}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}_${gunType}`;
+  const sig = `pl4_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${appSig}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}_${gunType}`;
 
   return {
     sig, isFemale, skinCol, hairCol,
@@ -1243,9 +1322,9 @@ function animateCharacterRig(rig, item, now) {
   const aimingNow = Boolean(isPlayerFiring || isMobAiming || isCharging);
   const gType = rig.gunType || "rifle";
   const baseBladeY = isArmed
-    ? (hasShield ? -0.24 : (gType === "pistol" ? -0.10 : (gType === "rocket" ? -0.26 : (aimingNow ? -0.24 : -0.18))))
+    ? (hasShield ? -0.22 : (gType === "pistol" ? -0.08 : (gType === "rocket" ? -0.24 : (aimingNow ? -0.22 : -0.20))))
     : 0;
-  const rocketLean = isArmed && gType === "rocket" ? 0.06 : 0;
+  const rocketLean = isArmed && gType === "rocket" ? 0.05 : 0;
 
   rig.bodyPivot.position.y = bobY;
   if (moveState === "idle" && isArmed) {
@@ -1284,7 +1363,7 @@ function animateCharacterRig(rig, item, now) {
     rig.leftForearm.rotation.set(0.65, -0.2, 0);
   } else if (aimingNow) {
     const kick = isPlayerFiring
-      ? Math.abs(Math.sin(tSec * 36)) * 0.09
+      ? Math.abs(Math.sin(tSec * 36)) * 0.10
       : (isCharging ? Math.sin(tSec * 18) * 0.05 : 0);
     applyWeaponPoseCore(rig, { aiming: true, hasShield, sway: 0, kick, applyStance: false });
   } else {
