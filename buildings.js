@@ -1,9 +1,10 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.6.0 - 即時 OSM 建築物輪廓與樓層快取模組 (buildings.js)
+// GLOBAL AR HUNT V11 - 即時 OSM 建築物輪廓、樓層快取與戶外建築掩護 AI 模組 (buildings.js)
 // 1. 透過 Overpass API 抓取玩家半徑 320m 內的建築多邊形、名稱與地上／地下樓層標籤
-// 2. 供 map.js（戰術大地圖）、radar.js（圓形雷達）與 V11 戶外喪屍避障共用
+// 2. 新增 findNearestBuilding 與 computeBuildingRearCoverPoint，供戶外副本敵軍 AI 躲在建築物後方使用
+// 3. 完整保留 map.js（戰術大地圖）、radar.js（圓形雷達）與 isPointInsideAnyBuilding 避障介面
 // ==========================================================
-import { distMeters } from "./utils.js?v=9.0";
+import { distMeters, bearingDeg, offsetLatLng, normDeg, clamp } from "./utils.js?v=9.0";
 
 export const BUILDING_SCAN_RADIUS_M = 320;
 const REFETCH_MOVE_M = 120;
@@ -255,6 +256,57 @@ export function isPointInsideAnyBuilding(lat, lng) {
     const b = list[i];
     if (lat < b.minLat || lat > b.maxLat || lng < b.minLng || lng > b.maxLng) continue;
     if (pointInPoly(lat, lng, b.polygon)) return b;
+  }
+  return null;
+}
+
+// ── V11 尋找附近建築物 ──
+export function findNearestBuilding(lat, lng, maxDistM = 36) {
+  const list = cacheState.buildings;
+  if (!Array.isArray(list) || list.length === 0) return null;
+  let best = null;
+  let bestDist = maxDistM;
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    if (!b || !Number.isFinite(b.centerLat) || !Number.isFinite(b.centerLng)) continue;
+    const d = distMeters(lat, lng, b.centerLat, b.centerLng);
+    if (d <= bestDist) {
+      bestDist = d;
+      best = { building: b, distM: d };
+    }
+  }
+  return best;
+}
+
+// ── V11 計算「建築物背對玩家後方」的掩護點（供戶外副本敵軍 AI 躲避使用） ──
+export function computeBuildingRearCoverPoint(mobLat, mobLng, tgtLat, tgtLng, maxSearchDistM = 36) {
+  const found = findNearestBuilding(mobLat, mobLng, maxSearchDistM);
+  if (!found?.building) return null;
+  const b = found.building;
+
+  let approxRadiusM = 8;
+  if (Array.isArray(b.polygon) && b.polygon.length > 0) {
+    let maxR = 4;
+    for (let i = 0; i < b.polygon.length; i++) {
+      const r = distMeters(b.centerLat, b.centerLng, b.polygon[i][0], b.polygon[i][1]);
+      if (r > maxR) maxR = r;
+    }
+    approxRadiusM = clamp(maxR, 4, 24);
+  }
+
+  const awayFromPlayerBear = bearingDeg(tgtLat, tgtLng, b.centerLat, b.centerLng);
+  const candidateOffsets = [0, 28, -28, 52, -52];
+  for (let i = 0; i < candidateOffsets.length; i++) {
+    const bear = normDeg(awayFromPlayerBear + candidateOffsets[i]);
+    const pt = offsetLatLng(b.centerLat, b.centerLng, approxRadiusM + 2.5, bear);
+    if (!isPointInsideAnyBuilding(pt.lat, pt.lng)) {
+      return {
+        lat: pt.lat,
+        lng: pt.lng,
+        building: b,
+        distToCoverM: distMeters(mobLat, mobLng, pt.lat, pt.lng),
+      };
+    }
   }
   return null;
 }
