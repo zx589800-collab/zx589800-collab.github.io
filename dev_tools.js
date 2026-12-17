@@ -1,13 +1,15 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - Chen 測試者面板與載具／道路演練快照模組 (dev_tools.js)
+// GLOBAL AR HUNT V11 - Chen 測試者面板、新手漏斗報表與載具／道路演練快照模組 (dev_tools.js)
 // 1. 管理測試者全權限模式（無限備彈、全槍械配件與服飾解鎖、無敵模式），關閉即還原原存檔
-// 2. 管理測試載具與測試道路委託的狀態備份與結束還原（未來正式上線可直接停用此檔）
+// 2. 新增「📊 新手漏斗報表 (7日)」按鈕，於手機即時檢視大廳→GPS→進戰場→開第一槍→滿3分鐘轉換率
+// 3. 完整保留測試載具與測試道路委託的狀態備份與結束還原
 // ==========================================================
 import { $ } from "./utils.js?v=9.0";
 import { playTone } from "./audio.js?v=10.0";
 import { DEFAULT_APPEARANCE } from "./sprites.js?v=10.0";
-import { spawnArmoredVehicle, clearTestVehicles } from "./dungeon.js?v=10.0";
+import { spawnArmoredVehicle, clearTestVehicles } from "./dungeon.js?v=11.0";
 import { ensureApparelState } from "./bag_ui.js?v=10.5";
+import { fetchFunnelReport } from "./analytics.js?v=11.0";
 import {
   state, nowMs, MAX_HP, MAX_ARMOR_HP, RIOT_MAX_HP, FORCE_PROTECT_MS, HELMET_TIERS,
   getSlotWeapon, clearReloadState, createVitalsSnapshot, applyVitalsSnapshot,
@@ -31,6 +33,8 @@ const DEV_ARMOR_PRESETS = [
 ];
 
 let deps = {
+  getDb: () => null,
+  getFb: () => null,
   showToast: () => {},
   updateHudDom: () => {},
   syncSelf: () => {},
@@ -162,6 +166,43 @@ export function exitDevTestMode(silent = false) {
   if (!silent) deps.showToast("🛠️ 測試者模式已關閉：所有信用、榮譽、服飾與裝備已恢復原樣", 2400);
 }
 
+async function loadChenFunnelReport(box) {
+  if (!box) return;
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="muted">📊 正在讀取近 7 日新手漏斗資料…</div>`;
+  const res = await fetchFunnelReport(deps.getDb(), deps.getFb(), 7);
+  if (!res.ok) {
+    box.innerHTML = `<div style="color:#fca5a5;">⚠️ 無法讀取報表：${res.error}</div>`;
+    return;
+  }
+  const base = Math.max(1, res.counts.lobby_open);
+  const pct = (n) => `${Math.round((n / base) * 100)}%`;
+  const brTxt = Object.entries(res.byBrowser)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${k}:${v}`)
+    .join(" / ") || "無";
+  const osTxt = Object.entries(res.byOs)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${k}:${v}`)
+    .join(" / ") || "無";
+
+  box.innerHTML = `
+    <div style="font-weight:800;color:#7dd3fc;margin-bottom:4px;">📊 近 ${res.days} 日新手漏斗（共 ${res.total} 人次）</div>
+    <div style="display:grid;grid-template-columns:1fr auto;gap:3px 10px;font-size:11.5px;">
+      <span>1. 開啟大廳</span><b>${res.counts.lobby_open} (100%)</b>
+      <span>2. 通過 GPS 檢測</span><b>${res.counts.gps_passed} (${pct(res.counts.gps_passed)})</b>
+      <span>3. 成功進入戰場</span><b>${res.counts.battle_enter} (${pct(res.counts.battle_enter)})</b>
+      <span>4. 開出第一槍</span><b>${res.counts.first_shot} (${pct(res.counts.first_shot)})</b>
+      <span>5. 遊玩滿 3 分鐘</span><b>${res.counts.stay_3min} (${pct(res.counts.stay_3min)})</b>
+    </div>
+    <div class="muted" style="margin-top:6px;font-size:11px;line-height:1.4;">
+      <div>⚠️ 內建瀏覽器 (脆/IG/FB/LINE)：<b>${res.webViewCount}</b> 人（其中進戰場 ${res.webViewEntered} 人）</div>
+      <div>🌐 瀏覽器分佈：${brTxt}</div>
+      <div>📱 裝置分佈：${osTxt}</div>
+    </div>
+  `;
+}
+
 export function setupChenTesterPanel() {
   const panel = $("dev-chen-panel");
   if (!panel) return;
@@ -179,7 +220,7 @@ export function setupChenTesterPanel() {
         <label>🪖 頭盔等級<select id="sel-chen-helmet" class="mini-select" style="width:100%;margin-top:2px;"><option value="0" ${state.helmetTier === 0 ? "selected" : ""}>無頭盔</option><option value="1" ${state.helmetTier === 1 ? "selected" : ""}>T1 (60)</option><option value="2" ${state.helmetTier === 2 ? "selected" : ""}>T2 (100)</option><option value="3" ${state.helmetTier === 3 ? "selected" : ""}>T3 (150)</option></select></label>
         <label style="grid-column:1/-1;">🛡️ 防彈衣等級<select id="sel-chen-armor" class="mini-select" style="width:100%;margin-top:2px;">${DEV_ARMOR_PRESETS.map((a) => `<option value="${a.level}" ${curArmorLvl === a.level ? "selected" : ""}>${a.label}</option>`).join("")}</select></label>
       </div>` : ""}
-    <div class="dg-tool-row" style="margin:4px 0 0 0;">
+    <div class="dg-tool-row" style="margin:4px 0 6px 0;">
       <button type="button" class="btn-mini" id="btn-chen-spawn-pickup">🛻 武裝皮卡</button>
       <button type="button" class="btn-mini" id="btn-chen-spawn-ugv">🤖 無人戰車</button>
       <button type="button" class="btn-mini" id="btn-chen-spawn-humvee">🚙 悍馬車</button>
@@ -187,7 +228,9 @@ export function setupChenTesterPanel() {
       <button type="button" class="btn-mini accent" id="btn-chen-spawn-ifv">🚜 機砲步戰車</button>
       <button type="button" class="btn-mini gold" id="btn-chen-spawn-tank">🛡️ 主戰坦克</button>
       <button type="button" class="btn-mini gold" id="btn-chen-spawn-heli">🚁 武裝直升機</button>
-    </div>`;
+    </div>
+    <button type="button" class="btn-secondary small-btn" id="btn-chen-funnel-report" style="margin-top:4px;">📊 查看近 7 日新手漏斗報表</button>
+    <div id="chen-funnel-report" class="hidden" style="margin-top:8px;padding:8px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(56,189,248,0.35);"></div>`;
 
   panel.querySelector("#chk-chen-test-mode")?.addEventListener("change", (e) => {
     if (e.target.checked) enterDevTestMode(); else exitDevTestMode(false);
@@ -229,4 +272,8 @@ export function setupChenTesterPanel() {
   bindSpawnVeh("#btn-chen-spawn-ifv", "ifv", 26);
   bindSpawnVeh("#btn-chen-spawn-tank", "tank", 28);
   bindSpawnVeh("#btn-chen-spawn-heli", "heli", 32);
+
+  panel.querySelector("#btn-chen-funnel-report")?.addEventListener("click", () => {
+    loadChenFunnelReport(panel.querySelector("#chen-funnel-report"));
+  });
 }
