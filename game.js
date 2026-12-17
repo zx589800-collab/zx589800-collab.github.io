@@ -123,7 +123,7 @@ let db = null, auth = null, fb = null;
 let unsubPlayers = null, unsubSelfSession = null, unsubHitEvents = null;
 let handledHitIds = new Set();
 let lastFrameMs = 0, lastSyncMs = 0, lastEnemyPruneMs = 0, lastBldgCheckMs = 0;
-let lastGeoCheckMs = 0, lastCountryFetchMs = 0, activeGeoCell = "";
+let lastGeoCheckMs = 0, lastCountryFetchMs = 0, lastPortalSummaryMs = 0, activeGeoCell = "";
 let currentRankScope = "global";
 const rankCache = new Map();
 let selectedDungeonSite = null, adTimerId = null, adState = null;
@@ -2153,10 +2153,8 @@ function updateHudDom() {
 
   $("floor-ctrl-wrap")?.classList.toggle("hidden", state.aiMode !== "indoor");
   if ($("hud-floor")) $("hud-floor").textContent = `${state.floor || 1}F`;
-  if ($("input-space-floor") && document.activeElement !== $("input-space-floor")) {
-    $("input-space-floor").value = String(state.floor || 1);
-  }
-  if ($("ai-portal-summary")) {
+  if ($("ai-portal-summary") && (now - lastPortalSummaryMs >= 500 || lastPortalSummaryMs === 0)) {
+    lastPortalSummaryMs = now;
     const portals = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [];
     const sug = detectEnvironmentSuggestion();
     const sugLabel = sug.mode === "indoor" ? "室內" : "戶外";
@@ -2874,9 +2872,9 @@ function bindUiEvents() {
     state.tauntPreviewUntil = nowMs() + 2600; updateHudDom();
   });
 
-  // 室內雙模式、室內外選擇、樓層輸入與穿著掃描
+  // 室內雙模式、室內外選擇與穿著掃描
   on("btn-ai-pick-indoor", "click", async () => {
-    const f = Number($("input-space-floor")?.value || state.floor || 1);
+    const f = Number(state.floor || 1);
     setSpaceFloor(f, true);
     await setAiVisionMode("indoor");
     updateHudDom();
@@ -2888,16 +2886,12 @@ function bindUiEvents() {
   on("btn-ai-apply-suggest", "click", async () => {
     const sug = detectEnvironmentSuggestion();
     if (sug.mode === "indoor") {
-      const f = Number($("input-space-floor")?.value || state.floor || 1);
+      const f = Number(state.floor || 1);
       setSpaceFloor(f, true);
       await setAiVisionMode("indoor");
     } else {
       await setAiVisionMode("outdoor");
     }
-    updateHudDom();
-  });
-  on("input-space-floor", "change", (e) => {
-    setSpaceFloor(e.target.value, false);
     updateHudDom();
   });
 
