@@ -1,13 +1,15 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、室內外判定、樓層與門框轉換點 (vision_ai.js)
-// 1. 新增室內／戶外環境輔助判定、樓層設定函式與門框／入口轉換點 (aiEntryPortals) 偵測
-// 2. 有門口將門口／開口設為上下樓或區域轉換點；無門口則將可通行入口設為轉換點供 AI 使用
-// 3. 完整保留 COCO-SSD 輕量人形模型、HSV 穿著特徵建檔、鏡頭遮蔽物偵測與室內 CQB 雙模式 UI
+// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、360° 空間掃描、鏡頭室內外判定與門框轉換點 (vision_ai.js)
+// 1. 升級室內／戶外 AI 判定：整合 OSM 建物多邊形 + GPS 精度 + 鏡頭天空／天花板視覺特徵
+// 2. 新增 360° 周邊環境掃描（startSpaceScan360 / stepSpaceScan360 / stopSpaceScan360），自動判讀門框／入口方位角
+// 3. 修復喪屍圍城與遭遇戰卡頓：PvE 戰鬥期間自動暫停高耗能 COCO-SSD，保留每 3 秒超輕量動態室內外檢測
+// 4. 完整保留 COCO-SSD 人形模型、HSV 穿著特徵建檔、鏡頭遮蔽物偵測與室內 CQB 雙模式 UI
 // ==========================================================
-import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
+import { $, clamp, normDeg, diffDeg, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import { playTone } from "./audio.js?v=10.0";
 import { compareClothingSig } from "./ai_matcher.js?v=10.5.3";
 import { state, nowMs, COVER_DETECT_KEY } from "./state.js?v=10.5.3";
+import { isPointInsideAnyBuilding } from "./buildings.js?v=11.0";
 
 const BIN_NAMES_ZH = ["黑", "灰", "白", "紅", "橘", "黃", "綠", "青", "藍", "紫", "粉", "棕"];
 
@@ -15,6 +17,7 @@ let deps = {
   showToast: () => {},
   syncSelf: () => {},
   hasCameraStream: () => false,
+  isPveBusy: () => false,
 };
 
 let aiModel = null;
@@ -32,6 +35,29 @@ let lastCoverSampleMs = 0;
 let coverAmbientMean = null;
 let coverDarkStreak = 0;
 
+// ── V11 輕量環境與門框取樣畫布（24x18，不吃 GPU） ──
+let envSampleCanvas = null;
+let envSampleCtx = null;
+let lastEnvSampleMs = 0;
+let lastCamEnvMetrics = { skyRatio: 0, topMean: 110, fullMean: 110, edgeScore: 0, warmRatio: 0, valid: false };
+
+// ── V11 360° 掃描狀態與副本動態室內外檢測狀態 ──
+let spaceScan = {
+  active: false,
+  accumDeg: 0,
+  lastHeading: null,
+  startedAt: 0,
+  lastSampleAt: 0,
+  indoorVotes: 0,
+  outdoorVotes: 0,
+  doorCandidates: [],
+  completed: false,
+};
+
+let lastDynamicEnvCheckMs = 0;
+let dynamicEnvStreakMode = "";
+let dynamicEnvStreakCount = 0;
+
 export function initVisionAi(options = {}) {
   deps = { ...deps, ...options };
   if (!Array.isArray(state.aiEntryPortals)) state.aiEntryPortals = [];
@@ -41,6 +67,18 @@ export function initVisionAi(options = {}) {
 export function resetCoverSampleState() {
   coverAmbientMean = null;
   coverDarkStreak = 0;
+}
+
+function isActivePveCombat() {
+  if (state.inDungeon) return true;
+  if (deps.isPveBusy?.()) return true;
+  if (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.length > 0) {
+    for (let i = 0; i < state.dungeonEnemies.length; i++) {
+      const m = state.dungeonEnemies[i];
+      if (m && m.hp > 0 && (m.isZombieHordeMob || m.isSkirmishMob)) return true;
+    }
+  }
+  return false;
 }
 
 // ── V11 樓層設定與微調 ──
@@ -57,35 +95,349 @@ export function adjustSpaceFloor(delta = 1, silent = false) {
   return setSpaceFloor((Number(state.floor) || 1) + Number(delta || 0), silent);
 }
 
-// ── V11 室內／戶外環境輔助判定（結合 GPS 精準度與畫面亮度／對比） ──
-export function detectEnvironmentSuggestion() {
+// ── V11 輕量鏡頭特徵取樣：天空比例、亮度、暖色室內光源與門框垂直邊緣 ──
+function sampleEnvCameraMetrics(force = false) {
+  const now = nowMs();
+  if (!force && now - lastEnvSampleMs < 750) return lastCamEnvMetrics;
+  const video = $("cam-video");
+  if (!video || video.readyState < 2 || !video.videoWidth || !deps.hasCameraStream()) {
+    return lastCamEnvMetrics;
+  }
+  lastEnvSampleMs = now;
+
+  if (!envSampleCanvas) {
+    envSampleCanvas = document.createElement("canvas");
+    envSampleCanvas.width = 24;
+    envSampleCanvas.height = 18;
+    envSampleCtx = envSampleCanvas.getContext("2d", { willReadFrequently: true });
+  }
+  if (!envSampleCtx) return lastCamEnvMetrics;
+
+  try {
+    const W = 24, H = 18;
+    envSampleCtx.drawImage(video, 0, 0, W, H);
+    const data = envSampleCtx.getImageData(0, 0, W, H).data;
+
+    let topSum = 0, topCnt = 0, skyPixels = 0;
+    let fullSum = 0, warmPixels = 0;
+    const colLums = new Float32Array(W);
+
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const idx = (y * W + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        fullSum += lum;
+        if (r > b + 14 && lum > 55 && lum < 235) warmPixels += 1;
+        if (y >= 3 && y <= 14) colLums[x] += lum / 12;
+
+        // 上半部 1/3 畫面檢查天空特徵（藍天或高亮度均勻戶外天光）
+        if (y < 6) {
+          topSum += lum;
+          topCnt += 1;
+          const isBlueSky = b > r + 14 && b > 115 && lum > 95;
+          const isBrightOvercastSky = lum > 205 && Math.abs(r - b) < 16 && b >= r - 6;
+          if (isBlueSky || isBrightOvercastSky) skyPixels += 1;
+        }
+      }
+    }
+
+    // 偵測畫面中段是否有「左右亮暗垂直邊緣（門框／通道開口）」特徵
+    let maxVertEdge = 0;
+    let bestDoorX = 0.5;
+    for (let x = 3; x < W - 4; x++) {
+      const leftDiff = Math.abs(colLums[x] - colLums[x - 2]);
+      const rightDiff = Math.abs(colLums[x] - colLums[x + 2]);
+      const centerContrast = Math.abs(colLums[x] - (colLums[x - 3] + colLums[x + 3]) * 0.5);
+      const score = (leftDiff + rightDiff) * 0.35 + centerContrast * 0.65;
+      if (score > maxVertEdge) {
+        maxVertEdge = score;
+        bestDoorX = (x + 0.5) / W;
+      }
+    }
+
+    const total = W * H;
+    lastCamEnvMetrics = {
+      skyRatio: topCnt > 0 ? skyPixels / topCnt : 0,
+      topMean: topCnt > 0 ? topSum / topCnt : 110,
+      fullMean: fullSum / total,
+      warmRatio: warmPixels / total,
+      edgeScore: maxVertEdge,
+      bestDoorX,
+      valid: true,
+    };
+    if (coverAmbientMean == null) coverAmbientMean = Math.max(lastCamEnvMetrics.fullMean, 12);
+  } catch (_) {}
+
+  return lastCamEnvMetrics;
+}
+
+// ── V11 室內／戶外環境 AI 綜合判定（建物位置 + GPS 精度 + 鏡頭天空／室內光特徵） ──
+export function detectEnvironmentSuggestion(forceCamSample = false) {
   const acc = Number(state.accuracy || 999);
   const hasGps = Boolean(state.hasGps);
-  const bright = Number(coverAmbientMean ?? 110);
-  let mode = "outdoor";
-  let confidence = 0.6;
-  let reason = "GPS 訊號穩定且環境亮度充足";
+  const inBuilding = Boolean(
+    Number.isFinite(state.lat) && Number.isFinite(state.lng) && isPointInsideAnyBuilding(state.lat, state.lng)
+  );
+  const cam = sampleEnvCameraMetrics(forceCamSample);
 
-  if (!hasGps || acc > 28) {
-    mode = "indoor";
-    confidence = acc > 45 ? 0.85 : 0.72;
-    reason = !hasGps ? "無戶外 GPS 訊號" : `GPS 誤差較高 (±${Math.round(acc)}m)`;
-  } else if (bright < 42 && acc > 14) {
-    mode = "indoor";
-    confidence = 0.68;
-    reason = "光線偏暗且 GPS 訊號受遮蔽";
+  let indoorScore = 0;
+  let outdoorScore = 0;
+  const reasons = [];
+
+  if (inBuilding) {
+    indoorScore += 42;
+    reasons.push("位於建物輪廓內");
+  }
+  if (!hasGps || acc > 26) {
+    indoorScore += !hasGps ? 36 : 26;
+    reasons.push(!hasGps ? "無戶外 GPS" : `GPS 誤差 ±${Math.round(acc)}m`);
+  } else if (acc <= 10 && !inBuilding) {
+    outdoorScore += 32;
+    reasons.push(`GPS 精準 ±${Math.round(acc)}m`);
   }
 
-  state.aiEnvSuggestion = { mode, confidence, reason, updatedAt: nowMs() };
+  if (cam.valid) {
+    if (cam.skyRatio >= 0.24) {
+      outdoorScore += 44;
+      reasons.push("鏡頭偵測戶外天空");
+    } else if (cam.skyRatio <= 0.04) {
+      indoorScore += 22;
+      if (cam.warmRatio >= 0.25) {
+        indoorScore += 16;
+        reasons.push("室內天花板與暖色光源");
+      } else if (cam.fullMean < 95) {
+        indoorScore += 14;
+        reasons.push("室內亮度特徵");
+      }
+    }
+  } else if ((coverAmbientMean ?? 110) < 42) {
+    indoorScore += 18;
+    reasons.push("環境光線偏暗");
+  }
+
+  // 若掃描 360° 過程中有累積投票，納入輔助判斷
+  if (spaceScan.active && (spaceScan.indoorVotes + spaceScan.outdoorVotes) >= 4) {
+    if (spaceScan.indoorVotes > spaceScan.outdoorVotes) indoorScore += 18;
+    else outdoorScore += 18;
+  }
+
+  const mode = indoorScore >= outdoorScore ? "indoor" : "outdoor";
+  const diff = Math.abs(indoorScore - outdoorScore);
+  const confidence = clamp(0.55 + diff / 110, 0.55, 0.96);
+  const reason = reasons.length > 0
+    ? reasons.slice(0, 2).join(" · ")
+    : (mode === "indoor" ? "室內環境特徵吻合" : "室外開闊環境特徵");
+
+  state.aiEnvSuggestion = {
+    mode,
+    confidence: Number(confidence.toFixed(2)),
+    reason,
+    inBuilding,
+    skyRatio: Number((cam.skyRatio || 0).toFixed(2)),
+    updatedAt: nowMs(),
+  };
   return state.aiEnvSuggestion;
+}
+
+// ── V11 360° 旋轉掃描與門框／入口方位紀錄 ──
+export function startSpaceScan360() {
+  spaceScan = {
+    active: true,
+    accumDeg: 0,
+    lastHeading: Number.isFinite(state.heading) ? state.heading : 0,
+    startedAt: nowMs(),
+    lastSampleAt: 0,
+    indoorVotes: 0,
+    outdoorVotes: 0,
+    doorCandidates: [],
+    completed: false,
+  };
+  detectEnvironmentSuggestion(true);
+  return getSpaceScanState();
+}
+
+export function stepSpaceScan360(now = nowMs()) {
+  if (!spaceScan.active) return getSpaceScanState();
+
+  const curH = Number.isFinite(state.heading) ? state.heading : 0;
+  if (spaceScan.lastHeading != null) {
+    const delta = Math.abs(diffDeg(curH, spaceScan.lastHeading));
+    if (delta >= 0.8 && delta <= 45) {
+      spaceScan.accumDeg = clamp(spaceScan.accumDeg + delta, 0, 360);
+    }
+  }
+  spaceScan.lastHeading = curH;
+
+  if (now - spaceScan.lastSampleAt >= 260) {
+    spaceScan.lastSampleAt = now;
+    const cam = sampleEnvCameraMetrics(true);
+    const sug = detectEnvironmentSuggestion(false);
+    if (sug.mode === "indoor") spaceScan.indoorVotes += 1;
+    else spaceScan.outdoorVotes += 1;
+
+    // 記錄高垂直對比方位角作為「門框／通道入口」候選點
+    if (cam.valid && cam.edgeScore >= 20) {
+      const headingDeg = Math.round(normDeg(curH + ((cam.bestDoorX - 0.5) * 52)));
+      const exists = spaceScan.doorCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 38);
+      if (exists) {
+        if (cam.edgeScore > exists.score) {
+          exists.score = cam.edgeScore;
+          exists.headingDeg = headingDeg;
+          exists.x = cam.bestDoorX;
+        }
+      } else {
+        spaceScan.doorCandidates.push({
+          headingDeg,
+          x: cam.bestDoorX,
+          score: cam.edgeScore,
+        });
+      }
+      spaceScan.doorCandidates.sort((a, b) => b.score - a.score);
+      if (spaceScan.doorCandidates.length > 4) spaceScan.doorCandidates.length = 4;
+    }
+  }
+
+  if (spaceScan.accumDeg >= 330 && !spaceScan.completed) {
+    spaceScan.completed = true;
+    spaceScan.accumDeg = 360;
+    commitScanPortalsToState(now);
+  }
+  return getSpaceScanState();
+}
+
+function commitScanPortalsToState(now = nowMs()) {
+  const floor = Number(state.floor || 1);
+  if (spaceScan.doorCandidates.length > 0) {
+    state.aiEntryPortals = spaceScan.doorCandidates.slice(0, 2).map((c, idx) => ({
+      id: `portal_scan_door_${floor}_${idx}`,
+      kind: "door",
+      label: `門框／入口 ${c.headingDeg}°`,
+      headingDeg: c.headingDeg,
+      floor,
+      x: clamp(c.x || 0.5, 0.12, 0.88),
+      y: 0.55,
+      updatedAt: now,
+    }));
+  } else {
+    const baseH = Math.round(normDeg(state.heading || 0));
+    state.aiEntryPortals = [
+      {
+        id: `portal_scan_entry_l_${floor}`,
+        kind: "entry",
+        label: `可通行入口 ${normDeg(baseH - 90)}°`,
+        headingDeg: Math.round(normDeg(baseH - 90)),
+        floor,
+        x: 0.18,
+        y: 0.58,
+        updatedAt: now,
+      },
+      {
+        id: `portal_scan_entry_r_${floor}`,
+        kind: "entry",
+        label: `可通行入口 ${normDeg(baseH + 90)}°`,
+        headingDeg: Math.round(normDeg(baseH + 90)),
+        floor,
+        x: 0.82,
+        y: 0.58,
+        updatedAt: now,
+      },
+    ];
+  }
+  return state.aiEntryPortals;
+}
+
+export function stopSpaceScan360(commitPortals = true) {
+  if (commitPortals) commitScanPortalsToState(nowMs());
+  spaceScan.active = false;
+  return getSpaceScanState();
+}
+
+export function getSpaceScanState() {
+  const pct = Math.round(clamp((spaceScan.accumDeg / 360) * 100, 0, 100));
+  return {
+    active: spaceScan.active,
+    accumDeg: Math.round(spaceScan.accumDeg),
+    pct,
+    completed: spaceScan.completed,
+    doorCount: spaceScan.doorCandidates.length,
+    suggestion: state.aiEnvSuggestion || detectEnvironmentSuggestion(false),
+    portals: Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [],
+  };
+}
+
+// ── V11 設定內與副本內通用：依鏡頭＋位置自動切換「室內模式」或「室外（掩蔽）模式」 ──
+export async function applyAutoEnvMode(opts = {}) {
+  const sug = detectEnvironmentSuggestion(true);
+  const target = opts.forceMode || sug.mode;
+  const silent = Boolean(opts.silent);
+
+  if (target === "indoor") {
+    if (opts.floor != null) setSpaceFloor(opts.floor, true);
+    const ok = await setAiVisionMode("indoor", { allowInDungeon: true, lightweight: Boolean(opts.lightweight), silent });
+    if (ok && (!Array.isArray(state.aiEntryPortals) || state.aiEntryPortals.length === 0)) {
+      commitScanPortalsToState(nowMs());
+    }
+    if (!silent) {
+      deps.showToast(`🏠 AI 判定為室內（${sug.reason}）· ${state.floor || 1}F 門框／入口已啟用`, 2200);
+    }
+    return { mode: "indoor", suggestion: sug };
+  }
+
+  // 室外（掩蔽）模式：開啟遮蔽物偵測，並啟用戶外模式（副本／喪屍中採輕量不開 COCO-SSD）
+  state.coverSystemEnabled = true;
+  try { localStorage.setItem(COVER_DETECT_KEY, "1"); } catch (_) {}
+  if ($("chk-cover-detect")) $("chk-cover-detect").checked = true;
+  resetCoverSampleState();
+
+  await setAiVisionMode("outdoor", { allowInDungeon: true, lightweight: Boolean(opts.lightweight || isActivePveCombat()), silent });
+  if (!silent) {
+    deps.showToast(`🌲 AI 判定為室外（${sug.reason}）· 已開啟室外掩蔽與建築躲避模式`, 2200);
+  }
+  return { mode: "outdoor", suggestion: sug };
+}
+
+// ── V11 副本／戰鬥中動態判斷是否進出室內（每 3 秒一次超輕量取樣，防抖動） ──
+export function stepDynamicEnvCheck(now = nowMs()) {
+  if (!state.inGame || !isActivePveCombat()) return;
+  if (now - lastDynamicEnvCheckMs < 3000) return;
+  lastDynamicEnvCheckMs = now;
+
+  const sug = detectEnvironmentSuggestion(true);
+  if (sug.confidence < 0.68) return;
+
+  const curIsIndoor = state.aiMode === "indoor";
+  const wantIndoor = sug.mode === "indoor";
+  if (curIsIndoor === wantIndoor) {
+    dynamicEnvStreakMode = "";
+    dynamicEnvStreakCount = 0;
+    return;
+  }
+
+  if (dynamicEnvStreakMode === sug.mode) dynamicEnvStreakCount += 1;
+  else {
+    dynamicEnvStreakMode = sug.mode;
+    dynamicEnvStreakCount = 1;
+  }
+
+  // 連續 2 次（約 6 秒）確認進出室內才切換，避免轉角或陰影誤切
+  if (dynamicEnvStreakCount >= 2) {
+    dynamicEnvStreakMode = "";
+    dynamicEnvStreakCount = 0;
+    applyAutoEnvMode({ forceMode: sug.mode, lightweight: true, silent: false });
+  }
 }
 
 // ── V11 門框／入口轉換點分析（有門口標記門口；無門口則以可通行開口／通道為轉換點） ──
 function updateEntryPortalsFromBoxes(boxes, now) {
   const floor = Number(state.floor || 1);
-  const portals = [];
+  // 若 360° 掃描已記錄真實門框方位點，保留掃描結果並同步樓層
+  if (Array.isArray(state.aiEntryPortals) && state.aiEntryPortals.some((p) => p && String(p.id || "").startsWith("portal_scan_"))) {
+    state.aiEntryPortals.forEach((p) => { p.floor = floor; p.updatedAt = now; });
+    return state.aiEntryPortals;
+  }
 
-  // 1) 檢查人形或畫面邊緣附近是否有疑似門口／通道開口（寬高比與側邊通道特徵）
+  const portals = [];
   (boxes || []).forEach((b, idx) => {
     const nearLeft = b.x < 0.16;
     const nearRight = (b.x + b.w) > 0.84;
@@ -102,7 +454,6 @@ function updateEntryPortalsFromBoxes(boxes, now) {
     }
   });
 
-  // 2) 若無偵測到明確門口，將左右可通行入口處設為預設上下樓／區域轉換點
   if (portals.length === 0) {
     portals.push(
       {
@@ -241,8 +592,8 @@ export function syncAiModeUi() {
   if ($("hud-floor")) $("hud-floor").textContent = `${state.floor || 1}F`;
   if (!isIndoor && state.floor !== 1) state.floor = 1;
 
-  const sug = detectEnvironmentSuggestion();
-  const sugTxt = sug.mode === "indoor" ? `建議：室內（${sug.reason}）` : `建議：戶外（${sug.reason}）`;
+  const sug = detectEnvironmentSuggestion(false);
+  const sugTxt = sug.mode === "indoor" ? `建議：室內（${sug.reason}）` : `建議：室外（${sug.reason}）`;
 
   if (statusEl) {
     if (aiLoading) {
@@ -251,29 +602,32 @@ export function syncAiModeUi() {
       const portalCnt = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals.length : 0;
       statusEl.textContent = state.indoorMatchMode === "clothing"
         ? `狀態：🏠 室內穿著特徵模式（${state.floor || 1}F · 轉換點 ${portalCnt} 處 · <60% 過濾路人）`
-        : `狀態：🏠 室內通用人形模式（${state.floor || 1}F · 轉換點 ${portalCnt} 處 · 防穿牆）`;
+        : `狀態：🏠 室內空間作戰模式（${state.floor || 1}F · 轉換點 ${portalCnt} 處 · 樓層 +- 已解鎖）`;
     } else if (state.aiMode === "outdoor") {
-      statusEl.textContent = `狀態：🌲 戶外 AI 貼合運行中（5~45m 3D 貼合＋建築後方躲避＋${sugTxt}）`;
+      statusEl.textContent = `狀態：🌲 室外（掩蔽）模式運行中（建築後方躲避＋${state.coverSystemEnabled ? "掩蔽偵測開" : "掩蔽偵測關"} · ${sugTxt}）`;
     } else {
       statusEl.textContent = `狀態：已關閉（${sugTxt}；室內模式開放樓層 +- 與出入口轉換點）`;
     }
   }
 }
 
-export async function setAiVisionMode(targetMode) {
+export async function setAiVisionMode(targetMode, opts = {}) {
   const mode = (targetMode === "indoor" || targetMode === "outdoor") ? targetMode : "off";
   const now = nowMs();
-  const sug = detectEnvironmentSuggestion();
+  const allowInDungeon = Boolean(opts.allowInDungeon);
+  const lightweight = Boolean(opts.lightweight);
+  const silent = Boolean(opts.silent);
+  const sug = detectEnvironmentSuggestion(false);
 
-  if (mode === "indoor" && state.inDungeon) {
+  if (mode === "indoor" && state.inDungeon && !allowInDungeon) {
     syncAiModeUi();
-    deps.showToast("🚫 副本與突圍進行中禁止開啟室內空間作戰模式", 2000);
+    if (!silent) deps.showToast("🚫 副本與突圍進行中請透過 360° 掃描或 AI 自動判定切換室內模式", 2000);
     return false;
   }
 
-  if ((mode === "indoor" || state.aiMode === "indoor") && mode !== state.aiMode && now < (state.shieldLockUntil || 0)) {
+  if ((mode === "indoor" || state.aiMode === "indoor") && mode !== state.aiMode && !allowInDungeon && now < (state.shieldLockUntil || 0)) {
     syncAiModeUi();
-    deps.showToast(`🔒 戰鬥未脫離（剩 ${fmtMMSS(state.shieldLockUntil - now)}），禁止切換室內空間作戰模式`, 2200);
+    if (!silent) deps.showToast(`🔒 戰鬥未脫離（剩 ${fmtMMSS(state.shieldLockUntil - now)}），禁止切換室內空間作戰模式`, 2200);
     return false;
   }
 
@@ -298,6 +652,25 @@ export async function setAiVisionMode(targetMode) {
     if ($("chk-cover-detect")) $("chk-cover-detect").checked = false;
   }
 
+  // 輕量模式（供喪屍圍城／遭遇戰／副本使用）：直接啟用空間與樓層邏輯，不強載耗能 COCO-SSD
+  if (lightweight || isActivePveCombat()) {
+    state.aiMode = mode;
+    state.aiEnabled = Boolean(aiModel);
+    if (mode !== "indoor") state.floor = 1;
+    else updateEntryPortalsFromBoxes(state.aiBoxes, now);
+    syncAiModeUi();
+    deps.syncSelf(true);
+    if (!silent) {
+      deps.showToast(
+        mode === "indoor"
+          ? `🏠 室內作戰模式已啟用（${state.floor || 1}F · 門框／入口轉換點就緒）`
+          : "🌲 室外（掩蔽）模式已啟用（已開啟建築掩體 AI）",
+        2000
+      );
+    }
+    return true;
+  }
+
   if (aiModel) {
     state.aiMode = mode;
     state.aiEnabled = true;
@@ -305,12 +678,14 @@ export async function setAiVisionMode(targetMode) {
     else updateEntryPortalsFromBoxes(state.aiBoxes, now);
     syncAiModeUi();
     deps.syncSelf(true);
-    deps.showToast(
-      mode === "indoor"
-        ? `🏠 室內空間作戰已啟動（${state.floor || 1}F · 門框／入口已設為上下樓轉換點${sug.mode === "indoor" ? " · AI 判定室內吻合" : ""}）`
-        : `🌲 戶外 AI 真人模型貼合已啟動（5~45m 3D 貼合＋建築掩體 AI${sug.mode === "outdoor" ? " · AI 判定戶外吻合" : ""}）`,
-      2400
-    );
+    if (!silent) {
+      deps.showToast(
+        mode === "indoor"
+          ? `🏠 室內空間作戰已啟動（${state.floor || 1}F · 門框／入口已設為上下樓轉換點${sug.mode === "indoor" ? " · AI 判定室內吻合" : ""}）`
+          : `🌲 戶外 AI 真人模型貼合已啟動（5~45m 3D 貼合＋建築掩體 AI${sug.mode === "outdoor" ? " · AI 判定室外吻合" : ""}）`,
+        2400
+      );
+    }
     return true;
   }
 
@@ -328,12 +703,14 @@ export async function setAiVisionMode(targetMode) {
     else updateEntryPortalsFromBoxes(state.aiBoxes, now);
     syncAiModeUi();
     deps.syncSelf(true);
-    deps.showToast(
-      mode === "indoor"
-        ? `🏠 室內空間作戰已啟動（${state.floor || 1}F · 門框／入口已設為上下樓轉換點）`
-        : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
-      2200
-    );
+    if (!silent) {
+      deps.showToast(
+        mode === "indoor"
+          ? `🏠 室內空間作戰已啟動（${state.floor || 1}F · 門框／入口已設為上下樓轉換點）`
+          : "🌲 戶外 AI 真人模型貼合已啟動（5~45m 自動貼合 3D 角色）",
+        2200
+      );
+    }
     return true;
   } catch (_) {
     aiLoading = false;
@@ -344,19 +721,20 @@ export async function setAiVisionMode(targetMode) {
     state.floor = 1;
     syncAiModeUi();
     deps.syncSelf(true);
-    deps.showToast("⚠️ 人形 AI 模型載入失敗，請檢查網路連線", 2200);
+    if (!silent) deps.showToast("⚠️ 人形 AI 模型載入失敗，請檢查網路連線", 2200);
     return false;
   }
 }
 
 export function stepPersonAiDetection(now) {
-  if (!state.aiEnabled || !aiModel || state.inDungeon || aiDetectBusy) {
+  // 副本、喪屍圍城、遭遇戰進行中暫停高耗能 COCO-SSD 人形辨識，徹底避免 3D 戰鬥卡頓
+  if (!state.aiEnabled || !aiModel || isActivePveCombat() || aiDetectBusy) {
     if (!state.aiEnabled) { state.aiBoxes = []; state.aiCrowdWarn = false; }
     return;
   }
   const isIndoor = state.aiMode === "indoor";
   const wantClothingSig = isIndoor && state.indoorMatchMode === "clothing";
-  const detectInterval = isIndoor ? 160 : 220;
+  const detectInterval = isIndoor ? 200 : 280;
   if (now - lastAiDetectMs < detectInterval) return;
   const video = $("cam-video");
   if (!video || video.readyState < 2 || !video.videoWidth) return;
@@ -401,7 +779,6 @@ export function stepPersonAiDetection(now) {
         state.aiBoxes = nextBoxes;
       }
       if (isIndoor) updateEntryPortalsFromBoxes(state.aiBoxes, doneNow);
-      detectEnvironmentSuggestion();
     })
     .catch(() => {})
     .finally(() => { aiDetectBusy = false; });
@@ -497,7 +874,8 @@ export function sampleCoverCamera(now) {
     coverDarkStreak = 0;
     return;
   }
-  if (now - lastCoverSampleMs < 260) return;
+  const interval = isActivePveCombat() ? 420 : 260;
+  if (now - lastCoverSampleMs < interval) return;
   lastCoverSampleMs = now;
   const video = $("cam-video");
   if (!video || video.readyState < 2 || !deps.hasCameraStream()) {
