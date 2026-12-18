@@ -1019,7 +1019,13 @@ export function renderArFrame({
   const { fovH: activeFovH } = getActiveFov(viewW, ch, vrMode);
 
   // ── 單眼 2D AR 疊層繪製函式 ──
-  const drawEyeOverlay = (eyeOffsetX) => {
+  const drawEyeOverlay = (eyeOffsetX, eyeIndex = 0) => {
+    const vrReticleShiftX = vrMode && !state.ironSightActive && (state.scopeIdx || 0) === 0
+      ? (eyeIndex === 0 ? viewW * 0.085 : -viewW * 0.085)
+      : 0;
+    const eyeChX = chPos.x + vrReticleShiftX;
+    const eyeChY = chPos.y;
+
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.translate(eyeOffsetX, 0);
@@ -1543,18 +1549,18 @@ export function renderArFrame({
         ctx.strokeStyle = col;
         ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : (distMatch ? "rgba(74,222,128,0.12)" : "rgba(56,189,248,0.10)");
         ctx.setLineDash([5, 4]); ctx.lineWidth = 1.8;
-        ctx.beginPath(); ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(eyeChX, eyeChY, ringR, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
 
         ctx.save();
         ctx.strokeStyle = "rgba(253, 224, 71, 0.58)"; ctx.lineWidth = 1.1; ctx.setLineDash([2, 3]);
-        ctx.beginPath(); ctx.arc(chPos.x, chPos.y, errR, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(eyeChX, eyeChY, errR, 0, Math.PI * 2); ctx.stroke();
         ctx.restore();
 
         ctx.beginPath();
-        ctx.moveTo(chPos.x - 11, chPos.y); ctx.lineTo(chPos.x - 3, chPos.y);
-        ctx.moveTo(chPos.x + 3, chPos.y); ctx.lineTo(chPos.x + 11, chPos.y);
-        ctx.moveTo(chPos.x, chPos.y - 11); ctx.lineTo(chPos.x, chPos.y - 3);
-        ctx.moveTo(chPos.x, chPos.y + 3); ctx.lineTo(chPos.x, chPos.y + 11);
+        ctx.moveTo(eyeChX - 11, eyeChY); ctx.lineTo(eyeChX - 3, eyeChY);
+        ctx.moveTo(eyeChX + 3, eyeChY); ctx.lineTo(eyeChX + 11, eyeChY);
+        ctx.moveTo(eyeChX, eyeChY - 11); ctx.lineTo(eyeChX, eyeChY - 3);
+        ctx.moveTo(eyeChX, eyeChY + 3); ctx.lineTo(eyeChX, eyeChY + 11);
         ctx.stroke();
 
         ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
@@ -1566,7 +1572,7 @@ export function renderArFrame({
           : (rangedName && rangedDist > 0
             ? `${meta.icon} 落點 ${aimDist}m (±${errM}m) · 測距 ${rangedName} ${rangedDist}m`
             : `${meta.icon} ${meta.name} · ${ctrlTag}落點 ${aimDist}m (±${errM}m)`);
-        ctx.fillText(subTxt, chPos.x, chPos.y + Math.max(ringR + 14, 38));
+        ctx.fillText(subTxt, eyeChX, eyeChY + Math.max(ringR + 14, 38));
       } else if (isLauncherMode) {
         const lMeta = getLauncherRangeMeta(weapon);
         const aim = getEffectiveBallisticAim(state, activeFovH);
@@ -1584,18 +1590,18 @@ export function renderArFrame({
         ctx.strokeStyle = col;
         ctx.fillStyle = danger ? "rgba(255,77,94,0.14)" : (distMatch ? "rgba(74,222,128,0.12)" : "rgba(251,146,60,0.12)");
         ctx.setLineDash([6, 4]); ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(chPos.x, chPos.y, ringR, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(eyeChX, eyeChY, ringR, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
 
         ctx.save();
         ctx.strokeStyle = "rgba(253, 224, 71, 0.62)"; ctx.lineWidth = 1.2; ctx.setLineDash([2, 3]);
-        ctx.beginPath(); ctx.arc(chPos.x, chPos.y, errR, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(eyeChX, eyeChY, errR, 0, Math.PI * 2); ctx.stroke();
         ctx.restore();
 
         ctx.beginPath();
-        ctx.moveTo(chPos.x - 14, chPos.y); ctx.lineTo(chPos.x - 4, chPos.y);
-        ctx.moveTo(chPos.x + 4, chPos.y); ctx.lineTo(chPos.x + 14, chPos.y);
-        ctx.moveTo(chPos.x, chPos.y - 14); ctx.lineTo(chPos.x, chPos.y - 4);
-        ctx.moveTo(chPos.x, chPos.y + 4); ctx.lineTo(chPos.x, chPos.y + 14);
+        ctx.moveTo(eyeChX - 14, eyeChY); ctx.lineTo(eyeChX - 4, eyeChY);
+        ctx.moveTo(eyeChX + 4, eyeChY); ctx.lineTo(eyeChX + 14, eyeChY);
+        ctx.moveTo(eyeChX, eyeChY - 14); ctx.lineTo(eyeChX, eyeChY - 4);
+        ctx.moveTo(eyeChX, eyeChY + 4); ctx.lineTo(eyeChX, eyeChY + 14);
         ctx.stroke();
 
         // 下方落點文字保留安全下距，不與彈藥重疊
@@ -1608,7 +1614,7 @@ export function renderArFrame({
           : (rangedName && rangedDist > 0
             ? `${lMeta.icon} 落點 ${aimDist}m (±${errM}m) · 測距 ${rangedName} ${rangedDist}m`
             : `${lMeta.icon} ${lMeta.label} · ${ctrlTag}落點 ${aimDist}m (±${errM}m)`);
-        ctx.fillText(subTxt, chPos.x, chPos.y + Math.max(ringR + 18, 44));
+        ctx.fillText(subTxt, eyeChX, eyeChY + Math.max(ringR + 18, 44));
 
         // 彈藥讀數移至爆圈正右側水平置中，完全錯開下方落點文字
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
@@ -1618,12 +1624,12 @@ export function renderArFrame({
         const ammoText = isShellReloading
           ? (curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`)
           : (isReloading ? `裝填 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s` : `${curAmmo}/${reserveAmmo}`);
-        const ammoX = chPos.x + Math.max(ringR, 26) + 12;
+        const ammoX = eyeChX + Math.max(ringR, 26) + 12;
         ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
         ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
-        ctx.strokeText(ammoText, ammoX, chPos.y);
+        ctx.strokeText(ammoText, ammoX, eyeChY);
         ctx.fillStyle = isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa"));
-        ctx.fillText(ammoText, ammoX, chPos.y);
+        ctx.fillText(ammoText, ammoX, eyeChY);
       } else {
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode ? "∞" : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
@@ -1634,7 +1640,7 @@ export function renderArFrame({
         const showAperture = Boolean(state.ironSightActive) && !isReloading && !isEquipping && !isActioning && !state.riotActive;
 
         if (showAperture) {
-          drawIronSightAperture(ctx, chPos.x, chPos.y, weapon, state, now, viewW, ch);
+          drawIronSightAperture(ctx, eyeChX, eyeChY, weapon, state, now, viewW, ch);
         } else {
           const adrC = getActiveAdrenaline(state, now) === "adrC";
           const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
@@ -1646,21 +1652,21 @@ export function renderArFrame({
           ctx.save();
           ctx.strokeStyle = isLowHpShake ? "rgba(248, 113, 113, 0.58)" : (adrC ? "rgba(96, 165, 250, 0.55)" : "rgba(46, 242, 184, 0.5)");
           ctx.setLineDash([4, 4]); ctx.lineWidth = 1.2;
-          ctx.beginPath(); ctx.arc(chPos.x, chPos.y, spreadPx, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+          ctx.beginPath(); ctx.arc(eyeChX, eyeChY, spreadPx, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
           ctx.strokeStyle = crossCol; ctx.lineWidth = 2;
           const g = Math.min(spreadPx * 0.55, 42);
           ctx.beginPath();
-          ctx.moveTo(chPos.x - g - 8, chPos.y); ctx.lineTo(chPos.x - g, chPos.y);
-          ctx.moveTo(chPos.x + g, chPos.y); ctx.lineTo(chPos.x + g + 8, chPos.y);
-          ctx.moveTo(chPos.x, chPos.y - g - 8); ctx.lineTo(chPos.x, chPos.y - g);
-          ctx.moveTo(chPos.x, chPos.y + g); ctx.lineTo(chPos.x, chPos.y + g + 8);
+          ctx.moveTo(eyeChX - g - 8, eyeChY); ctx.lineTo(eyeChX - g, eyeChY);
+          ctx.moveTo(eyeChX + g, eyeChY); ctx.lineTo(eyeChX + g + 8, eyeChY);
+          ctx.moveTo(eyeChX, eyeChY - g - 8); ctx.lineTo(eyeChX, eyeChY - g);
+          ctx.moveTo(eyeChX, eyeChY + g); ctx.lineTo(eyeChX, eyeChY + g + 8);
           ctx.stroke();
           ctx.fillStyle = isLowHpShake ? "#ef4444" : crossCol;
-          ctx.beginPath(); ctx.arc(chPos.x, chPos.y, 2, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(eyeChX, eyeChY, 2, 0, Math.PI * 2); ctx.fill();
           ctx.restore();
 
           if (zoom >= 1.8 && !isReloading && !isEquipping && !isActioning) {
-            drawScopeBdcTicks(ctx, chPos.x, chPos.y, weapon, zoom, viewW, ch, vrMode, curMods);
+            drawScopeBdcTicks(ctx, eyeChX, eyeChY, weapon, zoom, viewW, ch, vrMode, curMods);
           }
         }
 
@@ -1676,9 +1682,9 @@ export function renderArFrame({
         ctx.textAlign = "right"; ctx.textBaseline = "top";
         ctx.shadowColor = "rgba(0, 0, 0, 0.92)"; ctx.shadowBlur = 4;
         ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
-        ctx.strokeText(ammoText, chPos.x - 28, chPos.y + 26);
+        ctx.strokeText(ammoText, eyeChX - 28, eyeChY + 26);
         ctx.fillStyle = ammoCol;
-        ctx.fillText(ammoText, chPos.x - 28, chPos.y + 26);
+        ctx.fillText(ammoText, eyeChX - 28, eyeChY + 26);
       }
     } catch (_) {} finally { ctx.restore(); }
 
@@ -1725,8 +1731,8 @@ export function renderArFrame({
   };
 
   if (vrMode) {
-    drawEyeOverlay(0);
-    drawEyeOverlay(viewW);
+    drawEyeOverlay(0, 0);
+    drawEyeOverlay(viewW, 1);
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.strokeStyle = "rgba(2, 6, 23, 0.92)";
@@ -1734,6 +1740,6 @@ export function renderArFrame({
     ctx.beginPath(); ctx.moveTo(viewW, 0); ctx.lineTo(viewW, ch); ctx.stroke();
     ctx.restore();
   } else {
-    drawEyeOverlay(0);
+    drawEyeOverlay(0, 0);
   }
 }
