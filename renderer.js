@@ -1046,6 +1046,7 @@ export function renderArFrame({
       : 0;
     const eyeChX = chPos.x + vrReticleShiftX;
     const eyeChY = chPos.y;
+    const eyeBaseCx = chPos.baseCx + vrReticleShiftX;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1543,11 +1544,11 @@ export function renderArFrame({
       });
     } catch (_) {} finally { ctx.restore(); }
 
-    // G) 頭手分離腰射參考點
+    // G) 頭手分離腰射參考點（中心識別藍圈同步 VR 內縮）
     if (chPos.splitActive && !chPos.isAiming) {
       ctx.save();
       ctx.strokeStyle = "rgba(56, 189, 248, 0.42)"; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(chPos.baseCx, chPos.baseCy, 3.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(eyeBaseCx, chPos.baseCy, 3.5, 0, Math.PI * 2); ctx.stroke();
       ctx.restore();
     }
 
