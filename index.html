@@ -820,7 +820,7 @@
             <div class="dg-tool-row" style="margin:0 0 6px 0;align-items:center;flex-wrap:wrap;">
               <button id="btn-ai-pick-indoor" type="button" class="btn-mini ally">🏠 設為室內</button>
               <button id="btn-ai-pick-outdoor" type="button" class="btn-mini">🌲 設為戶外</button>
-              <button id="btn-ai-apply-suggest" type="button" class="btn-mini gold">✨ AI 建議套用</button>
+              <button id="btn-ai-apply-suggest" type="button" class="btn-mini gold">✨ AI 自動判定（鏡頭+位置）</button>
             </div>
             <div id="ai-portal-summary" class="muted small-note" style="margin-bottom:4px;">門框／入口轉換點：尚未掃描</div>
             <label class="toggle-row">
@@ -939,6 +939,59 @@
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div id="calib-list" class="modal-body"></div>
+    </div>
+
+    <!-- V11 全副本／遭遇戰／喪屍圍城 360° 周邊環境掃描與室內外／樓層／門框判讀彈窗 -->
+    <div id="modal-space-scan" class="modal hidden" style="background:rgba(10,16,28,0.86);backdrop-filter:blur(6px);">
+      <div class="modal-head">
+        <h3 id="scan-mode-title">🔄 360° 周邊環境掃描</h3>
+        <button id="btn-scan-close-x" type="button" class="modal-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="muted small-note" style="margin-bottom:8px;">
+          請持手機<b>緩慢旋轉 360° 掃描周邊環境</b>，讓 AI 判讀室內／室外環境與門框／入口上下樓地區（隨時可直接選擇並開戰）。
+        </div>
+
+        <div class="stats-box" style="margin-top:0;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span>🔄 掃描進度</span>
+            <b id="scan-deg-text">0° / 360° (0%)</b>
+          </div>
+          <div style="height:8px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden;margin-bottom:6px;">
+            <div id="scan-progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#38bdf8,#2ef2b8);transition:width 0.18s ease;"></div>
+          </div>
+          <div id="scan-portal-status" class="muted" style="font-size:11px;">🚪 門框／入口偵測：旋轉鏡頭以標記上下樓轉換點</div>
+        </div>
+
+        <div class="muted" style="font-size:11px;margin-bottom:4px;">選擇作戰環境（三選一）：</div>
+        <div class="dg-tool-row" style="margin-bottom:8px;gap:6px;">
+          <button id="btn-scan-opt-indoor" type="button" class="btn-mini ally" style="flex:1;padding:8px 6px;">🏠 室內</button>
+          <button id="btn-scan-opt-outdoor" type="button" class="btn-mini" style="flex:1;padding:8px 6px;">🌲 室外</button>
+          <button id="btn-scan-opt-ai" type="button" class="btn-mini gold" style="flex:1;padding:8px 6px;">✨ AI 判讀</button>
+        </div>
+
+        <div id="scan-ai-result" class="stats-box" style="margin:0 0 8px 0;font-size:12px;">
+          🤖 AI 判讀結果：偵測中…
+        </div>
+
+        <!-- 僅「室內」時顯示樓層選擇，室外自動隱藏 -->
+        <div id="scan-floor-row" class="stats-box hidden" style="margin:0 0 10px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div>
+            <b>🏢 目前所在樓層</b>
+            <div class="muted" style="font-size:11px;">AI 將以掃描到的門框／入口作為上下樓地區</div>
+          </div>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            <button id="btn-scan-floor-down" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
+            <b id="scan-floor-val" style="min-width:38px;text-align:center;font-size:15px;">1F</b>
+            <button id="btn-scan-floor-up" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">+</button>
+          </div>
+        </div>
+
+        <div class="dg-tool-row" style="gap:8px;">
+          <button id="btn-scan-confirm" type="button" class="btn-primary" style="flex:2;">🚀 確認並開始作戰</button>
+          <button id="btn-scan-cancel" type="button" class="btn-secondary" style="flex:1;">取消</button>
+        </div>
+      </div>
     </div>
   </div>
 
