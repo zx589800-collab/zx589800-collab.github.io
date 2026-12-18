@@ -2,6 +2,7 @@
 // GLOBAL AR HUNT V11 - 喪屍圍城系統：5 大喪屍規格、波次生成與特殊行為 (zombie_mode.js)
 // 1. 內建行屍、狂奔喪屍、毒液噴吐者、自爆毒屍、重裝暴君 5 種喪屍
 // 2. 支援無限波次動態難度成長，並與「生化防疫官」造型抗毒被動 (toxinResist) 連動
+// 3. 修復自爆毒屍 (z_bloater) 補掛 isSuicide 與近身 4.2m 穩定引爆與爆炸特效
 // ==========================================================
 import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=9.0";
 import { getEquippedSkinMeta } from "./skins_data.js?v=11.0";
@@ -9,23 +10,24 @@ import { getEquippedSkinMeta } from "./skins_data.js?v=11.0";
 export const ZOMBIE_ARCHETYPES = {
   z_walker: {
     kind: "z_walker", name: "感染行屍", hp: 95, armor: 0, dmg: 10,
-    range: 4.2, attackMs: 1450, speedMps: 1.9, minWave: 1,
+    range: 4.2, preferredRange: 3.2, attackMs: 1450, speedMps: 1.9, minWave: 1,
   },
   z_runner: {
     kind: "z_runner", name: "狂奔喪屍", hp: 75, armor: 0, dmg: 12,
-    range: 4.0, attackMs: 1150, speedMps: 4.1, minWave: 1,
+    range: 4.0, preferredRange: 3.0, attackMs: 1150, speedMps: 4.1, minWave: 1,
   },
   z_spitter: {
     kind: "z_spitter", name: "毒液噴吐者", hp: 85, armor: 0, dmg: 13,
-    range: 22, attackMs: 2400, speedMps: 2.1, minWave: 2, isToxic: true,
+    range: 22, preferredRange: 15, attackMs: 2400, speedMps: 2.1, minWave: 2, isToxic: true,
   },
   z_bloater: {
     kind: "z_bloater", name: "自爆毒屍", hp: 130, armor: 20, dmg: 28,
-    range: 4.8, attackMs: 1600, speedMps: 2.4, minWave: 2, isToxic: true, isBloater: true,
+    range: 4.8, preferredRange: 2.5, attackMs: 1600, speedMps: 2.5, minWave: 2,
+    isToxic: true, isBloater: true, isSuicide: true,
   },
   z_brute: {
     kind: "z_brute", name: "重裝暴君", hp: 360, armor: 140, dmg: 24,
-    range: 5.2, attackMs: 1800, speedMps: 2.6, minWave: 3, isBoss: true,
+    range: 5.2, preferredRange: 3.6, attackMs: 1800, speedMps: 2.6, minWave: 3, isBoss: true,
   },
 };
 
@@ -50,6 +52,7 @@ export function createZombieMob(kind, centerLat, centerLng, wave = 1, floor = 1,
     isZombieHordeMob: true,
     isToxic: Boolean(cfg.isToxic),
     isBloater: Boolean(cfg.isBloater),
+    isSuicide: Boolean(cfg.isSuicide || cfg.isBloater),
     isBoss: Boolean(cfg.isBoss),
     tier,
     name: cfg.name,
@@ -66,6 +69,7 @@ export function createZombieMob(kind, centerLat, centerLng, wave = 1, floor = 1,
     maxArmor,
     dmg,
     range: cfg.range,
+    preferredRange: cfg.preferredRange || 3.2,
     attackMs: cfg.attackMs,
     speedMps: cfg.speedMps,
     nextAttackAt: now + 1500 + idx * 350,
@@ -100,13 +104,20 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
 
   for (const mob of state.dungeonEnemies) {
     if (!mob || !mob.isZombie || !mob.isBloater || mob.exploded) continue;
-    const dist = distMeters(state.lat, state.lng, mob.dispLat ?? mob.lat, mob.dispLng ?? mob.lng);
-    const shouldExplode = mob.hp <= 0 || (mob.hp > 0 && now >= (mob.stunUntil || 0) && dist <= 3.8);
+    const mobLat = mob.dispLat ?? mob.lat;
+    const mobLng = mob.dispLng ?? mob.lng;
+    const dist = distMeters(state.lat, state.lng, mobLat, mobLng);
+    const proximityTrigger = mob.hp > 0 && now >= (mob.stunUntil || 0) && dist <= 4.2;
+    const shouldExplode = mob.hp <= 0 || proximityTrigger;
     if (!shouldExplode) continue;
 
     mob.exploded = true;
     mob.hp = 0;
     callbacks.playTone?.("explosion");
+
+    if (Array.isArray(state.explosions)) {
+      state.explosions.push({ lat: mobLat, lng: mobLng, startMs: now, endMs: now + 560 });
+    }
 
     if (dist <= 9.5 && now >= (state.deadUntil || 0)) {
       const raw = Math.round((mob.dmg || 28) * clamp(1 - dist / 11, 0.35, 1));
@@ -114,6 +125,8 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
       callbacks.onPlayerHit?.(finalDmg, "自爆毒屍毒爆", "torso", { isExplosive: true, isPve: true });
       if (toxinResist > 0) {
         callbacks.showToast?.(`☣️ 生化防護服減免毒爆傷害 -${Math.round(toxinResist * 100)}%！`, 1600);
+      } else if (proximityTrigger) {
+        callbacks.showToast?.("💥 自爆毒屍近身引爆毒霧！", 1600);
       }
     }
   }
