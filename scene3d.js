@@ -2,7 +2,7 @@
 // GLOBAL AR HUNT v10.5 - Three.js 雙層 3D 渲染底座 (scene3d.js)
 // 1. 單一透明 WebGL 畫布 (#ar-3d-canvas) 同時驅動「AR 世界場景」與「第一人稱武器場景」
 // 2. 方案一 DEM 隱藏高程支援：geoToWorldPos 支援戶外地表高程差 (elevDiffM) 與室內樓層差 (floorDiff)
-// 3. 新增 VR 雙眼 SBS 立體渲染（左右眼雙視口＋IPD 瞳距視差），渲染後自動歸中矩陣維持精準命中
+// 3. 新增 VR 雙眼 SBS 立體渲染（左右眼雙視口＋IPD 瞳距視差與收斂），渲染後自動歸中矩陣維持精準命中
 // 4. 新增頭手分離 3D 槍口指向連動 (setViewmodelAimOffset)，全槍械與槍口火光／曳光彈即時跟隨分離準心
 // ==========================================================
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
@@ -16,6 +16,8 @@ const EYE_HEIGHT_M = 1.55;
 const _vProj = new THREE.Vector3();
 const _vCam = new THREE.Vector3();
 const _vRight = new THREE.Vector3();
+const _vTarget = new THREE.Vector3();
+const _mOrigProj = new THREE.Matrix4();
 
 const engine = {
   ready: false,
@@ -35,6 +37,8 @@ const engine = {
   curFovV: 72,
   vrMode: false,
   ipdMm: 64,
+  vrParallaxScale: 2.2,
+  vrConvergenceM: 12,
   vmAimNormX: 0,
   vmAimNormY: 0,
 };
@@ -121,15 +125,26 @@ export function getWorldCameraFovDeg() {
 }
 
 // ── v10.5 VR 雙眼 SBS 立體渲染設定 ──
-export function setVrRenderOptions({ enabled, ipdMm } = {}) {
+export function setVrRenderOptions({ enabled, ipdMm, parallaxScale, convergenceM } = {}) {
   if (typeof enabled === "boolean") engine.vrMode = enabled;
   if (typeof ipdMm === "number" && Number.isFinite(ipdMm)) {
     engine.ipdMm = Math.max(48, Math.min(78, ipdMm));
   }
+  if (typeof parallaxScale === "number" && Number.isFinite(parallaxScale)) {
+    engine.vrParallaxScale = Math.max(0.5, Math.min(4.0, parallaxScale));
+  }
+  if (typeof convergenceM === "number" && Number.isFinite(convergenceM)) {
+    engine.vrConvergenceM = Math.max(2, Math.min(60, convergenceM));
+  }
 }
 
 export function getVrRenderOptions() {
-  return { enabled: engine.vrMode, ipdMm: engine.ipdMm };
+  return {
+    enabled: engine.vrMode,
+    ipdMm: engine.ipdMm,
+    parallaxScale: engine.vrParallaxScale,
+    convergenceM: engine.vrConvergenceM,
+  };
 }
 
 // ── v10.5 頭手分離 3D 第一人稱槍口偏移（normX: -0.4~0.4 右正；normY: -0.35~0.35 下正） ──
@@ -264,7 +279,25 @@ export function projectWorldPointToScreen(x, y, z, cw, ch) {
   };
 }
 
-// ── 每幀執行雙層 3D 渲染（支援一般單屏 與 VR 雙眼 SBS 立體視差） ──
+function applyOffAxisProjection(cam, eyeOffsetM, convergenceM) {
+  _mOrigProj.copy(cam.projectionMatrix);
+  const near = cam.near;
+  const far = cam.far;
+  const top = near * Math.tan(DEG2RAD * cam.fov * 0.5);
+  const bottom = -top;
+  const right = top * cam.aspect;
+  const left = -right;
+  const frustumShift = -(eyeOffsetM * near) / Math.max(1.0, convergenceM);
+  cam.projectionMatrix.makePerspective(left + frustumShift, right + frustumShift, top, bottom, near, far);
+  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+}
+
+function restoreProjection(cam) {
+  cam.projectionMatrix.copy(_mOrigProj);
+  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+}
+
+// ── 每幀執行雙層 3D 渲染（支援一般單屏 與 VR 雙眼 SBS 立體視差＋收斂對齊） ──
 export function renderScene3D(cw, ch) {
   if (!engine.ready || !cw || !ch) return;
   ensureRendererSize(cw, ch);
@@ -285,13 +318,21 @@ export function renderScene3D(cw, ch) {
     return;
   }
 
-  // VR 雙眼 SBS 立體視差渲染
+  // VR 雙眼 SBS 立體視差與離軸收斂渲染（改善 VRG Pro 鏡片融像）
   const halfW = Math.floor(cw * 0.5);
   const rightW = Math.max(1, cw - halfW);
-  const halfIpd = (engine.ipdMm || 64) * 0.0005; // 毫米轉公尺再取半
+  const baseHalfIpd = (engine.ipdMm || 64) * 0.0005;
+  const halfIpd = baseHalfIpd * (engine.vrParallaxScale || 2.2);
   const wCam = engine.worldCamera;
   const vCam = engine.vmCamera;
-  _vRight.set(1, 0, 0).applyQuaternion(wCam.quaternion);
+  const origPos = wCam.position.clone();
+  const origQuat = wCam.quaternion.clone();
+
+  _vRight.set(1, 0, 0).applyQuaternion(origQuat);
+  _vTarget.copy(origPos).addScaledVector(
+    new THREE.Vector3(0, 0, -1).applyQuaternion(origQuat),
+    engine.vrConvergenceM || 12
+  );
 
   r.setScissorTest(false);
   r.setViewport(0, 0, cw, ch);
@@ -301,13 +342,17 @@ export function renderScene3D(cw, ch) {
   // 左眼
   r.setViewport(0, 0, halfW, ch);
   r.setScissor(0, 0, halfW, ch);
-  wCam.position.copy(_vRight).multiplyScalar(-halfIpd);
+  wCam.position.copy(origPos).addScaledVector(_vRight, -halfIpd);
+  wCam.lookAt(_vTarget);
+  applyOffAxisProjection(wCam, -halfIpd, engine.vrConvergenceM || 12);
   wCam.updateMatrixWorld(true);
   if (engine.worldRoot.children.length > 0) {
     r.render(engine.worldScene, wCam);
     r.clearDepth();
   }
-  vCam.position.set(-halfIpd * 0.42, 0, 0);
+  restoreProjection(wCam);
+
+  vCam.position.set(-halfIpd * 0.25, 0, 0);
   vCam.updateMatrixWorld(true);
   if (engine.vmRoot.children.length > 0) {
     r.render(engine.vmScene, vCam);
@@ -316,13 +361,17 @@ export function renderScene3D(cw, ch) {
   // 右眼
   r.setViewport(halfW, 0, rightW, ch);
   r.setScissor(halfW, 0, rightW, ch);
-  wCam.position.copy(_vRight).multiplyScalar(halfIpd);
+  wCam.position.copy(origPos).addScaledVector(_vRight, halfIpd);
+  wCam.lookAt(_vTarget);
+  applyOffAxisProjection(wCam, halfIpd, engine.vrConvergenceM || 12);
   wCam.updateMatrixWorld(true);
   if (engine.worldRoot.children.length > 0) {
     r.render(engine.worldScene, wCam);
     r.clearDepth();
   }
-  vCam.position.set(halfIpd * 0.42, 0, 0);
+  restoreProjection(wCam);
+
+  vCam.position.set(halfIpd * 0.25, 0, 0);
   vCam.updateMatrixWorld(true);
   if (engine.vmRoot.children.length > 0) {
     r.render(engine.vmScene, vCam);
@@ -330,6 +379,7 @@ export function renderScene3D(cw, ch) {
 
   // 渲染結束後歸中雙相機，避免影響 2D 投影與射擊命中計算
   wCam.position.set(0, 0, 0);
+  wCam.quaternion.copy(origQuat);
   wCam.updateMatrixWorld(true);
   vCam.position.set(0, 0, 0);
   vCam.updateMatrixWorld(true);
