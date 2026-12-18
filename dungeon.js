@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 副本輪替、NPC 任務、巡邏載具、60 秒遭遇戰與喪屍圍城 (dungeon.js)
 // 1. 新增「🧟 喪屍圍城 (Zombie Horde)」無限波次生存模式（每日限 3 次，守住第 1 波即扣次）
-// 2. 串接 zombie_mode.js?v=11.0（5 大喪屍與毒爆行為）並保留 mob_ai.js?v=10.5.3 所有既有敵軍
+// 2. 串接 zombie_mode.js?v=11.0 與 mob_ai.js?v=11.0，修正自爆毒屍死亡／近身毒爆順序
 // 3. 完整保留公園副本輪替、大型公園 24H 突圍、NPC 任務、7 種載具與每日 3 次 60 秒遭遇戰
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
@@ -18,7 +18,7 @@ import {
   buildBossSummonMobs, rescaleMobsForTeamCount, recordMobAggro,
   selectMobTarget, stepMedicHeal, stepMobMovement, stepSpecialMobBehaviors,
   serializeMobs, deserializeMobs, rollRandomDropItems,
-} from "./mob_ai.js?v=10.5.3";
+} from "./mob_ai.js?v=11.0";
 import {
   buildZombieWaveMobs, stepZombieBehaviors,
 } from "./zombie_mode.js?v=11.0";
@@ -966,7 +966,6 @@ export function getModeReward(modeId, difficulty, isLeader = true, isTest = fals
   const r = mode.rewards?.[difficulty] || mode.rewards?.normal || { coins: 40, pts: 10, dropMin: 0, dropMax: 0 };
   return { coins: r.coins || 0, pts: isLeader ? (r.pts || 0) : (r.memberPts != null ? r.memberPts : (r.pts || 0)), dropMin: r.dropMin || 0, dropMax: r.dropMax || 0 };
 }
-
 function grantSkirmishSimpleSupply(st) {
   if (!st) return "";
   const roll = Math.random();
@@ -1380,8 +1379,9 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
     vehicle.deployedTroops = true;
     const st = ctx.getState?.();
     if (st && Array.isArray(st.dungeonEnemies)) {
+      const activeFloor = st.aiMode === "indoor" ? (st.floor || 1) : 1;
       ["rusher", "grunt"].forEach((k, i) => {
-        const mob = createMobFromArchetype(k, vehicle.lat, vehicle.lng, [Math.max(1, (vehicle.tier || 2) - 1), vehicle.tier || 3], 1.0, st.floor || 1, now, 300 + i);
+        const mob = createMobFromArchetype(k, vehicle.lat, vehicle.lng, [Math.max(1, (vehicle.tier || 2) - 1), vehicle.tier || 3], 1.0, activeFloor, now, 300 + i);
         mob.isExtractionMob = Boolean(vehicle.isExtractionPatrol);
         st.dungeonEnemies.push(mob);
       });
@@ -1537,7 +1537,8 @@ function spawnNextRoadMissionTarget(st, rm) {
     ctx.showToast?.(`🎯 任務目標 (${rm.done + 1}/${rm.goal})：物資箱位於 ${rel.arrow}${rel.label}(${cardZh}) ${d}m`, 2800);
   } else {
     const now = ctx.now();
-    const mob = createMobFromArchetype(Math.random() < 0.5 ? "grunt" : "flanker", roadPt.lat, roadPt.lng, [1, 3], 1.0, st.floor || 1, now, rm.done);
+    const activeFloor = st.aiMode === "indoor" ? (st.floor || 1) : 1;
+    const mob = createMobFromArchetype(Math.random() < 0.5 ? "grunt" : "flanker", roadPt.lat, roadPt.lng, [1, 3], 1.0, activeFloor, now, rm.done);
     mob.lat = roadPt.lat; mob.lng = roadPt.lng; mob.dispLat = roadPt.lat; mob.dispLng = roadPt.lng;
     mob.dmg = clamp(Math.round((mob.dmg || 14) * 0.52), 8, 15);
     mob.attackMs = Math.max(1650, Math.round((mob.attackMs || 1500) * 1.12));
@@ -1612,6 +1613,7 @@ function stepExtractionParkMode(state, now) {
   const teamCount = Math.max(1, Math.floor(Number(dg.teamCount || 1)));
   const extraMembers = teamCount - 1;
   const teamMult = 1 + extraMembers * 0.45;
+  const activeFloor = state.aiMode === "indoor" ? (state.floor || 1) : 1;
 
   if (v9Scene.extractionRunId !== dg.runId) {
     v9Scene.extractionRunId = dg.runId;
@@ -1713,7 +1715,7 @@ function stepExtractionParkMode(state, now) {
       const spawnCnt = Math.min(maxAliveMobs - aliveMobs, 1 + Math.floor(Math.random() * 2) + (teamCount >= 3 ? 1 : 0));
       for (let i = 0; i < spawnCnt; i++) {
         const k = pool[Math.floor(Math.random() * pool.length)];
-        const mob = createMobFromArchetype(k, state.lat, state.lng, extRange, teamMult, state.floor || 1, now, 200 + i);
+        const mob = createMobFromArchetype(k, state.lat, state.lng, extRange, teamMult, activeFloor, now, 200 + i);
         mob.isExtractionMob = true;
         state.dungeonEnemies.push(mob);
       }
@@ -1765,10 +1767,8 @@ function stepRandomFieldEvents(state, now) {
 
 export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
   if (!state || !state.inGame) return;
-  stepExtractionParkMode(state, now);
-  stepZombieHordeMode(state, now);
-  stepSkirmishMode(state, now);
-  stepRandomFieldEvents(state, now);
+
+  // 先執行自爆／毒爆特殊行為，再由波次結算移除陣亡敵軍，避免自爆毒屍遭擊殺時跳過死亡毒爆
   stepSpecialMobBehaviors(state, now, {
     playTone: ctx.playTone,
     showToast: ctx.showToast,
@@ -1779,6 +1779,11 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
     showToast: ctx.showToast,
     onPlayerHit: ctx.onPlayerHit,
   });
+
+  stepExtractionParkMode(state, now);
+  stepZombieHordeMode(state, now);
+  stepSkirmishMode(state, now);
+  stepRandomFieldEvents(state, now);
 
   if (v9Scene.bounty && now > v9Scene.bounty.expiresAt) {
     v9Scene.bounty = null;
