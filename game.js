@@ -2,7 +2,7 @@
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js)
 // 1. 串接喪屍圍城 (ZOMBIE_DAILY_MAX / startZombieHordeRun / isZombieHordeActive) 與右上角快捷按鈕
 // 2. 導入 11km 九宮格地理分區即時同步 (geoCell)、國家級戰術地圖視野與全球／五大洲 6 分頁排行（含 Google/遊客標章）
-// 3. 串接 analytics.js?v=11.0（內建瀏覽器防呆提示＋5 節點新手漏斗紀錄）、dev_tools.js?v=11.0 與 vision_ai.js?v=11.0（室內外判定／樓層／門框轉換點）
+// 3. 串接 analytics.js?v=11.0、dev_tools.js?v=11.0 與 vision_ai.js?v=11.0（360° 掃描／室內外 AI 判讀／門框轉換點／防卡頓）
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -102,6 +102,8 @@ import {
 import {
   initVisionAi, resetCoverSampleState, syncAiModeUi, setAiVisionMode,
   setSpaceFloor, detectEnvironmentSuggestion,
+  startSpaceScan360, stepSpaceScan360, stopSpaceScan360, getSpaceScanState,
+  applyAutoEnvMode, stepDynamicEnvCheck,
   stepPersonAiDetection, captureSelfClothingFeature, sampleCoverCamera,
 } from "./vision_ai.js?v=11.0";
 import {
@@ -127,6 +129,13 @@ let lastGeoCheckMs = 0, lastCountryFetchMs = 0, lastPortalSummaryMs = 0, activeG
 let currentRankScope = "global";
 const rankCache = new Map();
 let selectedDungeonSite = null, adTimerId = null, adState = null;
+
+// ── V11 360° 周邊環境掃描流程狀態與雷達降頻計數 ──
+let pendingScanLaunch = null;
+let scanChoiceMode = "ai";
+let scanFloorVal = 1;
+let lastScanUiMs = 0;
+let radarFrameCount = 0;
 
 function getActiveFovHNow() {
   const canvas = $("ar-canvas");
@@ -444,6 +453,10 @@ function openModal(id) {
 }
 
 function closeAllModals() {
+  if (getSpaceScanState().active) {
+    stopSpaceScan360(false);
+    pendingScanLaunch = null;
+  }
   const bd = $("modal-backdrop");
   if (!bd) return;
   bd.classList.add("hidden");
@@ -458,6 +471,109 @@ function isAnyModalOpen() {
     || (npcBox && !npcBox.classList.contains("hidden"))
     || isTacMapOpen()
   );
+}
+
+// ── V11 360° 周邊環境掃描與室內／室外／AI 判讀彈窗流程（套用至所有副本、遭遇戰與喪屍圍城） ──
+function getEffectiveScanMode(scanSt = getSpaceScanState()) {
+  if (scanChoiceMode === "indoor") return "indoor";
+  if (scanChoiceMode === "outdoor") return "outdoor";
+  return scanSt?.suggestion?.mode === "indoor" ? "indoor" : "outdoor";
+}
+
+function renderSpaceScanUi(scanSt = getSpaceScanState()) {
+  const effMode = getEffectiveScanMode(scanSt);
+  const sug = scanSt.suggestion || detectEnvironmentSuggestion(false);
+  const aiLabel = sug.mode === "indoor" ? "🏠 室內" : "🌲 室外";
+  const confPct = Math.round(clamp((sug.confidence || 0.6) * 100, 50, 99));
+
+  if ($("scan-deg-text")) {
+    $("scan-deg-text").textContent = `${scanSt.accumDeg}° / 360° (${scanSt.pct}%)${scanSt.completed ? " ✅" : ""}`;
+  }
+  if ($("scan-progress-fill")) {
+    $("scan-progress-fill").style.width = `${scanSt.pct}%`;
+  }
+  if ($("scan-portal-status")) {
+    $("scan-portal-status").textContent = scanSt.doorCount > 0
+      ? `🚪 AI 已偵測 ${scanSt.doorCount} 處門框／入口轉換點（將作為上下樓地區）`
+      : "🚪 門框／入口偵測：旋轉鏡頭以標記上下樓轉換點（無門口將以可通行入口代替）";
+  }
+
+  const pickLabel = scanChoiceMode === "ai"
+    ? `目前套用：AI 判讀（${aiLabel}）`
+    : (scanChoiceMode === "indoor" ? "目前套用：手動指定 🏠 室內" : "目前套用：手動指定 🌲 室外");
+  if ($("scan-ai-result")) {
+    $("scan-ai-result").textContent = `🤖 AI 判讀結果：${aiLabel}（${confPct}% · ${sug.reason || "環境分析中"}）｜${pickLabel}`;
+  }
+
+  const btnIn = $("btn-scan-opt-indoor");
+  const btnOut = $("btn-scan-opt-outdoor");
+  const btnAi = $("btn-scan-opt-ai");
+  if (btnIn) btnIn.style.outline = scanChoiceMode === "indoor" ? "2px solid #2ef2b8" : "none";
+  if (btnOut) btnOut.style.outline = scanChoiceMode === "outdoor" ? "2px solid #38bdf8" : "none";
+  if (btnAi) btnAi.style.outline = scanChoiceMode === "ai" ? "2px solid #facc15" : "none";
+
+  const floorRow = $("scan-floor-row");
+  if (floorRow) {
+    const showFloor = effMode === "indoor";
+    floorRow.classList.toggle("hidden", !showFloor);
+    floorRow.style.display = showFloor ? "flex" : "none";
+  }
+  if ($("scan-floor-val")) $("scan-floor-val").textContent = `${scanFloorVal}F`;
+}
+
+function openSpaceScanModal(launchConfig) {
+  if (!launchConfig) return;
+  if (launchConfig.kind === "skirmish" || launchConfig.kind === "zombie") {
+    if (state.inDungeon) { showToast("🚫 副本進行中無法啟動此模式", 1800); return; }
+    if (isSkirmishActive()) { showToast("⚡ 遭遇戰進行中", 1600); return; }
+    if (isZombieHordeActive()) { showToast("🧟 喪屍圍城進行中", 1600); return; }
+  } else if (launchConfig.kind === "dungeon") {
+    if (isSkirmishActive()) { showToast("⚡ 請先完成或撤出目前的 60 秒遭遇戰再進入副本", 2000); return; }
+    if (isZombieHordeActive()) { showToast("🧟 請先撤離目前的喪屍圍城再進入副本", 2000); return; }
+  }
+
+  pendingScanLaunch = launchConfig;
+  scanChoiceMode = "ai";
+  scanFloorVal = clamp(Number(state.floor || 1), -5, 99);
+  if ($("scan-mode-title")) {
+    $("scan-mode-title").textContent = `🔄 360° 環境掃描 · ${launchConfig.title || "作戰準備"}`;
+  }
+  const st = startSpaceScan360();
+  openModal("modal-space-scan");
+  renderSpaceScanUi(st);
+}
+
+function cancelSpaceScanModal() {
+  stopSpaceScan360(false);
+  pendingScanLaunch = null;
+  closeAllModals();
+}
+
+async function confirmSpaceScanAndLaunch() {
+  const launch = pendingScanLaunch;
+  pendingScanLaunch = null;
+  const scanSt = stopSpaceScan360(true);
+  const effMode = getEffectiveScanMode(scanSt);
+  closeAllModals();
+
+  await applyAutoEnvMode({
+    forceMode: effMode,
+    floor: effMode === "indoor" ? scanFloorVal : 1,
+    lightweight: true,
+    silent: false,
+  });
+  updateHudDom();
+
+  if (!launch) return;
+  if (launch.kind === "skirmish") {
+    const res = startSkirmishRun(state);
+    if (!res.ok && res.error) showToast(`⚠️ ${res.error}`, 2400);
+  } else if (launch.kind === "zombie") {
+    const res = startZombieHordeRun(state);
+    if (!res.ok && res.error) showToast(`⚠️ ${res.error}`, 2400);
+  } else if (launch.kind === "dungeon") {
+    await enterDungeon(Boolean(launch.useKey), Boolean(launch.isJoin));
+  }
 }
 
 // ── Firebase 連線、雲端讀寫與多開守衛 ──
@@ -1331,10 +1447,6 @@ async function enterDungeon(useKey = false, isJoin = false) {
   if (!res.ok) { showToast(`⚠️ ${res.error}`, 2400); return; }
   if (res.consumedKey && res.consumedKeyId && !state.devTestMode) state.inv[res.consumedKeyId] = Math.max(0, (state.inv[res.consumedKeyId] || 0) - 1);
 
-  if (state.aiMode === "indoor") {
-    state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.floor = 1; syncAiModeUi();
-  }
-
   state.preDungeonVitals = { hp: state.hp, armorHp: state.armorHp };
   state.testSnapshot = site.isTest ? createVitalsSnapshot() : null;
   state.shieldOn = false; state.preRaidLoadoutIds = state.loadoutIds.slice();
@@ -1344,6 +1456,7 @@ async function enterDungeon(useKey = false, isJoin = false) {
   const spawnLat = v.modeId === "extraction" ? state.lat : site.lat;
   const spawnLng = v.modeId === "extraction" ? state.lng : site.lng;
   const teamCount = getDungeonTeamCount(now);
+  const activeFloor = state.aiMode === "indoor" ? Number(state.floor || 1) : 1;
 
   state.inDungeon = true;
   state.dungeon = {
@@ -1351,7 +1464,7 @@ async function enterDungeon(useKey = false, isJoin = false) {
     wave: 1, maxWaves: modeInfo.waves || 1, isHost: !isJoin, teamCount,
     prevCooldownUntil: res.prevCooldownUntil || 0, spectating: false, wipeEndAt: 0, lootReady: false,
   };
-  state.dungeonEnemies = buildWaveMobs(v.modeId, v.difficulty, 1, spawnLat, spawnLng, teamCount, 1, now);
+  state.dungeonEnemies = buildWaveMobs(v.modeId, v.difficulty, 1, spawnLat, spawnLng, teamCount, activeFloor, now);
 
   closeAllModals(); closeTacMap(); playTone("hit");
   const teamTag = teamCount > 1 ? `（${teamCount} 人組隊動態難度）` : "";
@@ -1473,7 +1586,7 @@ function resolveMobHitZone(mob) {
 function stepFieldMobsAi(now, dt) {
   if (state.inDungeon || !Array.isArray(state.dungeonEnemies) || state.dungeonEnemies.length === 0) return;
   if (now < (state.deadUntil || 0)) return;
-  const aliveTargets = [{ uid: state.uid, lat: state.lat, lng: state.lng }];
+  const aliveTargets = [{ uid: state.uid, lat: state.lat, lng: state.lng, floor: state.aiMode === "indoor" ? (state.floor || 1) : 1 }];
 
   for (const mob of state.dungeonEnemies) {
     if (!mob || mob.hp <= 0 || now < (mob.stunUntil || 0)) continue;
@@ -1508,12 +1621,13 @@ function stepDungeonAi(now, dt) {
     showToast(`👥 隊伍增至 ${curTeamCount} 人，敵軍強度已動態提升！`, 2000);
   }
 
+  const activeFloor = state.aiMode === "indoor" ? Number(state.floor || 1) : 1;
   const aliveMobs = state.dungeonEnemies.filter((m) => m.hp > 0);
   if (aliveMobs.length === 0) {
     if (dg.modeId === "extraction") return;
     if (dg.wave < dg.maxWaves) {
       dg.wave += 1;
-      state.dungeonEnemies = buildWaveMobs(dg.modeId, dg.difficulty, dg.wave, dg.site.lat, dg.site.lng, dg.teamCount || 1, 1, now);
+      state.dungeonEnemies = buildWaveMobs(dg.modeId, dg.difficulty, dg.wave, dg.site.lat, dg.site.lng, dg.teamCount || 1, activeFloor, now);
       showToast(`⚔️ 第 ${dg.wave}/${dg.maxWaves} 波敵軍來襲！`, 2200);
       return;
     }
@@ -1522,7 +1636,7 @@ function stepDungeonAi(now, dt) {
     return;
   }
 
-  const aliveTargets = [{ uid: state.uid, lat: state.lat, lng: state.lng }];
+  const aliveTargets = [{ uid: state.uid, lat: state.lat, lng: state.lng, floor: activeFloor }];
   let bossCharging = false;
   for (const mob of aliveMobs) {
     if (now < (mob.stunUntil || 0)) continue;
@@ -1538,7 +1652,7 @@ function stepDungeonAi(now, dt) {
       if (mob.hp / Math.max(1, mob.maxHp) <= 0.35 && !mob.enraged) { mob.enraged = true; showToast("🔥 首領進入狂暴狀態！移速與攻速提升！", 2200); }
       if (Array.isArray(mob.summonMarks) && mob.summonMarks.length > 0 && mob.hp / Math.max(1, mob.maxHp) <= mob.summonMarks[0]) {
         mob.summonMarks.shift();
-        state.dungeonEnemies.push(...buildBossSummonMobs(dg.difficulty, mob.lat, mob.lng, dg.teamCount || 1, 1, now));
+        state.dungeonEnemies.push(...buildBossSummonMobs(dg.difficulty, mob.lat, mob.lng, dg.teamCount || 1, activeFloor, now));
         showToast("⚠️ 首領召喚了增援部隊！", 2000);
       }
       if (mob.chargeEndAt && now >= mob.chargeEndAt) {
@@ -1811,7 +1925,7 @@ async function loadAndRenderRankModal(scope = "global") {
   }
 }
 
-// ── 動態掛載「🧟 喪屍圍城」按鈕於「⚡ 遭遇戰」旁（免改 index.html） ──
+// ── 動態掛載「🧟 喪屍圍城」按鈕於「⚡ 遭遇戰」旁（點開先進入 360° 環境掃描） ──
 function ensureZombieHordeButton() {
   let btn = $("btn-zombie-horde");
   if (btn) return btn;
@@ -1827,8 +1941,7 @@ function ensureZombieHordeButton() {
   btn.textContent = `🧟 喪屍圍城 (${ZOMBIE_DAILY_MAX}/${ZOMBIE_DAILY_MAX})`;
   btn.addEventListener("click", () => {
     unlockAudio();
-    const res = startZombieHordeRun(state);
-    if (!res.ok && res.error) showToast(`⚠️ ${res.error}`, 2400);
+    openSpaceScanModal({ kind: "zombie", title: "喪屍圍城" });
   });
   skBtn.insertAdjacentElement("afterend", btn);
   return btn;
@@ -2153,16 +2266,16 @@ function updateHudDom() {
 
   $("floor-ctrl-wrap")?.classList.toggle("hidden", state.aiMode !== "indoor");
   if ($("hud-floor")) $("hud-floor").textContent = `${state.floor || 1}F`;
-  if ($("ai-portal-summary") && (now - lastPortalSummaryMs >= 500 || lastPortalSummaryMs === 0)) {
+  if ($("ai-portal-summary") && (now - lastPortalSummaryMs >= 750 || lastPortalSummaryMs === 0)) {
     lastPortalSummaryMs = now;
     const portals = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [];
-    const sug = detectEnvironmentSuggestion();
-    const sugLabel = sug.mode === "indoor" ? "室內" : "戶外";
+    const sug = detectEnvironmentSuggestion(false);
+    const sugLabel = sug.mode === "indoor" ? "室內" : "室外";
     if (portals.length > 0) {
       const pTxt = portals.map((p) => `${p.label}(${p.floor || state.floor || 1}F)`).join("、");
-      $("ai-portal-summary").textContent = `AI 建議：${sugLabel}（${sug.reason}） · 轉換點：${pTxt}`;
+      $("ai-portal-summary").textContent = `AI 判定：${sugLabel}（${sug.reason}） · 轉換點：${pTxt}`;
     } else {
-      $("ai-portal-summary").textContent = `AI 建議：${sugLabel}（${sug.reason}） · 轉換點：有門口設門外為樓梯，無門口設可通行入口為樓梯`;
+      $("ai-portal-summary").textContent = `AI 判定：${sugLabel}（${sug.reason}） · 轉換點：有門口設門外為樓梯，無門口設可通行入口為樓梯`;
     }
   }
   if ($("hud-gps")) $("hud-gps").textContent = state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內";
@@ -2463,6 +2576,15 @@ function mainLoop(ts) {
 
   stepGamepad(state, dt, now);
 
+  // V11 360° 環境掃描進行中：即時累積旋轉角度與門框偵測並更新 UI
+  if (getSpaceScanState().active) {
+    const scanSt = stepSpaceScan360(now);
+    if (now - lastScanUiMs >= 120) {
+      lastScanUiMs = now;
+      renderSpaceScanUi(scanSt);
+    }
+  }
+
   if (state.devTestMode && state.devGodMode) { state.hp = MAX_HP; state.deadUntil = 0; }
   if (state.testVehicleSnapshot && !state.inDungeon && (state.hp <= 0 || state.deadUntil > now)) restoreTestVehicleSnapshot("測試載具戰敗");
   if (state.actionFx && now >= state.actionFx.endAt) state.actionFx = null;
@@ -2478,7 +2600,9 @@ function mainLoop(ts) {
     state.hpRegenActive = false;
   }
 
-  sampleCoverCamera(now); stepPersonAiDetection(now);
+  sampleCoverCamera(now);
+  stepPersonAiDetection(now);
+  stepDynamicEnvCheck(now);
 
   if (state.pendingCompassNudge) {
     const step = clamp(state.pendingCompassNudge, -0.35, 0.35);
@@ -2596,7 +2720,11 @@ function mainLoop(ts) {
     medkitPickupM: MEDKIT_PICKUP_M, medkitHeal: MEDKIT_HEAL,
     riotMaxHp: RIOT_MAX_HP, rocketBlastM: ROCKET_BLAST_M, calcRocketDamage, dungeonSites: sites,
   });
-  if (!state.vrMode) drawRadar(state, now, ROCKET_BLAST_M, sites, w);
+
+  // 雷達降頻至每 3 幀繪製一次（約 20fps），顯著降低喪屍圍城與副本戰鬥卡頓
+  radarFrameCount = (radarFrameCount + 1) % 3;
+  if (!state.vrMode && radarFrameCount === 0) drawRadar(state, now, ROCKET_BLAST_M, sites, w);
+
   updateSupplyAndBuffTimers(state, now);
   if (isTacMapOpen()) updateTacMap(state, false);
   if (Math.floor(ts / 250) !== Math.floor((ts - dt * 1000) / 250)) { verifyAntiTamperIntegrity(); updateHudDom(); }
@@ -2796,6 +2924,32 @@ function bindUiEvents() {
   on("btn-settings-close", "click", closeAllModals);
   on("modal-backdrop", "click", (e) => { if (e.target.id === "modal-backdrop") closeAllModals(); });
 
+  // V11 360° 周邊環境掃描彈窗事件
+  on("btn-scan-close-x", "click", cancelSpaceScanModal);
+  on("btn-scan-cancel", "click", cancelSpaceScanModal);
+  on("btn-scan-confirm", "click", confirmSpaceScanAndLaunch);
+  on("btn-scan-opt-indoor", "click", () => {
+    scanChoiceMode = "indoor";
+    renderSpaceScanUi();
+  });
+  on("btn-scan-opt-outdoor", "click", () => {
+    scanChoiceMode = "outdoor";
+    renderSpaceScanUi();
+  });
+  on("btn-scan-opt-ai", "click", () => {
+    scanChoiceMode = "ai";
+    detectEnvironmentSuggestion(true);
+    renderSpaceScanUi();
+  });
+  on("btn-scan-floor-up", "click", () => {
+    scanFloorVal = clamp(scanFloorVal + 1, -5, 99);
+    renderSpaceScanUi();
+  });
+  on("btn-scan-floor-down", "click", () => {
+    scanFloorVal = clamp(scanFloorVal - 1, -5, 99);
+    renderSpaceScanUi();
+  });
+
   // VR 與藍牙手把設定
   on("btn-vr-exit", "click", () => setVrMode(false, true));
   const chkVr = $("chk-vr-mode");
@@ -2872,26 +3026,17 @@ function bindUiEvents() {
     state.tauntPreviewUntil = nowMs() + 2600; updateHudDom();
   });
 
-  // 室內雙模式、室內外選擇與穿著掃描
+  // 室內雙模式、室內外自動判定（鏡頭+位置）與穿著掃描
   on("btn-ai-pick-indoor", "click", async () => {
-    const f = Number(state.floor || 1);
-    setSpaceFloor(f, true);
-    await setAiVisionMode("indoor");
+    await applyAutoEnvMode({ forceMode: "indoor", floor: Number(state.floor || 1), silent: false });
     updateHudDom();
   });
   on("btn-ai-pick-outdoor", "click", async () => {
-    await setAiVisionMode("outdoor");
+    await applyAutoEnvMode({ forceMode: "outdoor", silent: false });
     updateHudDom();
   });
   on("btn-ai-apply-suggest", "click", async () => {
-    const sug = detectEnvironmentSuggestion();
-    if (sug.mode === "indoor") {
-      const f = Number(state.floor || 1);
-      setSpaceFloor(f, true);
-      await setAiVisionMode("indoor");
-    } else {
-      await setAiVisionMode("outdoor");
-    }
+    await applyAutoEnvMode({ silent: false });
     updateHudDom();
   });
 
@@ -2919,7 +3064,10 @@ function bindUiEvents() {
     syncAiModeUi(); syncSelf(true);
   });
 
-  on("btn-skirmish", "click", () => { unlockAudio(); const res = startSkirmishRun(state); if (!res.ok && res.error) showToast(`⚠️ ${res.error}`, 2400); });
+  on("btn-skirmish", "click", () => {
+    unlockAudio();
+    openSpaceScanModal({ kind: "skirmish", title: "60 秒遭遇戰" });
+  });
   ensureZombieHordeButton();
   on("btn-bag-dock", "click", () => openBagModal("bag"));
   document.querySelectorAll(".bag-side-tab").forEach((btn) => btn.addEventListener("click", () => openBagModal(btn.dataset.bagNav)));
@@ -3068,9 +3216,10 @@ function bindUiEvents() {
     exitDungeon(true, false);
   });
 
-  on("btn-dg-start", "click", () => enterDungeon(false, false));
-  on("btn-dg-start-key", "click", () => enterDungeon(true, false));
-  on("btn-dg-join", "click", () => enterDungeon(false, true));
+  // 所有副本開打皆先經過 360° 環境掃描與室內外／樓層／門框判讀
+  on("btn-dg-start", "click", () => openSpaceScanModal({ kind: "dungeon", title: selectedDungeonSite?.name || "副本挑戰", useKey: false, isJoin: false }));
+  on("btn-dg-start-key", "click", () => openSpaceScanModal({ kind: "dungeon", title: selectedDungeonSite?.name || "鑰匙副本挑戰", useKey: true, isJoin: false }));
+  on("btn-dg-join", "click", () => openSpaceScanModal({ kind: "dungeon", title: selectedDungeonSite?.name || "加入隊友共鬥", useKey: false, isJoin: true }));
   on("btn-dungeon-exit", "click", () => exitDungeon(false, false));
 
   const useReviveTicket = () => {
@@ -3242,7 +3391,7 @@ function bindUiEvents() {
     onOpenParty: () => $("btn-party")?.click(),
     onOpenRank: () => $("btn-rank")?.click(),
     onOpenCalib: openCalib,
-    onStartSkirmish: () => { unlockAudio(); const res = startSkirmishRun(state); if (!res.ok && res.error) showToast(`⚠️ ${res.error}`, 2200); },
+    onStartSkirmish: () => { unlockAudio(); openSpaceScanModal({ kind: "skirmish", title: "60 秒遭遇戰" }); },
     onOpenSettings: () => { renderTauntSettingsUi(); syncAiModeUi(); updateHudDom(); openModal("modal-settings"); },
     onExitVr: () => setVrMode(false, true),
     onStatusChanged: updateGamepadStatusDom,
@@ -3250,7 +3399,10 @@ function bindUiEvents() {
 }
 
 async function boot() {
-  initVisionAi({ showToast, syncSelf, hasCameraStream });
+  initVisionAi({
+    showToast, syncSelf, hasCameraStream,
+    isPveBusy: () => Boolean(state.inDungeon || isSkirmishActive() || isZombieHordeActive()),
+  });
   initSensors({ showToast, updateHudDom, recordAntiCheatViolation, syncDungeonMapPins, isAuthReady: () => Boolean(auth) });
   initDevTools({
     getDb: () => db, getFb: () => fb,
