@@ -109,14 +109,10 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     sy = (vh - sh) * 0.5;
   }
 
-  // 依 IPD 滑桿微調左右眼水平視差偏移，避免完全重疊造成鏡片複視
-  const ipdNorm = clamp((Number(ipdMm) || 64) - 64, -16, 14) / 16;
-  const shiftPx = ipdNorm * sw * 0.08;
-  const leftSx = clamp(sx - shiftPx, 0, Math.max(0, vw - sw));
-  const rightSx = clamp(sx + shiftPx, 0, Math.max(0, vw - sw));
-
-  vrCamCtx.drawImage(video, leftSx, sy, sw, sh, 0, 0, eyeW, h);
-  vrCamCtx.drawImage(video, rightSx, sy, sw, sh, eyeW, 0, eyeW, h);
+  // 左右眼背景維持平行對齊，避免與已融合的 3D 槍械產生各看各的拉扯感
+  void ipdMm;
+  vrCamCtx.drawImage(video, sx, sy, sw, sh, 0, 0, eyeW, h);
+  vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW, 0, eyeW, h);
 }
 
 function fmtRemainMMSS(ms) {
@@ -494,9 +490,9 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 // ── VR 雙眼專用：左下角（左手模式鏡像至右下角）精簡自身血甲條＋組隊隊友血量名冊（含安全區內縮） ──
 function drawVrVitalsAndParty(ctx, viewW, ch, state, now) {
   const isLeftHand = Boolean(state.leftHand);
-  const padX = Math.max(16, Math.round(viewW * 0.085));
-  const padBot = Math.max(18, Math.round(ch * 0.06));
-  const panelW = clamp(Math.round(viewW * 0.40), 100, 138);
+  const padX = Math.max(24, Math.round(viewW * 0.115));
+  const padBot = Math.max(24, Math.round(ch * 0.085));
+  const panelW = clamp(Math.round(viewW * 0.42), 112, 152);
   const px = isLeftHand ? (viewW - padX - panelW) : padX;
 
   const allies = state.partyKey ? getOnlineAllies(state, VR_PARTY_ACTIVE_MS, now) : [];
@@ -505,56 +501,56 @@ function drawVrVitalsAndParty(ctx, viewW, ch, state, now) {
     .sort((a, b) => ((b.uid === state.partyLeaderUid ? 1 : 0) - (a.uid === state.partyLeaderUid ? 1 : 0)))
     .slice(0, 5);
 
-  const selfBoxH = 38;
-  const rowH = 15;
+  const selfBoxH = 44;
+  const rowH = 16;
   const partyBoxH = partyRows.length > 0 ? (partyRows.length * rowH + 8) : 0;
   const selfY = ch - padBot - selfBoxH;
 
   ctx.save();
   ctx.textBaseline = "middle";
 
-  ctx.fillStyle = "rgba(7, 13, 24, 0.72)";
+  ctx.fillStyle = "rgba(5, 10, 20, 0.84)";
   ctx.fillRect(px, selfY, panelW, selfBoxH);
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.34)";
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.52)";
+  ctx.lineWidth = 1.2;
   ctx.strokeRect(px, selfY, panelW, selfBoxH);
 
   const hpVal = clamp(Math.round(state.hp ?? 100), 0, 100);
   const maxArm = Math.max(1, Math.round(state.maxArmorHp || 200));
   const armVal = clamp(Math.round(state.armorHp ?? 0), 0, maxArm);
-  const innerX = px + 6;
-  const barX = innerX + 24;
-  const barW = Math.max(30, panelW - 62);
+  const innerX = px + 7;
+  const barX = innerX + 27;
+  const barW = Math.max(36, panelW - 68);
 
-  ctx.font = "bold 8.5px ui-monospace, SFMono-Regular, monospace";
+  ctx.font = "bold 9.5px ui-monospace, SFMono-Regular, monospace";
   ctx.textAlign = "left";
-  ctx.fillStyle = "#e2e8f0";
-  ctx.fillText("HP", innerX, selfY + 11);
-  ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
-  ctx.fillRect(barX, selfY + 8, barW, 5.5);
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fillText("HP", innerX, selfY + 13);
+  ctx.fillStyle = "rgba(15, 23, 42, 0.95)";
+  ctx.fillRect(barX, selfY + 9.5, barW, 7);
   ctx.fillStyle = hpVal <= 35 ? "#ef4444" : "#22c55e";
-  ctx.fillRect(barX, selfY + 8, barW * (hpVal / 100), 5.5);
+  ctx.fillRect(barX, selfY + 9.5, barW * (hpVal / 100), 7);
   ctx.textAlign = "right";
   ctx.fillStyle = hpVal <= 35 ? "#fca5a5" : "#86efac";
-  ctx.fillText(`${hpVal}`, px + panelW - 5, selfY + 11);
+  ctx.fillText(`${hpVal}`, px + panelW - 6, selfY + 13);
 
   ctx.textAlign = "left";
-  ctx.fillStyle = "#e2e8f0";
-  ctx.fillText("ARM", innerX, selfY + 27);
-  ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
-  ctx.fillRect(barX, selfY + 24, barW, 5.5);
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fillText("ARM", innerX, selfY + 31);
+  ctx.fillStyle = "rgba(15, 23, 42, 0.95)";
+  ctx.fillRect(barX, selfY + 27.5, barW, 7);
   ctx.fillStyle = "#38bdf8";
-  ctx.fillRect(barX, selfY + 24, barW * clamp(armVal / maxArm, 0, 1), 5.5);
+  ctx.fillRect(barX, selfY + 27.5, barW * clamp(armVal / maxArm, 0, 1), 7);
   ctx.textAlign = "right";
   ctx.fillStyle = "#7dd3fc";
-  ctx.fillText(`${armVal}`, px + panelW - 5, selfY + 27);
+  ctx.fillText(`${armVal}`, px + panelW - 6, selfY + 31);
 
   if (partyRows.length > 0) {
-    const py = selfY - partyBoxH - 4;
-    ctx.fillStyle = "rgba(7, 13, 24, 0.66)";
+    const py = selfY - partyBoxH - 5;
+    ctx.fillStyle = "rgba(5, 10, 20, 0.80)";
     ctx.fillRect(px, py, panelW, partyBoxH);
-    ctx.strokeStyle = "rgba(96, 165, 250, 0.42)";
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(96, 165, 250, 0.55)";
+    ctx.lineWidth = 1.2;
     ctx.strokeRect(px, py, panelW, partyBoxH);
 
     partyRows.forEach((m, idx) => {
@@ -564,20 +560,20 @@ function drawVrVitalsAndParty(ctx, viewW, ch, state, now) {
       const isLeader = m.uid === state.partyLeaderUid;
       const nameTxt = `${isLeader ? "👑" : ""}${String(m.codename || "隊友").slice(0, 6)}`;
 
-      ctx.font = "bold 8px sans-serif";
+      ctx.font = "bold 8.5px sans-serif";
       ctx.textAlign = "left";
       ctx.fillStyle = isDown ? "#fca5a5" : "#dbeafe";
-      ctx.fillText(nameTxt, px + 5, ry + 5);
+      ctx.fillText(nameTxt, px + 6, ry + 5.5);
 
-      ctx.font = "bold 8px ui-monospace, SFMono-Regular, monospace";
+      ctx.font = "bold 8.5px ui-monospace, SFMono-Regular, monospace";
       ctx.textAlign = "right";
       ctx.fillStyle = isDown ? "#f87171" : "#93c5fd";
-      ctx.fillText(isDown ? "倒地" : `${mHp}`, px + panelW - 5, ry + 5);
+      ctx.fillText(isDown ? "倒地" : `${mHp}`, px + panelW - 6, ry + 5.5);
 
-      ctx.fillStyle = "rgba(30, 41, 59, 0.9)";
-      ctx.fillRect(px + 5, ry + 10.5, panelW - 10, 2.8);
+      ctx.fillStyle = "rgba(30, 41, 59, 0.92)";
+      ctx.fillRect(px + 6, ry + 11.5, panelW - 12, 3.2);
       ctx.fillStyle = isDown ? "#ef4444" : "#3b82f6";
-      ctx.fillRect(px + 5, ry + 10.5, (panelW - 10) * (mHp / 100), 2.8);
+      ctx.fillRect(px + 6, ry + 11.5, (panelW - 12) * (mHp / 100), 3.2);
     });
   }
 
@@ -1686,25 +1682,25 @@ export function renderArFrame({
       }
     } catch (_) {} finally { ctx.restore(); }
 
-    // I) VR 雙眼專屬 HUD（含鏡片安全區內縮）
+    // I) VR 雙眼專屬 HUD（含鏡片安全區內縮與可視度強化）
     if (vrMode) {
       const isLeftHand = Boolean(state.leftHand);
-      const rRad = clamp(Math.round(Math.min(viewW, ch) * 0.105), 25, 36);
-      const rPadX = Math.max(16, Math.round(viewW * 0.085));
-      const rPadTop = Math.max(18, Math.round(ch * 0.06));
+      const rRad = clamp(Math.round(Math.min(viewW, ch) * 0.12), 28, 40);
+      const rPadX = Math.max(24, Math.round(viewW * 0.115));
+      const rPadTop = Math.max(24, Math.round(ch * 0.085));
       const rCx = isLeftHand ? (viewW - rPadX - rRad) : (rPadX + rRad);
       const rCy = rPadTop + rRad;
 
       renderRadarToContext(ctx, rCx, rCy, rRad, state, now, rocketBlastM, sitesList, weapon, true);
 
       ctx.save();
-      ctx.font = "bold 8.5px ui-monospace, SFMono-Regular, monospace";
+      ctx.font = "bold 9px ui-monospace, SFMono-Regular, monospace";
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       const hdgTxt = `${String(Math.round(state.heading || 0)).padStart(3, "0")}°${chPos.splitActive ? " · 🎯" : ""}`;
-      const pillW = Math.max(46, ctx.measureText(hdgTxt).width + 10);
-      ctx.fillStyle = "rgba(7, 13, 24, 0.78)"; ctx.fillRect(rCx - pillW / 2, rCy + rRad + 3, pillW, 13);
-      ctx.strokeStyle = "rgba(46, 242, 184, 0.45)"; ctx.lineWidth = 1; ctx.strokeRect(rCx - pillW / 2, rCy + rRad + 3, pillW, 13);
-      ctx.fillStyle = "#a7f3d0"; ctx.fillText(hdgTxt, rCx, rCy + rRad + 9.5);
+      const pillW = Math.max(50, ctx.measureText(hdgTxt).width + 12);
+      ctx.fillStyle = "rgba(5, 10, 20, 0.88)"; ctx.fillRect(rCx - pillW / 2, rCy + rRad + 4, pillW, 14);
+      ctx.strokeStyle = "rgba(46, 242, 184, 0.65)"; ctx.lineWidth = 1.2; ctx.strokeRect(rCx - pillW / 2, rCy + rRad + 4, pillW, 14);
+      ctx.fillStyle = "#a7f3d0"; ctx.fillText(hdgTxt, rCx, rCy + rRad + 11);
       ctx.restore();
 
       drawVrVitalsAndParty(ctx, viewW, ch, state, now);
