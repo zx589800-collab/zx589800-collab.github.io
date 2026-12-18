@@ -37,8 +37,8 @@ const engine = {
   curFovV: 72,
   vrMode: false,
   ipdMm: 64,
-  vrParallaxScale: 2.2,
-  vrConvergenceM: 12,
+  vrParallaxScale: 1.0,
+  vrConvergenceM: 28,
   vmAimNormX: 0,
   vmAimNormY: 0,
 };
@@ -131,10 +131,10 @@ export function setVrRenderOptions({ enabled, ipdMm, parallaxScale, convergenceM
     engine.ipdMm = Math.max(48, Math.min(78, ipdMm));
   }
   if (typeof parallaxScale === "number" && Number.isFinite(parallaxScale)) {
-    engine.vrParallaxScale = Math.max(0.5, Math.min(4.0, parallaxScale));
+    engine.vrParallaxScale = Math.max(0.2, Math.min(4.0, parallaxScale));
   }
   if (typeof convergenceM === "number" && Number.isFinite(convergenceM)) {
-    engine.vrConvergenceM = Math.max(2, Math.min(60, convergenceM));
+    engine.vrConvergenceM = Math.max(4, Math.min(80, convergenceM));
   }
 }
 
@@ -287,7 +287,7 @@ function applyOffAxisProjection(cam, eyeOffsetM, convergenceM) {
   const bottom = -top;
   const right = top * cam.aspect;
   const left = -right;
-  const frustumShift = -(eyeOffsetM * near) / Math.max(1.0, convergenceM);
+  const frustumShift = -(eyeOffsetM * near * 0.35) / Math.max(4.0, convergenceM);
   cam.projectionMatrix.makePerspective(left + frustumShift, right + frustumShift, top, bottom, near, far);
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
 }
@@ -318,11 +318,11 @@ export function renderScene3D(cw, ch) {
     return;
   }
 
-  // VR 雙眼 SBS 立體視差與離軸收斂渲染（改善 VRG Pro 鏡片融像）
+  // VR 雙眼 SBS 平行融像優先渲染（降低近距手槍複視與雙眼拉扯）
   const halfW = Math.floor(cw * 0.5);
   const rightW = Math.max(1, cw - halfW);
   const baseHalfIpd = (engine.ipdMm || 64) * 0.0005;
-  const halfIpd = baseHalfIpd * (engine.vrParallaxScale || 2.2);
+  const halfIpd = baseHalfIpd * (engine.vrParallaxScale ?? 1.0) * 0.35;
   const wCam = engine.worldCamera;
   const vCam = engine.vmCamera;
   const origPos = wCam.position.clone();
@@ -331,7 +331,7 @@ export function renderScene3D(cw, ch) {
   _vRight.set(1, 0, 0).applyQuaternion(origQuat);
   _vTarget.copy(origPos).addScaledVector(
     new THREE.Vector3(0, 0, -1).applyQuaternion(origQuat),
-    engine.vrConvergenceM || 12
+    engine.vrConvergenceM || 28
   );
 
   r.setScissorTest(false);
@@ -344,7 +344,7 @@ export function renderScene3D(cw, ch) {
   r.setScissor(0, 0, halfW, ch);
   wCam.position.copy(origPos).addScaledVector(_vRight, -halfIpd);
   wCam.lookAt(_vTarget);
-  applyOffAxisProjection(wCam, -halfIpd, engine.vrConvergenceM || 12);
+  applyOffAxisProjection(wCam, -halfIpd, engine.vrConvergenceM || 28);
   wCam.updateMatrixWorld(true);
   if (engine.worldRoot.children.length > 0) {
     r.render(engine.worldScene, wCam);
@@ -352,7 +352,8 @@ export function renderScene3D(cw, ch) {
   }
   restoreProjection(wCam);
 
-  vCam.position.set(-halfIpd * 0.25, 0, 0);
+  vCam.position.set(0, 0, 0);
+  vCam.quaternion.identity();
   vCam.updateMatrixWorld(true);
   if (engine.vmRoot.children.length > 0) {
     r.render(engine.vmScene, vCam);
@@ -363,7 +364,7 @@ export function renderScene3D(cw, ch) {
   r.setScissor(halfW, 0, rightW, ch);
   wCam.position.copy(origPos).addScaledVector(_vRight, halfIpd);
   wCam.lookAt(_vTarget);
-  applyOffAxisProjection(wCam, halfIpd, engine.vrConvergenceM || 12);
+  applyOffAxisProjection(wCam, halfIpd, engine.vrConvergenceM || 28);
   wCam.updateMatrixWorld(true);
   if (engine.worldRoot.children.length > 0) {
     r.render(engine.worldScene, wCam);
@@ -371,7 +372,8 @@ export function renderScene3D(cw, ch) {
   }
   restoreProjection(wCam);
 
-  vCam.position.set(halfIpd * 0.25, 0, 0);
+  vCam.position.set(0, 0, 0);
+  vCam.quaternion.identity();
   vCam.updateMatrixWorld(true);
   if (engine.vmRoot.children.length > 0) {
     r.render(engine.vmScene, vCam);
@@ -382,6 +384,7 @@ export function renderScene3D(cw, ch) {
   wCam.quaternion.copy(origQuat);
   wCam.updateMatrixWorld(true);
   vCam.position.set(0, 0, 0);
+  vCam.quaternion.identity();
   vCam.updateMatrixWorld(true);
   r.setScissorTest(false);
   r.setViewport(0, 0, cw, ch);
