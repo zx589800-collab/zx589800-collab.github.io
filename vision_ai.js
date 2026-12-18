@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、360° 空間掃描、鏡頭室內外判定與門框轉換點 (vision_ai.js)
 // 1. 升級室內／戶外 AI 判定：整合 OSM 建物多邊形 + GPS 精度 + 鏡頭天空／天花板視覺特徵
-// 2. 新增 360° 周邊環境掃描（startSpaceScan360 / stepSpaceScan360 / stopSpaceScan360），自動判讀門框／入口方位角
+// 2. 強化 360° 門框判讀：加入落地延伸與水平窗台／玻璃窗過濾，排除透明窗戶誤判且不影響小門
 // 3. 修復喪屍圍城與遭遇戰卡頓：PvE 戰鬥期間自動暫停高耗能 COCO-SSD，保留每 3 秒超輕量動態室內外檢測
 // 4. 完整保留 COCO-SSD 人形模型、HSV 穿著特徵建檔、鏡頭遮蔽物偵測與室內 CQB 雙模式 UI
 // ==========================================================
@@ -39,7 +39,7 @@ let coverDarkStreak = 0;
 let envSampleCanvas = null;
 let envSampleCtx = null;
 let lastEnvSampleMs = 0;
-let lastCamEnvMetrics = { skyRatio: 0, topMean: 110, fullMean: 110, edgeScore: 0, warmRatio: 0, valid: false };
+let lastCamEnvMetrics = { skyRatio: 0, topMean: 110, fullMean: 110, edgeScore: 0, bestDoorX: 0.5, warmRatio: 0, valid: false };
 
 // ── V11 360° 掃描狀態與副本動態室內外檢測狀態 ──
 let spaceScan = {
@@ -95,7 +95,7 @@ export function adjustSpaceFloor(delta = 1, silent = false) {
   return setSpaceFloor((Number(state.floor) || 1) + Number(delta || 0), silent);
 }
 
-// ── V11 輕量鏡頭特徵取樣：天空比例、亮度、暖色室內光源與門框垂直邊緣 ──
+// ── V11 輕量鏡頭特徵取樣：天空比例、亮度、暖色室內光源與「落地門框（排除窗戶）」邊緣 ──
 function sampleEnvCameraMetrics(force = false) {
   const now = nowMs();
   if (!force && now - lastEnvSampleMs < 750) return lastCamEnvMetrics;
@@ -120,7 +120,9 @@ function sampleEnvCameraMetrics(force = false) {
 
     let topSum = 0, topCnt = 0, skyPixels = 0;
     let fullSum = 0, warmPixels = 0;
-    const colLums = new Float32Array(W);
+    const midColLums = new Float32Array(W); // y: 4..11（門與窗皆會出現的區域）
+    const botColLums = new Float32Array(W); // y: 12..17（僅落地門／小門延續，窗戶下方為實牆或桌沿）
+    const colSkyPixels = new Uint8Array(W); // 偵測單欄是否有戶外天空／過曝玻璃光
 
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
@@ -129,30 +131,53 @@ function sampleEnvCameraMetrics(force = false) {
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         fullSum += lum;
         if (r > b + 14 && lum > 55 && lum < 235) warmPixels += 1;
-        if (y >= 3 && y <= 14) colLums[x] += lum / 12;
+
+        const isBlueSky = b > r + 14 && b > 115 && lum > 95;
+        const isBrightOvercastSky = lum > 205 && Math.abs(r - b) < 16 && b >= r - 6;
+
+        if (y >= 4 && y <= 11) {
+          midColLums[x] += lum / 8;
+          if (isBlueSky || isBrightOvercastSky) colSkyPixels[x] += 1;
+        } else if (y >= 12 && y <= 17) {
+          botColLums[x] += lum / 6;
+        }
 
         // 上半部 1/3 畫面檢查天空特徵（藍天或高亮度均勻戶外天光）
         if (y < 6) {
           topSum += lum;
           topCnt += 1;
-          const isBlueSky = b > r + 14 && b > 115 && lum > 95;
-          const isBrightOvercastSky = lum > 205 && Math.abs(r - b) < 16 && b >= r - 6;
           if (isBlueSky || isBrightOvercastSky) skyPixels += 1;
         }
       }
     }
 
-    // 偵測畫面中段是否有「左右亮暗垂直邊緣（門框／通道開口）」特徵
-    let maxVertEdge = 0;
+    // 落地門框判讀：檢查垂直邊緣是否從中段延續至底段，並排除水平窗台與高亮度玻璃窗
+    // 使用 x-2 / x+2 鄰域比對，讓小門／窄門也能保有足夠垂直對比
+    let maxDoorScore = 0;
     let bestDoorX = 0.5;
     for (let x = 3; x < W - 4; x++) {
-      const leftDiff = Math.abs(colLums[x] - colLums[x - 2]);
-      const rightDiff = Math.abs(colLums[x] - colLums[x + 2]);
-      const centerContrast = Math.abs(colLums[x] - (colLums[x - 3] + colLums[x + 3]) * 0.5);
-      const score = (leftDiff + rightDiff) * 0.35 + centerContrast * 0.65;
-      if (score > maxVertEdge) {
-        maxVertEdge = score;
-        bestDoorX = (x + 0.5) / W;
+      const midLeft = Math.abs(midColLums[x] - midColLums[x - 2]);
+      const midRight = Math.abs(midColLums[x] - midColLums[x + 2]);
+      const midCenter = Math.abs(midColLums[x] - (midColLums[x - 2] + midColLums[x + 2]) * 0.5);
+      const midEdge = Math.max(midLeft, midRight) * 0.45 + midCenter * 0.55;
+
+      const botLeft = Math.abs(botColLums[x] - botColLums[x - 2]);
+      const botRight = Math.abs(botColLums[x] - botColLums[x + 2]);
+      const botCenter = Math.abs(botColLums[x] - (botColLums[x - 2] + botColLums[x + 2]) * 0.5);
+      const botEdge = Math.max(botLeft, botRight) * 0.45 + botCenter * 0.55;
+
+      const sillEdge = Math.abs(midColLums[x] - botColLums[x]); // 窗台或桌沿水平切線強度
+
+      const reachesFloor = botEdge >= 14 && botEdge >= midEdge * 0.45;
+      const looksLikeWindowSill = sillEdge > 24 && botEdge < midEdge * 0.68;
+      const looksLikeBrightWindow = (midColLums[x] > 188 && sillEdge > 18) || colSkyPixels[x] >= 2;
+
+      if (reachesFloor && !looksLikeWindowSill && !looksLikeBrightWindow) {
+        const doorScore = midEdge * 0.5 + botEdge * 0.5;
+        if (doorScore > maxDoorScore) {
+          maxDoorScore = doorScore;
+          bestDoorX = (x + 0.5) / W;
+        }
       }
     }
 
@@ -162,7 +187,7 @@ function sampleEnvCameraMetrics(force = false) {
       topMean: topCnt > 0 ? topSum / topCnt : 110,
       fullMean: fullSum / total,
       warmRatio: warmPixels / total,
-      edgeScore: maxVertEdge,
+      edgeScore: maxDoorScore,
       bestDoorX,
       valid: true,
     };
@@ -276,10 +301,10 @@ export function stepSpaceScan360(now = nowMs()) {
     if (sug.mode === "indoor") spaceScan.indoorVotes += 1;
     else spaceScan.outdoorVotes += 1;
 
-    // 記錄高垂直對比方位角作為「門框／通道入口」候選點
-    if (cam.valid && cam.edgeScore >= 20) {
+    // 旋轉超過 15° 後才開始收錄落地門框候選點，避免 0° 剛開啟就誤把眼前螢幕／窗框當成門口
+    if (spaceScan.accumDeg >= 15 && cam.valid && cam.edgeScore >= 26) {
       const headingDeg = Math.round(normDeg(curH + ((cam.bestDoorX - 0.5) * 52)));
-      const exists = spaceScan.doorCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 38);
+      const exists = spaceScan.doorCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 42);
       if (exists) {
         if (cam.edgeScore > exists.score) {
           exists.score = cam.edgeScore;
@@ -374,12 +399,16 @@ export async function applyAutoEnvMode(opts = {}) {
 
   if (target === "indoor") {
     if (opts.floor != null) setSpaceFloor(opts.floor, true);
-    const ok = await setAiVisionMode("indoor", { allowInDungeon: true, lightweight: Boolean(opts.lightweight), silent });
+    const ok = await setAiVisionMode("indoor", {
+      allowInDungeon: true,
+      lightweight: Boolean(opts.lightweight),
+      silent: true,
+    });
     if (ok && (!Array.isArray(state.aiEntryPortals) || state.aiEntryPortals.length === 0)) {
       commitScanPortalsToState(nowMs());
     }
     if (!silent) {
-      deps.showToast(`🏠 AI 判定為室內（${sug.reason}）· ${state.floor || 1}F 門框／入口已啟用`, 2200);
+      deps.showToast(`🏠 室內模式已啟用（${state.floor || 1}F · ${sug.reason}）`, 2200);
     }
     return { mode: "indoor", suggestion: sug };
   }
@@ -390,9 +419,13 @@ export async function applyAutoEnvMode(opts = {}) {
   if ($("chk-cover-detect")) $("chk-cover-detect").checked = true;
   resetCoverSampleState();
 
-  await setAiVisionMode("outdoor", { allowInDungeon: true, lightweight: Boolean(opts.lightweight || isActivePveCombat()), silent });
+  await setAiVisionMode("outdoor", {
+    allowInDungeon: true,
+    lightweight: Boolean(opts.lightweight || isActivePveCombat()),
+    silent: true,
+  });
   if (!silent) {
-    deps.showToast(`🌲 AI 判定為室外（${sug.reason}）· 已開啟室外掩蔽與建築躲避模式`, 2200);
+    deps.showToast(`🌲 室外（掩蔽）模式已啟用（${sug.reason}）`, 2200);
   }
   return { mode: "outdoor", suggestion: sug };
 }
