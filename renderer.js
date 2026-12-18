@@ -62,6 +62,19 @@ let lastSplitNormY = 0;
 let vrCamCanvas = null;
 let vrCamCtx = null;
 
+function dedupeReserveAmmoText(text) {
+  const raw = String(text ?? "");
+  const parts = raw.split("/");
+  if (parts.length <= 2) return raw;
+  const cur = parts[0];
+  const rest = parts.slice(1).filter((p) => p !== "");
+  const uniqueRest = [];
+  rest.forEach((p) => {
+    if (!uniqueRest.includes(p)) uniqueRest.push(p);
+  });
+  return [cur, ...uniqueRest].join("/");
+}
+
 function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
   const video = $("cam-video");
   if (!vrMode) {
@@ -96,9 +109,11 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
   }
 
   const eyeW = w * 0.5;
+  const insetX = Math.round(eyeW * 0.045);
+  const drawW = Math.max(2, eyeW - insetX * 2);
   const vw = video.videoWidth;
   const vh = video.videoHeight;
-  const eyeAspect = eyeW / h;
+  const eyeAspect = drawW / h;
   const vidAspect = vw / vh;
   let sx = 0, sy = 0, sw = vw, sh = vh;
   if (vidAspect > eyeAspect) {
@@ -109,10 +124,12 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     sy = (vh - sh) * 0.5;
   }
 
-  // 左右眼背景維持平行對齊，避免與已融合的 3D 槍械產生各看各的拉扯感
+  // 左右眼背景維持平行對齊並向內縮，避免與已融合的 3D 槍械產生各看各的拉扯感
   void ipdMm;
-  vrCamCtx.drawImage(video, sx, sy, sw, sh, 0, 0, eyeW, h);
-  vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW, 0, eyeW, h);
+  vrCamCtx.fillStyle = "#020617";
+  vrCamCtx.fillRect(0, 0, w, h);
+  vrCamCtx.drawImage(video, sx, sy, sw, sh, insetX, 0, drawW, h);
+  vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW + insetX, 0, drawW, h);
 }
 
 function fmtRemainMMSS(ms) {
@@ -757,8 +774,10 @@ export function renderArFrame({
 
   const vrMode = Boolean(state?.vrMode);
   const viewW = vrMode ? cw * 0.5 : cw;
+  const vrInsetX = vrMode ? Math.round(viewW * 0.045) : 0;
+  const eyeInnerW = Math.max(1, viewW - vrInsetX * 2);
 
-  // ── VR 雙眼完整相機畫面複製層（置於 3D 畫布正後方，含 IPD 視差） ──
+  // ── VR 雙眼完整相機畫面複製層（置於 3D 畫布正後方，含 IPD 視差與內縮） ──
   updateVrCameraPassthrough(vrMode, cw, ch, state?.vrIpdMm || 64);
 
   const scene3dReady = isScene3DReady() || initScene3D("ar-3d-canvas");
@@ -1020,17 +1039,19 @@ export function renderArFrame({
 
   // ── 單眼 2D AR 疊層繪製函式 ──
   const drawEyeOverlay = (eyeOffsetX, eyeIndex = 0) => {
+    const eyeClipX = vrMode ? (eyeOffsetX + vrInsetX) : eyeOffsetX;
+    const eyeClipW = vrMode ? eyeInnerW : viewW;
     const vrReticleShiftX = vrMode && !state.ironSightActive && (state.scopeIdx || 0) === 0
-      ? (eyeIndex === 0 ? viewW * 0.085 : -viewW * 0.085)
+      ? (eyeIndex === 0 ? eyeInnerW * 0.085 : -eyeInnerW * 0.085)
       : 0;
     const eyeChX = chPos.x + vrReticleShiftX;
     const eyeChY = chPos.y;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.translate(eyeOffsetX, 0);
+    ctx.translate(eyeClipX, 0);
     ctx.beginPath();
-    ctx.rect(0, 0, viewW, ch);
+    ctx.rect(0, 0, eyeClipW, ch);
     ctx.clip();
 
     // A) AI 偵測框
@@ -1621,9 +1642,10 @@ export function renderArFrame({
         const reserveAmmo = state.devTestMode ? "∞" : (lMeta.isGrenadeLauncher ? (state.ammoReserve?.["40mm"] ?? 0) : (state.rockets ?? 0));
         const isReloading = (state.reloadingUntil || 0) > now;
         const isShellReloading = Boolean(state.pumpReloadActive && isReloading);
-        const ammoText = isShellReloading
+        const rawAmmoText = isShellReloading
           ? (curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`)
           : (isReloading ? `裝填 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s` : `${curAmmo}/${reserveAmmo}`);
+        const ammoText = dedupeReserveAmmoText(rawAmmoText);
         const ammoX = eyeChX + Math.max(ringR, 26) + 12;
         ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
         ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
@@ -1640,12 +1662,12 @@ export function renderArFrame({
         const showAperture = Boolean(state.ironSightActive) && !isReloading && !isEquipping && !isActioning && !state.riotActive;
 
         if (showAperture) {
-          drawIronSightAperture(ctx, eyeChX, eyeChY, weapon, state, now, viewW, ch);
+          drawIronSightAperture(ctx, eyeChX, eyeChY, weapon, state, now, eyeClipW, ch);
         } else {
           const adrC = getActiveAdrenaline(state, now) === "adrC";
           const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now);
           const minRad = getMinSpreadPx(weapon, zoom, Boolean(state.ironSightActive));
-          const spreadPx = clamp(effSpread * (viewW / (activeFovH / zoom)), minRad, Math.min(viewW, ch) * 0.44);
+          const spreadPx = clamp(effSpread * (eyeClipW / (activeFovH / zoom)), minRad, Math.min(eyeClipW, ch) * 0.44);
           const isLowHpShake = chPos.jitterPx > 0;
           const crossCol = isLowHpShake ? "#fca5a5" : (adrC ? "#60a5fa" : "#2ef2b8");
 
@@ -1666,7 +1688,7 @@ export function renderArFrame({
           ctx.restore();
 
           if (zoom >= 1.8 && !isReloading && !isEquipping && !isActioning) {
-            drawScopeBdcTicks(ctx, eyeChX, eyeChY, weapon, zoom, viewW, ch, vrMode, curMods);
+            drawScopeBdcTicks(ctx, eyeChX, eyeChY, weapon, zoom, eyeClipW, ch, vrMode, curMods);
           }
         }
 
@@ -1677,6 +1699,7 @@ export function renderArFrame({
         else if (isEquipping) { ammoText = `切槍 ${((state.equipUntil - now) / 1000).toFixed(1)}s`; ammoCol = "#7dd3fc"; smallFont = true; }
         else if (isPumpReloading) { ammoText = curAmmo > 0 ? `裝彈 ${curAmmo}/${weapon?.mag || 6}（可開火）` : `裝彈 ${curAmmo}/${weapon?.mag || 6}`; ammoCol = "#fde047"; smallFont = true; }
         else if (isReloading) { ammoText = `換彈 ${((state.reloadingUntil - now) / 1000).toFixed(1)}s`; ammoCol = "#facc15"; smallFont = true; }
+        ammoText = dedupeReserveAmmoText(ammoText);
 
         ctx.font = smallFont ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 18px ui-monospace, SFMono-Regular, monospace";
         ctx.textAlign = "right"; ctx.textBaseline = "top";
@@ -1691,10 +1714,10 @@ export function renderArFrame({
     // I) VR 雙眼專屬 HUD（含鏡片安全區內縮與可視度強化）
     if (vrMode) {
       const isLeftHand = Boolean(state.leftHand);
-      const rRad = clamp(Math.round(Math.min(viewW, ch) * 0.12), 28, 40);
-      const rPadX = Math.max(24, Math.round(viewW * 0.115));
+      const rRad = clamp(Math.round(Math.min(eyeClipW, ch) * 0.12), 28, 40);
+      const rPadX = Math.max(24, Math.round(eyeClipW * 0.115));
       const rPadTop = Math.max(24, Math.round(ch * 0.085));
-      const rCx = isLeftHand ? (viewW - rPadX - rRad) : (rPadX + rRad);
+      const rCx = isLeftHand ? (eyeClipW - rPadX - rRad) : (rPadX + rRad);
       const rCy = rPadTop + rRad;
 
       renderRadarToContext(ctx, rCx, rCy, rRad, state, now, rocketBlastM, sitesList, weapon, true);
@@ -1709,7 +1732,7 @@ export function renderArFrame({
       ctx.fillStyle = "#a7f3d0"; ctx.fillText(hdgTxt, rCx, rCy + rRad + 11);
       ctx.restore();
 
-      drawVrVitalsAndParty(ctx, viewW, ch, state, now);
+      drawVrVitalsAndParty(ctx, eyeClipW, ch, state, now);
 
       if (vrInteractLabels.length > 0) {
         ctx.save();
@@ -1717,12 +1740,12 @@ export function renderArFrame({
           ? `🎮 [A] 選擇互動 (${vrInteractLabels.length})`
           : `🎮 [A] ${vrInteractLabels[0].slice(0, 14)}`;
         ctx.font = "bold 9.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        const tw = Math.min(viewW - 36, ctx.measureText(hintTxt).width + 16);
-        const bx = viewW * 0.5 - tw * 0.5;
+        const tw = Math.min(eyeClipW - 36, ctx.measureText(hintTxt).width + 16);
+        const bx = eyeClipW * 0.5 - tw * 0.5;
         const by = ch - Math.max(30, Math.round(ch * 0.085));
         ctx.fillStyle = "rgba(14, 24, 42, 0.86)"; ctx.fillRect(bx, by, tw, 18);
         ctx.strokeStyle = "rgba(250, 204, 21, 0.75)"; ctx.lineWidth = 1.2; ctx.strokeRect(bx, by, tw, 18);
-        ctx.fillStyle = "#fde047"; ctx.fillText(hintTxt, viewW * 0.5, by + 9);
+        ctx.fillStyle = "#fde047"; ctx.fillText(hintTxt, eyeClipW * 0.5, by + 9);
         ctx.restore();
       }
     }
@@ -1735,7 +1758,11 @@ export function renderArFrame({
     drawEyeOverlay(viewW, 1);
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.strokeStyle = "rgba(2, 6, 23, 0.92)";
+    ctx.fillStyle = "rgba(2, 6, 23, 0.92)";
+    ctx.fillRect(0, 0, vrInsetX, ch);
+    ctx.fillRect(viewW - vrInsetX, 0, vrInsetX * 2, ch);
+    ctx.fillRect(cw - vrInsetX, 0, vrInsetX, ch);
+    ctx.strokeStyle = "rgba(2, 6, 23, 0.96)";
     ctx.lineWidth = 3;
     ctx.beginPath(); ctx.moveTo(viewW, 0); ctx.lineTo(viewW, ch); ctx.stroke();
     ctx.restore();
