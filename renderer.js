@@ -62,7 +62,7 @@ let lastSplitNormY = 0;
 let vrCamCanvas = null;
 let vrCamCtx = null;
 
-function updateVrCameraPassthrough(vrMode, cw, ch) {
+function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
   const video = $("cam-video");
   if (!vrMode) {
     if (vrCamCanvas) vrCamCanvas.style.display = "none";
@@ -108,8 +108,15 @@ function updateVrCameraPassthrough(vrMode, cw, ch) {
     sh = vw / eyeAspect;
     sy = (vh - sh) * 0.5;
   }
-  vrCamCtx.drawImage(video, sx, sy, sw, sh, 0, 0, eyeW, h);
-  vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW, 0, eyeW, h);
+
+  // 依 IPD 滑桿微調左右眼水平視差偏移，避免完全重疊造成鏡片複視
+  const ipdNorm = clamp((Number(ipdMm) || 64) - 64, -16, 14) / 16;
+  const shiftPx = ipdNorm * sw * 0.08;
+  const leftSx = clamp(sx - shiftPx, 0, Math.max(0, vw - sw));
+  const rightSx = clamp(sx + shiftPx, 0, Math.max(0, vw - sw));
+
+  vrCamCtx.drawImage(video, leftSx, sy, sw, sh, 0, 0, eyeW, h);
+  vrCamCtx.drawImage(video, rightSx, sy, sw, sh, eyeW, 0, eyeW, h);
 }
 
 function fmtRemainMMSS(ms) {
@@ -354,7 +361,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   const { fovH, fovV } = getActiveFov(viewW, ch, vrMode);
 
   if (isScene3DReady()) {
-    setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64 });
+    setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 2.2, convergenceM: 12 });
     syncWorldCamera({
       heading: state.heading, pitch: state.pitch, zoom, cw, ch,
       fovHPortrait: FOV_H_DEG, fovHLandscape: FOV_H_LANDSCAPE_DEG, vrMode,
@@ -755,13 +762,13 @@ export function renderArFrame({
   const vrMode = Boolean(state?.vrMode);
   const viewW = vrMode ? cw * 0.5 : cw;
 
-  // ── VR 雙眼完整相機畫面複製層（置於 3D 畫布正後方） ──
-  updateVrCameraPassthrough(vrMode, cw, ch);
+  // ── VR 雙眼完整相機畫面複製層（置於 3D 畫布正後方，含 IPD 視差） ──
+  updateVrCameraPassthrough(vrMode, cw, ch, state?.vrIpdMm || 64);
 
   const scene3dReady = isScene3DReady() || initScene3D("ar-3d-canvas");
 
   if (scene3dReady) {
-    setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64 });
+    setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 2.2, convergenceM: 12 });
     syncWorldCamera({
       heading: state.heading, pitch: state.pitch, zoom, cw, ch,
       fovHPortrait: FOV_H_DEG, fovHLandscape: FOV_H_LANDSCAPE_DEG, vrMode,
