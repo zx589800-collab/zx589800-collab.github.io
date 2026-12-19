@@ -297,7 +297,7 @@ function restoreProjection(cam) {
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
 }
 
-// ── 每幀執行雙層 3D 渲染（支援一般單屏 與 VR 雙眼 SBS 立體視差＋收斂對齊） ──
+// ── 每幀執行雙層 3D 渲染（支援一般單屏 與 VR 雙眼 SBS 純平行雙視口測試） ──
 export function renderScene3D(cw, ch) {
   if (!engine.ready || !cw || !ch) return;
   ensureRendererSize(cw, ch);
@@ -318,11 +318,11 @@ export function renderScene3D(cw, ch) {
     return;
   }
 
-  // VR 雙眼 SBS 平行融像優先渲染（降低近距手槍複視與雙眼拉扯）
+  // VR 雙眼 SBS 純平行雙視口測試（移除離軸收斂與視差偏移，排除遠景拉扯）
   const halfW = Math.floor(cw * 0.5);
   const rightW = Math.max(1, cw - halfW);
-  const baseHalfIpd = (engine.ipdMm || 64) * 0.0005;
-  const halfIpd = baseHalfIpd * (engine.vrParallaxScale ?? 1.0) * 0.35;
+  const halfIpd = 0;
+  void halfIpd;
   const wCam = engine.worldCamera;
   const vCam = engine.vmCamera;
   const origPos = wCam.position.clone();
@@ -342,15 +342,13 @@ export function renderScene3D(cw, ch) {
   // 左眼
   r.setViewport(0, 0, halfW, ch);
   r.setScissor(0, 0, halfW, ch);
-  wCam.position.copy(origPos).addScaledVector(_vRight, -halfIpd);
-  wCam.lookAt(_vTarget);
-  applyOffAxisProjection(wCam, -halfIpd, engine.vrConvergenceM || 28);
+  wCam.position.copy(origPos);
+  wCam.quaternion.copy(origQuat);
   wCam.updateMatrixWorld(true);
   if (engine.worldRoot.children.length > 0) {
     r.render(engine.worldScene, wCam);
     r.clearDepth();
   }
-  restoreProjection(wCam);
 
   vCam.position.set(0, 0, 0);
   vCam.quaternion.identity();
@@ -362,15 +360,13 @@ export function renderScene3D(cw, ch) {
   // 右眼
   r.setViewport(halfW, 0, rightW, ch);
   r.setScissor(halfW, 0, rightW, ch);
-  wCam.position.copy(origPos).addScaledVector(_vRight, halfIpd);
-  wCam.lookAt(_vTarget);
-  applyOffAxisProjection(wCam, halfIpd, engine.vrConvergenceM || 28);
+  wCam.position.copy(origPos);
+  wCam.quaternion.copy(origQuat);
   wCam.updateMatrixWorld(true);
   if (engine.worldRoot.children.length > 0) {
     r.render(engine.worldScene, wCam);
     r.clearDepth();
   }
-  restoreProjection(wCam);
 
   vCam.position.set(0, 0, 0);
   vCam.quaternion.identity();
