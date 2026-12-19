@@ -93,13 +93,21 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
   const video = $("cam-video");
   syncVrWideCameraPreference(Boolean(vrMode));
   if (!vrMode) {
+    if (video) {
+      video.style.visibility = "visible";
+      video.style.opacity = "1";
+    }
     if (vrCamCanvas) vrCamCanvas.style.display = "none";
     return;
+  }
+  if (video) {
+    video.style.visibility = "hidden";
+    video.style.opacity = "0";
   }
   if (!vrCamCanvas) {
     vrCamCanvas = document.createElement("canvas");
     vrCamCanvas.id = "vr-cam-canvas";
-    vrCamCanvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;background:#050a14;";
+    vrCamCanvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;background:#050a14;";
     vrCamCanvas.dataset.preferWide = "1";
     if (video && video.parentNode) {
       video.parentNode.insertBefore(vrCamCanvas, video.nextSibling);
@@ -108,6 +116,7 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     }
     vrCamCtx = vrCamCanvas.getContext("2d");
   }
+  vrCamCanvas.style.zIndex = "1";
   vrCamCanvas.style.display = "block";
   const w = Math.max(2, Math.round(cw));
   const h = Math.max(2, Math.round(ch));
