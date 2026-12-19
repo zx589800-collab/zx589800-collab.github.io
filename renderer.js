@@ -61,6 +61,7 @@ let lastSplitNormX = 0;
 let lastSplitNormY = 0;
 let vrCamCanvas = null;
 let vrCamCtx = null;
+let lastVrPreferWide = null;
 
 function dedupeReserveAmmoText(text) {
   const raw = String(text ?? "");
@@ -75,8 +76,22 @@ function dedupeReserveAmmoText(text) {
   return [cur, ...uniqueRest].join("/");
 }
 
+function syncVrWideCameraPreference(preferWide) {
+  if (lastVrPreferWide === preferWide) return;
+  lastVrPreferWide = preferWide;
+  if (vrCamCanvas) {
+    vrCamCanvas.dataset.preferWide = preferWide ? "1" : "0";
+  }
+  try {
+    window.dispatchEvent(new CustomEvent("vr-camera-preference", {
+      detail: { vrMode: preferWide, preferWide },
+    }));
+  } catch (_) {}
+}
+
 function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
   const video = $("cam-video");
+  syncVrWideCameraPreference(Boolean(vrMode));
   if (!vrMode) {
     if (vrCamCanvas) vrCamCanvas.style.display = "none";
     return;
@@ -85,6 +100,7 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     vrCamCanvas = document.createElement("canvas");
     vrCamCanvas.id = "vr-cam-canvas";
     vrCamCanvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;background:#050a14;";
+    vrCamCanvas.dataset.preferWide = "1";
     if (video && video.parentNode) {
       video.parentNode.insertBefore(vrCamCanvas, video.nextSibling);
     } else {
@@ -123,7 +139,7 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     sy = (vh - sh) * 0.5;
   }
 
-  // 左右眼背景改為同軸置中重疊裁切，讓遠景建築在雙眼機瞄圈內對齊同一目標
+  // 直接將完整等比例裁切後的同一張畫面複製貼上到左右眼，避免橫向切半造成各看各的
   void ipdMm;
   vrCamCtx.drawImage(video, sx, sy, sw, sh, 0, 0, drawW, h);
   vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW, 0, drawW, h);
