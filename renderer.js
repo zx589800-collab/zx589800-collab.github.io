@@ -123,7 +123,7 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     sy = (vh - sh) * 0.5;
   }
 
-  // 左右眼背景維持平行對齊，避免與已融合的 3D 槍械產生各看各的拉扯感
+  // 左右眼背景改為同軸置中重疊裁切，讓遠景建築在雙眼機瞄圈內對齊同一目標
   void ipdMm;
   vrCamCtx.drawImage(video, sx, sy, sw, sh, 0, 0, drawW, h);
   vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW, 0, drawW, h);
