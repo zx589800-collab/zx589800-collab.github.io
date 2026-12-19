@@ -109,8 +109,7 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
   }
 
   const eyeW = w * 0.5;
-  const insetX = Math.round(eyeW * 0.045);
-  const drawW = Math.max(2, eyeW - insetX * 2);
+  const drawW = Math.max(2, eyeW);
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   const eyeAspect = drawW / h;
@@ -124,12 +123,10 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     sy = (vh - sh) * 0.5;
   }
 
-  // 左右眼背景維持平行對齊並向內縮，避免與已融合的 3D 槍械產生各看各的拉扯感
+  // 左右眼背景維持平行對齊，避免與已融合的 3D 槍械產生各看各的拉扯感
   void ipdMm;
-  vrCamCtx.fillStyle = "#020617";
-  vrCamCtx.fillRect(0, 0, w, h);
-  vrCamCtx.drawImage(video, sx, sy, sw, sh, insetX, 0, drawW, h);
-  vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW + insetX, 0, drawW, h);
+  vrCamCtx.drawImage(video, sx, sy, sw, sh, 0, 0, drawW, h);
+  vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW, 0, drawW, h);
 }
 
 function fmtRemainMMSS(ms) {
@@ -774,16 +771,17 @@ export function renderArFrame({
 
   const vrMode = Boolean(state?.vrMode);
   const viewW = vrMode ? cw * 0.5 : cw;
-  const vrInsetX = vrMode ? Math.round(viewW * 0.045) : 0;
-  const eyeInnerW = Math.max(1, viewW - vrInsetX * 2);
+  const vrInsetX = 0;
+  const eyeInnerW = Math.max(1, viewW);
+  void vrInsetX;
 
-  // ── VR 雙眼完整相機畫面複製層（置於 3D 畫布正後方，含 IPD 視差與內縮） ──
+  // ── VR 雙眼完整相機畫面複製層（置於 3D 畫布正後方，平行對齊） ──
   updateVrCameraPassthrough(vrMode, cw, ch, state?.vrIpdMm || 64);
 
   const scene3dReady = isScene3DReady() || initScene3D("ar-3d-canvas");
 
   if (scene3dReady) {
-    setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 2.2, convergenceM: 12 });
+    setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 1.0, convergenceM: 28 });
     syncWorldCamera({
       heading: state.heading, pitch: state.pitch, zoom, cw, ch,
       fovHPortrait: FOV_H_DEG, fovHLandscape: FOV_H_LANDSCAPE_DEG, vrMode,
@@ -1039,14 +1037,12 @@ export function renderArFrame({
 
   // ── 單眼 2D AR 疊層繪製函式 ──
   const drawEyeOverlay = (eyeOffsetX, eyeIndex = 0) => {
-    const eyeClipX = vrMode ? (eyeOffsetX + vrInsetX) : eyeOffsetX;
-    const eyeClipW = vrMode ? eyeInnerW : viewW;
-    const vrReticleShiftX = vrMode && !state.ironSightActive && (state.scopeIdx || 0) === 0
-      ? (eyeIndex === 0 ? eyeInnerW * 0.085 : -eyeInnerW * 0.085)
-      : 0;
-    const eyeChX = chPos.x + vrReticleShiftX;
+    void eyeIndex;
+    const eyeClipX = eyeOffsetX;
+    const eyeClipW = eyeInnerW;
+    const eyeChX = chPos.x;
     const eyeChY = chPos.y;
-    const eyeBaseCx = chPos.baseCx + vrReticleShiftX;
+    const eyeBaseCx = chPos.baseCx;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1544,7 +1540,7 @@ export function renderArFrame({
       });
     } catch (_) {} finally { ctx.restore(); }
 
-    // G) 頭手分離腰射參考點（中心識別藍圈同步 VR 內縮）
+    // G) 頭手分離腰射參考點（中心識別藍圈同步平行對齊）
     if (chPos.splitActive && !chPos.isAiming) {
       ctx.save();
       ctx.strokeStyle = "rgba(56, 189, 248, 0.42)"; ctx.lineWidth = 1.2;
@@ -1759,10 +1755,6 @@ export function renderArFrame({
     drawEyeOverlay(viewW, 1);
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = "rgba(2, 6, 23, 0.92)";
-    ctx.fillRect(0, 0, vrInsetX, ch);
-    ctx.fillRect(viewW - vrInsetX, 0, vrInsetX * 2, ch);
-    ctx.fillRect(cw - vrInsetX, 0, vrInsetX, ch);
     ctx.strokeStyle = "rgba(2, 6, 23, 0.96)";
     ctx.lineWidth = 3;
     ctx.beginPath(); ctx.moveTo(viewW, 0); ctx.lineTo(viewW, ch); ctx.stroke();
