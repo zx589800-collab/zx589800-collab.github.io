@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT V11 - style.css [Part 1/2]（VR 紅圈安全區排版、左右眼雙鏡像 HUD／彈窗、純浮空血條與 5 格扇形輪盤） */
+/* GLOBAL AR HUNT V11 - style.css（VR 紅圈安全區絕對置中、左右眼雙鏡像霧化與 HUD、右眼小地圖修正、5 格扇形輪盤） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -363,7 +363,7 @@ body.vr-mode.vr-hud-dragging #hud-left-cluster:active {
   cursor: grabbing;
 }
 
-/* VR 紅圈安全區全功能 UI（包包／設定／商店／小隊／排名／掃描／死亡選單／輪盤／快捷列） */
+/* VR 紅圈安全區全功能 UI（雙眼絕對置中、雙邊同步霧化，不再偏右） */
 body.vr-mode .modal-backdrop,
 body.vr-mode .death-overlay,
 body.vr-mode .dg-wipe-overlay,
@@ -371,36 +371,49 @@ body.vr-mode .gp-wheel-overlay {
   left: 0;
   right: auto;
   width: 50vw;
-  padding: 13dvh 6.5vw 13dvh 6.5vw;
-  display: grid;
-  place-items: center;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
 }
 body.vr-mode .vr-right-modal-mirror:not(.hidden) {
-  display: grid !important;
-  place-items: center;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
   position: fixed;
   top: 0;
   bottom: 0;
   left: 50vw;
   width: 50vw;
-  padding: 13dvh 6.5vw 13dvh 6.5vw;
+  padding: 0;
   background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   z-index: 1550;
   overflow: hidden;
 }
 body.vr-mode .vr-right-modal-mirror.is-transparent-bg {
-  background: rgba(2, 6, 23, 0.42);
+  background: rgba(2, 6, 23, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+body.vr-mode .vr-right-modal-mirror.is-clear-bg {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
-/* 讓彈窗本體等比縮放進中央 ~72% 紅圈內，右側按鈕、關閉鈕與底部頁籤皆完整可見 */
+/* 彈窗本體等比縮放並以 flex 絕對置中於單眼中心（25vw / 75vw） */
 body.vr-mode .modal,
 body.vr-mode .bag-shell,
 body.vr-mode .death-card {
-  width: 410px;
-  max-width: 410px;
+  flex-shrink: 0;
+  width: 400px;
+  max-width: 400px;
   max-height: 92dvh;
   border-radius: 14px;
-  transform: scale(0.72);
+  transform: scale(0.68);
   transform-origin: center center;
 }
 body.vr-mode .bag-layout {
@@ -425,20 +438,36 @@ body.vr-mode .map-overlay {
   overflow: hidden;
   padding-top: 0;
 }
+body.vr-mode .vr-right-modal-mirror .map-overlay {
+  position: relative;
+  left: auto;
+  top: auto;
+  bottom: auto;
+  width: 38vw;
+  height: 76dvh;
+  flex-shrink: 0;
+}
 body.vr-mode .gp-wheel-ring {
+  flex-shrink: 0;
   transform: scale(0.66);
+  transform-origin: center center;
 }
 body.vr-mode .gp-hud-bar {
   left: 25vw;
+  top: 50%;
   width: 340px;
   padding: 9px;
-  transform: translate(-50%, -50%) scale(0.72);
+  transform: translate(-50%, -50%) scale(0.68);
+  transform-origin: center center;
 }
 body.vr-mode .vr-right-modal-mirror .gp-hud-bar {
   position: relative;
   left: auto;
   top: auto;
-  transform: scale(0.72);
+  flex-shrink: 0;
+  width: 340px;
+  transform: scale(0.68);
+  transform-origin: center center;
 }
 body.vr-mode .shield-banner,
 body.vr-mode .cover-banner,
@@ -453,6 +482,21 @@ body.vr-mode .toast-box {
 }
 body.vr-mode .toast-box {
   top: 72dvh;
+}
+body.vr-mode .vr-right-toast-clone {
+  position: fixed;
+  top: 72dvh;
+  left: 75vw;
+  transform: translateX(-50%);
+  width: 92%;
+  max-width: 34vw;
+  font-size: 9.5px;
+  z-index: 18;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
 }
 
 .overlay-fx { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.16s ease; }
@@ -757,9 +801,6 @@ body.vr-mode .toast-box {
   background: rgba(12, 18, 30, 0.92); border: 1px solid rgba(148, 163, 184, 0.28); padding: 6px 13px; border-radius: 999px;
   font-size: 12px; color: var(--text); text-align: center; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48); backdrop-filter: blur(8px);
 }
-/* ==========================================================
-   GLOBAL AR HUNT V11 - style.css [Part 2/2]
-   ========================================================== */
 
 /* ── 頂部三欄戰術 HUD ── */
 .hud-top {
@@ -803,7 +844,8 @@ body.vr-mode .toast-box {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5), 0 0 14px rgba(46, 242, 184, 0.2);
   cursor: pointer;
 }
-#radar-canvas { width: 100%; height: 100%; display: block; }
+#radar-canvas,
+.radar-wrap canvas { width: 100%; height: 100%; display: block; }
 .radar-tag {
   margin-top: 2px; font-size: 8.5px; letter-spacing: 0.1px; color: #a7f3d0;
   background: rgba(8, 15, 24, 0.76); border: 1px solid rgba(46, 242, 184, 0.35);
