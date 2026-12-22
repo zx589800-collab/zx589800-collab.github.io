@@ -96,7 +96,7 @@
           </summary>
           <ul class="rule-list">
             <li><b>全球 11km 地理分區與多國戰場：</b>實戰採 11km 九宮格無縫即時同步；戰術地圖支援國家級視野檢視同國玩家與據點，排行涵蓋全球與五大洲。</li>
-            <li><b>VR 透視與手把頭手分離：</b>支援手機 VR 眼鏡雙眼 SBS 立體顯示、藍牙手把／雙分離 Joy-Con 自動合併，以及自由指派左／右搖桿獨立控制 3D 槍口指向。</li>
+            <li><b>VR 透視與手把頭手分離：</b>支援手機 VR 眼鏡雙眼 SBS 立體顯示、雙眼安全區鏡像 HUD、藍牙手把／雙分離 Joy-Con 自動合併，以及自由指派左／右搖桿獨立控制 3D 槍口指向。</li>
             <li><b>快速戰鬥（60 秒遭遇戰／喪屍圍城）：</b>免找公園即可單人開打 60 秒遭遇戰或喪屍圍城；野外隨機 NPC 全面改發高額遊戲幣，每日 PvP 擊殺積分上限 3,000 分（副本不計入）。</li>
             <li><b>安全與補給：</b>剛上線、剛復活、副本與遭遇戰結束皆強制開啟 <b>5 秒保護</b>；時速 <b>40～180 km/h</b> 自動載具保護（<b>&gt;180 km/h</b> 違規 3 次踢出）；背包／防彈衣與服飾統一於工作台製作。</li>
           </ul>
@@ -158,7 +158,7 @@
     <button id="btn-vr-exit" type="button" class="vr-exit-btn hidden" data-i18n="btnExitVr">✕ 退出 VR</button>
     <!-- VR HUD 拖曳調整模式提示條 -->
     <div id="vr-hud-drag-bar" class="vr-hud-drag-bar hidden">
-      <span>✋ 拖曳左側 HUD 調整位置</span>
+      <span>✋ 拖曳調整 HUD 位置（左右眼同步）</span>
       <button id="btn-vr-hud-drag-done" type="button" class="btn-mini gold">完成</button>
     </div>
 
@@ -318,9 +318,9 @@
               <button id="btn-settings" type="button" class="map-edge-btn settings-edge-btn" data-i18n="btnSettings" title="系統設定">⚙️ 設定</button>
             </div>
 
-            <!-- 第二列：樓層（室內顯示）｜ 組隊（排名下，圖示＋隊伍）｜ 商店（設定下） -->
+            <!-- 第二列：組隊（排名下）｜ 商店（設定下）；主畫面樓層控制已統一移至「設定 → AI/羅盤」 -->
             <div class="right-edge-row">
-              <div id="floor-ctrl-wrap" class="floor-ctrl hidden">
+              <div id="floor-ctrl-wrap" class="floor-ctrl hidden" aria-hidden="true">
                 <button id="btn-floor-down" type="button">−</button>
                 <span id="hud-floor">1F</span>
                 <button id="btn-floor-up" type="button">+</button>
@@ -340,8 +340,12 @@
       </div>
     </header>
 
+    <!-- VR 右眼同步 HUD 鏡像容器（與左眼保持完全一致的雙眼安全區顯示） -->
+    <div id="vr-right-hud-mirror" class="vr-right-hud-mirror hidden" aria-hidden="true"></div>
+
     <footer class="hud-bottom">
       <div class="context-dock">
+        <button id="btn-pvp-floor-sync" type="button" class="dungeon-near-btn hidden">⚠️ 疑似同層樓層誤差 · 點此對齊</button>
         <button id="btn-extract-now" type="button" class="extract-btn hidden">🚪 安全撤離</button>
         <button id="btn-near-dungeon" type="button" class="dungeon-near-btn hidden">🌲 進入副本據點</button>
         <button id="btn-open-airdrop" type="button" class="airdrop-loot-btn hidden">📦 開啟空投寶箱</button>
@@ -804,7 +808,7 @@
             <div class="muted small-note">手機直拿／橫拿皆已自適應排版；Android 選鎖定時會自動進入全螢幕並鎖定方向，iOS 請直接轉動手機。</div>
           </div>
           <label class="toggle-row">
-            <span>🧱 遮蔽物隱蔽偵測（暗房／夜戰誤判可關 · 與室內作戰互斥）</span>
+            <span>🧱 遮蔽物隱蔽偵測（室外自動開啟 · 可隨時手動開關）</span>
             <input id="chk-cover-detect" type="checkbox" checked />
           </label>
           <label class="toggle-row">
@@ -819,7 +823,7 @@
           <div class="settings-section-box" style="margin-top:0;">
             <div class="settings-sec-title">🥽 VR 雙眼透視</div>
             <label class="toggle-row">
-              <span>🥽 VR 雙眼 SBS 透視模式（配戴露鏡頭手機 VR 眼鏡）</span>
+              <span>🥽 VR 雙眼 SBS 透視模式（雙眼安全區鏡像 HUD）</span>
               <input id="chk-vr-mode" type="checkbox" />
             </label>
             <label class="toggle-row">
@@ -834,7 +838,7 @@
               <input id="rng-vr-ipd" type="range" min="52" max="76" step="1" value="64" />
             </div>
             <div class="dg-tool-row" style="margin-top:6px;">
-              <button id="btn-vr-hud-drag" type="button" class="btn-mini ally">✋ 拖曳定位左側 HUD</button>
+              <button id="btn-vr-hud-drag" type="button" class="btn-mini ally">✋ 拖曳定位 HUD（雙眼同步）</button>
               <button id="btn-vr-hud-reset" type="button" class="btn-mini">↺ 重置 HUD 位置</button>
             </div>
           </div>
@@ -869,7 +873,7 @@
           </div>
         </div>
 
-        <!-- 分頁 3：室內外 AI 視覺與羅盤校準 -->
+        <!-- 分頁 3：室內外 AI 視覺、建築樓層校正與羅盤校準 -->
         <div class="settings-pane hidden" data-set-pane="ai">
           <div class="settings-section-box" style="margin-top:0;">
             <div class="settings-sec-title">🏠 室內外 AI 統一判讀與視覺貼合</div>
@@ -881,7 +885,7 @@
             </div>
             <div id="ai-portal-summary" class="muted small-note" style="margin-bottom:4px;">門框／入口轉換點：尚未掃描</div>
             <label class="toggle-row hidden" aria-hidden="true">
-              <span>🏠 AI 室內空間作戰（解鎖樓層 +- · 防隔牆射擊＋視覺測距）</span>
+              <span>🏠 AI 室內空間作戰（防隔牆射擊＋視覺測距）</span>
               <input id="chk-ai" type="checkbox" />
             </label>
             <div id="indoor-cqb-panel" class="slider-block compact-block hidden">
@@ -902,6 +906,39 @@
               <input id="chk-outdoor-ai" type="checkbox" />
             </label>
             <div id="ai-status" class="muted small-note" style="margin-bottom:2px;">狀態：AI 自動判定（室內外皆不可隔牆互射；低光偵測失敗時不鎖射擊）</div>
+          </div>
+
+          <!-- 建築樓層範圍與手動樓層校正（統一收進設定頁，含 30 秒戰鬥鎖與 10 分鐘冷卻） -->
+          <div id="settings-floor-ctrl" class="settings-section-box hidden">
+            <div class="settings-sec-title">🏢 建築樓層範圍與手動校正</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+              <div>
+                <b>目前所在樓層</b>
+                <div id="set-floor-lock-hint" class="muted" style="font-size:11px;">建築範圍內可校正（戰鬥鎖 30 秒 · 校正冷卻 10 分鐘）</div>
+              </div>
+              <div style="display:inline-flex;align-items:center;gap:6px;">
+                <button id="btn-set-floor-down" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
+                <b id="set-floor-val" style="min-width:38px;text-align:center;font-size:15px;">1F</b>
+                <button id="btn-set-floor-up" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">+</button>
+              </div>
+            </div>
+            <div class="dg-tool-row" style="gap:8px;align-items:center;flex-wrap:wrap;">
+              <label style="flex:1;min-width:110px;font-size:11px;">
+                <span class="muted">最高樓層（0/1=1F）</span>
+                <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
+                  <input id="input-set-max-floor" class="text-input compact-input" type="number" min="1" max="99" value="1" style="width:100%;" />
+                  <b>F</b>
+                </div>
+              </label>
+              <label style="flex:1;min-width:110px;font-size:11px;">
+                <span class="muted">最低地下層（0=無地下）</span>
+                <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
+                  <b>B</b>
+                  <input id="input-set-min-floor" class="text-input compact-input" type="number" min="0" max="10" value="0" style="width:100%;" />
+                  <b>F</b>
+                </div>
+              </label>
+            </div>
           </div>
 
           <div class="settings-section-box">
@@ -1079,6 +1116,9 @@
       </div>
     </div>
   </div>
+
+  <!-- VR 右眼同步彈窗／輪盤／死亡選單鏡像層 -->
+  <div id="vr-right-modal-mirror" class="vr-right-modal-mirror hidden" aria-hidden="true"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <!-- 三大資料庫（掛載至 window.ItemDB / window.ApparelDB / window.WeaponDB） -->
