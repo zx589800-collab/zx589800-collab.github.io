@@ -3,7 +3,7 @@
 // 1. 10 秒純手動復活、PvP 每日 3,000 分上限、舊復活卷 1:1 退還榮譽幣、副本 3 分鐘復活針（無距離限制）
 // 2. 15m 近／遠雙軌射擊（低光偵測失敗不鎖射擊）、室內外雙向不可隔牆射擊與手榴彈阻擋
 // 3. 落彈 2 秒引爆、PvP 實體手榴彈同步、滿血滿甲不單顆致命、2.5 秒基準耳鳴／直視強化閃光
-// 4. 倉庫遊戲幣存提、PvP 死亡 10%～30% 掉落（排除榮譽幣與榮譽幣購買物）、VR 廣角切鏡與單邊 HUD 拖曳
+// 4. 倉庫遊戲幣存提、PvP 死亡 10%～30% 掉落（排除榮譽幣與榮譽幣購買物）、快速戰鬥死亡即結束
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -1116,17 +1116,12 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
   if (isTacMapOpen()) showMapAlert(`⚠️ 遭受 ${attackerName} 攻擊 (-${dmg} HP)！點此返回戰場`);
 
   if (state.hp <= 0) {
-    // 遭遇戰與喪屍圍城秒復活（免等倒數、立即恢復 50% 血量與 50% 裝甲）
+    // 快速戰鬥（60 秒遭遇戰／喪屍圍城）死亡即結束該場戰鬥，進入正常死亡復活流程
+    let endedQuickLabel = "";
     if (!state.inDungeon && (isSkirmishActive() || isZombieHordeActive())) {
-      state.deadUntil = 0;
-      state.manualRevivePending = false;
-      state.hp = 50;
-      state.armorHp = Math.round(maxArm * 0.5);
-      state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, now + 3000);
-      playTone("loot");
-      showToast("⚡ 快速戰鬥秒復活！血量與裝甲已各恢復 50%（3 秒保護）", 2000);
-      updateHudDom(); syncSelf(true);
-      return;
+      endedQuickLabel = isZombieHordeActive() ? "喪屍圍城" : "60 秒遭遇戰";
+      abandonActiveMission(state);
+      state.dungeonEnemies = (state.dungeonEnemies || []).filter((m) => m && !m.isSkirmishMob && !m.isZombieHordeMob);
     }
 
     if (!state.inDungeon && (opts.fromTestVehicle || hasActiveTestVehicle())) { restoreTestVehicleSession(false); return; }
@@ -1153,7 +1148,7 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
         showToast(`💀 你在組隊副本中倒地！等待隊友使用「復活針」救援`, 2600);
       }
     } else {
-      // 一般／PvP 死亡：10 秒冷卻＋必須手動按復活按鈕，不會自動復活
+      // 一般／PvP／快速戰鬥死亡：10 秒冷卻＋必須手動按復活按鈕，不會自動復活
       state.deadUntil = now + PVP_MANUAL_RESPAWN_MS;
       state.manualRevivePending = true;
       if (opts.isPvp) {
@@ -1172,7 +1167,12 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
         state.lastKillerTaunt = null;
         showDeathTauntCard(null);
       }
-      showToast(`💀 遭 ${attackerName} 擊倒！10 秒後請手動點擊復活`, 2600);
+      showToast(
+        endedQuickLabel
+          ? `💀 ${endedQuickLabel}挑戰失敗（遭 ${attackerName} 擊倒）！10 秒後請手動點擊復活`
+          : `💀 遭 ${attackerName} 擊倒！10 秒後請手動點擊復活`,
+        2600
+      );
     }
   }
   updateHudDom(); syncSelf(true);
