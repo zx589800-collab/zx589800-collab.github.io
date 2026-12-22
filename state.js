@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 全域常數、武器目錄、地理分區狀態與裝備工具模組 (state.js)
 // 1. 串接 i18n.js?v=11.0 12 國語言與 geo_region.js 地理分區欄位 (geoCell/countryCode/continent)
-// 2. 預置階段一積分造型狀態 (ownedSkins / equippedSkin) 與國家級戰術地圖快取欄位
-// 3. 完整保留 110 支實槍目錄 (WEAPON_CATALOG)、配件相容性與數值即時重算 (getComputedWeaponStats)
+// 2. 修復全槍種快照還原彈藥上限裁切 (clampAllSlotAmmo)，徹底解決換槍後彈藥超出彈匣容量問題
+// 3. 補齊樓層上下限、上下樓轉場、手動校正冷卻、PvP/PvE 樓層防呆、室外遮蔽偏好與換彈變體狀態欄位
 // ==========================================================
 import { clamp, generateSessionId } from "./utils.js?v=9.0";
 import {
@@ -239,7 +239,12 @@ export const state = {
   heading: 0, pitch: 0, smoothHeading: null, smoothPitch: null,
   compassOffset: Number(localStorage.getItem(COMPASS_OFFSET_KEY) || 0) || 0,
   pendingCompassNudge: 0,
-  sensorSrc: "待機中", floor: 1, lastSyncErr: "",
+  sensorSrc: "待機中",
+  floor: 1, maxFloor: 1, minBasement: 0,
+  floorTransitionDir: "", floorTransitionUntil: 0,
+  lastManualFloorCalibAt: 0, manualFloorBurstUntil: 0,
+  pvpFloorDesyncCandidate: null, pveOffFloorSince: 0,
+  lastSyncErr: "",
 
   // V11 11km 九宮格地理分區、國家與洲際資訊
   geoCell: "",
@@ -282,13 +287,15 @@ export const state = {
   hp: MAX_HP, armorHp: MAX_ARMOR_HP, maxArmorHp: MAX_ARMOR_HP,
   lastDamagedAt: 0, hpRegenActive: false,
   helmetTier: 0, helmetHp: 0, helmetMaxHp: 0, hasRiotShield: false, crippledUntil: 0,
-  kills: 0, deaths: 0, points: 0, coins: 0, starterClaimed: false, starterMigratedV92: true,
+  kills: 0, deaths: 0, points: 0, coins: 0, stashCoins: 0, starterClaimed: false, starterMigratedV92: true,
   rockets: 1, revives: 0, lotteryTicketMonth: "",
 
   quickThrowables: { flash: 2, smoke: 2, frag: 2 },
   quickSupplies: createDefaultQuickSupplies(),
   shieldOn: false, forcedShieldUntil: 0, shieldLockUntil: 0, deadUntil: 0,
+  manualRevivePending: false, reviveSyringeCdUntil: 0,
   coverSystemEnabled: localStorage.getItem(COVER_DETECT_KEY) !== "0",
+  coverUserDisabled: localStorage.getItem("ar_cover_user_off_v11") === "1",
   hapticEnabled: localStorage.getItem(HAPTIC_KEY) !== "0",
   inCover: false, peeking: false, peekUntil: 0,
 
@@ -305,7 +312,8 @@ export const state = {
   blueprints: {}, uniBlueprints: 0, tierBlueprints: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 },
   brokenBlueprints: 0, parts: { t1: 0, t2: 0, t3: 0, t4: 0 }, craftParts: {}, craftMats: 0, techStones: 0,
   weaponIdx: 0, ammo: STARTER_LOADOUT_IDS.map((id) => (WEAPON_MAP.get(id)?.mag || 30)),
-  reloadingUntil: 0, reloadStartAt: 0, reloadTotalMs: 1500,
+  reloadingUntil: 0, reloadStartAt: 0, reloadTotalMs: 1500, reloadVariant: 1, quadLoadActive: false,
+  inspectStartAt: 0, inspectUntil: 0,
   pumpReloadActive: false, pumpNextShellAt: 0, pumpShellIntervalMs: PUMP_SHELL_RELOAD_MS,
   equipUntil: 0, equipMs: 600, actionFx: null, scopeIdx: 0, ironSightActive: false, spreadDeg: 1.9,
   firing: false, lastShotMs: 0, lastFireAt: 0, fireSeq: 0,
@@ -378,11 +386,27 @@ export const getCurrentWeapon = () => getSlotWeapon(state.weaponIdx) || (state.w
 export const isWeaponOwned = (id) => state.devTestMode || state.ownedWeapons.includes(id) || state.raidFoundWeapons.includes(id);
 export const isModOwned = (id) => state.devTestMode || state.ownedMods.includes(id) || state.raidFoundMods.includes(id);
 
+export function clampAllSlotAmmo() {
+  if (!Array.isArray(state.ammo)) state.ammo = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const w = getSlotWeapon(i);
+    if (!w) {
+      state.ammo[i] = 0;
+    } else {
+      const maxMag = Math.max(1, Number(w.mag) || 1);
+      const cur = Number(state.ammo[i]);
+      state.ammo[i] = Number.isFinite(cur) ? clamp(Math.floor(cur), 0, maxMag) : maxMag;
+    }
+  }
+  return state.ammo;
+}
+
 export function clearReloadState() {
   state.reloadingUntil = 0;
   state.reloadStartAt = 0;
   state.pumpReloadActive = false;
   state.pumpNextShellAt = 0;
+  state.quadLoadActive = false;
 }
 
 export function createVitalsSnapshot() {
@@ -390,6 +414,7 @@ export function createVitalsSnapshot() {
     hp: state.hp, armorHp: state.armorHp, maxArmorHp: state.maxArmorHp,
     helmetTier: state.helmetTier, helmetHp: state.helmetHp, helmetMaxHp: state.helmetMaxHp,
     riotHp: state.riotHp, riotBrokenUntil: state.riotBrokenUntil,
+    loadoutIds: state.loadoutIds.slice(),
     ammo: state.ammo.slice(), ammoReserve: { ...state.ammoReserve },
     rockets: state.rockets, inv: { ...state.inv },
     quickThrowables: { ...state.quickThrowables },
@@ -402,10 +427,30 @@ export function applyVitalsSnapshot(snap) {
   state.hp = snap.hp; state.armorHp = snap.armorHp; state.maxArmorHp = snap.maxArmorHp || MAX_ARMOR_HP;
   state.helmetTier = snap.helmetTier; state.helmetHp = snap.helmetHp; state.helmetMaxHp = snap.helmetMaxHp;
   state.riotHp = snap.riotHp; state.riotBrokenUntil = snap.riotBrokenUntil;
-  state.ammo = snap.ammo.slice(); state.ammoReserve = { ...snap.ammoReserve };
+
+  // 逐槽位比對目前裝備槍枝，確保還原彈藥絕對不超過目前槍枝彈匣上限（修復換槍後 RG-6 彈藥爆衝）
+  const nextAmmo = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const curW = getSlotWeapon(i);
+    if (!curW) {
+      nextAmmo[i] = 0;
+      continue;
+    }
+    const maxMag = Math.max(1, Number(curW.mag) || 1);
+    const sameWeapon = !Array.isArray(snap.loadoutIds) || snap.loadoutIds[i] === state.loadoutIds[i];
+    if (sameWeapon && Array.isArray(snap.ammo) && Number.isFinite(Number(snap.ammo[i]))) {
+      nextAmmo[i] = clamp(Math.floor(Number(snap.ammo[i])), 0, maxMag);
+    } else {
+      nextAmmo[i] = maxMag;
+    }
+  }
+  state.ammo = nextAmmo;
+
+  state.ammoReserve = { ...snap.ammoReserve };
   state.rockets = snap.rockets; state.inv = { ...snap.inv };
   state.quickThrowables = { ...snap.quickThrowables };
   if (snap.quickSupplies) state.quickSupplies = { ...snap.quickSupplies };
+  clampAllSlotAmmo();
 }
 
 export function ensureCraftPartsObj() {
