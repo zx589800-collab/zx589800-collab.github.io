@@ -1,9 +1,10 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、360° 空間掃描、鏡頭室內外判定與門框／樓梯轉換點 (vision_ai.js)
+// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、360° 空間掃描、即時上下樓判定與室外自動遮蔽 (vision_ai.js)
 // 1. AI 統一判定室內／戶外：整合 OSM 建物多邊形 + GPS 精度 + 鏡頭天空／天花板／低光視覺特徵
-// 2. 強化 360° 門框去重（55° 收斂）與樓梯轉接點偵測，並支援目前／最高（F）／最低（B?F）樓層範圍
-// 3. 保留照片識別與前鏡頭人像偵測：放寬低光與多人容錯、節流降溫、切鏡安全降頻、偵測失敗與射擊完全解耦
-// 4. 完整保留 COCO-SSD 人形模型、HSV 穿著特徵建檔、鏡頭遮蔽物偵測與室內 CQB 雙模式 UI
+// 2. 新增即時上下樓偵測（DeviceMotion 重力軸步伐加速度 + 階梯橫紋 + 俯仰角 + 樓梯轉換點），嚴格遵守建築樓層上下限
+// 3. 室外模式自動開啟遮蔽偵測（保留玩家手動關閉偏好不被覆蓋）；室內暫停不影響回室外自動恢復
+// 4. 主畫面隱藏樓層 +/- 按鈕，統一由設定頁校正（含 30 秒戰鬥鎖 + 10 分鐘校正冷卻，含 20 秒連續微調緩衝）
+// 5. 完整保留 COCO-SSD 人形模型、HSV 穿著特徵建檔、照片識別與低光容錯
 // ==========================================================
 import { $, clamp, normDeg, diffDeg, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import { playTone } from "./audio.js?v=10.0";
@@ -12,6 +13,13 @@ import { state, nowMs, COVER_DETECT_KEY } from "./state.js?v=10.5.3";
 import { isPointInsideAnyBuilding } from "./buildings.js?v=11.0";
 
 const BIN_NAMES_ZH = ["黑", "灰", "白", "紅", "橘", "黃", "綠", "青", "藍", "紫", "粉", "棕"];
+const COVER_USER_OFF_KEY = "ar_cover_user_off_v11";
+
+export const FLOOR_COMBAT_LOCK_MS = 30 * 1000;
+export const MANUAL_FLOOR_COOLDOWN_MS = 10 * 60 * 1000;
+const MANUAL_FLOOR_BURST_MS = 20 * 1000;
+const STAIR_CONFIRM_MS = 3200;
+const FLOOR_AUTO_COOLDOWN_MS = 7500;
 
 let deps = {
   showToast: () => {},
@@ -45,11 +53,27 @@ let lastCamEnvMetrics = {
   fullMean: 110,
   edgeScore: 0,
   stairScore: 0,
+  stairTransitions: 0,
   bestDoorX: 0.5,
   warmRatio: 0,
   lowLight: false,
   valid: false,
 };
+
+// ── V11 即時上下樓慣性感測狀態 ──
+let motionListenerBound = false;
+const gravEst = { x: 0, y: 9.8, z: 0, ready: false };
+let lastVertSampleAt = 0;
+let lastVertPeakAt = 0;
+let lastVertPeakVal = 0;
+let prevVertNegDip = 0;
+let recentStepTimes = [];
+let stairUpBias = 0;
+let stairDownBias = 0;
+let stairAccumMs = 0;
+let lastStairStepCheckMs = 0;
+let floorAutoCooldownUntil = 0;
+let lastFloorBoundHintAt = 0;
 
 // ── V11 360° 掃描狀態與副本動態室內外檢測狀態 ──
 let spaceScan = {
@@ -69,6 +93,71 @@ let lastDynamicEnvCheckMs = 0;
 let dynamicEnvStreakMode = "";
 let dynamicEnvStreakCount = 0;
 
+function resetStairDetectorState() {
+  recentStepTimes = [];
+  stairUpBias = 0;
+  stairDownBias = 0;
+  stairAccumMs = 0;
+  prevVertNegDip = 0;
+  lastVertPeakVal = 0;
+  state.floorTransitionDir = "";
+  state.floorTransitionUntil = 0;
+}
+
+function handleFloorMotionEvent(e) {
+  if (!state.inGame || state.aiMode !== "indoor") return;
+  const ag = e?.accelerationIncludingGravity;
+  if (!ag || (!Number.isFinite(ag.x) && !Number.isFinite(ag.y) && !Number.isFinite(ag.z))) return;
+  const gx = Number(ag.x) || 0;
+  const gy = Number(ag.y) || 0;
+  const gz = Number(ag.z) || 0;
+
+  if (!gravEst.ready) {
+    gravEst.x = gx; gravEst.y = gy; gravEst.z = gz; gravEst.ready = true;
+    return;
+  }
+  const alpha = 0.86;
+  gravEst.x = gravEst.x * alpha + gx * (1 - alpha);
+  gravEst.y = gravEst.y * alpha + gy * (1 - alpha);
+  gravEst.z = gravEst.z * alpha + gz * (1 - alpha);
+
+  const gMag = Math.hypot(gravEst.x, gravEst.y, gravEst.z);
+  if (gMag < 3.0) return;
+
+  const acc = e?.acceleration;
+  const lx = (acc && Number.isFinite(acc.x)) ? Number(acc.x) : (gx - gravEst.x);
+  const ly = (acc && Number.isFinite(acc.y)) ? Number(acc.y) : (gy - gravEst.y);
+  const lz = (acc && Number.isFinite(acc.z)) ? Number(acc.z) : (gz - gravEst.z);
+
+  // 沿重力方向投影垂直加速度（正＝向上施力／煞車，負＝向下失重／踩落）
+  const aVert = (lx * gravEst.x + ly * gravEst.y + lz * gravEst.z) / gMag;
+  const now = nowMs();
+  lastVertSampleAt = now;
+
+  if (aVert < -1.15) {
+    prevVertNegDip = Math.min(prevVertNegDip, aVert);
+  }
+  if (aVert > 1.35 && now - lastVertPeakAt >= 320) {
+    lastVertPeakAt = now;
+    lastVertPeakVal = aVert;
+    recentStepTimes.push(now);
+    const cutoff = now - 2400;
+    while (recentStepTimes.length > 0 && recentStepTimes[0] < cutoff) {
+      recentStepTimes.shift();
+    }
+
+    // 判斷單步垂直波形不對稱：
+    // 下樓常先有較深負向失重再出現銳利煞車正波峰；上樓則是主動向上蹬踏且落差較緩和
+    const dropMag = Math.abs(prevVertNegDip);
+    if (dropMag >= 2.05 && aVert >= 2.2) {
+      stairDownBias = Math.min(10, stairDownBias + 1.15);
+    } else if (aVert >= 1.45 && dropMag <= 1.75) {
+      stairUpBias = Math.min(10, stairUpBias + 0.95);
+    }
+    prevVertNegDip = 0;
+  }
+}
+
 export function initVisionAi(options = {}) {
   deps = { ...deps, ...options };
   if (!Array.isArray(state.aiEntryPortals)) state.aiEntryPortals = [];
@@ -78,6 +167,26 @@ export function initVisionAi(options = {}) {
   if (typeof state.aiDetectFailed !== "boolean") state.aiDetectFailed = false;
   if (!state.aiDetectStatus) state.aiDetectStatus = "off";
   if (typeof state.aiLowLight !== "boolean") state.aiLowLight = false;
+  if (typeof state.floorTransitionDir !== "string") state.floorTransitionDir = "";
+  if (typeof state.floorTransitionUntil !== "number") state.floorTransitionUntil = 0;
+  if (typeof state.lastManualFloorCalibAt !== "number") state.lastManualFloorCalibAt = 0;
+  if (typeof state.manualFloorBurstUntil !== "number") state.manualFloorBurstUntil = 0;
+
+  if (typeof state.coverUserDisabled !== "boolean") {
+    try { state.coverUserDisabled = localStorage.getItem(COVER_USER_OFF_KEY) === "1"; }
+    catch (_) { state.coverUserDisabled = false; }
+  }
+
+  if (typeof window !== "undefined" && !motionListenerBound && window.DeviceMotionEvent) {
+    motionListenerBound = true;
+    try { window.addEventListener("devicemotion", handleFloorMotionEvent, { passive: true }); }
+    catch (_) {}
+  }
+}
+
+export function setCoverUserDisabled(disabledByUser) {
+  state.coverUserDisabled = Boolean(disabledByUser);
+  try { localStorage.setItem(COVER_USER_OFF_KEY, state.coverUserDisabled ? "1" : "0"); } catch (_) {}
 }
 
 export function resetCoverSampleState() {
@@ -101,7 +210,7 @@ function isActivePveCombat() {
   return false;
 }
 
-// ── V11 樓層格式化、上下界設定與換層空間重設 ──
+// ── V11 樓層格式化、上下界設定、手動校正防作弊鎖與換層空間重設 ──
 export function formatFloorLabel(floor) {
   const n = Math.round(Number(floor) || 1);
   if (n < 0) return `B${Math.abs(n)}F`;
@@ -136,6 +245,32 @@ export function resetFloorSpacePortals(floor = state.floor || 1) {
   return state.aiEntryPortals;
 }
 
+export function canManuallyAdjustFloor(now = nowMs()) {
+  if (state.devTestMode) return { ok: true, reason: "", remainMs: 0 };
+  const dmgLeft = FLOOR_COMBAT_LOCK_MS - (now - (state.lastDamagedAt || 0));
+  const fireLeft = FLOOR_COMBAT_LOCK_MS - (now - (state.lastFireAt || 0));
+  const combatLeft = Math.max(dmgLeft, fireLeft);
+  if (combatLeft > 0) {
+    return {
+      ok: false,
+      lockType: "combat",
+      remainMs: combatLeft,
+      reason: `戰鬥鎖定中（剩 ${fmtMMSS(combatLeft)}）不可手動改樓層`,
+    };
+  }
+  const inBurst = now < (state.manualFloorBurstUntil || 0);
+  const cdLeft = (state.lastManualFloorCalibAt || 0) + MANUAL_FLOOR_COOLDOWN_MS - now;
+  if (!inBurst && state.lastManualFloorCalibAt > 0 && cdLeft > 0) {
+    return {
+      ok: false,
+      lockType: "cooldown",
+      remainMs: cdLeft,
+      reason: `校正冷卻中（剩 ${fmtMMSS(cdLeft)}）`,
+    };
+  }
+  return { ok: true, reason: "", remainMs: 0 };
+}
+
 export function setSpaceFloor(nextFloor, silent = false) {
   const maxFloor = Math.max(1, Number(state.maxFloor) || 1);
   const minBasement = Math.max(0, Number(state.minBasement) || 0);
@@ -146,7 +281,7 @@ export function setSpaceFloor(nextFloor, silent = false) {
   f = clamp(f, minAllowed, maxFloor);
   state.floor = f;
 
-  // 上下樓換層時重設該層空間門框，保留既有樓梯轉接資訊
+  // 上下樓換層時重設該層門框，保留樓梯轉接點
   if (prevFloor !== f && state.aiMode === "indoor") {
     resetFloorSpacePortals(f);
   }
@@ -170,11 +305,37 @@ export function adjustSpaceFloor(delta = 1, silent = false) {
   return setSpaceFloor(cur + d, silent);
 }
 
-// ── V11 輕量鏡頭特徵取樣：天空比例、低光旗標、暖色室內光源、落地門框與階梯邊緣 ──
+// 供設定頁使用的手動樓層校正（套用 30 秒戰鬥鎖 ＋ 10 分鐘校正冷卻；首次點擊後 20 秒內可連續調至正確樓層）
+export function manualAdjustSpaceFloor(delta = 1, opts = {}) {
+  const now = nowMs();
+  if (!opts.bypassLock) {
+    const check = canManuallyAdjustFloor(now);
+    if (!check.ok) {
+      deps.showToast(`🔒 ${check.reason}`, 2000);
+      syncAiModeUi();
+      return { ok: false, floor: state.floor, reason: check.reason };
+    }
+    if (now >= (state.manualFloorBurstUntil || 0)) {
+      state.lastManualFloorCalibAt = now;
+      state.manualFloorBurstUntil = now + MANUAL_FLOOR_BURST_MS;
+    }
+  }
+  const f = adjustSpaceFloor(delta, Boolean(opts.silent));
+  if (!opts.silent) {
+    deps.showToast(`🏢 已校正為 ${formatFloorLabel(f)}（20 秒內可微調，結束後進入 10 分鐘冷卻）`, 1800);
+  }
+  syncAiModeUi();
+  return { ok: true, floor: f };
+}
+
+// ── V11 輕量鏡頭特徵取樣：天空比例、低光旗標、暖色室內光源、落地門框與階梯橫紋 ──
 function sampleEnvCameraMetrics(force = false) {
   const now = nowMs();
   if (isCameraInSwitchCooldown(now)) return lastCamEnvMetrics;
-  const minInterval = (state.vrMode || state.aiLowLight) ? 1400 : 950;
+  const isIndoor = state.aiMode === "indoor";
+  const minInterval = isIndoor
+    ? (state.vrMode ? 850 : 650)
+    : ((state.vrMode || state.aiLowLight) ? 1400 : 950);
   if (!force && now - lastEnvSampleMs < minInterval) return lastCamEnvMetrics;
   const video = $("cam-video");
   if (!video || video.readyState < 2 || !video.videoWidth || !deps.hasCameraStream()) {
@@ -199,7 +360,7 @@ function sampleEnvCameraMetrics(force = false) {
     let fullSum = 0, warmPixels = 0;
     const midColLums = new Float32Array(W); // y: 4..11
     const botColLums = new Float32Array(W); // y: 12..17
-    const rowMidLums = new Float32Array(H); // 用於偵測樓梯連續水平階梯邊緣
+    const rowMidLums = new Float32Array(H); // 偵測樓梯連續水平階梯邊緣
     const colSkyPixels = new Uint8Array(W);
 
     for (let y = 0; y < H; y++) {
@@ -215,7 +376,7 @@ function sampleEnvCameraMetrics(force = false) {
         const isBlueSky = b > r + 14 && b > 115 && lum > 95;
         const isBrightOvercastSky = lum > 205 && Math.abs(r - b) < 16 && b >= r - 6;
 
-        if (x >= 5 && x <= W - 6) {
+        if (x >= 4 && x <= W - 5) {
           rowSum += lum;
           rowCnt += 1;
         }
@@ -235,7 +396,7 @@ function sampleEnvCameraMetrics(force = false) {
       rowMidLums[y] = rowCnt > 0 ? rowSum / rowCnt : 0;
     }
 
-    // 落地門框判讀：檢查垂直邊緣是否從中段延續至底段，並排除水平窗台與高亮度玻璃窗
+    // 落地門框判讀
     let maxDoorScore = 0;
     let bestDoorX = 0.5;
     for (let x = 3; x < W - 4; x++) {
@@ -250,7 +411,6 @@ function sampleEnvCameraMetrics(force = false) {
       const botEdge = Math.max(botLeft, botRight) * 0.45 + botCenter * 0.55;
 
       const sillEdge = Math.abs(midColLums[x] - botColLums[x]);
-
       const reachesFloor = botEdge >= 14 && botEdge >= midEdge * 0.45;
       const looksLikeWindowSill = sillEdge > 24 && botEdge < midEdge * 0.68;
       const looksLikeBrightWindow = (midColLums[x] > 188 && sillEdge > 18) || colSkyPixels[x] >= 2;
@@ -264,13 +424,13 @@ function sampleEnvCameraMetrics(force = false) {
       }
     }
 
-    // 簡易樓梯階梯邊緣分數：檢查下半部水平明暗交替跳變
+    // 放寬樓梯水平明暗交替偵測（涵蓋畫面 y=6..16，適配室內木階／低對比水泥階）
     let stairTransitions = 0;
     let stairStrength = 0;
     let prevSign = 0;
-    for (let y = 8; y < H - 1; y++) {
+    for (let y = 6; y < H - 1; y++) {
       const diff = rowMidLums[y + 1] - rowMidLums[y];
-      if (Math.abs(diff) >= 7.5) {
+      if (Math.abs(diff) >= 5.0) {
         const sign = diff > 0 ? 1 : -1;
         if (prevSign !== 0 && sign !== prevSign) {
           stairTransitions += 1;
@@ -279,7 +439,7 @@ function sampleEnvCameraMetrics(force = false) {
         prevSign = sign;
       }
     }
-    const stairScore = stairTransitions >= 3 ? stairStrength / stairTransitions : 0;
+    const stairScore = stairTransitions >= 2 ? stairStrength / stairTransitions : 0;
 
     const total = W * H;
     const fullMean = fullSum / total;
@@ -293,6 +453,7 @@ function sampleEnvCameraMetrics(force = false) {
       warmRatio: warmPixels / total,
       edgeScore: maxDoorScore,
       stairScore,
+      stairTransitions,
       bestDoorX,
       lowLight,
       valid: true,
@@ -301,6 +462,95 @@ function sampleEnvCameraMetrics(force = false) {
   } catch (_) {}
 
   return lastCamEnvMetrics;
+}
+
+// ── V11 即時室內 AI 上下樓偵測（融合步伐加速度、階梯橫紋、俯仰角與樓梯轉換點） ──
+export function stepFloorTransitionDetection(now = nowMs()) {
+  if (!state.inGame || state.aiMode !== "indoor" || isCameraInSwitchCooldown(now)) {
+    if (state.floorTransitionDir && now >= (state.floorTransitionUntil || 0)) {
+      state.floorTransitionDir = "";
+    }
+    return;
+  }
+
+  const dtMs = lastStairStepCheckMs > 0 ? clamp(now - lastStairStepCheckMs, 40, 1000) : 250;
+  if (now - lastStairStepCheckMs < 240) return;
+  lastStairStepCheckMs = now;
+
+  // 衰減過期的上下樓傾向值
+  const decay = Math.exp(-dtMs / 4500);
+  stairUpBias *= decay;
+  stairDownBias *= decay;
+
+  const cam = sampleEnvCameraMetrics(false);
+  const cutoff = now - 1600;
+  const recentSteps = recentStepTimes.filter((t) => t >= cutoff).length;
+  const motionActive = recentSteps >= 2 || state.moveState === "walk" || state.moveState === "run";
+
+  const curH = Number.isFinite(state.heading) ? state.heading : 0;
+  const nearStairPortal = (Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : []).some(
+    (p) => p && p.kind === "stairs" && Math.abs(diffDeg(curH, p.headingDeg ?? curH)) <= 62
+  );
+  const hasStairVisual = Boolean(cam.valid && cam.stairScore >= 6.8 && cam.stairTransitions >= 2);
+  const pitch = Number.isFinite(state.pitch) ? state.pitch : 0;
+  const stairPitch = pitch >= -48 && pitch <= 16;
+
+  // 滿足「行進中」且具備（樓梯橫紋／靠近樓梯轉換點／明顯上下樓步伐加速度）之一
+  const hasStrongVertStep = (now - lastVertSampleAt < 1200) && lastVertPeakVal >= 1.85 && recentSteps >= 2;
+  const onStairs = motionActive && stairPitch && (hasStairVisual || nearStairPortal || hasStrongVertStep);
+
+  if (onStairs) {
+    // 結合俯仰角輔助判讀：陡俯視(-19°以下)偏下樓；平視／微俯(-16°~+16°)偏上樓
+    if (pitch <= -19) stairDownBias = Math.min(10, stairDownBias + 0.32);
+    else if (pitch >= -15) stairUpBias = Math.min(10, stairUpBias + 0.28);
+
+    const inc = hasStairVisual && hasStrongVertStep ? dtMs * 1.25 : dtMs * 0.85;
+    stairAccumMs = Math.min(STAIR_CONFIRM_MS + 400, stairAccumMs + inc);
+
+    if (stairAccumMs >= 900) {
+      state.floorTransitionDir = stairUpBias >= stairDownBias ? "up" : "down";
+      state.floorTransitionUntil = now + 2200;
+    }
+  } else {
+    stairAccumMs = Math.max(0, stairAccumMs - dtMs * 0.75);
+    if (state.floorTransitionDir && now >= (state.floorTransitionUntil || 0)) {
+      state.floorTransitionDir = "";
+    }
+  }
+
+  if (stairAccumMs >= STAIR_CONFIRM_MS && now >= floorAutoCooldownUntil) {
+    const delta = stairUpBias >= stairDownBias ? 1 : -1;
+    const curFloor = Math.round(Number(state.floor || 1));
+    const maxFloor = Math.max(1, Number(state.maxFloor) || 1);
+    const minBasement = Math.max(0, Number(state.minBasement) || 0);
+    const minAllowed = minBasement > 0 ? -minBasement : 1;
+
+    let targetFloor = curFloor + delta;
+    if (curFloor === 1 && delta < 0) targetFloor = minBasement > 0 ? -1 : 1;
+    else if (curFloor === -1 && delta > 0) targetFloor = 1;
+    targetFloor = clamp(targetFloor, minAllowed, maxFloor);
+
+    stairAccumMs = 0;
+    stairUpBias = 0;
+    stairDownBias = 0;
+
+    if (targetFloor === curFloor) {
+      if (now - lastFloorBoundHintAt >= 20000) {
+        lastFloorBoundHintAt = now;
+        const limitTxt = delta > 0 ? `最高 ${formatFloorLabel(maxFloor)}` : `最低 ${formatFloorLabel(minAllowed)}`;
+        deps.showToast(`🪜 偵測到${delta > 0 ? "上樓" : "下樓"}動作，但建築範圍已設為${limitTxt}（可於設定 → AI/羅盤調整）`, 2600);
+      }
+      floorAutoCooldownUntil = now + 10000;
+      return;
+    }
+
+    setSpaceFloor(targetFloor, true);
+    state.floorTransitionDir = "";
+    state.floorTransitionUntil = 0;
+    floorAutoCooldownUntil = now + FLOOR_AUTO_COOLDOWN_MS;
+    deps.showToast(`🪜 AI 偵測到${delta > 0 ? "上樓" : "下樓"}：已自動切換至 ${formatFloorLabel(targetFloor)}`, 2200);
+    deps.syncSelf?.(true);
+  }
 }
 
 // ── V11 室內／戶外環境 AI 綜合判定（建物位置 + GPS 精度 + 鏡頭天空／室內光特徵） ──
@@ -409,9 +659,7 @@ export function stepSpaceScan360(now = nowMs()) {
     if (sug.mode === "indoor") spaceScan.indoorVotes += 1;
     else spaceScan.outdoorVotes += 1;
 
-    // 旋轉超過 15° 後才收錄候選點，避免剛開啟時誤把眼前物件當門口
     if (spaceScan.accumDeg >= 15 && cam.valid) {
-      // 門框候選去重門檻放寬為 55°（避免寬門框重複標成兩個假入口）
       if (cam.edgeScore >= 26) {
         const headingDeg = Math.round(normDeg(curH + ((cam.bestDoorX - 0.5) * 52)));
         const exists = spaceScan.doorCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 55);
@@ -422,18 +670,13 @@ export function stepSpaceScan360(now = nowMs()) {
             exists.x = cam.bestDoorX;
           }
         } else {
-          spaceScan.doorCandidates.push({
-            headingDeg,
-            x: cam.bestDoorX,
-            score: cam.edgeScore,
-          });
+          spaceScan.doorCandidates.push({ headingDeg, x: cam.bestDoorX, score: cam.edgeScore });
         }
         spaceScan.doorCandidates.sort((a, b) => b.score - a.score);
         if (spaceScan.doorCandidates.length > 3) spaceScan.doorCandidates.length = 3;
       }
 
-      // 樓梯轉接口候選（60° 去重）
-      if (cam.stairScore >= 13 && sug.mode === "indoor") {
+      if (cam.stairScore >= 8.5 && sug.mode === "indoor") {
         const headingDeg = Math.round(normDeg(curH));
         const existsStair = spaceScan.stairCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 60);
         if (existsStair) {
@@ -553,7 +796,7 @@ export function getSpaceScanState() {
   };
 }
 
-// ── V11 AI 統一判定入口（取消手動室內外切換，統一由 AI 依鏡頭＋位置切換） ──
+// ── V11 AI 統一判定入口（室外主動開啟遮蔽模式，尊重玩家手動關閉偏好） ──
 export async function applyAutoEnvMode(opts = {}) {
   const sug = detectEnvironmentSuggestion(true);
   const target = opts.forceMode || sug.mode;
@@ -575,10 +818,15 @@ export async function applyAutoEnvMode(opts = {}) {
     return { mode: "indoor", suggestion: sug };
   }
 
-  state.coverSystemEnabled = true;
-  try { localStorage.setItem(COVER_DETECT_KEY, "1"); } catch (_) {}
-  if ($("chk-cover-detect")) $("chk-cover-detect").checked = true;
-  resetCoverSampleState();
+  // 室外：只有玩家未手動關閉遮蔽模式時，才主動開啟
+  let autoCoverMsg = "";
+  if (!state.coverUserDisabled) {
+    state.coverSystemEnabled = true;
+    try { localStorage.setItem(COVER_DETECT_KEY, "1"); } catch (_) {}
+    if ($("chk-cover-detect")) $("chk-cover-detect").checked = true;
+    resetCoverSampleState();
+    autoCoverMsg = " · 已自動開啟遮蔽模式";
+  }
 
   await setAiVisionMode("outdoor", {
     allowInDungeon: true,
@@ -586,14 +834,19 @@ export async function applyAutoEnvMode(opts = {}) {
     silent: true,
   });
   if (!silent) {
-    deps.showToast(`🌲 AI 判定室外（掩蔽）模式（${sug.reason}）`, 2200);
+    deps.showToast(`🌲 AI 判定室外模式（${sug.reason}${autoCoverMsg}）`, 2200);
   }
   return { mode: "outdoor", suggestion: sug };
 }
 
-// ── V11 副本／戰鬥中動態判斷是否進出室內（節流每 3.5 秒一次，切鏡期間安全跳過） ──
+// ── V11 動態環境監控（即時上下樓偵測全域運行；副本動態室內外維持 3.5 秒節流） ──
 export function stepDynamicEnvCheck(now = nowMs()) {
-  if (!state.inGame || !isActivePveCombat() || isCameraInSwitchCooldown(now)) return;
+  if (!state.inGame) return;
+
+  // 即時上下樓偵測：無論一般室內 CQB 或副本內皆會執行
+  stepFloorTransitionDetection(now);
+
+  if (!isActivePveCombat() || isCameraInSwitchCooldown(now)) return;
   if (now - lastDynamicEnvCheckMs < 3500) return;
   lastDynamicEnvCheckMs = now;
 
@@ -727,7 +980,6 @@ function extractClothingSigFromVideo(video, normBox) {
   if (!clothSampleCtx) return null;
 
   const vw = video.videoWidth, vh = video.videoHeight;
-  // 放寬框取邊界容錯（微幅向外留白 4%，降低半身／邊緣截斷偏差）
   const padX = normBox.w * 0.04;
   const padY = normBox.h * 0.04;
   const sx = clamp(Math.floor((normBox.x - padX) * vw), 0, vw - 2);
@@ -742,7 +994,6 @@ function extractClothingSigFromVideo(video, normBox) {
     const lowerBins = new Array(12).fill(0);
     let uTotal = 0, lTotal = 0;
 
-    // 放寬取樣區域（容許半身照與略微偏移的人像）
     for (let y = 10; y < 60; y++) {
       const isUpper = y >= 10 && y <= 34;
       const isLower = y >= 36 && y <= 59;
@@ -778,6 +1029,7 @@ export function syncAiModeUi() {
   const scanRow = $("clothing-scan-row");
   const summaryEl = $("clothing-self-summary");
   const isIndoor = state.aiMode === "indoor";
+  const now = nowMs();
 
   if (chkIndoor) chkIndoor.checked = isIndoor;
   if (chkOutdoor) chkOutdoor.checked = state.aiMode === "outdoor";
@@ -788,10 +1040,35 @@ export function syncAiModeUi() {
     summaryEl.textContent = state.clothingSig?.summary ? `已建檔：${state.clothingSig.summary}` : "尚未建檔";
   }
 
-  $("floor-ctrl-wrap")?.classList.toggle("hidden", !isIndoor);
+  // 主畫面右上角永遠隱藏手動樓層按鈕，統一收進「⚙️ 設定 → AI/羅盤」
+  $("floor-ctrl-wrap")?.classList.add("hidden");
   if ($("hud-floor")) $("hud-floor").textContent = formatFloorLabel(state.floor || 1);
   if ($("scan-floor-val")) $("scan-floor-val").textContent = formatFloorLabel(state.floor || 1);
   if (!isIndoor && state.floor !== 1) state.floor = 1;
+
+  // 同步設定頁的樓層校正區塊（若 DOM 已更新）
+  const setFloorWrap = $("settings-floor-ctrl");
+  if (setFloorWrap) {
+    setFloorWrap.classList.toggle("hidden", !isIndoor);
+    if ($("set-floor-val")) $("set-floor-val").textContent = formatFloorLabel(state.floor || 1);
+    const maxInp = $("input-set-max-floor");
+    const minInp = $("input-set-min-floor");
+    if (maxInp && maxInp !== document.activeElement) maxInp.value = String(Math.max(1, state.maxFloor || 1));
+    if (minInp && minInp !== document.activeElement) minInp.value = String(Math.max(0, state.minBasement || 0));
+    const lockCheck = canManuallyAdjustFloor(now);
+    const btnUp = $("btn-set-floor-up");
+    const btnDown = $("btn-set-floor-down");
+    if (btnUp) btnUp.disabled = !lockCheck.ok;
+    if (btnDown) btnDown.disabled = !lockCheck.ok;
+    const hintEl = $("set-floor-lock-hint");
+    if (hintEl) {
+      hintEl.textContent = lockCheck.ok
+        ? (now < (state.manualFloorBurstUntil || 0)
+          ? `可連續微調中（剩 ${Math.ceil((state.manualFloorBurstUntil - now) / 1000)}s 後鎖定 10 分鐘）`
+          : "建築範圍內可校正（戰鬥鎖 30 秒 · 校正冷卻 10 分鐘）")
+        : `🔒 ${lockCheck.reason}`;
+    }
+  }
 
   if (portalEl) {
     const list = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [];
@@ -807,6 +1084,9 @@ export function syncAiModeUi() {
   const detectNote = state.aiLowLight
     ? " · 低光已降頻容錯（射擊不受阻）"
     : (state.aiDetectFailed ? " · 暫無辨識框（地圖/方位圈兜底）" : "");
+  const transTxt = state.floorTransitionDir === "up"
+    ? " · 🪜偵測上樓中"
+    : (state.floorTransitionDir === "down" ? " · 🪜偵測下樓中" : "");
 
   if (statusEl) {
     if (aiLoading) {
@@ -814,10 +1094,10 @@ export function syncAiModeUi() {
     } else if (isIndoor) {
       const portalCnt = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals.length : 0;
       statusEl.textContent = state.indoorMatchMode === "clothing"
-        ? `狀態：🏠 室內穿著特徵模式（${formatFloorLabel(state.floor || 1)} · 轉換點 ${portalCnt} 處${detectNote}）`
-        : `狀態：🏠 室內空間作戰模式（${formatFloorLabel(state.floor || 1)} · 轉換點 ${portalCnt} 處${detectNote}）`;
+        ? `狀態：🏠 室內穿著特徵模式（${formatFloorLabel(state.floor || 1)} · 轉換點 ${portalCnt} 處${transTxt}${detectNote}）`
+        : `狀態：🏠 室內空間作戰模式（${formatFloorLabel(state.floor || 1)} · 轉換點 ${portalCnt} 處${transTxt}${detectNote}）`;
     } else if (state.aiMode === "outdoor") {
-      statusEl.textContent = `狀態：🌲 室外（掩蔽）模式運行中（低頻節流 · ${sugTxt}${detectNote}）`;
+      statusEl.textContent = `狀態：🌲 室外模式運行中（遮蔽模式${state.coverSystemEnabled ? "開" : "關"} · ${sugTxt}${detectNote}）`;
     } else {
       statusEl.textContent = `狀態：AI 統一判定（${sugTxt}；室內外皆不可隔牆互射${detectNote}）`;
     }
@@ -853,18 +1133,30 @@ export async function setAiVisionMode(targetMode, opts = {}) {
     state.aiDetectFailed = false;
     state.aiDetectStatus = "off";
     state.floor = 1;
+    resetStairDetectorState();
     syncAiModeUi();
     deps.syncSelf(true);
     return true;
   }
 
-  if (mode === "indoor" && state.coverSystemEnabled) {
-    state.coverSystemEnabled = false;
-    state.inCover = false;
-    state.peeking = false;
-    coverDarkStreak = 0;
-    try { localStorage.setItem(COVER_DETECT_KEY, "0"); } catch (_) {}
-    if ($("chk-cover-detect")) $("chk-cover-detect").checked = false;
+  if (mode === "indoor") {
+    // 室內作戰暫停鏡頭遮蔽偵測，但不改寫玩家的「手動關閉偏好」，以便回室外自動恢復
+    if (state.coverSystemEnabled) {
+      state.coverSystemEnabled = false;
+      state.inCover = false;
+      state.peeking = false;
+      coverDarkStreak = 0;
+      if ($("chk-cover-detect")) $("chk-cover-detect").checked = false;
+    }
+  } else if (mode === "outdoor" && !state.coverUserDisabled) {
+    // 切換為室外時，若玩家未曾手動關閉遮蔽模式，則自動開啟
+    state.coverSystemEnabled = true;
+    try { localStorage.setItem(COVER_DETECT_KEY, "1"); } catch (_) {}
+    if ($("chk-cover-detect")) $("chk-cover-detect").checked = true;
+    resetCoverSampleState();
+    resetStairDetectorState();
+  } else if (mode === "outdoor") {
+    resetStairDetectorState();
   }
 
   if (lightweight || isActivePveCombat()) {
@@ -878,7 +1170,7 @@ export async function setAiVisionMode(targetMode, opts = {}) {
       deps.showToast(
         mode === "indoor"
           ? `🏠 室內作戰模式已啟用（${formatFloorLabel(state.floor || 1)} · 門框／樓梯轉換點就緒）`
-          : "🌲 室外（掩蔽）模式已啟用（已開啟建築掩體 AI）",
+          : `🌲 室外模式已啟用（遮蔽模式：${state.coverSystemEnabled ? "已自動開啟" : "已維持手動關閉"}）`,
         2000
       );
     }
@@ -896,7 +1188,7 @@ export async function setAiVisionMode(targetMode, opts = {}) {
       deps.showToast(
         mode === "indoor"
           ? `🏠 室內空間作戰已啟動（${formatFloorLabel(state.floor || 1)}${sug.mode === "indoor" ? " · AI 判定室內吻合" : ""}）`
-          : `🌲 戶外 AI 人像偵測已啟動（節流降溫模式${sug.mode === "outdoor" ? " · AI 判定室外吻合" : ""}）`,
+          : `🌲 戶外 AI 已啟動（遮蔽模式：${state.coverSystemEnabled ? "開" : "關"}）`,
         2200
       );
     }
@@ -921,7 +1213,7 @@ export async function setAiVisionMode(targetMode, opts = {}) {
       deps.showToast(
         mode === "indoor"
           ? `🏠 室內空間作戰已啟動（${formatFloorLabel(state.floor || 1)}）`
-          : "🌲 戶外 AI 人像偵測已啟動（節流降溫模式）",
+          : `🌲 戶外 AI 已啟動（遮蔽模式：${state.coverSystemEnabled ? "開" : "關"}）`,
         2200
       );
     }
@@ -935,6 +1227,7 @@ export async function setAiVisionMode(targetMode, opts = {}) {
     state.aiDetectFailed = true;
     state.aiDetectStatus = "no_match";
     state.floor = 1;
+    resetStairDetectorState();
     syncAiModeUi();
     deps.syncSelf(true);
     if (!silent) deps.showToast("⚠️ 人形 AI 模型載入失敗，射擊改由地圖／方位圈兜底", 2200);
@@ -943,7 +1236,6 @@ export async function setAiVisionMode(targetMode, opts = {}) {
 }
 
 export function stepPersonAiDetection(now) {
-  // 副本／喪屍／遭遇戰中暫停高耗能 COCO-SSD，保留節流與降溫
   if (!state.aiEnabled || !aiModel || isActivePveCombat() || aiDetectBusy) {
     if (!state.aiEnabled) {
       state.aiBoxes = [];
@@ -954,7 +1246,6 @@ export function stepPersonAiDetection(now) {
     return;
   }
 
-  // 切鏡防呆：VR 廣角／主鏡頭切換期間安全降頻略過，不卡死主迴圈
   if (isCameraInSwitchCooldown(now)) {
     state.aiDetectStatus = "switching";
     return;
@@ -962,7 +1253,6 @@ export function stepPersonAiDetection(now) {
 
   const isIndoor = state.aiMode === "indoor";
   const wantClothingSig = isIndoor && state.indoorMatchMode === "clothing";
-  // 低頻節流降溫：不每幀硬算，VR 與低光進一步拉長間隔
   let detectInterval = isIndoor ? 340 : 480;
   if (state.vrMode) detectInterval += 140;
   if (state.aiLowLight) detectInterval += 180;
@@ -978,7 +1268,6 @@ export function stepPersonAiDetection(now) {
   lastAiDetectMs = now;
   aiDetectBusy = true;
 
-  // 低光放寬偵測門檻（不硬拉解析度硬扛暗光）
   const minScore = isIndoor
     ? (state.aiLowLight ? 0.28 : 0.34)
     : (state.aiLowLight ? 0.36 : 0.42);
@@ -1021,7 +1310,6 @@ export function stepPersonAiDetection(now) {
         state.aiBoxes = nextBoxes;
       }
 
-      // 拆開「偵測失敗」與「可射擊」：僅更新狀態指標，絕不鎖死開火
       state.aiDetectFailed = state.aiBoxes.length === 0;
       state.aiDetectStatus = state.aiBoxes.length > 0
         ? "ok"
@@ -1064,7 +1352,6 @@ export async function captureSelfClothingFeature() {
 
   if (statusEl) statusEl.textContent = "🔍 AI 人形驗證中（低光容錯模式）…";
   try {
-    // 放寬照片識別人像門檻（容忍暗光、半身與輕微遮擋）
     const minScore = state.aiLowLight ? 0.24 : 0.30;
     const preds = await aiModel.detect(video, 6, minScore);
     const persons = (preds || []).filter((p) => p.class === "person");
@@ -1075,7 +1362,6 @@ export async function captureSelfClothingFeature() {
     }
 
     const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
-    // 多人同框時以「框面積＋接近畫面中心」加權，降低旁人干擾
     persons.sort((a, b) => {
       const scorePerson = (p) => {
         const area = (p.bbox[2] * p.bbox[3]) / (vw * vh);
@@ -1169,7 +1455,6 @@ export function sampleCoverCamera(now) {
 
     if (coverAmbientMean == null) coverAmbientMean = Math.max(mean, 12);
 
-    // 室內低光環境下提高遮蔽觸發嚴格度，避免昏暗畫面被誤判為貼臉／手指遮蔽
     const fingerCover = mean < 68 && stdDev < 9.5 && redRatio > 0.46;
     const suddenDrop = coverAmbientMean >= 30 && mean < coverAmbientMean * 0.36 && stdDev < 6.0;
     const flatOccluded = mean < 6 && stdDev < 2.2 && coverAmbientMean >= 20;
