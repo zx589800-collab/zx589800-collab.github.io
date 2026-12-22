@@ -1,6 +1,6 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - AR 渲染、15m 近距簡化、同層/轉場過濾、底層放大方位圈與 VR 雙眼引擎 (renderer.js)
-// 1. DPR 降溫上限（非 VR 1.5 / VR 1.35）、複用 #vr-cam-canvas 去黑框，VR 互動提示改為左右眼安全區同步
+// 1. DPR 降溫上限（非 VR 1.5 / VR 1.35）、複用 #vr-cam-canvas 去黑框，VR 互動提示與 2D 動作動畫左右眼同步
 // 2. 獨立 #ar-compass-canvas 圖層置於 3D 槍枝下方，半透明敵人方位圈放大至超出彈藥讀數外緣
 // 3. 室內敵方生物圖示與方位圈僅顯示「同樓層」與「正在上／下樓梯轉場中」目標（不顯示 +1F/-1F 小字）
 // 4. PvP 實體手榴彈視覺化、換彈／四發快裝／檢視槍枝動畫參數串接，完整保留曳光、機瞄與 BDC 密位線
@@ -1201,6 +1201,19 @@ export function renderArFrame({
       hidden: now < state.deadUntil || isSpectating, swayMult: state.swayMult || 1, leftHand: Boolean(state.leftHand),
     });
   } catch (_) {}
+
+  // VR 模式將 2D 動作動畫（打針／補抗彈板／腎上腺素等）同步鏡像至右眼
+  if (vrMode) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const halfW = Math.round(viewW * dpr);
+    const fullH = Math.round(ch * dpr);
+    if (halfW > 0 && fullH > 0) {
+      ctx.drawImage(canvas, 0, 0, halfW, fullH, halfW, 0, halfW, fullH);
+    }
+    ctx.restore();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
 
   const { fovH: activeFovH } = getActiveFov(viewW, ch, vrMode);
 
