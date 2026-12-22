@@ -2,7 +2,7 @@
 // GLOBAL AR HUNT V11 - 藍牙手把控制、雙輪盤（含復活針）、VR 快捷列與全彈窗／死亡選單游標導航 (gamepad.js)
 // 1. 長壓 LB + 推蘑菇頭選擇 + 按下 L3/R3 使用：8 格戰術用品輪盤（含副本復活針）；放開取消；短按 LB 快速補血
 // 2. 長壓 B  + 推蘑菇頭選擇 + 按下 L3/R3 裝備：4 格投擲物輪盤；放開取消；短按 B 快速切換/收起
-// 3. VR 模式下短按 Start 開啟單邊功能快捷列、長按 Start 0.9 秒退出 VR；完整支援死亡選單與復活針清單焦點導航
+// 3. 十字鍵固定為快捷操作（右開包包、左開地圖、上開功能快捷列、下開商店），取消室內切樓層綁定
 // 4. 全彈窗（包包/商店/設定/排行/小隊/掃描/復活針/死亡選單/NPC）通用游標：方向鍵移焦點、LB/RB 切分頁、A 確認、B 關閉
 // ==========================================================
 import { clamp, normDeg } from "./utils.js?v=9.0";
@@ -65,7 +65,7 @@ let deps = {
   onCancelThrowable: null,
   onUseSupply: null,
   onInteract: null,
-  onFloorDelta: null,
+  onFloorDelta: null, // 保留欄位維持外部相容，十字鍵已取消切樓層
   onToggleMap: null,
   onOpenBag: null,
   onOpenShop: null,
@@ -283,7 +283,7 @@ function closeWheelDom() {
 }
 
 // ==========================================================
-// 二、8 大功能快捷列（Start 鍵開啟；VR 下同步顯示於左側視野，長按 Start 0.9s 退出 VR）
+// 二、8 大功能快捷列（Start 鍵或十字鍵上開啟；VR 下同步顯示於雙眼安全區，長按 Start 0.9s 退出 VR）
 // ==========================================================
 function ensureHudBarDom() {
   if (hudBarDom) return hudBarDom;
@@ -291,7 +291,7 @@ function ensureHudBarDom() {
   bar.id = "gp-hud-bar";
   bar.className = "gp-hud-bar hidden";
   bar.innerHTML = `
-    <div class="gp-hud-bar-head">🎮 戰術功能快捷列（左右選擇 · A 開啟 · B 關閉）</div>
+    <div class="gp-hud-bar-head">🎮 戰術功能快捷列（方向鍵選擇 · A 開啟 · B 關閉）</div>
     <div class="gp-hud-bar-grid">
       ${HUD_BAR_ITEMS.map((it, idx) => `
         <div class="gp-hud-bar-item" data-hidx="${idx}">
@@ -902,17 +902,11 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
   if (justPressed(3)) deps.onCycleWeapon?.();
   if (justPressed(0)) deps.onInteract?.();
 
-  // ── 6) 十字鍵（D-Pad）：右開包包、左開地圖、室內上下換樓層 / 戶外上開快捷列、下開商店 ──
+  // ── 6) 十字鍵（D-Pad）：固定為右開包包、左開地圖、上開快捷列、下開商店 ──
   if (justPressed(15)) deps.onOpenBag?.();
   if (justPressed(14)) deps.onToggleMap?.();
-  if (justPressed(12)) {
-    if (state.aiMode === "indoor") deps.onFloorDelta?.(1);
-    else openHudBar();
-  }
-  if (justPressed(13)) {
-    if (state.aiMode === "indoor") deps.onFloorDelta?.(-1);
-    else deps.onOpenShop?.();
-  }
+  if (justPressed(12)) openHudBar();
+  if (justPressed(13)) deps.onOpenShop?.();
 
   padRuntime.prevButtons = btns;
 }
