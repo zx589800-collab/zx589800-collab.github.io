@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5 - 組隊、一鍵開房邀請連結、隊長交接與左側名冊模組 (party.js)
-// 1. 新增一鍵開房組隊邀請連結（buildPartyInviteUrl / copyPartyInviteLink / applyPartyInviteFromUrl）
-// 2. 隊伍名單同步顯示室內 CQB 穿著主色塊（防作弊開局前肉眼核對），並依方案一僅於室內顯示樓層
-// 3. 完整保留 6 人小隊、隊長交接、退隊 30 秒保護與左側即時名冊
+// GLOBAL AR HUNT V11 - 組隊、一鍵開房邀請連結、隊長交接與左側名冊模組 (party.js)
+// 1. 一鍵開房組隊邀請連結（buildPartyInviteUrl / copyPartyInviteLink / applyPartyInviteFromUrl）
+// 2. 左側與 VR 雷達正下方組隊名冊同步顯示隊員名字、血量條與護甲值／護甲條
+// 3. 完整保留 6 人小隊、隊長交接、室內穿著主色塊核對與退隊 30 秒保護
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 
@@ -23,7 +23,7 @@ let lastModalSig = "";
 
 const nowMs = () => (typeof deps?.now === "function" ? deps.now() : Date.now());
 
-// ── v10.5 產生帶房號／密碼／室內 CQB 標記的一鍵邀請連結 ──
+// ── 產生帶房號／密碼／室內 CQB 標記的一鍵邀請連結 ──
 export function buildPartyInviteUrl(partyCode, partyPass, isIndoorCqb = false) {
   const code = String(partyCode || "").trim().toUpperCase();
   const pass = String(partyPass || "").trim();
@@ -36,7 +36,7 @@ export function buildPartyInviteUrl(partyCode, partyPass, isIndoorCqb = false) {
   return `${base}?${params.toString()}`;
 }
 
-// ── v10.5 讀取網址邀請參數並自動填入大廳欄位 ──
+// ── 讀取網址邀請參數並自動填入大廳欄位 ──
 export function applyPartyInviteFromUrl() {
   try {
     const params = new URLSearchParams(window.location.search || "");
@@ -64,7 +64,7 @@ export function applyPartyInviteFromUrl() {
   }
 }
 
-// ── v10.5 一鍵複製組隊邀請連結（大廳與戰場內通用） ──
+// ── 一鍵複製組隊邀請連結（大廳與戰場內通用） ──
 export async function copyPartyInviteLink(partyCode, partyPass, isIndoorCqb = false, showToastFn = null) {
   const toast = showToastFn || deps?.showToast;
   const code = String(partyCode || "").trim().toUpperCase();
@@ -76,7 +76,7 @@ export async function copyPartyInviteLink(partyCode, partyPass, isIndoorCqb = fa
 
   const url = buildPartyInviteUrl(code, pass, isIndoorCqb);
   const modeTag = isIndoorCqb ? "【室內 CQB 團戰】" : "【實境 AR 小隊】";
-  const text = `加入我的 GLOBAL AR HUNT v10.5 ${modeTag}！\n隊號：${code}｜密碼：${pass}\n點此直接帶入組隊：${url}`;
+  const text = `加入我的 GLOBAL AR HUNT V11 ${modeTag}！\n隊號：${code}｜密碼：${pass}\n點此直接帶入組隊：${url}`;
 
   try {
     if (navigator.clipboard?.writeText) {
@@ -247,18 +247,23 @@ export function resolvePartyLeader(state, activeWindowMs, now = nowMs()) {
   return { leaderUid: members[0]?.uid || state.uid, leaderUpdatedAt: 0 };
 }
 
-// 取得排序後的小隊名單：隊長永遠第 1 位，其餘依入隊順序往下排
+// 取得排序後的小隊名單：隊長永遠第 1 位，其餘依入隊順序往下排（含護甲值與護甲比例）
 export function getOrderedPartyMembers(state, activeWindowMs, now = nowMs()) {
   if (!state?.partyKey || !state?.uid) return [];
   const { leaderUid } = resolvePartyLeader(state, activeWindowMs, now);
   const allies = getOnlineAllies(state, activeWindowMs, now);
 
+  const selfMaxArmor = Math.max(1, Math.round(Number(state.maxArmorHp || 200)));
+  const selfArmor = Math.max(0, Math.round(Number(state.armorHp ?? 0)));
   const selfEntry = {
     uid: state.uid,
     codename: state.codename || "自己",
     floor: state.floor || 1,
     hp: Math.max(0, Math.min(100, Math.round(state.hp ?? 100))),
-    dead: now < (state.deadUntil || 0) || Boolean(state.inDungeon && state.dungeon?.spectating),
+    armorHp: selfArmor,
+    maxArmorHp: selfMaxArmor,
+    armorPct: Math.max(0, Math.min(100, Math.round((selfArmor / selfMaxArmor) * 100))),
+    dead: now < (state.deadUntil || 0) || Boolean(state.manualRevivePending) || Boolean(state.inDungeon && state.dungeon?.spectating),
     shielded: Boolean(state.shieldOn || (state.riotActive && (state.riotHp || 0) > 0)),
     peeking: Boolean(state.peeking),
     clothingSummary: state.clothingSig?.summary || "",
@@ -272,12 +277,17 @@ export function getOrderedPartyMembers(state, activeWindowMs, now = nowMs()) {
     const lat = a.dispLat ?? a.lat;
     const lng = a.dispLng ?? a.lng;
     const d = deps?.distMeters ? Math.round(deps.distMeters(state.lat, state.lng, lat, lng)) : 0;
+    const rawArm = Math.max(0, Math.round(Number(a.armorHp ?? 0)));
+    const maxArm = Math.max(1, Math.round(Number(a.maxArmorHp || (rawArm > 200 ? rawArm : 200))));
     return {
       uid: a.uid,
       codename: a.codename || "隊員",
       floor: a.floor || 1,
       hp: Math.max(0, Math.min(100, Math.round(a.hp ?? 100))),
-      dead: now < (a.deadUntil || 0) || (a.hp ?? 100) <= 0,
+      armorHp: rawArm,
+      maxArmorHp: maxArm,
+      armorPct: Math.max(0, Math.min(100, Math.round((rawArm / maxArm) * 100))),
+      dead: now < (a.deadUntil || 0) || (a.hp ?? 100) <= 0 || Boolean(a.spectating),
       shielded: Boolean(a.shieldOn || (a.riotActive && (a.riotHp || 0) > 0)),
       peeking: Boolean(a.peeking),
       clothingSummary: a.clothingSig?.summary || "",
@@ -344,7 +354,7 @@ export function initPartyUi(options) {
   });
 }
 
-// 左側雷達下方小隊即時名冊（隊長永遠置頂）
+// 左側與 VR 雷達地圖正下方小隊即時名冊（隊長置頂，顯示名字、血量與護甲條）
 function renderLeftHudRoster(state, members) {
   const rosterEl = $("hud-party-roster");
   const bareEl = document.querySelector(".player-bare");
@@ -364,7 +374,7 @@ function renderLeftHudRoster(state, members) {
 
   rosterEl.classList.remove("hidden");
   const sig = members
-    .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.isLeader ? 1 : 0}:${m.isSelf ? 1 : 0}`)
+    .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.armorHp}:${m.maxArmorHp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.isLeader ? 1 : 0}:${m.isSelf ? 1 : 0}`)
     .join("|");
   if (sig === lastRosterSig) return;
   lastRosterSig = sig;
@@ -380,14 +390,22 @@ function renderLeftHudRoster(state, members) {
     const statusIcons = `${m.shielded ? "🛡️" : ""}${m.peeking ? "👀" : ""}`;
     const nameHtml = escHtml(m.codename);
     const hpText = m.dead ? "倒地" : String(m.hp);
-    const pct = m.dead ? 0 : m.hp;
+    const hpPct = m.dead ? 0 : m.hp;
+    const armVal = m.dead ? 0 : m.armorHp;
+    const armPct = m.dead ? 0 : m.armorPct;
     return `
       <div class="${cls}">
         <div class="hpr-top">
           <span class="hpr-name">${icon} ${nameHtml}${statusIcons ? ` ${statusIcons}` : ""}</span>
-          <span class="hpr-hp">${hpText}</span>
+          <span class="hpr-stats">
+            <span class="hpr-hp-txt${m.dead ? " down" : ""}">${hpText}</span>
+            <span class="hpr-arm-txt">🛡️${armVal}</span>
+          </span>
         </div>
-        <div class="hpr-track"><div class="hpr-fill" style="width:${pct}%"></div></div>
+        <div class="hpr-bars">
+          <div class="hpr-bar"><div class="hpr-fill${m.dead ? " down" : ""}" style="width:${hpPct}%"></div></div>
+          <div class="hpr-bar"><div class="hpr-fill armor" style="width:${armPct}%"></div></div>
+        </div>
       </div>`;
   }).join("");
 }
@@ -409,7 +427,8 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
     leaveBtn?.classList.add("hidden");
     const clothTag = isIndoorMode && state?.clothingSig?.summary ? ` · ${state.clothingSig.summary}` : "";
     const floorTag = isIndoorMode ? ` [${state?.floor || 1}F]` : "";
-    const soloSig = `solo:${state?.codename}:${floorTag}:${Math.round(state?.hp ?? 100)}:${clothTag}`;
+    const armVal = Math.max(0, Math.round(Number(state?.armorHp ?? 0)));
+    const soloSig = `solo:${state?.codename}:${floorTag}:${Math.round(state?.hp ?? 100)}:${armVal}:${clothTag}`;
     if (soloSig !== lastModalSig) {
       lastModalSig = soloSig;
       const hp = Math.max(0, Math.min(100, Math.round(state?.hp ?? 100)));
@@ -417,7 +436,7 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
         <div class="party-member-row is-self">
           <div class="pm-top">
             <span class="pm-name">★ ${escHtml(state?.codename || "自己")}${floorTag}${escHtml(clothTag)}</span>
-            <span class="pm-meta">自己 · HP ${hp}</span>
+            <span class="pm-meta">自己 · HP ${hp} · 🛡️${armVal}</span>
           </div>
           <div class="pm-hp-track"><div class="pm-hp-fill" style="width:${hp}%"></div></div>
         </div>`;
@@ -443,7 +462,7 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
   }
 
   const sig = `${selfIsLeader ? 1 : 0}:${isIndoorMode ? 1 : 0}::` + members
-    .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.distM}:${m.isLeader ? 1 : 0}:${m.clothingSummary || ""}`)
+    .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.armorHp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.distM}:${m.isLeader ? 1 : 0}:${m.clothingSummary || ""}`)
     .join("|");
   if (sig === lastModalSig) return;
   lastModalSig = sig;
@@ -463,7 +482,7 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
       : "";
     const stateTag = `${m.shielded ? " 🛡️" : ""}${m.peeking ? " 👀" : ""}`;
     const distLabel = m.isSelf ? "自己" : `${m.distM}m`;
-    const hpLabel = m.dead ? "💀 倒地" : `HP ${m.hp}`;
+    const hpLabel = m.dead ? "💀 倒地" : `HP ${m.hp} · 🛡️${m.armorHp}`;
     const transferBtn = selfIsLeader && !m.isSelf
       ? `<button type="button" class="btn-mini gold pm-transfer-btn js-transfer-leader" data-uid="${escHtml(m.uid)}" data-name="${escHtml(m.codename)}">👑 交接隊長</button>`
       : "";
