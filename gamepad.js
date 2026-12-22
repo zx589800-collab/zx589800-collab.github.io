@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - 主機級藍牙手把控制、長壓蘑菇頭點按雙輪盤與全彈窗／NPC 游標導航模組 (gamepad.js)
-// 1. 長壓 LB + 推蘑菇頭選擇 + 按下蘑菇頭 (L3/R3) 使用：7 格戰術用品輪盤；直接放開 LB 取消；短按 LB 快速補血
-// 2. 長壓 B  + 推蘑菇頭選擇 + 按下蘑菇頭 (L3/R3) 裝備：4 格投擲物輪盤；直接放開 B 取消；短按 B 快速切換/收起
-// 3. 頭手分離瞄準支援「開瞄準（機瞄／倍鏡）小幅度低速微調（±11% / ±9%）」，按 L3/R3 隨時歸中
-// 4. 全彈窗與 NPC 任務對話框通用手把導航：十字鍵/左搖桿移游標、LB/RB 切分頁、A 確認/換槍/接任務、B 關閉、右搖桿捲動
+// GLOBAL AR HUNT V11 - 藍牙手把控制、雙輪盤（含復活針）、VR 快捷列與全彈窗／死亡選單游標導航 (gamepad.js)
+// 1. 長壓 LB + 推蘑菇頭選擇 + 按下 L3/R3 使用：8 格戰術用品輪盤（含副本復活針）；放開取消；短按 LB 快速補血
+// 2. 長壓 B  + 推蘑菇頭選擇 + 按下 L3/R3 裝備：4 格投擲物輪盤；放開取消；短按 B 快速切換/收起
+// 3. VR 模式下短按 Start 開啟單邊功能快捷列、長按 Start 0.9 秒退出 VR；完整支援死亡選單與復活針清單焦點導航
+// 4. 全彈窗（包包/商店/設定/排行/小隊/掃描/復活針/死亡選單/NPC）通用游標：方向鍵移焦點、LB/RB 切分頁、A 確認、B 關閉
 // ==========================================================
 import { clamp, normDeg } from "./utils.js?v=9.0";
 
@@ -14,16 +14,18 @@ const MAX_OFFSET_Y = 0.26;
 const MAX_ADS_OFFSET_X = 0.11;
 const MAX_ADS_OFFSET_Y = 0.09;
 const WHEEL_HOLD_MS = 200;
+const VR_EXIT_HOLD_MS = 900;
 const UI_NAV_REPEAT_MS = 175;
 
 const SUPPLY_WHEEL_ITEMS = [
-  { id: "med",      icon: "💉", label: "急救針" },
-  { id: "plate",    icon: "🛡️", label: "抗彈板" },
-  { id: "sedative", icon: "🧪", label: "鎮靜劑" },
-  { id: "apAmmo",   icon: "🔥", label: "穿甲彈" },
-  { id: "adrA",     icon: "🔴", label: "腎上腺A" },
-  { id: "adrB",     icon: "🟡", label: "腎上腺B" },
-  { id: "adrC",     icon: "🔵", label: "腎上腺C" },
+  { id: "med",           icon: "💉", label: "急救針" },
+  { id: "plate",         icon: "🛡️", label: "抗彈板" },
+  { id: "sedative",      icon: "🧪", label: "鎮靜劑" },
+  { id: "apAmmo",        icon: "🔥", label: "穿甲彈" },
+  { id: "adrA",          icon: "🔴", label: "腎上腺A" },
+  { id: "adrB",          icon: "🟡", label: "腎上腺B" },
+  { id: "adrC",          icon: "🔵", label: "腎上腺C" },
+  { id: "reviveSyringe", icon: "🩺", label: "復活針" },
 ];
 
 const THROW_WHEEL_ITEMS = [
@@ -37,7 +39,7 @@ const HUD_BAR_ITEMS = [
   { id: "bag",      icon: "🎒", label: "包包換槍" },
   { id: "map",      icon: "🗺️", label: "戰術地圖" },
   { id: "shop",     icon: "🛒", label: "補給商店" },
-  { id: "skirmish", icon: "⚡", label: "遭遇戰" },
+  { id: "skirmish", icon: "⚡", label: "快速戰鬥" },
   { id: "party",    icon: "👥", label: "小隊管理" },
   { id: "rank",     icon: "🏆", label: "全球排名" },
   { id: "calib",    icon: "🧭", label: "羅盤校準" },
@@ -87,9 +89,11 @@ const padRuntime = {
   fireHeld: false,
   riotHeld: false,
 
-  // 長壓輪盤狀態
+  // 長壓輪盤與 VR Start 長按狀態
   lbDownAt: 0,
   bDownAt: 0,
+  startDownAt: 0,
+  startExitFired: false,
   activeWheel: null, // "supply" | "throw" | null
   wheelSelectedIdx: -1,
 
@@ -97,7 +101,7 @@ const padRuntime = {
   hudBarOpen: false,
   hudBarIdx: 0,
 
-  // 彈窗與 NPC 對話框通用焦點導航狀態
+  // 彈窗、死亡選單與 NPC 對話框通用焦點導航狀態
   focusedEl: null,
   lastUiNavMs: 0,
 };
@@ -207,7 +211,7 @@ function openWheel(type, state) {
   if (selEl) selEl.textContent = "推蘑菇頭選擇";
 
   if (slotsWrap) {
-    const radius = type === "supply" ? 104 : 92;
+    const radius = type === "supply" ? 106 : 92;
     slotsWrap.innerHTML = items.map((it, idx) => {
       const ang = -Math.PI / 2 + (idx / items.length) * Math.PI * 2;
       const x = Math.round(Math.cos(ang) * radius);
@@ -230,7 +234,7 @@ function updateWheelSelection(stickX, stickY) {
   if (!padRuntime.activeWheel || !wheelDom) return;
   const items = padRuntime.activeWheel === "supply" ? SUPPLY_WHEEL_ITEMS : THROW_WHEEL_ITEMS;
   const mag = Math.hypot(stickX, stickY);
-  if (mag < 0.28) return; // 鎖定已選項，避免點擊 L3/R3 時搖桿微回彈造成脫選
+  if (mag < 0.28) return;
 
   let ang = Math.atan2(stickY, stickX) + Math.PI / 2;
   if (ang < 0) ang += Math.PI * 2;
@@ -279,7 +283,7 @@ function closeWheelDom() {
 }
 
 // ==========================================================
-// 二、右上角 8 大功能快捷列（Start 鍵開啟）
+// 二、8 大功能快捷列（Start 鍵開啟；VR 下同步顯示於左側視野，長按 Start 0.9s 退出 VR）
 // ==========================================================
 function ensureHudBarDom() {
   if (hudBarDom) return hudBarDom;
@@ -335,7 +339,7 @@ function executeHudBarAction(id) {
 }
 
 // ==========================================================
-// 三、全彈窗與 NPC 任務對話框通用手把焦點導航引擎
+// 三、全彈窗、死亡選單、復活針清單與 NPC 對話框通用手把焦點導航引擎
 // ==========================================================
 function clearUiFocus() {
   if (padRuntime.focusedEl) {
@@ -345,6 +349,10 @@ function clearUiFocus() {
 }
 
 function getActiveModalContainer() {
+  const wipeEl = document.getElementById("dg-wipe-overlay");
+  if (wipeEl && !wipeEl.classList.contains("hidden")) return wipeEl;
+  const deathEl = document.getElementById("death-overlay");
+  if (deathEl && !deathEl.classList.contains("hidden")) return deathEl;
   const npcEl = document.getElementById("npc-dialog-box");
   if (npcEl && !npcEl.classList.contains("hidden")) return npcEl;
   const mapEl = document.getElementById("map-overlay");
@@ -352,6 +360,10 @@ function getActiveModalContainer() {
   const bd = document.getElementById("modal-backdrop");
   if (!bd || bd.classList.contains("hidden")) return null;
   return bd.querySelector(".modal:not(.hidden)") || null;
+}
+
+function isDeathOverlayContainer(container) {
+  return Boolean(container && (container.id === "death-overlay" || container.id === "dg-wipe-overlay"));
 }
 
 function isElementVisible(el) {
@@ -381,6 +393,17 @@ function setUiFocus(el) {
   if (el) {
     el.classList.add("gp-focus");
     try { el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" }); } catch (_) {}
+  }
+}
+
+function ensureInitialUiFocus(container) {
+  const list = getFocusableElements(container);
+  if (list.length === 0) {
+    clearUiFocus();
+    return;
+  }
+  if (!padRuntime.focusedEl || !list.includes(padRuntime.focusedEl)) {
+    setUiFocus(list[0]);
   }
 }
 
@@ -483,6 +506,10 @@ function cycleModalTab(delta) {
     tabs = Array.from(container.querySelectorAll(".bag-side-tab"));
   } else if (container.id === "modal-shop") {
     tabs = Array.from(container.querySelectorAll(".shop-tab"));
+  } else if (container.id === "modal-settings") {
+    tabs = Array.from(container.querySelectorAll(".settings-tab"));
+  } else if (container.id === "modal-rank") {
+    tabs = Array.from(container.querySelectorAll("#rank-region-tabs .style-pill"));
   }
   if (tabs.length < 2) return;
   const curIdx = Math.max(0, tabs.findIndex((t) => t.classList.contains("active")));
@@ -643,24 +670,28 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
   const leftY = applyDeadzone(axes[1]);
   const rightX = applyDeadzone(axes[2]);
   const rightY = applyDeadzone(axes[3]);
-  const modalOpen = Boolean(deps.isModalOpen?.());
+  const activeContainer = getActiveModalContainer();
+  const modalOpen = Boolean(activeContainer || deps.isModalOpen?.());
 
-  // ── 分支 A：任何彈窗、NPC 任務對話框或地圖開啟中 → 啟用全彈窗手把導航 ──
+  // ── 分支 A：任何彈窗、死亡選單、復活針清單、NPC 對話框或地圖開啟中 → 啟用通用手把導航 ──
   if (modalOpen) {
     if (padRuntime.activeWheel) closeWheelDom();
     if (padRuntime.hudBarOpen) closeHudBar();
     if (padRuntime.fireHeld) { padRuntime.fireHeld = false; deps.onFireRelease?.(); }
     if (padRuntime.riotHeld) { padRuntime.riotHeld = false; deps.onRiotHoldEnd?.(); }
 
-    if (justPressed(1) || justPressed(9)) {
+    const isDeathUi = isDeathOverlayContainer(activeContainer);
+    if (activeContainer) ensureInitialUiFocus(activeContainer);
+
+    if (!isDeathUi && (justPressed(1) || justPressed(9))) {
       clearUiFocus();
       deps.onCloseModals?.();
-    } else if (justPressed(8)) {
+    } else if (!isDeathUi && justPressed(8)) {
       clearUiFocus();
       deps.onToggleMap?.();
-    } else if (justPressed(4)) {
+    } else if (!isDeathUi && justPressed(4)) {
       cycleModalTab(-1);
-    } else if (justPressed(5)) {
+    } else if (!isDeathUi && justPressed(5)) {
       cycleModalTab(1);
     } else if (justPressed(0)) {
       activateFocusedUiElement();
@@ -693,7 +724,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
-  // ── 分支 B：右上角 8 大功能快捷列開啟中 ──
+  // ── 分支 B：8 大功能快捷列開啟中 ──
   if (padRuntime.hudBarOpen) {
     if (justPressed(1) || justPressed(9)) {
       closeHudBar();
@@ -721,10 +752,24 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
-  // ── 分支 C：戰場中操作 ──
+  // ── 分支 C：戰場中操作（Start 短按開快捷列；VR 模式下長按 Start 0.9s 退出 VR） ──
   if (justPressed(9)) {
-    if (state.vrMode) deps.onExitVr?.();
-    else openHudBar();
+    padRuntime.startDownAt = now;
+    padRuntime.startExitFired = false;
+  }
+  if (btns[9] && state.vrMode && padRuntime.startDownAt > 0 && !padRuntime.startExitFired && now - padRuntime.startDownAt >= VR_EXIT_HOLD_MS) {
+    padRuntime.startExitFired = true;
+    padRuntime.startDownAt = 0;
+    deps.onExitVr?.();
+    padRuntime.prevButtons = btns;
+    return;
+  }
+  if (justReleased(9)) {
+    if (!padRuntime.startExitFired && padRuntime.startDownAt > 0) {
+      openHudBar();
+    }
+    padRuntime.startDownAt = 0;
+    padRuntime.startExitFired = false;
     padRuntime.prevButtons = btns;
     return;
   }
@@ -734,7 +779,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
-  // ── 1) 長壓 LB (4) 戰術用品輪盤（按 L3/R3 執行，直接放開取消）／短按 LB 快速補血 ──
+  // ── 1) 長壓 LB (4) 戰術用品輪盤（按 L3/R3 執行，放開取消）／短按 LB 快速補血 ──
   if (justPressed(4)) {
     padRuntime.lbDownAt = now;
   }
@@ -750,7 +795,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     padRuntime.lbDownAt = 0;
   }
 
-  // ── 2) 長壓 B (1) 投擲物輪盤（按 L3/R3 裝備，直接放開取消）／短按 B 快速切換或收起 ──
+  // ── 2) 長壓 B (1) 投擲物輪盤（按 L3/R3 裝備，放開取消）／短按 B 快速切換或收起 ──
   if (justPressed(1)) {
     padRuntime.bDownAt = now;
   }
@@ -781,7 +826,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
-  // ── 3) 頭手分離瞄準系統與視角微調（v10.5.3 開瞄準時支援小幅度低速微調） ──
+  // ── 3) 頭手分離瞄準系統與視角微調 ──
   const splitEnabled = Boolean(state.aimSplitEnabled);
   const isAiming = Boolean((state.scopeIdx || 0) > 0 || state.ironSightActive);
   const stickSide = state.aimStickSide === "left" ? "left" : "right";
