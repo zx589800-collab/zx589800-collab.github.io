@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - AR 渲染、15m 近距簡化、放大敵人方位圈、PvP 實體手榴彈與 VR 透視引擎 (renderer.js)
+// GLOBAL AR HUNT V11 - AR 渲染、15m 近距簡化、放大底層敵人方位圈、PvP 實體手榴彈與 VR 透視引擎 (renderer.js)
 // 1. DPR 降溫上限（非 VR 1.5 / VR 1.35）、複用 #vr-cam-canvas 去黑框，VR HUD 交由左側單邊純浮空 DOM 拖曳層
-// 2. 15m 近距 CQB 簡化：取消近距敵對玩家貼合與紅框，僅留雷達與放大版準心外圍半透明方位圈箭頭
+// 2. 獨立 #ar-compass-canvas 圖層置於 3D 槍枝下方，並將半透明敵人方位圈放大至超出彈藥讀數外緣
 // 3. 跨樓層 HUD 分色（上一層亮紅/亮黑、同層最高優先、下一層灰紅/灰黑，不顯示 +1F/-1F 小字）
 // 4. PvP 實體手榴彈視覺化、換彈／四發快裝／檢視槍枝動畫參數串接，完整保留曳光、機瞄與 BDC 密位線
 // ==========================================================
@@ -63,6 +63,8 @@ let lastSplitNormY = 0;
 let vrCamCanvas = null;
 let vrCamCtx = null;
 let lastVrPreferWide = null;
+let compassCanvas = null;
+let compassCtx = null;
 
 function dedupeReserveAmmoText(text) {
   const raw = String(text ?? "");
@@ -75,6 +77,37 @@ function dedupeReserveAmmoText(text) {
     if (!uniqueRest.includes(p)) uniqueRest.push(p);
   });
   return [cur, ...uniqueRest].join("/");
+}
+
+function getCompassLayerContext(cw, ch, dpr) {
+  if (!compassCanvas) {
+    compassCanvas = $("ar-compass-canvas");
+    if (!compassCanvas) {
+      compassCanvas = document.createElement("canvas");
+      compassCanvas.id = "ar-compass-canvas";
+      // 置於 #ar-3d-canvas 之前且同為 z-index:2，確保 3D 槍枝永遠顯示在半透明方位圈之上
+      compassCanvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;";
+      const c3d = $("ar-3d-canvas");
+      if (c3d && c3d.parentNode) {
+        c3d.parentNode.insertBefore(compassCanvas, c3d);
+      } else {
+        $("game-screen")?.appendChild(compassCanvas);
+      }
+    }
+    compassCtx = compassCanvas.getContext("2d");
+  }
+  const tw = Math.max(2, Math.round(cw * dpr));
+  const th = Math.max(2, Math.round(ch * dpr));
+  if (compassCanvas.width !== tw || compassCanvas.height !== th) {
+    compassCanvas.width = tw;
+    compassCanvas.height = th;
+  }
+  if (compassCtx) {
+    compassCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    compassCtx.globalAlpha = 1;
+    compassCtx.clearRect(0, 0, cw, ch);
+  }
+  return compassCtx;
 }
 
 function syncVrWideCameraPreference(preferWide) {
@@ -562,14 +595,15 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   return list;
 }
 
+// 放大半透明敵人方位圈：完整包覆並超出彈藥顯示多一點點
 function getCompassRingRadius(viewW, ch, vrMode = false) {
   const minDim = Math.min(viewW, ch);
   return vrMode
-    ? clamp(minDim * 0.21, 56, 86)
-    : clamp(minDim * 0.22, 68, 108);
+    ? clamp(minDim * 0.31, 96, 138)
+    : clamp(minDim * 0.34, 122, 168);
 }
 
-// ── 放大版準心外圍半透明方位圈（前／後／左右箭頭；副本僅顯敵對生物黑，無副本/突圍/喪屍清剿顯敵對玩家紅） ──
+// ── 放大版準心外圍半透明方位圈（獨立繪於槍枝下方圖層；前／後／左右箭頭） ──
 function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
   if (!state || now < (state.deadUntil || 0)) return;
   const vrMode = Boolean(state.vrMode);
@@ -614,14 +648,14 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
 
   ctx.save();
   ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.65;
   ctx.beginPath();
   ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
   ctx.stroke();
 
-  const arrowOut = vrMode ? 11 : 13;
+  const arrowOut = vrMode ? 12 : 14;
   const arrowIn = 2;
-  const spreadRad = vrMode ? 0.135 : 0.14;
+  const spreadRad = vrMode ? 0.11 : 0.105;
 
   markers.forEach((mk) => {
     const rad = toRad(mk.rel - 90);
@@ -1112,6 +1146,27 @@ export function renderArFrame({
   lastSplitNormY = chPos.normY || 0;
 
   if (scene3dReady) setViewmodelAimOffset(chPos.normX || 0, chPos.normY || 0);
+
+  // 5.5) 先在 #ar-compass-canvas（位於 3D 槍枝正下方圖層）繪製放大版半透明敵人方位圈
+  const bgCompassCtx = getCompassLayerContext(cw, ch, dpr);
+  if (bgCompassCtx) {
+    const drawCompassEye = (eyeOffsetX) => {
+      bgCompassCtx.save();
+      bgCompassCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      bgCompassCtx.translate(eyeOffsetX, 0);
+      bgCompassCtx.beginPath();
+      bgCompassCtx.rect(0, 0, eyeInnerW, ch);
+      bgCompassCtx.clip();
+      drawCrosshairCompassRing(bgCompassCtx, chPos.x, chPos.y, state, now, eyeInnerW, ch);
+      bgCompassCtx.restore();
+    };
+    if (vrMode) {
+      drawCompassEye(0);
+      drawCompassEye(viewW);
+    } else {
+      drawCompassEye(0);
+    }
+  }
 
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
   const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
@@ -1689,14 +1744,13 @@ export function renderArFrame({
       });
     } catch (_) {} finally { ctx.restore(); }
 
-    // G) 頭手分離腰射參考點 + 放大版準心外圍半透明方位圈（前/後/左右箭頭）
+    // G) 頭手分離腰射參考點（方位圈已移至 #ar-compass-canvas，位於槍枝下方）
     if (chPos.splitActive && !chPos.isAiming) {
       ctx.save();
       ctx.strokeStyle = "rgba(56, 189, 248, 0.42)"; ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.arc(eyeBaseCx, chPos.baseCy, 3.5, 0, Math.PI * 2); ctx.stroke();
       ctx.restore();
     }
-    drawCrosshairCompassRing(ctx, eyeChX, eyeChY, state, now, eyeClipW, ch);
 
     // H) 準心、中空景深覘孔、倍鏡密位線、投擲／榴彈爆圈與彈藥讀數
     ctx.save();
