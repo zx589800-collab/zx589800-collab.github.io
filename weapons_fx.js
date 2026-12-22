@@ -1,8 +1,8 @@
 // ==========================================================
-// weapons_fx.js v10.5.5（真 3D 體素拋彈殼與彈鏈節串接＋VR 雙眼透傳＋機瞄曳光對齊＋DP-12 兩發一拉上膛）
-// 1. 將 vrMode / ironSight / beltFeedPhase / pendingShells3D 完整透傳至 weapons_3d.js?v=10.5.5
-// 2. 3D 模式下由 shells_3d.js 從槍身拋殼口直出 3D 彈殼與 LMG 彈鏈節；WebGL 不可用時自動退回 2D 拋殼
-// 3. 維持原有 2D 備援繪製、VR 雙眼同步與機械瞄準 (zoom=1.12) 泵動／曳光對齊
+// GLOBAL AR HUNT V11 - weapons_fx.js（四發快裝／雙換彈變體／閒置觀賞槍枝＋3D 透傳＋DP-12 兩發一拉）
+// 1. 完整接收並透傳 reloadVariant / quadLoadActive / inspectUntil / inspectStartAt / inspectProg 至 weapons_3d.js
+// 2. 補齊 2D 備援：散彈槍四發快裝（2x2 霰彈連推）、一般/戰術甩匣雙換彈動作、閒置觀賞槍枝動畫
+// 3. 維持原有 3D 拋殼、VR 雙眼同步、機瞄對齊與 DP-12 兩發一拉上膛
 // ==========================================================
 import { drawFirstPersonActionFx } from "./action_fx.js?v=10.0";
 import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=10.5.5";
@@ -936,7 +936,7 @@ function drawMagVoxel(g, modelId, rawWeaponId, equippedMods, dx = 0, dy = 0, dz 
   }
 }
 
-function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scale, reloadProg, isReloading, isTopPass, reloadType = "") {
+function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scale, reloadProg, isReloading, isTopPass, reloadType = "", reloadVariant = 1) {
   if (THROWABLE_IDS.has(modelId)) return;
   const rt = resolveReloadType(modelId, rawWeaponId, reloadType);
   const anchors = getWeaponAnimAnchors(modelId, rawWeaponId, rt);
@@ -959,6 +959,23 @@ function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scal
         const t = (p - 0.40) / 0.12;
         const ease = 1 - Math.pow(1 - t, 2);
         dy = -(1 - ease) * 58;
+      }
+    } else if (reloadVariant === 2) {
+      // 變體 2：戰術甩匣快換（快速甩出、更俐落直插）
+      const dir = anchors.topMag ? 1 : -1;
+      if (p >= 0.08 && p < 0.26) {
+        const t = (p - 0.08) / 0.18;
+        dy = dir * t * 76;
+        dx = t * 18;
+        dz = -t * 14;
+        alpha = 1 - t * 0.9;
+      } else if (p >= 0.26 && p < 0.36) {
+        return;
+      } else if (p >= 0.36 && p < 0.58) {
+        const t = (p - 0.36) / 0.22;
+        const ease = 1 - Math.pow(1 - t, 3);
+        dy = dir * (1 - ease) * 68;
+        dx = -(1 - ease) * 6;
       }
     } else {
       const dir = anchors.topMag ? 1 : -1;
@@ -1021,7 +1038,8 @@ function drawBeltLmgCoverAndChain(ctx, reloadProg, isReloading) {
 
 function drawDynamicLeftHandAndAction(
   ctx, modelId, rawWeaponId, spec, scale, reloadProg, isReloading, pumpSlide, now,
-  pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480, reloadType = ""
+  pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480, reloadType = "",
+  reloadVariant = 1, quadLoadActive = false
 ) {
   if (THROWABLE_IDS.has(modelId)) return;
   const rt = resolveReloadType(modelId, rawWeaponId, reloadType);
@@ -1051,6 +1069,7 @@ function drawDynamicLeftHandAndAction(
   let hy = rest.y;
   let hz = rest.z;
   let showShellInHand = false;
+  let showQuadBundle = false;
   let shellColor = "#ef4444";
   let boltSlide = 0;
 
@@ -1109,7 +1128,14 @@ function drawDynamicLeftHandAndAction(
     const sub = pumpNextShellAt > 0
       ? clamp01(1 - (pumpNextShellAt - now) / interval)
       : ((now % interval) / interval);
-    if (sub < 0.24) {
+    if (quadLoadActive && modelId === "shotgun") {
+      // 四發快裝（兩組雙發連推入倉）
+      const half = (sub * 2) % 1;
+      hx = lerp(16, 30, Math.sin(half * Math.PI));
+      hy = lerp(-52, -8, Math.sin(half * Math.PI));
+      showShellInHand = true;
+      showQuadBundle = sub < 0.75;
+    } else if (sub < 0.24) {
       const t = sub / 0.24;
       hx = lerp(22, 18, t);
       hy = lerp(-36, -54, t);
@@ -1152,7 +1178,30 @@ function drawDynamicLeftHandAndAction(
     const b = anchors.boltPos;
     const dir = anchors.topMag ? 1 : -1;
 
-    if (p < 0.14) {
+    if (reloadVariant === 2) {
+      // 變體 2：戰術快換（快速甩匣＋俐落拍擊機匣釋放鈕）
+      if (p < 0.24) {
+        const t = p / 0.24;
+        hx = lerp(rest.x, m.x - 6, t);
+        hy = lerp(rest.y, m.y + dir * 48, t);
+      } else if (p < 0.58) {
+        const t = (p - 0.24) / 0.34;
+        const ease = 1 - Math.pow(1 - t, 3);
+        hx = lerp(m.x - 6, m.x, ease);
+        hy = m.y + dir * (1 - ease) * 58;
+      } else if (p < 0.76) {
+        const t = Math.sin(((p - 0.58) / 0.18) * Math.PI);
+        boltSlide = t;
+        hx = lerp(m.x, b.x - 6, t);
+        hy = lerp(m.y, b.y + 4, t);
+        hz = -6;
+      } else {
+        const t = (p - 0.76) / 0.24;
+        hx = lerp(b.x - 6, rest.x, t);
+        hy = lerp(b.y + 4, rest.y, t);
+        hz = lerp(-6, 0, t);
+      }
+    } else if (p < 0.14) {
       const t = p / 0.14;
       hx = lerp(rest.x, m.x, t);
       hy = lerp(rest.y, m.y, t);
@@ -1197,8 +1246,17 @@ function drawDynamicLeftHandAndAction(
   if (showShellInHand) {
     const len = modelId === "rocket" ? 28 : (modelId === "gl" ? 18 : 13);
     const rad = modelId === "rocket" ? 5.5 : (modelId === "gl" ? 5 : 3.4);
-    box(ctx, hx - 2, hx + len, hy + 4, hy + 4 + rad * 2, -rad, rad, shellColor, shellColor, "#991b1b");
-    box(ctx, hx - 6, hx - 1, hy + 4, hy + 4 + rad * 2, -rad, rad, "#facc15", "#eab308", "#a16207");
+    if (showQuadBundle) {
+      [
+        [0, 0], [0, 7.5], [14, 0], [14, 7.5],
+      ].forEach(([ox, oy]) => {
+        box(ctx, hx - 2 + ox, hx + len + ox, hy + 2 + oy, hy + 2 + oy + rad * 1.8, -rad, rad, shellColor, shellColor, "#991b1b");
+        box(ctx, hx - 5 + ox, hx - 1 + ox, hy + 2 + oy, hy + 2 + oy + rad * 1.8, -rad, rad, "#facc15", "#eab308", "#a16207");
+      });
+    } else {
+      box(ctx, hx - 2, hx + len, hy + 4, hy + 4 + rad * 2, -rad, rad, shellColor, shellColor, "#991b1b");
+      box(ctx, hx - 6, hx - 1, hy + 4, hy + 4 + rad * 2, -rad, rad, "#facc15", "#eab308", "#a16207");
+    }
   }
 
   drawBlockyLeftHand(ctx, hx, hy, hz);
@@ -1238,7 +1296,7 @@ function getWeaponCanvas(weaponId, rawWeaponId = "", equippedMods = null) {
   return cached;
 }
 
-function computeReloadPose(modelId, prog, reloadType = "") {
+function computeReloadPose(modelId, prog, reloadType = "", reloadVariant = 1, quadLoadActive = false) {
   const p = clamp01(prog);
   if (reloadType === "belt_lmg") {
     const hold = p < 0.14 ? p / 0.14 : (p > 0.90 ? (1 - p) / 0.10 : 1);
@@ -1252,8 +1310,28 @@ function computeReloadPose(modelId, prog, reloadType = "") {
   }
   if (modelId === "shotgun" || reloadType === "revolver_gl" || reloadType === "pump_gl") {
     const tiltIn = p < 0.14 ? p / 0.14 : (p > 0.90 ? (1 - p) / 0.10 : 1);
+    if (quadLoadActive && modelId === "shotgun") {
+      // 四發快裝：槍身顯著側翻朝內，並伴隨兩次俐落推進頓挫
+      const doublePush = Math.sin(p * Math.PI * 2);
+      return {
+        dipY: tiltIn * 16 - Math.abs(doublePush) * 14,
+        shiftX: -tiltIn * 30 + doublePush * 9,
+        tilt: -tiltIn * 0.46 + doublePush * 0.10,
+      };
+    }
     const pump = (p >= 0.78 && p <= 0.94) ? Math.sin(((p - 0.78) / 0.16) * Math.PI) : 0;
     return { dipY: tiltIn * 24 - pump * 12, shiftX: -tiltIn * 18 + pump * 10, tilt: -tiltIn * 0.28 + pump * 0.10 };
+  }
+  if (reloadVariant === 2) {
+    // 第 2 種換彈變體：戰術高抬側翻甩匣＋俐落拍擊上膛
+    const flick = (p >= 0.06 && p <= 0.26) ? Math.sin(((p - 0.06) / 0.20) * Math.PI) : 0;
+    const hold = p < 0.12 ? p / 0.12 : (p > 0.88 ? (1 - p) / 0.12 : 1);
+    const slap = (p >= 0.56 && p <= 0.76) ? Math.sin(((p - 0.56) / 0.20) * Math.PI) : 0;
+    return {
+      dipY: -hold * 12 + flick * 22 - slap * 16,
+      shiftX: -hold * 28 + flick * 18 + slap * 12,
+      tilt: hold * 0.34 - flick * 0.48 - slap * 0.14,
+    };
   }
   if (modelId === "pistol") {
     const wave = Math.sin(p * Math.PI);
@@ -1278,6 +1356,36 @@ function computeReloadPose(modelId, prog, reloadType = "") {
     shiftX: -wave * 18 + boltKick * 14,
     tilt: -wave * 0.28 + insertKick * 0.08 + boltKick * 0.10,
   };
+}
+
+// ── 閒置觀賞槍枝姿勢曲線（抬槍 → 左傾檢視機匣 → 右傾檢視拋殼口 → 回正） ──
+function computeInspectPose(prog) {
+  const p = clamp01(prog);
+  if (p <= 0 || p >= 1) return { dipY: 0, shiftX: 0, tilt: 0 };
+  if (p < 0.22) {
+    const t = 1 - Math.pow(1 - p / 0.22, 2);
+    return { dipY: -22 * t, shiftX: -34 * t, tilt: -0.28 * t };
+  }
+  if (p < 0.52) {
+    const t = (p - 0.22) / 0.30;
+    return {
+      dipY: -22 - Math.sin(t * Math.PI) * 5,
+      shiftX: -34 - Math.sin(t * Math.PI) * 6,
+      tilt: -0.28 - Math.sin(t * Math.PI) * 0.10,
+    };
+  }
+  if (p < 0.80) {
+    const t = (p - 0.52) / 0.28;
+    const smooth = t * t * (3 - 2 * t);
+    return {
+      dipY: lerp(-22, -10, smooth),
+      shiftX: lerp(-34, -22, smooth),
+      tilt: lerp(-0.28, 0.22, smooth),
+    };
+  }
+  const t = (p - 0.80) / 0.20;
+  const ease = 1 - t * t;
+  return { dipY: -10 * ease, shiftX: -22 * ease, tilt: 0.22 * ease };
 }
 
 function computeWeaponTransform(
@@ -1499,7 +1607,9 @@ function drawMuzzleFlash(ctx, x, y, style, seed) {
 }
 
 export function stepAndDrawWeaponFx({
-  ctx, cw, ch, dt, now, weaponId, rawWeaponId = "", reloadType = "", equippedMods = null, zoom = 1,
+  ctx, cw, ch, dt, now, weaponId, rawWeaponId = "", reloadType = "",
+  reloadVariant = 1, quadLoadActive = false, inspectUntil = 0, inspectStartAt = 0,
+  equippedMods = null, zoom = 1,
   ironSight = false, vrMode = false,
   reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
   pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
@@ -1563,6 +1673,12 @@ export function stepAndDrawWeaponFx({
   const reloadProg = isReloading
     ? (reloadStartAt > 0 ? clamp01((now - reloadStartAt) / Math.max(1, totalDur)) : clamp01(1 - (reloadingUntil - now) / Math.max(1, reloadMs)))
     : 0;
+
+  const isInspecting = !isReloading && !riotActive && !ironSight && zoom <= 1
+    && !THROWABLE_IDS.has(modelId) && inspectUntil > now && equipUntil <= now && actionHide <= 0.02;
+  const inspectDur = Math.max(400, (inspectUntil - inspectStartAt) || 2200);
+  const inspectProg = isInspecting ? clamp01((now - inspectStartAt) / inspectDur) : 0;
+
   let pumpSlide = 0;
 
   if (drawGun) {
@@ -1591,7 +1707,11 @@ export function stepAndDrawWeaponFx({
   let rendered3D = false;
   try {
     const res3d = updateAndRenderWeapon3D({
-      cw, ch, dt: safeDt, now, modelId, rawWeaponId: uidKey, reloadType: rt, equippedMods, zoom,
+      cw, ch, dt: safeDt, now, modelId, rawWeaponId: uidKey, reloadType: rt,
+      reloadVariant: Number(reloadVariant || 1),
+      quadLoadActive: Boolean(quadLoadActive),
+      inspectUntil, inspectStartAt, inspectProg, isInspecting,
+      equippedMods, zoom,
       ironSight: Boolean(ironSight), vrMode: Boolean(vrMode),
       reloadingUntil, reloadMs, reloadStartAt,
       pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs,
@@ -1645,10 +1765,15 @@ export function stepAndDrawWeaponFx({
       }
 
       if (isReloading) {
-        const pose = computeReloadPose(modelId, reloadProg, rt);
+        const pose = computeReloadPose(modelId, reloadProg, rt, Number(reloadVariant || 1), Boolean(quadLoadActive));
         extraDipY += pose.dipY;
         extraShiftX += pose.shiftX;
         extraTilt += pose.tilt;
+      } else if (isInspecting) {
+        const iPose = computeInspectPose(inspectProg);
+        extraDipY += iPose.dipY;
+        extraShiftX += iPose.shiftX;
+        extraTilt += iPose.tilt;
       } else if (isPumpSg && pumpSlide > 0) {
         extraTilt += -pumpSlide * 0.18;
         extraDipY += pumpSlide * 14;
@@ -1689,7 +1814,7 @@ export function stepAndDrawWeaponFx({
           drawMuzzleFlash(ctx, mzLocalX, mzLocalY, fxState.soundStyle, fxState.flashSeed);
         }
 
-        drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, false, rt);
+        drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, false, rt, Number(reloadVariant || 1));
         ctx.drawImage(
           canvas,
           -spec.grip.x * tf.scale,
@@ -1697,10 +1822,10 @@ export function stepAndDrawWeaponFx({
           W * tf.scale,
           H * tf.scale
         );
-        drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, true, rt);
+        drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, true, rt, Number(reloadVariant || 1));
         drawDynamicLeftHandAndAction(
           ctx, modelId, uidKey, spec, tf.scale, reloadProg, isReloading, pumpSlide, now,
-          pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs, rt
+          pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs, rt, Number(reloadVariant || 1), Boolean(quadLoadActive)
         );
         ctx.restore();
       };
