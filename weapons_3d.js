@@ -1,8 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 第一人稱真 3D 體素槍械、四發快裝、雙換彈變體與閒置觀賞動畫 (weapons_3d.js)
+// GLOBAL AR HUNT V11 - 第一人稱真 3D 體素槍械、絲滑四發快裝、三種換彈變體與閒置觀賞動畫 (weapons_3d.js)
 // 1. 全 110 支槍械外觀規格表與構型判定維持 weapons_3d_specs.js?v=10.5.3 不變
-// 2. 新增 3D 散彈槍四發快裝（2x2 競技彈束雙推入倉）、第 2 種戰術甩匣換彈變體、閒置觀賞槍枝動畫
-// 3. 保留 3D 拋殼（shells_3d.js）、手槍真 3D 機瞄對齊、VR 雙眼視角、彈鏈供彈與榴彈／火箭機構
+// 2. 支援方案 B 三種換彈動作（1: 標準換彈 / 2: 高抬甩匣拍擊 / 3: 近戰側傾撞匣快換）與閒置觀賞動畫
+// 3. 散彈槍四發快裝加入 quadBlend 平滑過渡，消除裝完四發切回單發補彈時的姿勢跳動卡頓
+// 4. 保留 3D 拋殼（shells_3d.js）、手槍真 3D 機瞄對齊、VR 雙眼視角、彈鏈供彈與榴彈／火箭機構
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -28,6 +29,7 @@ let activeRig = null;
 
 let adsBlend = 0;
 let ironBlend = 0;
+let quadBlend = 0;
 const reloadAudioState = { key: "", s1: false, s2: false, s3: false, s4: false, s5: false };
 let wasPumpReloading = false;
 let postPumpRackUntil = 0;
@@ -1094,6 +1096,16 @@ function triggerStagedReloadAudio(rig, prog, reloadSessionKey, pumpReloadActive,
     return;
   }
 
+  if (reloadVariant === 3) {
+    if (!reloadAudioState.s1 && prog >= 0.12) { reloadAudioState.s1 = true; playReloadStage("mag_out"); }
+    if (!reloadAudioState.s2 && prog >= 0.52) { reloadAudioState.s2 = true; playReloadStage("mag_in"); }
+    if (!reloadAudioState.s3 && prog >= 0.74) {
+      reloadAudioState.s3 = true;
+      playReloadStage(rig.modelId === "pistol" ? "slide_rack" : "bolt_rack");
+    }
+    return;
+  }
+
   if (!reloadAudioState.s1 && prog >= 0.14) { reloadAudioState.s1 = true; playReloadStage("mag_out"); }
   if (!reloadAudioState.s2 && prog >= 0.64) { reloadAudioState.s2 = true; playReloadStage("mag_in"); }
   if (!reloadAudioState.s3 && prog >= 0.78) {
@@ -1116,6 +1128,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
     glCylinderAngle = 0,
     reloadVariant = 1,
     quadLoadActive = false,
+    quadPoseBlend = 0,
   } = opts;
   const p = clamp01(reloadProg);
   const lh = leftHandData.handGroup;
@@ -1147,6 +1160,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
 
   let gunShiftX = 0;
   let gunDipY = 0;
+  let gunShiftZ = 0;
   let gunRotX = 0;
   let gunRotZ = 0;
   let gunRotY = 0;
@@ -1314,53 +1328,76 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       ? clamp01(1 - (pumpNextShellAt - now) / interval)
       : ((now % interval) / interval);
 
-    if (quadLoadActive && modelId === "shotgun") {
-      // 3D 散彈槍四發快裝（Quad-load）：大幅側翻槍身露出裝彈口，左手抓 2×2 彈束兩段連推入倉
-      const pushWave = Math.sin(sub * Math.PI * 2);
-      const kick = Math.max(0, pushWave) * 0.022;
-      gunShiftX = -tiltIn * 0.055;
-      gunDipY = -tiltIn * 0.028 + kick;
-      gunRotX = tiltIn * 0.24 + kick * 2.4;
-      gunRotZ = tiltIn * 0.74 + pushWave * 0.08;
-      gunRotY = tiltIn * 0.28;
+    // 先計算單發補彈姿勢
+    const insertKick = sub >= 0.80 ? Math.sin(((sub - 0.80) / 0.20) * Math.PI) * 0.016 : 0;
+    const sShiftX = 0;
+    const sDipY = -tiltIn * 0.045 + insertKick;
+    const sRotX = tiltIn * 0.18 + insertKick * 2.2;
+    const sRotZ = tiltIn * 0.36;
+    const sRotY = tiltIn * 0.18;
 
-      const half = (sub * 2) % 1;
-      const shove = Math.sin(half * Math.PI);
-      hx = lerp(-0.06, 0.005, shove);
-      hy = lerp(-0.20, -0.026, shove);
-      hz = lerp(-0.03, -0.095, shove);
-      if (leftHandData.quadShellHolder) {
-        leftHandData.quadShellHolder.visible = sub < 0.54;
-      }
-      leftHandData.shellHolder.visible = sub >= 0.54 && sub < 0.88;
+    let shx = -0.01, shy = -0.14, shz = -0.07;
+    if (sub < 0.24) {
+      const t = sub / 0.24;
+      shx = lerp(-0.01, -0.05, t);
+      shy = lerp(-0.14, -0.23, t);
+      shz = lerp(-0.07, -0.03, t);
+    } else if (sub < 0.84) {
+      const t = (sub - 0.24) / 0.60;
+      const ease = 1 - Math.pow(1 - t, 2);
+      shx = lerp(-0.05, 0.0, ease);
+      shy = lerp(-0.23, -0.032, ease);
+      shz = lerp(-0.03, -0.085, ease);
     } else {
-      const insertKick = sub >= 0.80 ? Math.sin(((sub - 0.80) / 0.20) * Math.PI) * 0.016 : 0;
+      const t = (sub - 0.84) / 0.16;
+      shx = lerp(0.0, -0.01, t);
+      shy = lerp(-0.032, -0.14, t);
+      shz = lerp(-0.085, -0.07, t);
+    }
 
-      gunDipY = -tiltIn * 0.045 + insertKick;
-      gunRotX = tiltIn * 0.18 + insertKick * 2.2;
-      gunRotZ = tiltIn * 0.36;
-      gunRotY = tiltIn * 0.18;
+    // 絲滑混合四發快裝與單發補彈（quadPoseBlend 平滑收斂，徹底消除切回單發時的姿勢頓挫）
+    const qb = modelId === "shotgun" ? clamp01(quadPoseBlend) : 0;
+    if (qb > 0.005) {
+      // 雙峰平滑連推曲線（兩組雙發連推入倉，無突兀跳變）
+      const p1 = (sub >= 0.08 && sub <= 0.48) ? Math.sin(((sub - 0.08) / 0.40) * Math.PI) : 0;
+      const p2 = (sub >= 0.48 && sub <= 0.90) ? Math.sin(((sub - 0.48) / 0.42) * Math.PI) : 0;
+      const shove = Math.max(p1, p2);
+      const kick = shove * 0.020;
 
-      if (sub < 0.24) {
-        const t = sub / 0.24;
-        hx = lerp(-0.01, -0.05, t);
-        hy = lerp(-0.14, -0.23, t);
-        hz = lerp(-0.07, -0.03, t);
-        leftHandData.shellHolder.visible = sub > 0.12;
-      } else if (sub < 0.84) {
-        const t = (sub - 0.24) / 0.60;
-        const ease = 1 - Math.pow(1 - t, 2);
-        hx = lerp(-0.05, 0.0, ease);
-        hy = lerp(-0.23, -0.032, ease);
-        hz = lerp(-0.03, -0.085, ease);
-        leftHandData.shellHolder.visible = true;
-      } else {
-        const t = (sub - 0.84) / 0.16;
-        hx = lerp(0.0, -0.01, t);
-        hy = lerp(-0.032, -0.14, t);
-        hz = lerp(-0.085, -0.07, t);
-        leftHandData.shellHolder.visible = false;
-      }
+      const qShiftX = -tiltIn * 0.052;
+      const qDipY = -tiltIn * 0.026 + kick;
+      const qRotX = tiltIn * 0.22 + kick * 2.1;
+      const qRotZ = tiltIn * 0.68 + shove * 0.06;
+      const qRotY = tiltIn * 0.26;
+
+      const qhx = lerp(-0.055, 0.004, shove);
+      const qhy = lerp(-0.195, -0.028, shove);
+      const qhz = lerp(-0.032, -0.092, shove);
+
+      gunShiftX = lerp(sShiftX, qShiftX, qb);
+      gunDipY = lerp(sDipY, qDipY, qb);
+      gunRotX = lerp(sRotX, qRotX, qb);
+      gunRotZ = lerp(sRotZ, qRotZ, qb);
+      gunRotY = lerp(sRotY, qRotY, qb);
+      hx = lerp(shx, qhx, qb);
+      hy = lerp(shy, qhy, qb);
+      hz = lerp(shz, qhz, qb);
+    } else {
+      gunShiftX = sShiftX;
+      gunDipY = sDipY;
+      gunRotX = sRotX;
+      gunRotZ = sRotZ;
+      gunRotY = sRotY;
+      hx = shx;
+      hy = shy;
+      hz = shz;
+    }
+
+    if (quadLoadActive && modelId === "shotgun") {
+      if (leftHandData.quadShellHolder) leftHandData.quadShellHolder.visible = sub < 0.50;
+      leftHandData.shellHolder.visible = sub >= 0.50 && sub < 0.90;
+    } else {
+      leftHandData.shellHolder.visible = sub > 0.12 && sub < 0.84;
     }
   } else if (modelId === "rocket") {
     const wave = Math.sin(p * Math.PI);
@@ -1406,7 +1443,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       }
     }
   } else if (reloadVariant === 2) {
-    // ── 第 2 種換彈變體：戰術高抬側翻甩匣＋拍擊機匣快換 ──
+    // ── 第 2 種換彈變體（30%）：戰術高抬側翻甩匣＋拍擊機匣快換 ──
     const hold = p < 0.10 ? p / 0.10 : (p > 0.88 ? (1 - p) / 0.12 : 1);
     const flick = (p >= 0.08 && p <= 0.26) ? Math.sin(((p - 0.08) / 0.18) * Math.PI) : 0;
     const slap = (p >= 0.64 && p <= 0.80) ? Math.sin(((p - 0.64) / 0.16) * Math.PI) : 0;
@@ -1424,7 +1461,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       hy = lerp(rest.y, magA.y - 0.04, t);
       hz = lerp(rest.z, magA.z, t);
     } else if (p < 0.28) {
-      // 甩出空彈匣（斜飛旋轉）
       const t = (p - 0.08) / 0.20;
       magGroup.position.set(magA.x + t * 0.14, magA.y + dir * t * 0.28, magA.z + t * 0.06);
       magGroup.rotation.set(t * 0.85, 0, -t * 1.15);
@@ -1437,7 +1473,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       hy = magA.y + dir * 0.26;
       hz = magA.z + 0.05;
     } else if (p < 0.58) {
-      // 快插新彈匣
       const t = (p - 0.36) / 0.22;
       const ease = 1 - Math.pow(1 - t, 3);
       const moveY = dir * (1 - ease) * 0.26;
@@ -1446,7 +1481,6 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       hy = magA.y + moveY;
       hz = magA.z + (1 - ease) * 0.03;
     } else if (p < 0.80) {
-      // 俐落拍擊機匣釋放鈕上膛
       const st = (p - 0.58) / 0.22;
       const strike = Math.sin(st * Math.PI);
       boltGroup.position.z = strike * 0.065;
@@ -1459,8 +1493,67 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
       hy = lerp(boltA.y, rest.y, t);
       hz = lerp(boltA.z, rest.z, t);
     }
+  } else if (reloadVariant === 3) {
+    // ── 第 3 種換彈變體（30%）：近戰側傾撞匣快換（新匣前撞飛空匣＋俐落上推＋拉柄） ──
+    const hold = p < 0.12 ? p / 0.12 : (p > 0.88 ? (1 - p) / 0.12 : 1);
+    const bump = (p >= 0.12 && p <= 0.30) ? Math.sin(((p - 0.12) / 0.18) * Math.PI) : 0;
+    const seat = (p >= 0.50 && p <= 0.64) ? Math.sin(((p - 0.50) / 0.14) * Math.PI) : 0;
+    const rack = (p >= 0.72 && p <= 0.88) ? Math.sin(((p - 0.72) / 0.16) * Math.PI) : 0;
+
+    gunShiftX = -hold * 0.038;
+    gunDipY = -hold * 0.024 + seat * 0.026 - bump * 0.012;
+    gunShiftZ = hold * 0.036 + rack * 0.018;
+    gunRotX = hold * 0.09 + seat * 0.11 - bump * 0.08;
+    gunRotY = -hold * 0.20 + rack * 0.10;
+    gunRotZ = hold * 0.54 + bump * 0.14 - seat * 0.10;
+
+    const dir = anchors.topMag ? 1 : -1;
+    if (p < 0.12) {
+      const t = p / 0.12;
+      hx = lerp(rest.x, magA.x - 0.04, t);
+      hy = lerp(rest.y, magA.y + dir * 0.14, t);
+      hz = lerp(rest.z, magA.z + 0.05, t);
+    } else if (p < 0.32) {
+      // 往前撞飛空彈匣
+      const t = (p - 0.12) / 0.20;
+      magGroup.position.set(magA.x - t * 0.06, magA.y + dir * t * 0.24, magA.z - t * 0.16);
+      magGroup.rotation.set(-t * 1.05, 0, t * 0.55);
+      hx = lerp(magA.x - 0.04, magA.x - 0.01, t);
+      hy = lerp(magA.y + dir * 0.14, magA.y + dir * 0.20, Math.sin(t * Math.PI));
+      hz = lerp(magA.z + 0.05, magA.z - 0.04, t);
+    } else if (p < 0.38) {
+      magGroup.visible = false;
+      hx = magA.x - 0.02;
+      hy = magA.y + dir * 0.22;
+      hz = magA.z;
+    } else if (p < 0.60) {
+      // 由下而上直推新彈匣入位
+      const t = (p - 0.38) / 0.22;
+      const ease = 1 - Math.pow(1 - t, 3);
+      const moveY = dir * (1 - ease) * 0.24;
+      magGroup.position.set(magA.x, magA.y + moveY, magA.z);
+      hx = magA.x - 0.02;
+      hy = magA.y + moveY;
+      hz = magA.z;
+    } else if (p < 0.72) {
+      const t = (p - 0.60) / 0.12;
+      hx = lerp(magA.x - 0.02, boltA.x, t);
+      hy = lerp(magA.y, boltA.y - 0.01, t);
+      hz = lerp(magA.z, boltA.z, t);
+    } else if (p < 0.88) {
+      const pull = Math.sin(((p - 0.72) / 0.16) * Math.PI);
+      boltGroup.position.z = pull * 0.080;
+      hx = boltA.x;
+      hy = boltA.y - 0.01;
+      hz = boltA.z + pull * 0.080;
+    } else {
+      const t = (p - 0.88) / 0.12;
+      hx = lerp(boltA.x, rest.x, t);
+      hy = lerp(boltA.y - 0.01, rest.y, t);
+      hz = lerp(boltA.z, rest.z, t);
+    }
   } else {
-    // ── 第 1 種標準換彈動作 ──
+    // ── 第 1 種標準換彈動作（40%） ──
     const wave = Math.sin(p * Math.PI);
     const slapKick = (p >= 0.66 && p <= 0.74) ? Math.sin(((p - 0.66) / 0.08) * Math.PI) : 0;
     const boltKick = (p >= 0.78 && p <= 0.92) ? Math.sin(((p - 0.78) / 0.14) * Math.PI) : 0;
@@ -1519,6 +1612,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
 
   gunGroup.position.x += gunShiftX;
   gunGroup.position.y += gunDipY;
+  gunGroup.position.z += gunShiftZ;
   gunGroup.rotation.x += gunRotX;
   gunGroup.rotation.y += gunRotY;
   gunGroup.rotation.z += gunRotZ;
@@ -1584,6 +1678,16 @@ export function updateAndRenderWeapon3D({
   const safeDt = Math.min(0.08, Math.max(0.001, Number.isFinite(dt) ? dt : 0.016));
   const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
   const isEquipping = equipUntil > now && equipMs > 0;
+
+  // 平滑四發快裝過渡權重：防止四發裝完切單發瞬間姿勢跳幀
+  if (isReloading && modelId === "shotgun") {
+    const targetQuad = quadLoadActive ? 1 : 0;
+    quadBlend += (targetQuad - quadBlend) * Math.min(1, safeDt * (quadLoadActive ? 14 : 9.5));
+    if (quadBlend < 0.004) quadBlend = 0;
+    if (quadBlend > 0.996) quadBlend = 1;
+  } else {
+    quadBlend = 0;
+  }
 
   const rec = clamp01(recoil);
   if (modelId === "rocket") {
@@ -1752,6 +1856,7 @@ export function updateAndRenderWeapon3D({
       glCylinderAngle,
       reloadVariant: Number(reloadVariant || 1),
       quadLoadActive: Boolean(quadLoadActive),
+      quadPoseBlend: quadBlend,
     });
   } else {
     reloadAudioState.key = "";
