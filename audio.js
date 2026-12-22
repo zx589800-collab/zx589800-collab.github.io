@@ -3,7 +3,7 @@
 // 1. 移除高頻掃頻振盪器，全面改以濾波噪音脈衝＋低頻物理撞擊合成純粹機械換彈／拉槍機聲（零鳥叫聲）
 // 2. 自動判定內建消音槍（S12/A12/D07）與加裝消音器（muz_sup）之寫實消音槍聲
 // 3. 支援退匣／插匣／拉柄／霰彈逐發與四發快裝／槍枝檢視／彈鏈機槍／40mm 榴彈換彈音效
-// 4. 新增手榴彈／榴彈／火箭彈／閃光彈近爆耳鳴與聽感壓抑（2.5 秒基準、依距離動態伸縮、受靜音控管）
+// 4. 修復閃光彈耳鳴過長與背對誤播：playTone("flash") 僅播爆閃音，耳鳴最高壓在 2.5 秒內並平滑收尾
 // ==========================================================
 
 export const SOUND_STYLES = [
@@ -202,7 +202,7 @@ function triggerLowThud(ctx, startAt, freqStart, freqEnd, dur, gainPeak) {
   osc.stop(startAt + dur + 0.015);
 }
 
-// ── 近爆耳鳴與聽感壓抑（手榴彈 / 榴彈 / 火箭彈 / 閃光彈；2.5 秒基準依距離動態伸縮） ──
+// ── 近爆耳鳴與聽感壓抑（手榴彈 / 榴彈 / 火箭彈 / 閃光彈；閃光彈上限壓在 2.5 秒內） ──
 export function playBlastTinnitus(options = {}) {
   const ctx = getCtx();
   if (!ctx) return 0;
@@ -218,23 +218,23 @@ export function playBlastTinnitus(options = {}) {
     : (1 - distM / maxRadiusM);
   const closeness = Math.max(0.12, Math.min(1, rawCloseness));
 
-  // 依距離遠近伸縮時長（貼近爆心約 1.25x，邊緣約 0.48x）；火箭彈略加重，閃光彈直視增強、背向不增強
   let typeMult = 1.0;
   let gainScale = 1.0;
   if (type === "rocket") {
-    typeMult = 1.15;
-    gainScale = 1.12;
+    typeMult = 1.12;
+    gainScale = 1.08;
   } else if (type === "gl" || type === "grenade_launcher") {
-    typeMult = 1.05;
-    gainScale = 1.04;
+    typeMult = 1.04;
+    gainScale = 1.02;
   } else if (type === "flash") {
     const directLook = Boolean(options.directLook);
-    typeMult = directLook ? 1.22 : 0.72;
-    gainScale = directLook ? 1.15 : 0.62;
+    typeMult = directLook ? 0.92 : 0.55;
+    gainScale = directLook ? 0.95 : 0.50;
   }
 
-  const durSec = Math.max(0.9, Math.min(4.8, baseSec * (0.45 + 0.80 * closeness) * typeMult));
-  const ringPeak = Math.min(0.24, (0.06 + 0.14 * closeness) * gainScale);
+  const maxCapSec = type === "flash" ? 2.5 : 3.4;
+  const durSec = Math.max(0.75, Math.min(maxCapSec, baseSec * (0.35 + 0.65 * closeness) * typeMult));
+  const ringPeak = Math.min(0.20, (0.05 + 0.12 * closeness) * gainScale);
 
   // 先平滑收掉前一段耳鳴，防止連環爆炸破音
   stopBlastTinnitus();
@@ -243,18 +243,18 @@ export function playBlastTinnitus(options = {}) {
   const out = getOutputNode(ctx);
 
   // 1) 聽感壓抑（低通濾波壓悶＋音量短暫下壓後平滑恢復）
-  const muffleFreq = Math.round(320 + (1 - closeness) * 950);
-  const duckGain = Math.max(0.42, 0.82 - closeness * 0.36);
+  const muffleFreq = Math.round(360 + (1 - closeness) * 950);
+  const duckGain = Math.max(0.46, 0.84 - closeness * 0.34);
   try {
     masterFilter.frequency.cancelScheduledValues(now);
     masterFilter.frequency.setValueAtTime(Math.max(300, masterFilter.frequency.value || 20000), now);
-    masterFilter.frequency.exponentialRampToValueAtTime(muffleFreq, now + 0.06);
-    masterFilter.frequency.setValueAtTime(muffleFreq, now + durSec * 0.35);
+    masterFilter.frequency.exponentialRampToValueAtTime(muffleFreq, now + 0.05);
+    masterFilter.frequency.setValueAtTime(muffleFreq, now + durSec * 0.25);
     masterFilter.frequency.exponentialRampToValueAtTime(20000, now + durSec);
 
     masterGain.gain.cancelScheduledValues(now);
     masterGain.gain.setValueAtTime(Math.max(0.2, masterGain.gain.value || 1.0), now);
-    masterGain.gain.linearRampToValueAtTime(duckGain, now + 0.06);
+    masterGain.gain.linearRampToValueAtTime(duckGain, now + 0.05);
     masterGain.gain.linearRampToValueAtTime(1.0, now + durSec);
   } catch (_) {}
 
@@ -276,11 +276,11 @@ export function playBlastTinnitus(options = {}) {
 
   osc2.type = "sine";
   osc2.frequency.setValueAtTime(baseFreq * 1.48, now);
-  harmonicGain.gain.setValueAtTime(0.22, now);
+  harmonicGain.gain.setValueAtTime(0.18, now);
 
   ringGain.gain.setValueAtTime(0.0001, now);
-  ringGain.gain.linearRampToValueAtTime(ringPeak, now + 0.05);
-  ringGain.gain.setValueAtTime(ringPeak * 0.92, now + durSec * 0.28);
+  ringGain.gain.linearRampToValueAtTime(ringPeak, now + 0.04);
+  ringGain.gain.setValueAtTime(ringPeak * 0.85, now + durSec * 0.20);
   ringGain.gain.exponentialRampToValueAtTime(0.0005, now + durSec);
 
   osc1.connect(ringGain);
@@ -289,8 +289,8 @@ export function playBlastTinnitus(options = {}) {
 
   osc1.start(now);
   osc2.start(now);
-  osc1.stop(now + durSec + 0.04);
-  osc2.stop(now + durSec + 0.04);
+  osc1.stop(now + durSec + 0.03);
+  osc2.stop(now + durSec + 0.03);
 
   const handle = { osc1, osc2, gain: ringGain };
   activeTinnitusNodes = handle;
@@ -298,7 +298,6 @@ export function playBlastTinnitus(options = {}) {
     if (activeTinnitusNodes === handle) activeTinnitusNodes = null;
   };
 
-  // 回傳實際毫秒數，方便呼叫端同步 UI/震動回饋
   void out;
   return Math.round(durSec * 1000);
 }
@@ -708,7 +707,9 @@ export function playTone(type = "hit") {
   } else if (type === "shield") {
     playRicochet();
   } else if (type === "flash") {
-    playBlastTinnitus({ type: "flash", distM: 0, maxRadiusM: 12, directLook: true, baseSec: 2.5 });
+    // 僅播短促爆閃音，耳鳴統一交給 applyFlashEffectToSelf 依距離與視角觸發
+    triggerLowThud(ctx, now, 160, 48, 0.14, 0.34);
+    triggerMechNoise(ctx, now, 0.18, "highpass", 1900, 0.9, 0.28, 0.002);
   } else if (type === "smoke") {
     const src = ctx.createBufferSource();
     src.buffer = getNoiseBuffer(ctx);
