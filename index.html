@@ -326,7 +326,7 @@
                 <button id="btn-floor-up" type="button">+</button>
               </div>
               <button id="btn-party" type="button" class="pill-btn party-pill-btn" title="小隊管理">
-                👥 <span data-i18n="btnPartyLabel">隊伍</span><span id="party-badge" class="party-badge hidden">1</span>
+                👥 <span>隊伍</span><span id="party-badge" class="party-badge hidden">1</span>
               </button>
               <button id="btn-shop" type="button" class="pill-btn" data-i18n="btnShop">🛒 商店</button>
             </div>
@@ -880,7 +880,7 @@
               <button id="btn-ai-apply-suggest" type="button" class="btn-mini gold">✨ AI 統一判定（鏡頭+位置）</button>
             </div>
             <div id="ai-portal-summary" class="muted small-note" style="margin-bottom:4px;">門框／入口轉換點：尚未掃描</div>
-            <label class="toggle-row">
+            <label class="toggle-row hidden" aria-hidden="true">
               <span>🏠 AI 室內空間作戰（解鎖樓層 +- · 防隔牆射擊＋視覺測距）</span>
               <input id="chk-ai" type="checkbox" />
             </label>
@@ -897,7 +897,7 @@
                 <span id="clothing-self-summary" class="muted" style="font-size:11px;">尚未建檔</span>
               </div>
             </div>
-            <label class="toggle-row">
+            <label class="toggle-row hidden" aria-hidden="true">
               <span>🌲 戶外 AI 真人模型貼合（低頻節流 · 15m 內自動切換近距光束手感）</span>
               <input id="chk-outdoor-ai" type="checkbox" />
             </label>
