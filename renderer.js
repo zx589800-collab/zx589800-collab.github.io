@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - AR 渲染、15m 近距簡化、跨樓層分色方位圈、PvP 實體手榴彈與 VR 透視引擎 (renderer.js)
+// GLOBAL AR HUNT V11 - AR 渲染、15m 近距簡化、放大敵人方位圈、PvP 實體手榴彈與 VR 透視引擎 (renderer.js)
 // 1. DPR 降溫上限（非 VR 1.5 / VR 1.35）、複用 #vr-cam-canvas 去黑框，VR HUD 交由左側單邊純浮空 DOM 拖曳層
-// 2. 15m 近距 CQB 簡化：取消近距敵對玩家貼合與紅框，僅留雷達與準心外圍半透明方位圈箭頭
+// 2. 15m 近距 CQB 簡化：取消近距敵對玩家貼合與紅框，僅留雷達與放大版準心外圍半透明方位圈箭頭
 // 3. 跨樓層 HUD 分色（上一層亮紅/亮黑、同層最高優先、下一層灰紅/灰黑，不顯示 +1F/-1F 小字）
 // 4. PvP 實體手榴彈視覺化、換彈／四發快裝／檢視槍枝動畫參數串接，完整保留曳光、機瞄與 BDC 密位線
 // ==========================================================
@@ -562,10 +562,18 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   return list;
 }
 
-// ── 準心外圍半透明方位圈（前／後／左右箭頭；副本僅顯敵對生物黑，無副本/突圍/喪屍清剿顯敵對玩家紅） ──
+function getCompassRingRadius(viewW, ch, vrMode = false) {
+  const minDim = Math.min(viewW, ch);
+  return vrMode
+    ? clamp(minDim * 0.21, 56, 86)
+    : clamp(minDim * 0.22, 68, 108);
+}
+
+// ── 放大版準心外圍半透明方位圈（前／後／左右箭頭；副本僅顯敵對生物黑，無副本/突圍/喪屍清剿顯敵對玩家紅） ──
 function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
   if (!state || now < (state.deadUntil || 0)) return;
-  const ringR = clamp(Math.min(viewW, ch) * 0.145, 44, 68);
+  const vrMode = Boolean(state.vrMode);
+  const ringR = getCompassRingRadius(viewW, ch, vrMode);
   const inDungeon = Boolean(state.inDungeon);
   const isOpenPvpDungeon = Boolean(state.dungeon?.modeId === "extraction" || state.dungeon?.site?.isZombieClearSite);
   const showHostileMobs = inDungeon || (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.some((m) => m && m.hp > 0));
@@ -605,17 +613,20 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
   markers.sort((a, b) => orderVal(a.floorDiff) - orderVal(b.floorDiff));
 
   ctx.save();
-  ctx.strokeStyle = "rgba(226, 232, 240, 0.22)";
-  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
   ctx.stroke();
 
+  const arrowOut = vrMode ? 11 : 13;
+  const arrowIn = 2;
+  const spreadRad = vrMode ? 0.135 : 0.14;
+
   markers.forEach((mk) => {
     const rad = toRad(mk.rel - 90);
-    const tipR = ringR + 8;
-    const baseR = ringR - 1;
-    const spreadRad = 0.12;
+    const tipR = ringR + arrowOut;
+    const baseR = ringR - arrowIn;
     const theme = getFloorColorTheme(mk.floorDiff, mk.isMob);
 
     const tx = cx + Math.cos(rad) * tipR;
@@ -626,10 +637,10 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
     const ry = cy + Math.sin(rad + spreadRad) * baseR;
 
     ctx.save();
-    ctx.globalAlpha = theme.alpha * (mk.dist <= CQB_CLOSE_RANGE_M ? 0.96 : 0.78);
+    ctx.globalAlpha = theme.alpha * (mk.dist <= CQB_CLOSE_RANGE_M ? 0.96 : 0.82);
     ctx.fillStyle = theme.main;
     ctx.strokeStyle = theme.stroke;
-    ctx.lineWidth = mk.floorDiff === 0 ? 1.4 : 1.0;
+    ctx.lineWidth = mk.floorDiff === 0 ? 1.7 : 1.2;
     ctx.beginPath();
     ctx.moveTo(tx, ty);
     ctx.lineTo(lx, ly);
@@ -1542,6 +1553,7 @@ export function renderArFrame({
     ctx.save();
     try {
       const allGrenades = Array.isArray(state.flyingGrenades) ? state.flyingGrenades : [];
+      const grenWarnR = getCompassRingRadius(eyeClipW, ch, vrMode) + (vrMode ? 18 : 22);
       allGrenades.forEach((g) => {
         if (!g) return;
         const flightEnd = g.landedAt || g.detonateAt;
@@ -1577,11 +1589,11 @@ export function renderArFrame({
         if (pCur.visible) {
           drawPhysicalGrenade(ctx, pCur.sx, pCur.sy, g, now);
         } else if (g.type === "frag" && pEnd.dist <= FRAG_BLAST_M * 1.4) {
-          // 手榴彈在玩家身後或視野外近距時，在準心外緣給出實體彈警示方向
+          // 手榴彈在玩家身後或視野外近距時，在放大後方位圈外緣給出實體彈警示方向
           const relG = diffDeg(bearingDeg(state.lat, state.lng, g.lat, g.lng), state.heading || 0);
           const ang = toRad(relG - 90);
-          const wx = eyeChX + Math.cos(ang) * 78;
-          const wy = eyeChY + Math.sin(ang) * 78;
+          const wx = eyeChX + Math.cos(ang) * grenWarnR;
+          const wy = eyeChY + Math.sin(ang) * grenWarnR;
           ctx.save();
           ctx.fillStyle = "#ef4444";
           ctx.font = "bold 11px sans-serif";
@@ -1677,7 +1689,7 @@ export function renderArFrame({
       });
     } catch (_) {} finally { ctx.restore(); }
 
-    // G) 頭手分離腰射參考點 + 準心外圍半透明方位圈（前/後/左右箭頭）
+    // G) 頭手分離腰射參考點 + 放大版準心外圍半透明方位圈（前/後/左右箭頭）
     if (chPos.splitActive && !chPos.isAiming) {
       ctx.save();
       ctx.strokeStyle = "rgba(56, 189, 248, 0.42)"; ctx.lineWidth = 1.2;
