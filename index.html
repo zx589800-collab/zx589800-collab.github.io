@@ -97,7 +97,7 @@
           <ul class="rule-list">
             <li><b>全球 11km 地理分區與多國戰場：</b>實戰採 11km 九宮格無縫即時同步；戰術地圖支援國家級視野檢視同國玩家與據點，排行涵蓋全球與五大洲。</li>
             <li><b>VR 透視與手把頭手分離：</b>支援手機 VR 眼鏡雙眼 SBS 立體顯示、藍牙手把／雙分離 Joy-Con 自動合併，以及自由指派左／右搖桿獨立控制 3D 槍口指向。</li>
-            <li><b>每日 3 次 60 秒遭遇戰與喪屍圍城：</b>免找公園即可隨時開打 60 秒遭遇戰或無限波次喪屍圍城；野外隨機 NPC 全面改發高額遊戲幣，積分回歸副本與 PvP 專屬。</li>
+            <li><b>快速戰鬥（60 秒遭遇戰／喪屍圍城）：</b>免找公園即可單人開打 60 秒遭遇戰或喪屍圍城；野外隨機 NPC 全面改發高額遊戲幣，每日 PvP 擊殺積分上限 3,000 分（副本不計入）。</li>
             <li><b>安全與補給：</b>剛上線、剛復活、副本與遭遇戰結束皆強制開啟 <b>5 秒保護</b>；時速 <b>40～180 km/h</b> 自動載具保護（<b>&gt;180 km/h</b> 違規 3 次踢出）；背包／防彈衣與服飾統一於工作台製作。</li>
           </ul>
         </details>
@@ -132,8 +132,8 @@
             </div>
           </div>
 
-          <h3>二、全副本、60 秒遭遇戰與 AI 道路隨機 NPC</h3>
-          <p>涵蓋<strong>每日 3 次 60 秒遭遇戰</strong>、<strong>喪屍圍城生存戰</strong>、<strong>訊號塔守護</strong>、<strong>攻堅陣地 Boss 戰</strong>、<strong>高價值空投</strong>、<strong>大型公園 24H 無限突圍（4h 普通 T1~T4 / 2h 困難 T5~T7，每 10 分鐘動態撤出口）</strong>，以及沿道路兩側行走 500～800m 的 <strong>AI 道路隨機 NPC 委託</strong>。</p>
+          <h3>二、全副本、快速戰鬥與 AI 道路隨機 NPC</h3>
+          <p>涵蓋<strong>快速戰鬥（60 秒遭遇戰／喪屍圍城）</strong>、<strong>訊號塔守護</strong>、<strong>攻堅陣地 Boss 戰</strong>、<strong>高價值空投</strong>、<strong>大型公園 24H 無限突圍（4h 普通 T1~T4 / 2h 困難 T5~T7，每 10 分鐘動態撤出口）</strong>，以及沿道路兩側行走 500～800m 的 <strong>AI 道路隨機 NPC 委託</strong>。</p>
         </article>
       </details>
 
@@ -150,11 +150,17 @@
 
   <section id="game-screen" class="screen">
     <video id="cam-video" autoplay playsinline muted></video>
+    <canvas id="vr-cam-canvas" class="hidden"></canvas>
     <canvas id="ar-3d-canvas"></canvas>
     <canvas id="ar-canvas"></canvas>
 
     <!-- VR 模式右上角快捷退出鈕 -->
     <button id="btn-vr-exit" type="button" class="vr-exit-btn hidden" data-i18n="btnExitVr">✕ 退出 VR</button>
+    <!-- VR HUD 拖曳調整模式提示條 -->
+    <div id="vr-hud-drag-bar" class="vr-hud-drag-bar hidden">
+      <span>✋ 拖曳左側 HUD 調整位置</span>
+      <button id="btn-vr-hud-drag-done" type="button" class="btn-mini gold">完成</button>
+    </div>
 
     <div id="riot-overlay" class="overlay-fx"></div>
     <div id="smoke-fog-overlay" class="overlay-fx"></div>
@@ -209,12 +215,12 @@
     </div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">⚠️ Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
 
-    <!-- 副本倒地觀戰列 -->
+    <!-- 副本倒地觀戰列（組隊副本待復活針救援；單人死亡直接結算失敗） -->
     <div id="dg-spectate-bar" class="dg-spectate-bar hidden">
-      <div id="dg-spec-text" class="dg-spec-text">👁️ 倒地觀戰中 · 隊友持續作戰（可隨時復活）</div>
+      <div id="dg-spec-text" class="dg-spec-text">👁️ 倒地觀戰中 · 等待隊友使用「復活針」救援（團滅才算失敗）</div>
       <div class="dg-spec-actions">
-        <button id="btn-dg-spec-revive" type="button" class="btn-mini accent">🎟️ 復活卷 (0)</button>
-        <button id="btn-dg-spec-ad" type="button" class="btn-mini gold">📺 廣告復活 (3/3)</button>
+        <button id="btn-dg-spec-revive" type="button" class="btn-mini accent hidden">🎟️ 復活卷 (0)</button>
+        <button id="btn-dg-spec-ad" type="button" class="btn-mini gold hidden">📺 廣告復活 (3/3)</button>
       </div>
     </div>
 
@@ -258,13 +264,13 @@
     <!-- 頂部三欄 HUD -->
     <header class="hud-top">
       <div class="hud-upper-row hud-3col">
-        <div class="top-left-col">
+        <div id="hud-left-cluster" class="top-left-col">
           <div id="radar-wrap" class="radar-wrap" role="button" tabindex="0" title="點擊展開戰術大地圖">
             <canvas id="radar-canvas" width="116" height="116"></canvas>
           </div>
           <div id="radar-tag" class="radar-tag">RADAR 150m · 地圖</div>
 
-          <div class="player-bare floating-hud compact-hud">
+          <div id="player-hud-card" class="player-bare floating-hud compact-hud">
             <div class="player-bare-row">
               <span id="player-name" class="player-name">獵鷹</span>
               <span id="hud-cover-pill" class="cover-pill hidden"></span>
@@ -302,30 +308,33 @@
               <span class="bag-edge-icon">🎒</span>
             </button>
 
+            <!-- 相容隱藏舊地圖鈕（地圖統一由左側雷達點擊開啟） -->
+            <button id="btn-map" type="button" class="hidden" aria-hidden="true"></button>
+
+            <!-- 第一列：快速矯正（排名旁）｜ 排名（設定左）｜ 設定（原地圖位） -->
             <div class="right-edge-row">
-              <button id="btn-party" type="button" class="icon-btn party-icon-btn" title="小隊管理">
-                👥<span id="party-badge" class="party-badge hidden">1</span>
-              </button>
-              <button id="btn-map" type="button" class="map-edge-btn" data-i18n="btnMap" title="展開戰術地圖">🗺️ 地圖</button>
+              <button id="btn-calib" type="button" class="icon-btn" title="面對面羅盤快速矯正">🧭</button>
+              <button id="btn-rank" type="button" class="pill-btn" data-i18n="btnRank">🏆 排名</button>
+              <button id="btn-settings" type="button" class="map-edge-btn settings-edge-btn" data-i18n="btnSettings" title="系統設定">⚙️ 設定</button>
             </div>
 
+            <!-- 第二列：樓層（室內顯示）｜ 組隊（排名下，圖示＋隊伍）｜ 商店（設定下） -->
             <div class="right-edge-row">
               <div id="floor-ctrl-wrap" class="floor-ctrl hidden">
                 <button id="btn-floor-down" type="button">−</button>
                 <span id="hud-floor">1F</span>
                 <button id="btn-floor-up" type="button">+</button>
               </div>
-              <button id="btn-settings" type="button" class="map-edge-btn settings-edge-btn" data-i18n="btnSettings" title="系統設定">⚙️ 設定</button>
+              <button id="btn-party" type="button" class="pill-btn party-pill-btn" title="小隊管理">
+                👥 <span data-i18n="btnPartyLabel">隊伍</span><span id="party-badge" class="party-badge hidden">1</span>
+              </button>
+              <button id="btn-shop" type="button" class="pill-btn" data-i18n="btnShop">🛒 商店</button>
             </div>
           </div>
 
-          <div class="btn-row util-row">
-            <button id="btn-shop" type="button" class="pill-btn" data-i18n="btnShop">🛒 商店</button>
-            <button id="btn-rank" type="button" class="pill-btn" data-i18n="btnRank">🏆 排名</button>
-            <button id="btn-calib" type="button" class="icon-btn" title="面對面羅盤校準">🧭</button>
-          </div>
+          <!-- 快速戰鬥（合併遭遇戰與喪屍圍城，不顯示次數，進 360° 再選，強制單人） -->
           <div class="btn-row util-row" style="gap:4px;">
-            <button id="btn-skirmish" type="button" class="pill-btn skirmish-pill-btn" title="每日 3 次 60 秒個人即時遭遇戰">⚡ 遭遇戰 (3/3)</button>
+            <button id="btn-skirmish" type="button" class="pill-btn skirmish-pill-btn" title="快速戰鬥（單人進場 · 60 秒遭遇戰／喪屍圍城）">⚡ 快速戰鬥</button>
           </div>
         </div>
       </div>
@@ -339,6 +348,7 @@
         <button id="btn-pickup-med" type="button" class="pickup-btn hidden">＋ 拾取醫療包 (+40 HP · +10幣)</button>
         <button id="btn-context-action" type="button" class="dungeon-near-btn hidden">💬 戰術互動</button>
         <button id="btn-context-crate" type="button" class="crate-near-btn hidden">📦 開啟戰利品箱</button>
+        <button id="btn-open-revive-syringe" type="button" class="dungeon-near-btn hidden">💉 使用復活針救援</button>
       </div>
 
       <div id="controls-grid" class="controls-grid">
@@ -373,7 +383,7 @@
         <div class="ctrl-col ctrl-right-col">
           <div id="slot-radial-right" class="ctrl-radial-slot">
             <div id="radial-supply-wrap" class="radial-node" data-side="right">
-              <button id="btn-radial-supply" type="button" class="radial-origin supply-origin" title="短按醫療針劑 · 長壓滑選抗彈板／鎮靜／穿甲／腎上腺素">
+              <button id="btn-radial-supply" type="button" class="radial-origin supply-origin" title="短按醫療針劑 · 長壓滑選抗彈板／鎮靜／穿甲／腎上腺素／復活針">
                 <span class="ro-icon">💉</span>
                 <span class="ro-lbl" data-i18n="lblSupply">用品</span>
                 <span id="radial-supply-cnt" class="ro-cnt">0</span>
@@ -383,6 +393,7 @@
                 <button type="button" class="fan-item" data-supply="sedative"><span class="fi-ic">🧪</span><span class="fi-tx" data-i18n="sedative">鎮靜</span><b id="fan-cnt-sedative">0</b></button>
                 <button type="button" class="fan-item" data-supply="apAmmo"><span class="fi-ic">🔥</span><span class="fi-tx" data-i18n="apAmmo">穿甲</span><b id="fan-cnt-apAmmo">0</b></button>
                 <button type="button" class="fan-item" data-supply="adr_group"><span class="fi-ic">💉</span><span class="fi-tx" data-i18n="adrenaline">腎上腺</span><b id="fan-cnt-adr">0</b></button>
+                <button type="button" class="fan-item" data-supply="reviveSyringe"><span class="fi-ic">🩺</span><span class="fi-tx">復活針</span><b id="fan-cnt-reviveSyringe">0</b></button>
               </div>
               <div id="radial-adr-subfan" class="radial-adr-subfan hidden" aria-label="腎上腺素類型選擇">
                 <button type="button" class="fan-item adr-sub-item" data-supply="adrA"><span class="fi-ic">🔴</span><span class="fi-tx">A型·體型</span><b id="fan-cnt-adrA">0</b></button>
@@ -419,7 +430,7 @@
       <div id="npc-options" class="dg-tool-row"></div>
     </aside>
 
-    <!-- PvP 陣亡重生倒數視窗（含擊殺嘲諷貼圖與自訂文字卡片） -->
+    <!-- PvP / 一般戰場陣亡重生視窗（10 秒冷卻＋純手動點擊復活，不自動復活） -->
     <div id="death-overlay" class="death-overlay hidden">
       <div class="death-card">
         <div id="death-taunt-card" class="death-taunt-card hidden">
@@ -430,28 +441,29 @@
           </div>
         </div>
         <h2 data-i18n="deathTitle">💀 你已被擊倒</h2>
-        <p><span data-i18n="respawnIn">重生倒數：</span><b id="death-timer">05:00</b></p>
+        <p><span data-i18n="respawnIn">復活冷卻：</span><b id="death-timer">00:10</b></p>
         <div class="death-actions">
-          <button id="btn-use-revive" type="button" class="btn-primary">🎟️ 使用立即復活卷 (0)</button>
-          <button id="btn-ad-revive" type="button" class="btn-gold">📺 看廣告復活（今日剩 3/3）</button>
+          <button id="btn-manual-revive" type="button" class="btn-primary" disabled>🔄 復活（10s）</button>
+          <button id="btn-use-revive" type="button" class="btn-primary hidden">🎟️ 使用立即復活卷 (0)</button>
+          <button id="btn-ad-revive" type="button" class="btn-gold hidden">📺 看廣告復活（今日剩 3/3）</button>
         </div>
-        <div class="death-note">廣告復活：50 HP · Armor 100 · 復活強制 5 秒自動保護</div>
+        <div class="death-note">冷卻 10 秒後請手動點擊「復活」按鈕（不會自動復活）· 復活強制 5 秒自動保護</div>
       </div>
     </div>
 
-    <!-- 副本全隊覆滅 5 秒搶救視窗 -->
+    <!-- 副本全隊覆滅／單人失敗結算視窗 -->
     <div id="dg-wipe-overlay" class="death-overlay dg-wipe-overlay hidden">
       <div class="death-card dg-wipe-card">
-        <h2 id="dg-wipe-title">💀 全隊覆滅！</h2>
-        <p id="dg-wipe-sub">搶救倒數：<b id="dg-wipe-timer" class="wipe-sec">5</b> 秒</p>
+        <h2 id="dg-wipe-title">💀 副本挑戰失敗</h2>
+        <p id="dg-wipe-sub">結算倒數：<b id="dg-wipe-timer" class="wipe-sec">5</b> 秒</p>
         <div class="death-actions">
-          <button id="btn-dg-wipe-revive" type="button" class="btn-primary">🎟️ 使用立即復活卷 (0)</button>
-          <button id="btn-dg-wipe-ad" type="button" class="btn-gold">📺 看廣告復活（今日剩 3/3）</button>
+          <button id="btn-dg-wipe-revive" type="button" class="btn-primary hidden">🎟️ 使用立即復活卷 (0)</button>
+          <button id="btn-dg-wipe-ad" type="button" class="btn-gold hidden">📺 看廣告復活（今日剩 3/3）</button>
           <button id="btn-dg-wipe-recover" type="button" class="btn-ally">📺 看廣告取回 30% 物資價值</button>
           <button id="btn-dg-wipe-giveup" type="button" class="btn-secondary">🏳️ 放棄並撤出副本</button>
         </div>
         <div id="dg-wipe-note" class="death-note">
-          任一人點擊看廣告復活將暫停倒數；若選擇取回物資，組隊時依 (全隊總價值×30%)÷人數 結算個人份額
+          單人副本死亡即失敗；組隊副本須全隊團滅才失敗（存活隊友可使用復活針救援）
         </div>
       </div>
     </div>
@@ -470,15 +482,29 @@
         <div class="ad-card">
           <div id="ad-card-tag" class="ad-card-tag">戰術情報</div>
           <h3 id="ad-card-title" class="ad-card-title">🛡️ 戰場補給提示</h3>
-          <p id="ad-card-desc" class="ad-card-desc">完整觀看後即可立即以 50 HP、Armor 100 與 5 秒強制保護重返戰場。</p>
+          <p id="ad-card-desc" class="ad-card-desc">完整觀看後即可獲得獎勵。</p>
           <div id="ad-pause-hint" class="ad-pause-hint hidden">⏸️ 偵測到切換分頁，倒數已暫停</div>
         </div>
       </div>
-      <div class="ad-foot">完整觀看倒數結束後將自動復活（預留 Google H5 Games Ads 接口）</div>
+      <div class="ad-foot">完整觀看倒數結束後將自動發放獎勵（預留 Google H5 Games Ads 接口）</div>
     </div>
   </section>
 
   <div id="modal-backdrop" class="modal-backdrop hidden">
+    <!-- 副本內「復活針」無距離限制目標選取彈窗（支援觸控與手把焦點） -->
+    <div id="modal-revive-syringe" class="modal hidden">
+      <div class="modal-head">
+        <h3>💉 選擇復活針救援目標</h3>
+        <button id="btn-revive-syringe-close" type="button" class="modal-close" data-close="1">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="revive-syringe-status" class="muted small-note" style="margin-bottom:8px;">
+          僅限副本內使用 · 無距離限制 · 冷卻 3 分鐘（喪屍副本可救援非組隊玩家）
+        </div>
+        <div id="revive-syringe-list" class="party-member-list"></div>
+      </div>
+    </div>
+
     <!-- 整合式背包／服飾／工作台／配額／槍械／個人倉庫介面 -->
     <div id="modal-bag" class="modal bag-shell hidden">
       <div class="bag-layout">
@@ -550,7 +576,7 @@
 
           <div id="bag-view-quota" class="modal-body hidden">
             <div id="quota-stage" class="quota-stage"></div>
-            <div class="muted" style="font-size:11px;margin:6px 0 4px;">🎒 背包現有戰術補給品（點上方 + 裝填至快捷欄）：</div>
+            <div class="muted" style="font-size:11px;margin:6px 0 4px;">🎒 背包現有戰術補給品（點上方 + 裝填至快捷欄 · 復活針配額上限 5 支）：</div>
             <div id="quota-bag-grid" class="bag-item-grid"></div>
           </div>
 
@@ -563,7 +589,20 @@
             <div id="stash-lock-banner" class="boot-error hidden"></div>
             <div class="stats-box" style="margin-top:0;">
               <div>📦 個人倉庫容量：<b id="stash-cap-info">可用 200.0kg（已存 0.0 / 200kg）</b></div>
-              <div class="muted">死亡不會掉落；PvP 受擊後每中一槍重算鎖定 60 秒；副本與突圍中禁止存取。</div>
+              <div class="muted">倉庫內的物品與遊戲幣死亡不會掉落（PvP 死亡將機率掉落身上 10%～30% 遊戲幣與包包物品；榮譽幣與榮譽幣購買物免掉落）；PvP 受擊後每中一槍重算鎖定 60 秒；副本與突圍中禁止存取。</div>
+            </div>
+            <!-- 倉庫遊戲幣保險箱 -->
+            <div id="stash-coin-bank" class="stats-box" style="margin-top:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                <span>🪙 身上遊戲幣：<b id="stash-wallet-coins">0</b></span>
+                <span>🏦 倉庫保險箱：<b id="stash-bank-coins">0</b></span>
+              </div>
+              <div class="dg-tool-row" style="gap:6px;align-items:center;">
+                <input id="input-stash-coins" class="text-input compact-input" type="number" min="1" step="1" placeholder="輸入遊戲幣數量" style="flex:1;min-width:110px;" />
+                <button id="btn-stash-coin-dep" type="button" class="btn-mini gold">存入</button>
+                <button id="btn-stash-coin-wd" type="button" class="btn-mini ally">取出</button>
+                <button id="btn-stash-coin-dep-all" type="button" class="btn-mini">全存</button>
+              </div>
             </div>
             <div id="stash-item-grid" class="bag-item-grid"></div>
           </div>
@@ -602,7 +641,7 @@
         <div class="party-rule-foot">
           <div>• 中小型公園需走近 <b>5m 內</b>開啟；大型公園突圍 <b>24H 開放</b>（<b>任一邊界 3m 內或公園內部</b>皆可開啟）</div>
           <div>• 突圍模式為 <b>4 小時普通 (T1~T4) / 2 小時困難 (T5~T7)</b> 無縫輪替，每 10 分鐘更換公園內撤出口</div>
-          <div>• 副本內<b>禁止買賣與開啟自動保護</b>；倒地可觀戰或復活（享 5 秒無敵），撤離結束自動享 5 秒保護</div>
+          <div>• 副本內<b>禁止買賣與開啟自動保護</b>；單人死亡即失敗，組隊需團滅才失敗（可使用復活針救援）</div>
         </div>
       </div>
     </div>
@@ -626,7 +665,7 @@
         <button id="btn-leave-party" type="button" class="btn-danger hidden" data-i18n="btnLeaveParty">🚪 退出組隊（強制保護 30 秒）</button>
         <div class="party-rule-foot">
           <div>• 隊友槍枝與火箭傷害<b>免傷</b>，閃光彈仍會致盲</div>
-          <div>• 擊殺真人 <b>+3 積分歸擊殺者</b>，遊戲幣依在線隊員人數<b>平分（四捨五入）</b></div>
+          <div>• 擊殺真人 <b>+3 積分歸擊殺者</b>（每日 PvP 積分上限 3,000），遊戲幣依在線隊員人數<b>平分（四捨五入）</b></div>
           <div>• 退出組隊後將<b>強制開啟被動保護 30 秒</b>（期間不可提前關閉，30 秒後自動解除）</div>
         </div>
       </div>
@@ -656,13 +695,22 @@
         </div>
 
         <div id="shop-panel-pts" class="shop-panel hidden">
-          <div class="shop-balance">目前積分：🏆 <b id="shop-pts">0</b> 點（擊殺真人 +3 分 / 30 幣平分）</div>
-          <div class="shop-item">
+          <div class="shop-balance">目前積分：🏆 <b id="shop-pts">0</b> 點（每日 PvP 擊殺上限 3,000 分 · 副本不計入）</div>
+          <div id="shop-revive-refund-note" class="muted small-note hidden" style="margin:6px 0;color:#facc15;"></div>
+          <!-- 舊復活卷已下架，保留隱藏節點保相容（既有庫存 1:1 退還榮譽幣） -->
+          <div class="shop-item hidden" aria-hidden="true">
             <div class="shop-item-info">
               <b>🎟️ 立即復活卷</b>（持有：<span id="shop-revives">0</span>）
-              <div class="muted">陣亡時免等 5 分鐘立即滿血重返戰場（附 5 秒無敵保護）</div>
             </div>
             <button id="btn-buy-revive" type="button" class="btn-mini accent">100 分</button>
+          </div>
+          <!-- 新增：副本專用復活針 -->
+          <div class="shop-item">
+            <div class="shop-item-info">
+              <b>💉 復活針</b>（包包持有：<span id="shop-revive-syringes">0</span> · 今日限購：<span id="shop-syringe-daily">5/5</span>）
+              <div class="muted">僅限副本內救援隊友（喪屍副本可救非組隊玩家）· 冷卻 3 分鐘 · 單組堆疊 10 支（0kg）· 配額上限 5 支</div>
+            </div>
+            <button id="btn-buy-syringe" type="button" class="btn-mini accent">5 分</button>
           </div>
         </div>
 
@@ -774,12 +822,20 @@
               <span>🥽 VR 雙眼 SBS 透視模式（配戴露鏡頭手機 VR 眼鏡）</span>
               <input id="chk-vr-mode" type="checkbox" />
             </label>
-            <div class="slider-block compact-block" style="border-bottom:none;padding-bottom:2px;">
+            <label class="toggle-row">
+              <span>📷 VR 慣用廣角鏡頭（裝置無廣角自動退回主鏡頭）</span>
+              <input id="chk-vr-wide-cam" type="checkbox" checked />
+            </label>
+            <div class="slider-block compact-block">
               <div class="slider-head">
                 <span>👁️ VR 雙眼瞳距視差 (IPD)</span>
                 <b id="vr-ipd-val">64 mm</b>
               </div>
               <input id="rng-vr-ipd" type="range" min="52" max="76" step="1" value="64" />
+            </div>
+            <div class="dg-tool-row" style="margin-top:6px;">
+              <button id="btn-vr-hud-drag" type="button" class="btn-mini ally">✋ 拖曳定位左側 HUD</button>
+              <button id="btn-vr-hud-reset" type="button" class="btn-mini">↺ 重置 HUD 位置</button>
             </div>
           </div>
 
@@ -816,15 +872,16 @@
         <!-- 分頁 3：室內外 AI 視覺與羅盤校準 -->
         <div class="settings-pane hidden" data-set-pane="ai">
           <div class="settings-section-box" style="margin-top:0;">
-            <div class="settings-sec-title">🏠 室內空間作戰與 AI 視覺貼合</div>
+            <div class="settings-sec-title">🏠 室內外 AI 統一判讀與視覺貼合</div>
             <div class="dg-tool-row" style="margin:0 0 6px 0;align-items:center;flex-wrap:wrap;">
-              <button id="btn-ai-pick-indoor" type="button" class="btn-mini ally">🏠 設為室內</button>
-              <button id="btn-ai-pick-outdoor" type="button" class="btn-mini">🌲 設為戶外</button>
-              <button id="btn-ai-apply-suggest" type="button" class="btn-mini gold">✨ AI 自動判定（鏡頭+位置）</button>
+              <!-- 取消手動室內外切換鈕（保留隱藏節點保相容，統一由 AI 判定） -->
+              <button id="btn-ai-pick-indoor" type="button" class="btn-mini ally hidden" aria-hidden="true">🏠 設為室內</button>
+              <button id="btn-ai-pick-outdoor" type="button" class="btn-mini hidden" aria-hidden="true">🌲 設為戶外</button>
+              <button id="btn-ai-apply-suggest" type="button" class="btn-mini gold">✨ AI 統一判定（鏡頭+位置）</button>
             </div>
             <div id="ai-portal-summary" class="muted small-note" style="margin-bottom:4px;">門框／入口轉換點：尚未掃描</div>
             <label class="toggle-row">
-              <span>🏠 室內空間作戰（解鎖樓層 +- · 防穿牆＋視覺測距）</span>
+              <span>🏠 AI 室內空間作戰（解鎖樓層 +- · 防隔牆射擊＋視覺測距）</span>
               <input id="chk-ai" type="checkbox" />
             </label>
             <div id="indoor-cqb-panel" class="slider-block compact-block hidden">
@@ -841,10 +898,10 @@
               </div>
             </div>
             <label class="toggle-row">
-              <span>🌲 戶外 AI 真人模型貼合（5~45m 3D 貼合＋羅盤自動微調）</span>
+              <span>🌲 戶外 AI 真人模型貼合（低頻節流 · 15m 內自動切換近距光束手感）</span>
               <input id="chk-outdoor-ai" type="checkbox" />
             </label>
-            <div id="ai-status" class="muted small-note" style="margin-bottom:2px;">狀態：已關閉（室內模式才開放樓層 +-；戶外自動套用隱藏 DEM 高程）</div>
+            <div id="ai-status" class="muted small-note" style="margin-bottom:2px;">狀態：AI 自動判定（室內外皆不可隔牆互射；低光偵測失敗時不鎖射擊）</div>
           </div>
 
           <div class="settings-section-box">
@@ -941,7 +998,7 @@
       <div id="calib-list" class="modal-body"></div>
     </div>
 
-    <!-- V11 全副本／遭遇戰／喪屍圍城 360° 周邊環境掃描與室內外／樓層／門框判讀彈窗 -->
+    <!-- V11 全副本／快速戰鬥 360° 周邊環境掃描與 AI 統一判讀／樓層／門框彈窗 -->
     <div id="modal-space-scan" class="modal hidden" style="background:rgba(10,16,28,0.86);backdrop-filter:blur(6px);">
       <div class="modal-head">
         <h3 id="scan-mode-title">🔄 360° 周邊環境掃描</h3>
@@ -949,7 +1006,16 @@
       </div>
       <div class="modal-body">
         <div class="muted small-note" style="margin-bottom:8px;">
-          請持手機<b>緩慢旋轉 360° 掃描周邊環境</b>，讓 AI 判讀室內／室外環境與門框／入口上下樓地區（隨時可直接選擇並開戰）。
+          請持手機<b>緩慢旋轉 360° 掃描周邊環境</b>，由 AI 統一判讀室內／室外環境與門框／樓梯上下樓地區。
+        </div>
+
+        <!-- 快速戰鬥專屬模式切換（遭遇戰／喪屍圍城，強制單人進場） -->
+        <div id="scan-quick-mode-row" class="stats-box hidden" style="margin:0 0 10px 0;">
+          <div class="muted" style="font-size:11px;margin-bottom:6px;">⚡ 選擇快速戰鬥模式（強制單人進場，隊員無法幫忙）：</div>
+          <div class="dg-tool-row" style="gap:6px;">
+            <button id="btn-scan-mode-skirmish" type="button" class="btn-mini gold" style="flex:1;padding:8px 6px;">⚡ 60 秒遭遇戰</button>
+            <button id="btn-scan-mode-siege" type="button" class="btn-mini" style="flex:1;padding:8px 6px;">🧟 喪屍圍城</button>
+          </div>
         </div>
 
         <div class="stats-box" style="margin-top:0;margin-bottom:10px;">
@@ -963,27 +1029,46 @@
           <div id="scan-portal-status" class="muted" style="font-size:11px;">🚪 門框／入口偵測：旋轉鏡頭以標記上下樓轉換點</div>
         </div>
 
-        <div class="muted" style="font-size:11px;margin-bottom:4px;">選擇作戰環境（三選一）：</div>
-        <div class="dg-tool-row" style="margin-bottom:8px;gap:6px;">
-          <button id="btn-scan-opt-indoor" type="button" class="btn-mini ally" style="flex:1;padding:8px 6px;">🏠 室內</button>
-          <button id="btn-scan-opt-outdoor" type="button" class="btn-mini" style="flex:1;padding:8px 6px;">🌲 室外</button>
-          <button id="btn-scan-opt-ai" type="button" class="btn-mini gold" style="flex:1;padding:8px 6px;">✨ AI 判讀</button>
+        <!-- 取消手動室內外切換鈕（保留隱藏節點保相容，統一由 AI 判定） -->
+        <div class="dg-tool-row hidden" aria-hidden="true">
+          <button id="btn-scan-opt-indoor" type="button" class="btn-mini ally">🏠 室內</button>
+          <button id="btn-scan-opt-outdoor" type="button" class="btn-mini">🌲 室外</button>
+          <button id="btn-scan-opt-ai" type="button" class="btn-mini gold">✨ AI 判讀</button>
         </div>
 
         <div id="scan-ai-result" class="stats-box" style="margin:0 0 8px 0;font-size:12px;">
-          🤖 AI 判讀結果：偵測中…
+          🤖 AI 統一判讀結果：偵測中…
         </div>
 
-        <!-- 僅「室內」時顯示樓層選擇，室外自動隱藏 -->
-        <div id="scan-floor-row" class="stats-box hidden" style="margin:0 0 10px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <div>
-            <b>🏢 目前所在樓層</b>
-            <div class="muted" style="font-size:11px;">AI 將以掃描到的門框／入口作為上下樓地區</div>
+        <!-- 樓層設定（目前樓層、最高樓層 F、最低樓層 B?F；最低 0 為無地下層，最高 0 或 1 視為 1F） -->
+        <div id="scan-floor-row" class="stats-box hidden" style="margin:0 0 10px 0;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <div>
+              <b>🏢 目前所在樓層</b>
+              <div class="muted" style="font-size:11px;">AI 將以掃描到的門框／樓梯作為上下樓轉換點</div>
+            </div>
+            <div style="display:inline-flex;align-items:center;gap:6px;">
+              <button id="btn-scan-floor-down" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
+              <b id="scan-floor-val" style="min-width:38px;text-align:center;font-size:15px;">1F</b>
+              <button id="btn-scan-floor-up" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">+</button>
+            </div>
           </div>
-          <div style="display:inline-flex;align-items:center;gap:6px;">
-            <button id="btn-scan-floor-down" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
-            <b id="scan-floor-val" style="min-width:38px;text-align:center;font-size:15px;">1F</b>
-            <button id="btn-scan-floor-up" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">+</button>
+          <div class="dg-tool-row" style="gap:8px;align-items:center;flex-wrap:wrap;">
+            <label style="flex:1;min-width:120px;font-size:11px;">
+              <span class="muted">最高樓層（0/1=1F）</span>
+              <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
+                <input id="input-scan-max-floor" class="text-input compact-input" type="number" min="0" max="99" value="1" style="width:100%;" />
+                <b>F</b>
+              </div>
+            </label>
+            <label style="flex:1;min-width:120px;font-size:11px;">
+              <span class="muted">最低地下層（0=無地下）</span>
+              <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
+                <b>B</b>
+                <input id="input-scan-min-floor" class="text-input compact-input" type="number" min="0" max="10" value="0" style="width:100%;" />
+                <b>F</b>
+              </div>
+            </label>
           </div>
         </div>
 
