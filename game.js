@@ -271,23 +271,31 @@ function syncVrRightEyeMirrors(now = nowMs(), force = false) {
     if (lastVrHudHtml || lastVrModalSig) hideVrRightEyeMirrors();
     return;
   }
-  if (!force && now - lastVrMirrorMs < 110) return;
+  if (!force && now - lastVrMirrorMs < 35) return;
   lastVrMirrorMs = now;
 
-  // 1) 同步右眼 HUD（雷達、純浮空血條護甲、隊員名冊）
+  // 1) 同步右眼 HUD（雷達、純浮空血條護甲、隊員名冊）＋ Toast 提示
   const hudMirror = $("vr-right-hud-mirror");
   const srcCluster = $("hud-left-cluster");
+  const srcToast = $("toast-box");
   if (hudMirror && srcCluster) {
     hudMirror.classList.remove("hidden");
-    const curHudHtml = srcCluster.innerHTML;
+    const toastHtml = srcToast ? srcToast.innerHTML : "";
+    const curHudHtml = `${srcCluster.innerHTML}__T__${toastHtml}`;
     if (curHudHtml !== lastVrHudHtml) {
       lastVrHudHtml = curHudHtml;
       const cloned = stripCloneIds(srcCluster.cloneNode(true));
       hudMirror.innerHTML = "";
       hudMirror.appendChild(cloned);
+      if (toastHtml) {
+        const toastClone = document.createElement("div");
+        toastClone.className = "vr-right-toast-clone";
+        toastClone.innerHTML = toastHtml;
+        hudMirror.appendChild(toastClone);
+      }
     }
     const srcRadar = $("radar-canvas");
-    const dstRadar = hudMirror.querySelector("canvas");
+    const dstRadar = hudMirror.querySelector(".radar-wrap canvas");
     if (srcRadar && dstRadar && srcRadar.width > 0 && srcRadar.height > 0) {
       if (dstRadar.width !== srcRadar.width || dstRadar.height !== srcRadar.height) {
         dstRadar.width = srcRadar.width;
@@ -301,34 +309,41 @@ function syncVrRightEyeMirrors(now = nowMs(), force = false) {
     }
   }
 
-  // 2) 同步右眼彈窗／手把輪盤／功能快捷列／死亡選單／NPC 對話框
+  // 2) 同步右眼彈窗／手把輪盤／功能快捷列／戰術地圖／死亡選單／NPC 對話框
   const modMirror = $("vr-right-modal-mirror");
   if (!modMirror) return;
 
   let activeNode = null;
-  let transparentBg = false;
+  let bgMode = "modal"; // "modal" | "wheel" | "clear"
   const gpWheel = $("gp-wheel-overlay");
   const gpBar = $("gp-hud-bar");
   const wipeEl = $("dg-wipe-overlay");
   const deathEl = $("death-overlay");
   const npcEl = $("npc-dialog-box");
+  const mapEl = $("map-overlay");
   const bd = $("modal-backdrop");
 
   if (gpWheel && !gpWheel.classList.contains("hidden")) {
     activeNode = gpWheel.querySelector(".gp-wheel-ring");
-    transparentBg = true;
+    bgMode = "wheel";
   } else if (gpBar && !gpBar.classList.contains("hidden")) {
     activeNode = gpBar;
-    transparentBg = true;
+    bgMode = "clear";
   } else if (wipeEl && !wipeEl.classList.contains("hidden")) {
     activeNode = wipeEl.querySelector(".death-card");
+    bgMode = "modal";
   } else if (deathEl && !deathEl.classList.contains("hidden")) {
     activeNode = deathEl.querySelector(".death-card");
+    bgMode = "modal";
   } else if (npcEl && !npcEl.classList.contains("hidden")) {
     activeNode = npcEl;
-    transparentBg = true;
+    bgMode = "clear";
+  } else if (mapEl && !mapEl.classList.contains("hidden")) {
+    activeNode = mapEl;
+    bgMode = "clear";
   } else if (bd && !bd.classList.contains("hidden")) {
     activeNode = bd.querySelector(".modal:not(.hidden)");
+    bgMode = "modal";
   }
 
   if (!activeNode) {
@@ -341,13 +356,12 @@ function syncVrRightEyeMirrors(now = nowMs(), force = false) {
   }
 
   modMirror.classList.remove("hidden");
-  modMirror.classList.toggle("is-transparent-bg", transparentBg);
+  modMirror.classList.toggle("is-transparent-bg", bgMode === "wheel");
+  modMirror.classList.toggle("is-clear-bg", bgMode === "clear");
 
   const srcBodies = Array.from(activeNode.querySelectorAll(".modal-body:not(.hidden)"));
   const scrollSig = srcBodies.map((b) => Math.round(b.scrollTop)).join(",");
-  const focusEl = activeNode.querySelector(".gp-focus");
-  const focusSig = focusEl ? `${focusEl.tagName}_${focusEl.textContent?.slice(0, 12)}` : "";
-  const htmlSig = `${activeNode.id || activeNode.className}|${activeNode.innerHTML.length}|${focusSig}|${scrollSig}`;
+  const htmlSig = `${bgMode}|${activeNode.id || activeNode.className}|${scrollSig}|${activeNode.innerHTML}`;
 
   if (htmlSig !== lastVrModalSig) {
     lastVrModalSig = htmlSig;
@@ -355,22 +369,26 @@ function syncVrRightEyeMirrors(now = nowMs(), force = false) {
     modMirror.innerHTML = "";
     modMirror.appendChild(cloned);
 
-    // 同步彈窗捲動位置
     const dstBodies = Array.from(cloned.querySelectorAll(".modal-body:not(.hidden)"));
     for (let i = 0; i < Math.min(srcBodies.length, dstBodies.length); i++) {
       dstBodies[i].scrollTop = srcBodies[i].scrollTop;
     }
+  }
 
-    // 同步彈窗內畫布（例如紙娃娃預覽、穿著特徵畫布）
-    const srcCanvases = activeNode.querySelectorAll("canvas");
-    const dstCanvases = cloned.querySelectorAll("canvas");
-    for (let i = 0; i < Math.min(srcCanvases.length, dstCanvases.length); i++) {
-      const sc = srcCanvases[i], dc = dstCanvases[i];
-      if (sc.width > 0 && sc.height > 0) {
+  // 每次同步皆更新彈窗內畫布（確保背包紙娃娃、穿著特徵預覽在右眼即時繪出不空白）
+  const srcCanvases = activeNode.querySelectorAll("canvas");
+  const dstCanvases = modMirror.querySelectorAll("canvas");
+  for (let i = 0; i < Math.min(srcCanvases.length, dstCanvases.length); i++) {
+    const sc = srcCanvases[i], dc = dstCanvases[i];
+    if (sc.width > 0 && sc.height > 0) {
+      if (dc.width !== sc.width || dc.height !== sc.height) {
         dc.width = sc.width;
         dc.height = sc.height;
-        const dcCtx = dc.getContext("2d");
-        if (dcCtx) dcCtx.drawImage(sc, 0, 0);
+      }
+      const dcCtx = dc.getContext("2d");
+      if (dcCtx) {
+        dcCtx.clearRect(0, 0, dc.width, dc.height);
+        dcCtx.drawImage(sc, 0, 0);
       }
     }
   }
