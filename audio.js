@@ -1,8 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 純 Web Audio API 真實槍聲與機械換彈音效模組 (audio.js)
+// GLOBAL AR HUNT V11 - 純 Web Audio API 真實槍聲、機械換彈與近爆耳鳴模組 (audio.js)
 // 1. 移除高頻掃頻振盪器，全面改以濾波噪音脈衝＋低頻物理撞擊合成純粹機械換彈／拉槍機聲（零鳥叫聲）
-// 2. 移除手動槍聲風格切換，改為自動判定內建消音槍（S12/A12/D07）與加裝消音器（muz_sup）之寫實消音槍聲
-// 3. 完整支援退匣／插匣／拉柄／霰彈逐發與泵動／彈鏈機槍四段開蓋／40mm 榴彈轉輪與折管換彈音效
+// 2. 自動判定內建消音槍（S12/A12/D07）與加裝消音器（muz_sup）之寫實消音槍聲
+// 3. 支援退匣／插匣／拉柄／霰彈逐發與四發快裝／槍枝檢視／彈鏈機槍／40mm 榴彈換彈音效
+// 4. 新增手榴彈／榴彈／火箭彈／閃光彈近爆耳鳴與聽感壓抑（2.5 秒基準、依距離動態伸縮、受靜音控管）
 // ==========================================================
 
 export const SOUND_STYLES = [
@@ -12,9 +13,14 @@ export const SOUND_STYLES = [
 const MUTE_KEY = "ar_sound_muted_v1";
 
 let audioCtx = null;
+let masterFilter = null;
+let masterGain = null;
 let noiseBuf = null;
 let shaperCurve = null;
 let muted = localStorage.getItem(MUTE_KEY) === "1";
+
+// 追蹤目前播放中的耳鳴節點，避免連環爆炸疊加破音或靜音後殘留
+let activeTinnitusNodes = null;
 
 const GL_WEAPON_IDS = new Set(["P13", "P14", "R01", "R03", "R06", "R07", "R10"]);
 const BUILTIN_SUPPRESSED_IDS = new Set(["S12", "A12", "D07"]);
@@ -30,6 +36,22 @@ function getCtx() {
     audioCtx.resume().catch(() => {});
   }
   return audioCtx;
+}
+
+// 共用主輸出匯流排：平時全頻直通，近爆耳鳴時可平滑壓低低通濾波與音量（聽感壓抑）
+function getOutputNode(ctx) {
+  if (!masterFilter || !masterGain || masterFilter.context !== ctx) {
+    masterFilter = ctx.createBiquadFilter();
+    masterFilter.type = "lowpass";
+    masterFilter.frequency.setValueAtTime(20000, ctx.currentTime);
+    masterFilter.Q.value = 0.7;
+
+    masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(1.0, ctx.currentTime);
+
+    masterFilter.connect(masterGain).connect(ctx.destination);
+  }
+  return masterFilter;
 }
 
 function getNoiseBuffer(ctx) {
@@ -76,8 +98,38 @@ export function isAudioMuted() {
   return muted;
 }
 
+export function stopBlastTinnitus() {
+  if (activeTinnitusNodes) {
+    const { osc1, osc2, gain } = activeTinnitusNodes;
+    try {
+      const ctx = audioCtx;
+      if (ctx) {
+        const t = ctx.currentTime;
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setTargetAtTime(0.0001, t, 0.03);
+        osc1.stop(t + 0.09);
+        osc2.stop(t + 0.09);
+      } else {
+        osc1.stop();
+        osc2.stop();
+      }
+    } catch (_) {}
+    activeTinnitusNodes = null;
+  }
+  if (audioCtx && masterFilter && masterGain) {
+    try {
+      const t = audioCtx.currentTime;
+      masterFilter.frequency.cancelScheduledValues(t);
+      masterFilter.frequency.setTargetAtTime(20000, t, 0.05);
+      masterGain.gain.cancelScheduledValues(t);
+      masterGain.gain.setTargetAtTime(1.0, t, 0.05);
+    } catch (_) {}
+  }
+}
+
 export function setAudioMuted(val) {
   muted = Boolean(val);
+  if (muted) stopBlastTinnitus();
   try { localStorage.setItem(MUTE_KEY, muted ? "1" : "0"); } catch (_) {}
   return muted;
 }
@@ -116,6 +168,7 @@ function resolveAudioWeaponId(weaponId) {
 
 // ── 純噪音濾波脈衝（無音高、無鳥叫感：用於滑軌摩擦、卡榫清脆撞擊、彈鏈金屬聲） ──
 function triggerMechNoise(ctx, startAt, dur, filterType, freq, q, gainPeak, attackSec = 0.003) {
+  const out = getOutputNode(ctx);
   const src = ctx.createBufferSource();
   src.buffer = getNoiseBuffer(ctx);
   const flt = ctx.createBiquadFilter();
@@ -128,13 +181,14 @@ function triggerMechNoise(ctx, startAt, dur, filterType, freq, q, gainPeak, atta
   g.gain.linearRampToValueAtTime(gainPeak, startAt + Math.min(attackSec, dur * 0.3));
   g.gain.exponentialRampToValueAtTime(0.0008, startAt + dur);
 
-  src.connect(flt).connect(g).connect(ctx.destination);
+  src.connect(flt).connect(g).connect(out);
   src.start(startAt, Math.random() * 0.7);
   src.stop(startAt + dur + 0.02);
 }
 
 // ── 低頻物理撞擊悶響（僅限 240Hz 以下，呈現金屬／槍身厚實撞擊感） ──
 function triggerLowThud(ctx, startAt, freqStart, freqEnd, dur, gainPeak) {
+  const out = getOutputNode(ctx);
   const osc = ctx.createOscillator();
   const g = ctx.createGain();
   osc.type = "sine";
@@ -143,9 +197,110 @@ function triggerLowThud(ctx, startAt, freqStart, freqEnd, dur, gainPeak) {
   g.gain.setValueAtTime(0.0001, startAt);
   g.gain.linearRampToValueAtTime(gainPeak, startAt + 0.004);
   g.gain.exponentialRampToValueAtTime(0.0008, startAt + dur);
-  osc.connect(g).connect(ctx.destination);
+  osc.connect(g).connect(out);
   osc.start(startAt);
   osc.stop(startAt + dur + 0.015);
+}
+
+// ── 近爆耳鳴與聽感壓抑（手榴彈 / 榴彈 / 火箭彈 / 閃光彈；2.5 秒基準依距離動態伸縮） ──
+export function playBlastTinnitus(options = {}) {
+  const ctx = getCtx();
+  if (!ctx) return 0;
+
+  const type = String(options.type || "frag").toLowerCase();
+  const maxRadiusM = Math.max(1, Number(options.maxRadiusM) || (type === "rocket" ? 16 : 12));
+  const distM = Math.max(0, Number(options.distM) || 0);
+  if (distM > maxRadiusM) return 0;
+
+  const baseSec = Math.max(0.5, Number(options.baseSec) || 2.5);
+  const rawCloseness = typeof options.intensity === "number"
+    ? options.intensity
+    : (1 - distM / maxRadiusM);
+  const closeness = Math.max(0.12, Math.min(1, rawCloseness));
+
+  // 依距離遠近伸縮時長（貼近爆心約 1.25x，邊緣約 0.48x）；火箭彈略加重，閃光彈直視增強、背向不增強
+  let typeMult = 1.0;
+  let gainScale = 1.0;
+  if (type === "rocket") {
+    typeMult = 1.15;
+    gainScale = 1.12;
+  } else if (type === "gl" || type === "grenade_launcher") {
+    typeMult = 1.05;
+    gainScale = 1.04;
+  } else if (type === "flash") {
+    const directLook = Boolean(options.directLook);
+    typeMult = directLook ? 1.22 : 0.72;
+    gainScale = directLook ? 1.15 : 0.62;
+  }
+
+  const durSec = Math.max(0.9, Math.min(4.8, baseSec * (0.45 + 0.80 * closeness) * typeMult));
+  const ringPeak = Math.min(0.24, (0.06 + 0.14 * closeness) * gainScale);
+
+  // 先平滑收掉前一段耳鳴，防止連環爆炸破音
+  stopBlastTinnitus();
+
+  const now = ctx.currentTime;
+  const out = getOutputNode(ctx);
+
+  // 1) 聽感壓抑（低通濾波壓悶＋音量短暫下壓後平滑恢復）
+  const muffleFreq = Math.round(320 + (1 - closeness) * 950);
+  const duckGain = Math.max(0.42, 0.82 - closeness * 0.36);
+  try {
+    masterFilter.frequency.cancelScheduledValues(now);
+    masterFilter.frequency.setValueAtTime(Math.max(300, masterFilter.frequency.value || 20000), now);
+    masterFilter.frequency.exponentialRampToValueAtTime(muffleFreq, now + 0.06);
+    masterFilter.frequency.setValueAtTime(muffleFreq, now + durSec * 0.35);
+    masterFilter.frequency.exponentialRampToValueAtTime(20000, now + durSec);
+
+    masterGain.gain.cancelScheduledValues(now);
+    masterGain.gain.setValueAtTime(Math.max(0.2, masterGain.gain.value || 1.0), now);
+    masterGain.gain.linearRampToValueAtTime(duckGain, now + 0.06);
+    masterGain.gain.linearRampToValueAtTime(1.0, now + durSec);
+  } catch (_) {}
+
+  // 2) 非閃光彈（手榴彈 / 榴彈 / 火箭彈）補一段近爆耳壓低頻悶震
+  if (type !== "flash") {
+    triggerLowThud(ctx, now, type === "rocket" ? 96 : 112, 26, 0.34, Math.min(0.48, 0.22 + closeness * 0.26));
+  }
+
+  // 3) 高頻耳鳴純音＋微弱泛音（直通 destination，不受低通壓抑濾掉）
+  const osc1 = ctx.createOscillator();
+  const osc2 = ctx.createOscillator();
+  const ringGain = ctx.createGain();
+  const harmonicGain = ctx.createGain();
+
+  const baseFreq = type === "flash" ? 3950 : (type === "rocket" ? 3450 : 3720);
+  osc1.type = "sine";
+  osc1.frequency.setValueAtTime(baseFreq, now);
+  osc1.frequency.linearRampToValueAtTime(baseFreq - 180, now + durSec);
+
+  osc2.type = "sine";
+  osc2.frequency.setValueAtTime(baseFreq * 1.48, now);
+  harmonicGain.gain.setValueAtTime(0.22, now);
+
+  ringGain.gain.setValueAtTime(0.0001, now);
+  ringGain.gain.linearRampToValueAtTime(ringPeak, now + 0.05);
+  ringGain.gain.setValueAtTime(ringPeak * 0.92, now + durSec * 0.28);
+  ringGain.gain.exponentialRampToValueAtTime(0.0005, now + durSec);
+
+  osc1.connect(ringGain);
+  osc2.connect(harmonicGain).connect(ringGain);
+  ringGain.connect(ctx.destination);
+
+  osc1.start(now);
+  osc2.start(now);
+  osc1.stop(now + durSec + 0.04);
+  osc2.stop(now + durSec + 0.04);
+
+  const handle = { osc1, osc2, gain: ringGain };
+  activeTinnitusNodes = handle;
+  osc1.onended = () => {
+    if (activeTinnitusNodes === handle) activeTinnitusNodes = null;
+  };
+
+  // 回傳實際毫秒數，方便呼叫端同步 UI/震動回饋
+  void out;
+  return Math.round(durSec * 1000);
 }
 
 // ── 寫實槍聲（支援自動判定內建消音或加裝消音器） ──
@@ -153,6 +308,7 @@ export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
   const ctx = getCtx();
   if (!ctx) return;
 
+  const out = getOutputNode(ctx);
   const opts = (silencedOrOpts && typeof silencedOrOpts === "object") ? silencedOrOpts : null;
   const rawId = opts?.rawWeaponId || weaponId;
   const id = resolveAudioWeaponId(weaponId);
@@ -196,7 +352,7 @@ export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
     const supGain = p.gain * (id === "sniper" ? 0.66 : (id === "shotgun" ? 0.68 : 0.56));
     const supMaster = ctx.createGain();
     supMaster.gain.setValueAtTime(supGain, now);
-    supMaster.connect(ctx.destination);
+    supMaster.connect(out);
 
     // 1) 消音管內部氣體膨脹悶響（Puff）
     const puffSrc = ctx.createBufferSource();
@@ -238,7 +394,7 @@ export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
   shaper.curve = getSoftClipCurve();
   const master = ctx.createGain();
   master.gain.setValueAtTime(p.gain, now);
-  shaper.connect(master).connect(ctx.destination);
+  shaper.connect(master).connect(out);
 
   // 1) 超短火藥破空爆裂（Transient Crack）
   const crackSrc = ctx.createBufferSource();
@@ -287,14 +443,13 @@ export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
   tailSrc.stop(now + p.tailDur + 0.02);
 }
 
-// ── 純機械換彈／上膛／機槍開蓋彈鏈／榴彈轉輪擬真音效（全噪音濾波＋低頻撞擊，零鳥叫聲） ──
+// ── 純機械換彈／上膛／機槍開蓋彈鏈／榴彈轉輪／槍枝檢視擬真音效（零鳥叫聲） ──
 export function playReloadStage(stage = "mag_in") {
   const ctx = getCtx();
   if (!ctx) return;
   const now = ctx.currentTime;
 
   if (stage === "mag_out") {
-    // 釋放鈕清脆「喀」＋彈匣抽離滑軌摩擦聲
     triggerMechNoise(ctx, now, 0.014, "bandpass", 2600, 1.8, 0.24, 0.001);
     triggerLowThud(ctx, now, 165, 72, 0.028, 0.16);
     triggerMechNoise(ctx, now + 0.018, 0.085, "bandpass", 1350, 1.4, 0.15, 0.006);
@@ -302,7 +457,6 @@ export function playReloadStage(stage = "mag_in") {
   }
 
   if (stage === "mag_in") {
-    // 彈匣推入滑軌＋底部拍緊「喀噠」實心鎖定聲
     triggerMechNoise(ctx, now, 0.055, "bandpass", 1250, 1.4, 0.14, 0.005);
     triggerLowThud(ctx, now + 0.048, 210, 62, 0.052, 0.34);
     triggerMechNoise(ctx, now + 0.050, 0.018, "bandpass", 2400, 1.6, 0.28, 0.001);
@@ -311,7 +465,6 @@ export function playReloadStage(stage = "mag_in") {
   }
 
   if (stage === "bolt_rack" || stage === "slide_rack") {
-    // 雙段拉槍機／滑套上膛：後拉滑動金屬聲 → 釋放複進「喀噠」閉鎖撞擊
     triggerMechNoise(ctx, now, 0.065, "bandpass", 1950, 1.5, 0.22, 0.004);
     triggerMechNoise(ctx, now + 0.045, 0.016, "bandpass", 3100, 1.9, 0.22, 0.001);
     triggerLowThud(ctx, now + 0.046, 175, 75, 0.026, 0.18);
@@ -325,7 +478,6 @@ export function playReloadStage(stage = "mag_in") {
 
   // ── 彈鏈輕機槍四段式換彈音效 ──
   if (stage === "lmg_cover_open") {
-    // 壓下雙側卡榫「喀」＋重型上匣蓋向上翻開定點「哐」
     triggerMechNoise(ctx, now, 0.016, "bandpass", 2800, 1.8, 0.24, 0.001);
     triggerMechNoise(ctx, now + 0.022, 0.095, "bandpass", 980, 1.3, 0.19, 0.008);
     triggerLowThud(ctx, now + 0.105, 165, 52, 0.055, 0.30);
@@ -334,7 +486,6 @@ export function playReloadStage(stage = "mag_in") {
   }
 
   if (stage === "lmg_belt_feed") {
-    // 彈藥箱卡入低沉碰撞＋左手把黃銅彈鏈扶上供彈槽的連續金屬「喀啦喀啦」聲
     triggerLowThud(ctx, now, 155, 48, 0.068, 0.36);
     triggerMechNoise(ctx, now + 0.005, 0.032, "bandpass", 1450, 1.4, 0.22, 0.002);
     [0.075, 0.135, 0.195, 0.255].forEach((offset, i) => {
@@ -346,7 +497,6 @@ export function playReloadStage(stage = "mag_in") {
   }
 
   if (stage === "lmg_cover_close") {
-    // 重型上匣蓋向下拍合「砰喀！」雙卡榫鎖死
     triggerMechNoise(ctx, now, 0.055, "lowpass", 1300, 1.2, 0.22, 0.004);
     triggerLowThud(ctx, now + 0.042, 185, 46, 0.075, 0.42);
     triggerMechNoise(ctx, now + 0.044, 0.024, "bandpass", 2250, 1.6, 0.32, 0.001);
@@ -355,7 +505,6 @@ export function playReloadStage(stage = "mag_in") {
   }
 
   if (stage === "lmg_bolt_rack") {
-    // 機槍重型拉機柄後拉掛機＋釋放複進重擊
     triggerMechNoise(ctx, now, 0.090, "bandpass", 1650, 1.4, 0.26, 0.005);
     triggerLowThud(ctx, now + 0.065, 160, 62, 0.038, 0.24);
     triggerMechNoise(ctx, now + 0.066, 0.020, "bandpass", 2650, 1.7, 0.25, 0.001);
@@ -394,15 +543,23 @@ export function playReloadStage(stage = "mag_in") {
   }
 
   if (stage === "shell_in") {
-    // 泵動霰彈槍逐發塞彈：壓開托彈板＋彈殼卡進管倉「喀」
     triggerMechNoise(ctx, now, 0.038, "bandpass", 1450, 1.4, 0.16, 0.003);
     triggerLowThud(ctx, now + 0.032, 180, 76, 0.032, 0.22);
     triggerMechNoise(ctx, now + 0.034, 0.014, "bandpass", 2850, 1.8, 0.24, 0.001);
     return;
   }
 
+  if (stage === "shell_quad_in") {
+    // 霰彈槍競技四發快裝（Quad-load）：兩組快速連續入倉「喀喀—喀喀」
+    [0, 0.065, 0.165, 0.23].forEach((offset, idx) => {
+      triggerMechNoise(ctx, now + offset, 0.030, "bandpass", 1550 + idx * 140, 1.5, 0.17, 0.002);
+      triggerLowThud(ctx, now + offset + 0.022, 188, 72, 0.026, 0.22);
+      triggerMechNoise(ctx, now + offset + 0.024, 0.012, "bandpass", 2950, 1.8, 0.24, 0.001);
+    });
+    return;
+  }
+
   if (stage === "pump_rack") {
-    // 經典雙段泵動滑膛「喀嚓—喀噠！」（純機械滑動＋金屬鎖定）
     triggerMechNoise(ctx, now, 0.068, "bandpass", 1750, 1.4, 0.26, 0.004);
     triggerLowThud(ctx, now + 0.048, 170, 66, 0.032, 0.22);
     triggerMechNoise(ctx, now + 0.050, 0.016, "bandpass", 2750, 1.7, 0.24, 0.001);
@@ -413,15 +570,20 @@ export function playReloadStage(stage = "mag_in") {
     return;
   }
 
+  if (stage === "inspect") {
+    // 槍枝閒置檢視：輕微翻轉槍身與檢視機匣微響
+    triggerMechNoise(ctx, now, 0.085, "bandpass", 920, 1.2, 0.10, 0.01);
+    triggerMechNoise(ctx, now + 0.14, 0.024, "bandpass", 2150, 1.8, 0.11, 0.002);
+    return;
+  }
+
   if (stage === "equip") {
-    // 切槍抬槍：戰術背帶與金屬機匣微響
     triggerMechNoise(ctx, now, 0.075, "bandpass", 1050, 1.3, 0.13, 0.008);
     triggerMechNoise(ctx, now + 0.042, 0.014, "bandpass", 2200, 1.7, 0.12, 0.001);
     return;
   }
 
   if (stage === "scope_in" || stage === "scope_out") {
-    // 開鏡／關鏡：輕巧的瞄具撥輪微音
     const up = stage === "scope_in";
     triggerMechNoise(ctx, now, 0.032, "bandpass", up ? 1950 : 1450, 1.9, 0.10, 0.002);
     triggerLowThud(ctx, now + 0.008, up ? 145 : 120, 68, 0.018, 0.07);
@@ -432,6 +594,7 @@ export function playReloadStage(stage = "mag_in") {
 export function playHeadshot() {
   const ctx = getCtx();
   if (!ctx) return;
+  const out = getOutputNode(ctx);
   const now = ctx.currentTime;
 
   [1880, 2760].forEach((freq, idx) => {
@@ -442,7 +605,7 @@ export function playHeadshot() {
     osc.frequency.exponentialRampToValueAtTime(freq * 0.72, now + 0.14 + idx * 0.022);
     g.gain.setValueAtTime(0.26, now + idx * 0.022);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.16 + idx * 0.022);
-    osc.connect(g).connect(ctx.destination);
+    osc.connect(g).connect(out);
     osc.start(now + idx * 0.022);
     osc.stop(now + 0.18 + idx * 0.022);
   });
@@ -451,6 +614,7 @@ export function playHeadshot() {
 export function playRicochet() {
   const ctx = getCtx();
   if (!ctx) return;
+  const out = getOutputNode(ctx);
   const now = ctx.currentTime;
 
   const osc = ctx.createOscillator();
@@ -467,7 +631,7 @@ export function playRicochet() {
 
   g.gain.setValueAtTime(0.24, now);
   g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-  osc.connect(bp).connect(g).connect(ctx.destination);
+  osc.connect(bp).connect(g).connect(out);
   osc.start(now);
   osc.stop(now + 0.21);
 }
@@ -475,6 +639,7 @@ export function playRicochet() {
 export function playCannon() {
   const ctx = getCtx();
   if (!ctx) return;
+  const out = getOutputNode(ctx);
   const now = ctx.currentTime;
 
   const osc = ctx.createOscillator();
@@ -484,7 +649,7 @@ export function playCannon() {
   osc.frequency.exponentialRampToValueAtTime(22, now + 0.55);
   og.gain.setValueAtTime(0.62, now);
   og.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
-  osc.connect(og).connect(ctx.destination);
+  osc.connect(og).connect(out);
   osc.start(now);
   osc.stop(now + 0.65);
 
@@ -497,7 +662,7 @@ export function playCannon() {
   const ng = ctx.createGain();
   ng.gain.setValueAtTime(0.55, now);
   ng.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
-  src.connect(lp).connect(ng).connect(ctx.destination);
+  src.connect(lp).connect(ng).connect(out);
   src.start(now);
   src.stop(now + 0.78);
 }
@@ -511,10 +676,10 @@ export function playTone(type = "hit") {
 
   const ctx = getCtx();
   if (!ctx) return;
+  const out = getOutputNode(ctx);
   const now = ctx.currentTime;
 
   if (type === "empty") {
-    // 真實金屬撞針擊空「喀」聲（純濾波噪音，零鳥叫聲）
     triggerMechNoise(ctx, now, 0.014, "bandpass", 3200, 2.2, 0.26, 0.001);
     triggerLowThud(ctx, now, 180, 75, 0.018, 0.14);
     return;
@@ -528,7 +693,7 @@ export function playTone(type = "hit") {
     if (endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, now + delay + dur);
     g.gain.setValueAtTime(vol, now + delay);
     g.gain.exponentialRampToValueAtTime(0.001, now + delay + dur);
-    osc.connect(g).connect(ctx.destination);
+    osc.connect(g).connect(out);
     osc.start(now + delay);
     osc.stop(now + delay + dur + 0.01);
   };
@@ -543,7 +708,7 @@ export function playTone(type = "hit") {
   } else if (type === "shield") {
     playRicochet();
   } else if (type === "flash") {
-    beep(2450, 0.38, 0.22, "sine", 0, 2100);
+    playBlastTinnitus({ type: "flash", distM: 0, maxRadiusM: 12, directLook: true, baseSec: 2.5 });
   } else if (type === "smoke") {
     const src = ctx.createBufferSource();
     src.buffer = getNoiseBuffer(ctx);
@@ -553,7 +718,7 @@ export function playTone(type = "hit") {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.18, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-    src.connect(hp).connect(g).connect(ctx.destination);
+    src.connect(hp).connect(g).connect(out);
     src.start(now);
     src.stop(now + 0.44);
   } else if (type === "explosion") {
