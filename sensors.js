@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.3 - GPS 追蹤、DEM 背景高程、相機、陀螺儀與方向感測模組 (sensors.js)
+// GLOBAL AR HUNT V11 - GPS 追蹤、DEM 背景高程、相機、陀螺儀與方向感測模組 (sensors.js)
 // 1. 方案一 DEM 隱藏等高線查詢與 100m 網格快取 (refreshGroundElevation)
-// 2. GPS 反假造檢測、載具 40~180 km/h 自動保護與精準跳點防作弊偵測
-// 3. 鏡頭串流管理 (startCamera / stopCamera / hasCameraStream) 與 iOS/Android 3D 羅盤融合
+// 2. GPS 反假造檢測、精度加權濾波／毛刺抑制、載具 40~180 km/h 自動保護與精準跳點防作弊偵測
+// 3. 降溫解析度鎖定、曝光／對焦容錯、VR 廣角切鏡與退回主鏡頭防呆、iOS/Android 3D 羅盤融合
 // ==========================================================
 import { $, clamp, normDeg, diffDeg, distMeters } from "./utils.js?v=9.0";
 import { refreshNearbyParkSites } from "./dungeon.js?v=10.0";
@@ -19,7 +19,13 @@ let deps = {
 };
 
 let cameraStream = null;
+let cameraLensType = "main"; // "wide" | "main"
+let cameraVrProfile = false;
+let cameraSwitchingPromise = null;
 let lastSiteRefreshMs = 0;
+
+// ── GPS 精度加權濾波緩衝 ──
+const gpsFilterBuf = [];
 
 // ── DEM 背景高程快取 ──
 const demCache = new Map();
@@ -38,6 +44,19 @@ export function initSensors(options = {}) {
 
 export function hasCameraStream() {
   return Boolean(cameraStream);
+}
+
+export function getCameraMeta() {
+  const track = cameraStream?.getVideoTracks?.()?.[0] || null;
+  const settings = track?.getSettings ? track.getSettings() : {};
+  return {
+    active: Boolean(cameraStream),
+    lensType: cameraLensType,
+    vrProfile: cameraVrProfile,
+    width: settings.width || 0,
+    height: settings.height || 0,
+    switching: Boolean(state.cameraSwitching),
+  };
 }
 
 // ── 方案一：背景隱藏等高線 (DEM) 查詢與 100m 網格快取 ──
@@ -129,12 +148,12 @@ export function runGpsMockCheck() {
   let settled = false;
   const fallbackTimer = setTimeout(() => {
     if (settled) return; settled = true;
-    unlockLogin("🛡️ 定位檢測完成（室內預設座標）", "尚未取得戶外 GPS 鎖定，可直接部署體驗 60 秒遭遇戰或室內模式。");
+    unlockLogin("🛡️ 定位檢測完成（室內預設座標）", "尚未取得戶外 GPS 鎖定，可直接部署體驗快速戰鬥或室內模式。");
   }, 3500);
 
   if (!navigator.geolocation) {
     clearTimeout(fallbackTimer); settled = true;
-    unlockLogin("🛡️ 裝置未支援 GPS（室內模式）", "將使用預設座標進行室內訓練與 60 秒遭遇戰。");
+    unlockLogin("🛡️ 裝置未支援 GPS（室內模式）", "將使用預設座標進行室內訓練與快速戰鬥。");
     return;
   }
 
@@ -152,6 +171,26 @@ export function runGpsMockCheck() {
     },
     { enableHighAccuracy: true, timeout: 3200, maximumAge: 10000 }
   );
+}
+
+function pushAndFilterGpsSample(lat, lng, acc, now) {
+  gpsFilterBuf.push({ lat, lng, acc: Math.max(3, acc), ts: now });
+  while (gpsFilterBuf.length > 4 || (gpsFilterBuf.length > 1 && now - gpsFilterBuf[0].ts > 7500)) {
+    gpsFilterBuf.shift();
+  }
+  let wSum = 0;
+  let latSum = 0;
+  let lngSum = 0;
+  for (let i = 0; i < gpsFilterBuf.length; i += 1) {
+    const p = gpsFilterBuf[i];
+    const ageDecay = clamp(1 - (now - p.ts) / 10000, 0.35, 1);
+    const w = (1 / Math.max(9, p.acc * p.acc)) * ageDecay;
+    wSum += w;
+    latSum += p.lat * w;
+    lngSum += p.lng * w;
+  }
+  if (wSum <= 0) return { lat, lng };
+  return { lat: latSum / wSum, lng: lngSum / wSum };
 }
 
 export function startGpsWatch() {
@@ -173,14 +212,24 @@ export function startGpsWatch() {
         }
         const gpsSpdKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0 ? pos.coords.speed * 3.6 : null;
         const isPhysMoving = now < state.accelMoveUntil || now < state.accelRunUntil || (gpsSpdKmh != null && gpsSpdKmh >= 2.2);
-        const dispDist = distMeters(state.lat, state.lng, nLat, nLng);
-        const deadZoneM = clamp(acc * 0.65, 2.2, 6.0);
+
+        // 靜止狀態下若精度突降且出現室內反射毛刺，直接過濾不汙染座標
+        if (!isPhysMoving && acc > Math.max(26, (state.accuracy || 15) * 1.65) && rawMovedM > 14 && rawMovedM < 60) {
+          state.gpsDropped += 1;
+          return;
+        }
+
+        const filtered = pushAndFilterGpsSample(nLat, nLng, acc, now);
+        const fLat = filtered.lat;
+        const fLng = filtered.lng;
+        const dispDist = distMeters(state.lat, state.lng, fLat, fLng);
+        const deadZoneM = clamp(acc * 0.65, 2.2, 6.2);
 
         if (!isPhysMoving && dispDist < deadZoneM) {
-          state.speedKmh *= 0.65;
-          if (dispDist >= 1.8) {
-            state.lat += (nLat - state.lat) * 0.08;
-            state.lng += (nLng - state.lng) * 0.08;
+          state.speedKmh *= 0.62;
+          if (dispDist >= 1.9 && acc <= 18) {
+            state.lat += (fLat - state.lat) * 0.08;
+            state.lng += (fLng - state.lng) * 0.08;
           }
         } else {
           const rawKmh = gpsSpdKmh != null ? gpsSpdKmh : calcKmh;
@@ -188,13 +237,13 @@ export function startGpsWatch() {
           if (dispDist >= 1.6 || state.speedKmh >= 2.2) state.movingUntil = now + 1800;
 
           if (dispDist >= 12) {
-            state.lat = nLat; state.lng = nLng;
+            state.lat = fLat; state.lng = fLng;
           } else {
             const alpha = isPhysMoving
               ? clamp(0.30 + (dispDist / 12) * 0.45, 0.30, 0.75)
-              : clamp(0.22 + (dispDist / 15) * 0.38, 0.22, 0.60);
-            state.lat += (nLat - state.lat) * alpha;
-            state.lng += (nLng - state.lng) * alpha;
+              : clamp(0.20 + (dispDist / 15) * 0.36, 0.20, 0.56);
+            state.lat += (fLat - state.lat) * alpha;
+            state.lng += (fLng - state.lng) * alpha;
           }
         }
 
@@ -206,6 +255,8 @@ export function startGpsWatch() {
           state.vehicleShieldOn = false;
         }
       } else {
+        gpsFilterBuf.length = 0;
+        gpsFilterBuf.push({ lat: nLat, lng: nLng, acc: Math.max(3, acc), ts: now });
         state.lat = nLat; state.lng = nLng;
       }
 
@@ -224,20 +275,165 @@ export function startGpsWatch() {
   );
 }
 
-export async function startCamera() {
-  const video = $("cam-video");
-  if (!video || !navigator.mediaDevices?.getUserMedia) return;
+// ── 尋找後置廣角／超廣角鏡頭（無則回傳 null，自動退回主鏡頭） ──
+async function findRearWideDeviceId() {
+  if (!navigator.mediaDevices?.enumerateDevices) return null;
   try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
-    video.srcObject = cameraStream;
-    await video.play().catch(() => {});
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter((d) => d.kind === "videoinput");
+    if (cams.length <= 1) return null;
+    const isExcluded = (lbl) => /front|user|selfie|face|tele|zoom|macro|depth|ir/i.test(lbl);
+    const isRear = (lbl) => /back|rear|environment|camera2|後/i.test(lbl);
+    const wideCandidate = cams.find((d) => {
+      const lbl = d.label || "";
+      if (!lbl || isExcluded(lbl)) return false;
+      return /ultra[\s-]*wide|0\.5x|0\.6x|wide[\s-]*angle|超廣角|廣角/i.test(lbl)
+        || (isRear(lbl) && /wide/i.test(lbl) && !/main|primary|標準/i.test(lbl));
+    });
+    return wideCandidate?.deviceId || null;
   } catch (_) {
-    deps.showToast("📷 未開啟相機權限，已切換暗黑戰術背景", 2200);
+    return null;
   }
 }
 
+// ── 曝光、對焦與廣角變焦容錯設定（不支援則靜默略過） ──
+async function applyCameraStabilityConstraints(track, preferWide = false) {
+  if (!track || typeof track.getCapabilities !== "function" || typeof track.applyConstraints !== "function") return false;
+  let usedWideZoom = false;
+  try {
+    const caps = track.getCapabilities() || {};
+    const adv = {};
+    if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes("continuous")) {
+      adv.exposureMode = "continuous";
+    }
+    if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+      adv.focusMode = "continuous";
+    }
+    if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes("continuous")) {
+      adv.whiteBalanceMode = "continuous";
+    }
+    if (preferWide && caps.zoom && typeof caps.zoom.min === "number" && caps.zoom.min < 0.98) {
+      adv.zoom = caps.zoom.min;
+      usedWideZoom = true;
+    }
+    if (Object.keys(adv).length > 0) {
+      await track.applyConstraints({ advanced: [adv] }).catch(() => {
+        usedWideZoom = false;
+      });
+    }
+  } catch (_) {}
+  return usedWideZoom;
+}
+
+function releaseCameraTracksOnly() {
+  if (cameraStream) {
+    cameraStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+    cameraStream = null;
+  }
+}
+
+export async function startCamera(options = {}) {
+  const video = $("cam-video");
+  if (!video || !navigator.mediaDevices?.getUserMedia) return false;
+
+  const vrProfile = Boolean(options.vrMode ?? state.vrMode);
+  const preferWide = Boolean(options.preferWide ?? (vrProfile && state.vrPreferWideCam !== false));
+
+  // 降溫與畫質平衡：VR 鎖 960x540@30fps，一般模式鎖 1280x720@30fps
+  const targetWidth = vrProfile ? { ideal: 960, max: 1280 } : { ideal: 1280, max: 1280 };
+  const targetHeight = vrProfile ? { ideal: 540, max: 720 } : { ideal: 720, max: 720 };
+  const targetFps = { ideal: 30, max: 30 };
+
+  state.cameraSwitching = true;
+  state.cameraSwitchCoolUntil = nowMs() + 1800;
+
+  releaseCameraTracksOnly();
+
+  let stream = null;
+  let usedWide = false;
+
+  try {
+    if (preferWide) {
+      const wideId = await findRearWideDeviceId();
+      if (wideId) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: wideId }, width: targetWidth, height: targetHeight, frameRate: targetFps },
+            audio: false,
+          });
+          usedWide = true;
+        } catch (_) {
+          stream = null;
+        }
+      }
+    }
+
+    if (!stream) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: targetWidth, height: targetHeight, frameRate: targetFps },
+          audio: false,
+        });
+      } catch (_) {
+        // 舊機約束兜底：退回最簡後置主鏡頭
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+      }
+    }
+
+    cameraStream = stream;
+    cameraVrProfile = vrProfile;
+    video.srcObject = cameraStream;
+    await video.play().catch(() => {});
+
+    const track = cameraStream.getVideoTracks?.()?.[0] || null;
+    const zoomWide = await applyCameraStabilityConstraints(track, preferWide && !usedWide);
+    cameraLensType = (usedWide || zoomWide) ? "wide" : "main";
+    state.cameraLensType = cameraLensType;
+
+    if (options.notifySwitch) {
+      if (preferWide && cameraLensType === "wide") {
+        deps.showToast("📷 VR 已切換廣角鏡頭（降溫 30fps）", 1800);
+      } else if (preferWide && cameraLensType === "main") {
+        deps.showToast("📷 裝置無獨立廣角鏡頭，已自動使用一般主鏡頭", 2000);
+      }
+    }
+    return true;
+  } catch (_) {
+    cameraLensType = "main";
+    state.cameraLensType = "main";
+    deps.showToast("📷 未開啟相機權限，已切換暗黑戰術背景", 2200);
+    return false;
+  } finally {
+    state.cameraSwitching = false;
+    state.cameraSwitchCoolUntil = nowMs() + 1600;
+  }
+}
+
+export async function switchCameraForVr(enableVr, preferWide = true) {
+  const wantWide = Boolean(enableVr && preferWide);
+  const wantVrProfile = Boolean(enableVr);
+  if (cameraStream && cameraVrProfile === wantVrProfile && (wantWide ? cameraLensType === "wide" : cameraLensType === "main")) {
+    return true;
+  }
+  if (cameraSwitchingPromise) return cameraSwitchingPromise;
+  cameraSwitchingPromise = startCamera({
+    vrMode: wantVrProfile,
+    preferWide: wantWide,
+    notifySwitch: Boolean(enableVr),
+  }).finally(() => {
+    cameraSwitchingPromise = null;
+  });
+  return cameraSwitchingPromise;
+}
+
 export function stopCamera() {
-  if (cameraStream) { cameraStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} }); cameraStream = null; }
+  releaseCameraTracksOnly();
+  cameraLensType = "main";
+  cameraVrProfile = false;
+  state.cameraSwitching = false;
   const video = $("cam-video");
   if (video) video.srcObject = null;
 }
