@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.7 - 第一人稱真 3D 體素槍械、手槍真 3D 機瞄對齊、VR 視角與 3D 拋殼串接 (weapons_3d.js)
-// 1. 全 110 支槍械外觀規格表與構型判定已抽離至 weapons_3d_specs.js?v=10.5.3（維持原有建模不變）
-// 2. 串接 shells_3d.js?v=10.5.5：直接從 rig.ejectAnchor 3D 座標拋出體素彈殼與 LMG 可散彈鏈節
-// 3. 修正手槍機瞄高度與距離：讓 3D 手槍三點夜光準星直接對齊畫面正中央，不再下沉脫節
+// GLOBAL AR HUNT V11 - 第一人稱真 3D 體素槍械、四發快裝、雙換彈變體與閒置觀賞動畫 (weapons_3d.js)
+// 1. 全 110 支槍械外觀規格表與構型判定維持 weapons_3d_specs.js?v=10.5.3 不變
+// 2. 新增 3D 散彈槍四發快裝（2x2 競技彈束雙推入倉）、第 2 種戰術甩匣換彈變體、閒置觀賞槍枝動畫
+// 3. 保留 3D 拋殼（shells_3d.js）、手槍真 3D 機瞄對齊、VR 雙眼視角、彈鏈供彈與榴彈／火箭機構
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
@@ -28,7 +28,7 @@ let activeRig = null;
 
 let adsBlend = 0;
 let ironBlend = 0;
-const reloadAudioState = { key: "", s1: false, s2: false, s3: false, s4: false };
+const reloadAudioState = { key: "", s1: false, s2: false, s3: false, s4: false, s5: false };
 let wasPumpReloading = false;
 let postPumpRackUntil = 0;
 let lastShotRec = 0;
@@ -130,13 +130,17 @@ function buildArticulatedLeftHand(parent) {
   shellHolder.visible = false;
   handGroup.add(shellHolder);
 
+  const quadShellHolder = new THREE.Group();
+  quadShellHolder.visible = false;
+  handGroup.add(quadShellHolder);
+
   const armGroup = new THREE.Group();
   const sleeve = createVoxelBox(0.080, 0.076, 1, 0x1e293b, [0, 0, 0], null, { roughness: 0.88, metalness: 0.05 });
   armGroup.add(sleeve);
 
   parent.add(armGroup);
   parent.add(handGroup);
-  return { handGroup, armGroup, sleeve, shellHolder };
+  return { handGroup, armGroup, sleeve, shellHolder, quadShellHolder };
 }
 
 function updateLeftForearm(armData, handPos, shoulderPos) {
@@ -238,7 +242,7 @@ function addAttachments3D(gunGroup, magGroup, modelId, rawWeaponId, mods, zTip, 
   return effTip;
 }
 
-// ── 輕機槍彈鏈弧線插值（t: 0=彈箱左側出口 → 0.52=機匣左緣轉折 → 1.0=供彈槽右側） ──
+// ── 輕機槍彈鏈弧線插值 ──
 function positionBeltLink(link, t, vib = 0) {
   const u = clamp01(t);
   let x, y, rz;
@@ -978,6 +982,17 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
   if (modelId === "shotgun") {
     addBox(leftHandData.shellHolder, 0.018, 0.018, 0.048, 0xef4444, [0, 0.024, -0.015], { roughness: 0.4 });
     addBox(leftHandData.shellHolder, 0.019, 0.019, 0.016, 0xfacc15, [0, 0.024, 0.016], { metalness: 0.85 });
+
+    // 2×2 四發競技快裝彈束（Quad-load）
+    [
+      [-0.012, 0.022, -0.024],
+      [0.012, 0.022, -0.024],
+      [-0.012, 0.022, 0.028],
+      [0.012, 0.022, 0.028],
+    ].forEach(([qx, qy, qz]) => {
+      addBox(leftHandData.quadShellHolder, 0.017, 0.017, 0.044, 0xef4444, [qx, qy, qz - 0.006], { roughness: 0.38 });
+      addBox(leftHandData.quadShellHolder, 0.018, 0.018, 0.014, 0xfacc15, [qx, qy, qz + 0.020], { metalness: 0.88 });
+    });
   } else if (modelId === "gl") {
     addCylinder(leftHandData.shellHolder, 0.018, 0.018, 0.072, 10, up === "R07" ? 0x4d7c0f : 0xeab308, [0, 0.026, -0.01], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
   } else if (modelId === "rocket") {
@@ -1021,7 +1036,7 @@ function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) {
 function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   const uidKey = rawWeaponId || modelId;
   const rt = resolveReloadType(modelId, uidKey, reloadType);
-  const key = `v1057full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
+  const key = `v11full110_${modelId}__${uidKey}__${rt}__${makeModSignature(equippedMods)}`;
   if (rigCache.has(key)) return { key, rig: rigCache.get(key) };
 
   if (rigCache.size >= MAX_RIG_CACHE) {
@@ -1033,7 +1048,7 @@ function getOrCreateRig(modelId, rawWeaponId, reloadType, equippedMods) {
   return { key, rig };
 }
 
-function triggerStagedReloadAudio(rig, prog, reloadSessionKey, pumpReloadActive) {
+function triggerStagedReloadAudio(rig, prog, reloadSessionKey, pumpReloadActive, reloadVariant = 1) {
   if (pumpReloadActive) return;
   if (reloadAudioState.key !== reloadSessionKey) {
     reloadAudioState.key = reloadSessionKey;
@@ -1069,6 +1084,16 @@ function triggerStagedReloadAudio(rig, prog, reloadSessionKey, pumpReloadActive)
     return;
   }
 
+  if (reloadVariant === 2) {
+    if (!reloadAudioState.s1 && prog >= 0.09) { reloadAudioState.s1 = true; playReloadStage("mag_out"); }
+    if (!reloadAudioState.s2 && prog >= 0.54) { reloadAudioState.s2 = true; playReloadStage("mag_in"); }
+    if (!reloadAudioState.s3 && prog >= 0.68) {
+      reloadAudioState.s3 = true;
+      playReloadStage(rig.modelId === "pistol" ? "slide_rack" : "bolt_rack");
+    }
+    return;
+  }
+
   if (!reloadAudioState.s1 && prog >= 0.14) { reloadAudioState.s1 = true; playReloadStage("mag_out"); }
   if (!reloadAudioState.s2 && prog >= 0.64) { reloadAudioState.s2 = true; playReloadStage("mag_in"); }
   if (!reloadAudioState.s3 && prog >= 0.78) {
@@ -1089,6 +1114,8 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
     pumpNextShellAt = 0,
     pumpShellIntervalMs = 480,
     glCylinderAngle = 0,
+    reloadVariant = 1,
+    quadLoadActive = false,
   } = opts;
   const p = clamp01(reloadProg);
   const lh = leftHandData.handGroup;
@@ -1097,6 +1124,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
   const boltA = anchors.boltAnchor;
 
   leftHandData.shellHolder.visible = false;
+  if (leftHandData.quadShellHolder) leftHandData.quadShellHolder.visible = false;
   magGroup.visible = true;
   magGroup.position.copy(magA);
   magGroup.rotation.set(0, 0, 0);
@@ -1117,6 +1145,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
   if (glBarrelPivot) glBarrelPivot.rotation.set(0, 0, 0);
   if (warheadMesh) warheadMesh.visible = p >= 0.76;
 
+  let gunShiftX = 0;
   let gunDipY = 0;
   let gunRotX = 0;
   let gunRotZ = 0;
@@ -1284,32 +1313,54 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
     const sub = pumpNextShellAt > 0
       ? clamp01(1 - (pumpNextShellAt - now) / interval)
       : ((now % interval) / interval);
-    const insertKick = sub >= 0.80 ? Math.sin(((sub - 0.80) / 0.20) * Math.PI) * 0.016 : 0;
 
-    gunDipY = -tiltIn * 0.045 + insertKick;
-    gunRotX = tiltIn * 0.18 + insertKick * 2.2;
-    gunRotZ = tiltIn * 0.36;
-    gunRotY = tiltIn * 0.18;
+    if (quadLoadActive && modelId === "shotgun") {
+      // 3D 散彈槍四發快裝（Quad-load）：大幅側翻槍身露出裝彈口，左手抓 2×2 彈束兩段連推入倉
+      const pushWave = Math.sin(sub * Math.PI * 2);
+      const kick = Math.max(0, pushWave) * 0.022;
+      gunShiftX = -tiltIn * 0.055;
+      gunDipY = -tiltIn * 0.028 + kick;
+      gunRotX = tiltIn * 0.24 + kick * 2.4;
+      gunRotZ = tiltIn * 0.74 + pushWave * 0.08;
+      gunRotY = tiltIn * 0.28;
 
-    if (sub < 0.24) {
-      const t = sub / 0.24;
-      hx = lerp(-0.01, -0.05, t);
-      hy = lerp(-0.14, -0.23, t);
-      hz = lerp(-0.07, -0.03, t);
-      leftHandData.shellHolder.visible = sub > 0.12;
-    } else if (sub < 0.84) {
-      const t = (sub - 0.24) / 0.60;
-      const ease = 1 - Math.pow(1 - t, 2);
-      hx = lerp(-0.05, 0.0, ease);
-      hy = lerp(-0.23, -0.032, ease);
-      hz = lerp(-0.03, -0.085, ease);
-      leftHandData.shellHolder.visible = true;
+      const half = (sub * 2) % 1;
+      const shove = Math.sin(half * Math.PI);
+      hx = lerp(-0.06, 0.005, shove);
+      hy = lerp(-0.20, -0.026, shove);
+      hz = lerp(-0.03, -0.095, shove);
+      if (leftHandData.quadShellHolder) {
+        leftHandData.quadShellHolder.visible = sub < 0.54;
+      }
+      leftHandData.shellHolder.visible = sub >= 0.54 && sub < 0.88;
     } else {
-      const t = (sub - 0.84) / 0.16;
-      hx = lerp(0.0, -0.01, t);
-      hy = lerp(-0.032, -0.14, t);
-      hz = lerp(-0.085, -0.07, t);
-      leftHandData.shellHolder.visible = false;
+      const insertKick = sub >= 0.80 ? Math.sin(((sub - 0.80) / 0.20) * Math.PI) * 0.016 : 0;
+
+      gunDipY = -tiltIn * 0.045 + insertKick;
+      gunRotX = tiltIn * 0.18 + insertKick * 2.2;
+      gunRotZ = tiltIn * 0.36;
+      gunRotY = tiltIn * 0.18;
+
+      if (sub < 0.24) {
+        const t = sub / 0.24;
+        hx = lerp(-0.01, -0.05, t);
+        hy = lerp(-0.14, -0.23, t);
+        hz = lerp(-0.07, -0.03, t);
+        leftHandData.shellHolder.visible = sub > 0.12;
+      } else if (sub < 0.84) {
+        const t = (sub - 0.24) / 0.60;
+        const ease = 1 - Math.pow(1 - t, 2);
+        hx = lerp(-0.05, 0.0, ease);
+        hy = lerp(-0.23, -0.032, ease);
+        hz = lerp(-0.03, -0.085, ease);
+        leftHandData.shellHolder.visible = true;
+      } else {
+        const t = (sub - 0.84) / 0.16;
+        hx = lerp(0.0, -0.01, t);
+        hy = lerp(-0.032, -0.14, t);
+        hz = lerp(-0.085, -0.07, t);
+        leftHandData.shellHolder.visible = false;
+      }
     }
   } else if (modelId === "rocket") {
     const wave = Math.sin(p * Math.PI);
@@ -1354,7 +1405,62 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
         hz = lerp(0.14, rest.z, t);
       }
     }
+  } else if (reloadVariant === 2) {
+    // ── 第 2 種換彈變體：戰術高抬側翻甩匣＋拍擊機匣快換 ──
+    const hold = p < 0.10 ? p / 0.10 : (p > 0.88 ? (1 - p) / 0.12 : 1);
+    const flick = (p >= 0.08 && p <= 0.26) ? Math.sin(((p - 0.08) / 0.18) * Math.PI) : 0;
+    const slap = (p >= 0.64 && p <= 0.80) ? Math.sin(((p - 0.64) / 0.16) * Math.PI) : 0;
+
+    gunShiftX = -hold * 0.052 + flick * 0.024;
+    gunDipY = hold * 0.028 - flick * 0.030 + slap * 0.026;
+    gunRotX = hold * 0.28 - flick * 0.16 + slap * 0.14;
+    gunRotZ = -hold * 0.42 + flick * 0.58 + slap * 0.18;
+    gunRotY = hold * 0.34 - flick * 0.18;
+
+    const dir = anchors.topMag ? 1 : -1;
+    if (p < 0.08) {
+      const t = p / 0.08;
+      hx = lerp(rest.x, magA.x - 0.02, t);
+      hy = lerp(rest.y, magA.y - 0.04, t);
+      hz = lerp(rest.z, magA.z, t);
+    } else if (p < 0.28) {
+      // 甩出空彈匣（斜飛旋轉）
+      const t = (p - 0.08) / 0.20;
+      magGroup.position.set(magA.x + t * 0.14, magA.y + dir * t * 0.28, magA.z + t * 0.06);
+      magGroup.rotation.set(t * 0.85, 0, -t * 1.15);
+      hx = lerp(magA.x - 0.02, magA.x - 0.07, t);
+      hy = lerp(magA.y - 0.04, magA.y + dir * 0.24, t);
+      hz = magA.z + 0.04;
+    } else if (p < 0.36) {
+      magGroup.visible = false;
+      hx = magA.x - 0.07;
+      hy = magA.y + dir * 0.26;
+      hz = magA.z + 0.05;
+    } else if (p < 0.58) {
+      // 快插新彈匣
+      const t = (p - 0.36) / 0.22;
+      const ease = 1 - Math.pow(1 - t, 3);
+      const moveY = dir * (1 - ease) * 0.26;
+      magGroup.position.set(magA.x - (1 - ease) * 0.03, magA.y + moveY, magA.z + (1 - ease) * 0.03);
+      hx = magA.x - 0.02;
+      hy = magA.y + moveY;
+      hz = magA.z + (1 - ease) * 0.03;
+    } else if (p < 0.80) {
+      // 俐落拍擊機匣釋放鈕上膛
+      const st = (p - 0.58) / 0.22;
+      const strike = Math.sin(st * Math.PI);
+      boltGroup.position.z = strike * 0.065;
+      hx = lerp(magA.x - 0.02, boltA.x - 0.03 + strike * 0.05, Math.min(1, st * 1.8));
+      hy = lerp(magA.y, boltA.y + 0.015, Math.min(1, st * 1.8));
+      hz = lerp(magA.z, boltA.z + strike * 0.03, Math.min(1, st * 1.8));
+    } else {
+      const t = (p - 0.80) / 0.20;
+      hx = lerp(boltA.x, rest.x, t);
+      hy = lerp(boltA.y, rest.y, t);
+      hz = lerp(boltA.z, rest.z, t);
+    }
   } else {
+    // ── 第 1 種標準換彈動作 ──
     const wave = Math.sin(p * Math.PI);
     const slapKick = (p >= 0.66 && p <= 0.74) ? Math.sin(((p - 0.66) / 0.08) * Math.PI) : 0;
     const boltKick = (p >= 0.78 && p <= 0.92) ? Math.sin(((p - 0.78) / 0.14) * Math.PI) : 0;
@@ -1411,6 +1517,7 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
     }
   }
 
+  gunGroup.position.x += gunShiftX;
   gunGroup.position.y += gunDipY;
   gunGroup.rotation.x += gunRotX;
   gunGroup.rotation.y += gunRotY;
@@ -1422,8 +1529,41 @@ function applyReloadAnimation(rig, reloadProg, now, opts = {}) {
   updateLeftForearm(leftHandData, lh.position, anchors.shoulderPos);
 }
 
+// ── 3D 閒置觀賞槍枝姿勢（抬槍靠中 → 左側機匣端詳 → 翻轉右側拋殼口端詳 → 回正） ──
+function computeInspect3DOffset(prog) {
+  const p = clamp01(prog);
+  if (p <= 0 || p >= 1) return { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0 };
+  if (p < 0.22) {
+    const t = 1 - Math.pow(1 - p / 0.22, 2);
+    return { x: -0.075 * t, y: 0.048 * t, z: 0.055 * t, rx: 0.12 * t, ry: 0.56 * t, rz: -0.22 * t };
+  }
+  if (p < 0.48) {
+    const t = (p - 0.22) / 0.26;
+    const bob = Math.sin(t * Math.PI);
+    return { x: -0.075 - 0.008 * bob, y: 0.048 + 0.008 * bob, z: 0.055, rx: 0.12 + 0.05 * bob, ry: 0.56 + 0.12 * bob, rz: -0.22 - 0.06 * bob };
+  }
+  if (p < 0.80) {
+    const t = (p - 0.48) / 0.32;
+    const s = t * t * (3 - 2 * t);
+    return {
+      x: lerp(-0.075, -0.048, s),
+      y: lerp(0.048, 0.036, s),
+      z: lerp(0.055, 0.042, s),
+      rx: lerp(0.12, 0.18, s),
+      ry: lerp(0.56, -0.44, s),
+      rz: lerp(-0.22, 0.36, s),
+    };
+  }
+  const t = (p - 0.80) / 0.20;
+  const e = 1 - t * t;
+  return { x: -0.048 * e, y: 0.036 * e, z: 0.042 * e, rx: 0.18 * e, ry: -0.44 * e, rz: 0.36 * e };
+}
+
 export function updateAndRenderWeapon3D({
-  cw, ch, dt = 0.016, now, modelId, rawWeaponId = "", reloadType = "", equippedMods = null, zoom = 1,
+  cw, ch, dt = 0.016, now, modelId, rawWeaponId = "", reloadType = "",
+  reloadVariant = 1, quadLoadActive = false,
+  inspectUntil = 0, inspectStartAt = 0, inspectProg = 0, isInspecting = false,
+  equippedMods = null, zoom = 1,
   ironSight = false, vrMode = false,
   reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
   pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
@@ -1434,6 +1574,8 @@ export function updateAndRenderWeapon3D({
   glCylinderAngle = 0, beltFeedPhase = 0,
   pendingShells3D = null,
 }) {
+  void inspectUntil;
+  void inspectStartAt;
   if (!isScene3DReady() && !initScene3D("ar-3d-canvas")) {
     return { rendered: false, muzzleScreen: null, ejectScreen: null };
   }
@@ -1548,7 +1690,7 @@ export function updateAndRenderWeapon3D({
   const swayX = Math.cos(tSec) * 0.006 * sw;
   const swayY = Math.sin(tSec * 2) * 0.006 * sw;
 
-  // 殘血／重傷雙頻手部與槍身顫抖（鎮靜劑可有效抑震；機瞄時仍保留明顯手抖）
+  // 殘血／重傷雙頻手部與槍身顫抖
   const tremorIntensity = clamp01((rawSway - 1.18) / 0.85);
   const tFast = now * 0.001;
   const tremScale = (1 - combinedEase * 0.32) * tremorIntensity;
@@ -1601,13 +1743,15 @@ export function updateAndRenderWeapon3D({
       ? clamp01((now - reloadStartAt) / Math.max(1, totalDur))
       : clamp01(1 - (reloadingUntil - now) / Math.max(1, reloadMs));
     const sessionKey = `${reloadStartAt || reloadingUntil}_${rawWeaponId || modelId}`;
-    triggerStagedReloadAudio(rig, prog, sessionKey, pumpReloadActive);
+    triggerStagedReloadAudio(rig, prog, sessionKey, pumpReloadActive, Number(reloadVariant || 1));
     applyReloadAnimation(rig, prog, now, {
       reloadStartAt,
       pumpReloadActive,
       pumpNextShellAt,
       pumpShellIntervalMs,
       glCylinderAngle,
+      reloadVariant: Number(reloadVariant || 1),
+      quadLoadActive: Boolean(quadLoadActive),
     });
   } else {
     reloadAudioState.key = "";
@@ -1643,10 +1787,22 @@ export function updateAndRenderWeapon3D({
     rig.pumpGroup.position.set(0, 0, ps * 0.085);
     rig.boltGroup.position.set(0, 0, Math.max(rec * 0.045, ps * 0.055));
 
+    // 閒置觀賞槍枝動畫套用
+    if (isInspecting && inspectProg > 0 && inspectProg < 1) {
+      const ins = computeInspect3DOffset(inspectProg);
+      rig.gunGroup.position.x += ins.x;
+      rig.gunGroup.position.y += ins.y;
+      rig.gunGroup.position.z += ins.z;
+      rig.gunGroup.rotation.x += ins.rx;
+      rig.gunGroup.rotation.y += ins.ry;
+      rig.gunGroup.rotation.z += ins.rz;
+    }
+
     const showLeft = !THROWABLE_IDS.has(modelId) && !((modelId === "pistol" || rig.isSidearmGl) && riotActive);
     rig.leftHandData.handGroup.visible = showLeft;
     rig.leftHandData.armGroup.visible = showLeft;
     rig.leftHandData.shellHolder.visible = false;
+    if (rig.leftHandData.quadShellHolder) rig.leftHandData.quadShellHolder.visible = false;
     if (showLeft) {
       const r = rig.anchors.restHand;
       const handTremX = tremScale > 0 ? Math.sin(tFast * 21.5) * 0.004 * tremScale : 0;
