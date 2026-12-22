@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT V11 - style.css（VR 左側 HUD 隊員名冊移至雷達正下方、隊員護甲條、VR 純浮空血條、功能選單 VR 化、5 格扇形輪盤） */
+/* GLOBAL AR HUNT V11 - style.css [Part 1/2]（VR 紅圈安全區排版、左右眼雙鏡像 HUD／彈窗、純浮空血條與 5 格扇形輪盤） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -105,7 +105,6 @@ html, body {
   margin-bottom: 12px; white-space: pre-line;
 }
 
-/* v10.5 邀請連結自動帶入提示橫幅 */
 .invite-banner {
   padding: 9px 12px; border-radius: 12px; margin-bottom: 11px;
   background: rgba(14, 165, 233, 0.16); border: 1px solid rgba(56, 189, 248, 0.65);
@@ -179,7 +178,13 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 #ar-3d-canvas { z-index: 2; pointer-events: none; display: block; }
 #ar-canvas { z-index: 3; pointer-events: none; }
 
-/* ── VR 雙眼透視模式（去黑框、單邊左側 HUD 拖曳、血條與隊員名冊無框純浮空、隊員移至雷達地圖正下方） ── */
+/* ── VR 雙眼透視模式（鏡片中央紅圈安全區排版 ＋ 左右眼雙鏡像 HUD／彈窗同步） ── */
+.vr-right-hud-mirror,
+.vr-right-modal-mirror {
+  display: none !important;
+  pointer-events: none !important;
+}
+
 .vr-exit-btn {
   position: fixed;
   top: calc(8px + var(--safe-top));
@@ -225,7 +230,7 @@ body.vr-mode #vr-cam-canvas {
   z-index: 1;
 }
 
-/* VR 保留左側 HUD（雷達＋自身血條護甲＋雷達正下方組隊隊員名冊），隱藏底部觸控與右上按鈕列 */
+/* VR 保留紅圈內安全區 HUD，隱藏底部觸控與右上按鈕列 */
 body.vr-mode .hud-bottom,
 body.vr-mode .top-center-col,
 body.vr-mode .top-right-col,
@@ -233,51 +238,71 @@ body.vr-mode .mission-tracker,
 body.vr-mode .tut-box {
   display: none !important;
 }
-body.vr-mode .hud-top {
+
+/* 左眼 HUD 與右眼鏡像 HUD 共用完全相同的安全區內縮座標（對應紅圈可視區內緣） */
+body.vr-mode .hud-top,
+body.vr-mode .vr-right-hud-mirror:not(.hidden) {
   display: block !important;
+  position: fixed;
+  top: 0;
   width: 50vw;
-  right: auto;
-  padding: calc(8px + var(--safe-top)) 6px 0 calc(10px + var(--safe-left));
+  padding: calc(13dvh + var(--safe-top)) 7vw 0 8.5vw;
   pointer-events: none;
+  z-index: 10;
+}
+body.vr-mode .hud-top {
+  left: 0;
+  right: auto;
+}
+body.vr-mode .vr-right-hud-mirror:not(.hidden) {
+  left: 50vw;
+  right: 0;
 }
 body.vr-mode .hud-upper-row.hud-3col {
   display: block;
 }
-body.vr-mode #hud-left-cluster {
+
+body.vr-mode #hud-left-cluster,
+body.vr-mode .vr-right-hud-mirror .top-left-col {
   position: relative;
   display: grid;
   grid-template-columns: auto auto;
   grid-template-rows: auto auto auto;
   align-items: start;
-  column-gap: 10px;
+  column-gap: 7px;
   row-gap: 2px;
-  max-width: calc(50vw - 18px);
+  max-width: 34vw;
   transform: translate3d(var(--vr-hud-x, 0px), var(--vr-hud-y, 0px), 0);
+}
+body.vr-mode #hud-left-cluster {
   pointer-events: auto;
 }
-body.vr-mode #hud-left-cluster .radar-wrap {
+body.vr-mode #hud-left-cluster .radar-wrap,
+body.vr-mode .vr-right-hud-mirror .radar-wrap {
   grid-column: 1;
   grid-row: 1;
-  margin-top: 8px;
-  width: 58px;
-  height: 58px;
+  margin-top: 2px;
+  width: 48px;
+  height: 48px;
 }
-body.vr-mode #hud-left-cluster .radar-tag {
+body.vr-mode #hud-left-cluster .radar-tag,
+body.vr-mode .vr-right-hud-mirror .radar-tag {
   grid-column: 1;
   grid-row: 2;
   justify-self: center;
-  font-size: 7.5px;
-  padding: 1px 5px;
+  font-size: 7px;
+  padding: 1px 4px;
 }
-/* VR 血條與護甲：無框、無底色、純浮空顯示 */
+/* VR 血條與護甲：無框、無底色、緊湊內縮完整落在紅圈內 */
 body.vr-mode #player-hud-card,
-body.vr-mode .player-bare {
+body.vr-mode .player-bare,
+body.vr-mode .vr-right-hud-mirror .player-bare {
   grid-column: 2;
   grid-row: 1;
-  margin-top: 10px;
-  margin-left: 4px;
-  width: 128px;
-  max-width: calc(50vw - 92px);
+  margin-top: 2px;
+  margin-left: 2px;
+  width: 108px;
+  max-width: calc(34vw - 60px);
   padding: 1px 0 !important;
   background: transparent !important;
   border: none !important;
@@ -286,21 +311,29 @@ body.vr-mode .player-bare {
   -webkit-backdrop-filter: none !important;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 8px rgba(0, 0, 0, 0.78);
 }
-/* VR 組隊隊員名冊：置於雷達地圖正下方，純浮空呈現名字、血量與護甲 */
-body.vr-mode #hud-left-cluster .hud-party-roster {
+body.vr-mode .player-bare .player-name { font-size: 9.5px; max-width: 58px; }
+body.vr-mode .player-bare .bar-lbl { font-size: 7.5px; width: 18px; }
+body.vr-mode .player-bare .hp-num,
+body.vr-mode .player-bare .armor-num { font-size: 7.5px; min-width: 28px; }
+body.vr-mode .player-bare .hp-track,
+body.vr-mode .player-bare .armor-track { height: 4px; }
+
+/* VR 組隊隊員名冊：置於雷達地圖正下方，純浮空呈現 */
+body.vr-mode #hud-left-cluster .hud-party-roster,
+body.vr-mode .vr-right-hud-mirror .hud-party-roster {
   grid-column: 1 / -1;
   grid-row: 3;
   justify-self: start;
-  margin-top: 5px;
+  margin-top: 4px;
   margin-left: 0;
-  width: 146px;
-  max-width: calc(50vw - 20px);
+  width: 132px;
+  max-width: 32vw;
   max-height: none;
   overflow: visible;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 2px 0;
+  gap: 3px;
+  padding: 1px 0;
   background: transparent;
   border: none;
   box-shadow: none;
@@ -308,12 +341,14 @@ body.vr-mode #hud-left-cluster .hud-party-roster {
   -webkit-backdrop-filter: none;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 8px rgba(0, 0, 0, 0.78);
 }
-body.vr-mode #hud-left-cluster .hud-party-roster .hpr-name {
-  max-width: 78px;
-  font-size: 9.5px;
+body.vr-mode #hud-left-cluster .hud-party-roster .hpr-name,
+body.vr-mode .vr-right-hud-mirror .hud-party-roster .hpr-name {
+  max-width: 68px;
+  font-size: 8.5px;
 }
-body.vr-mode #hud-left-cluster .hud-party-roster .hpr-bar {
-  height: 3.5px;
+body.vr-mode #hud-left-cluster .hud-party-roster .hpr-bar,
+body.vr-mode .vr-right-hud-mirror .hud-party-roster .hpr-bar {
+  height: 3px;
   background: rgba(15, 23, 42, 0.62);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
 }
@@ -328,7 +363,7 @@ body.vr-mode.vr-hud-dragging #hud-left-cluster:active {
   cursor: grabbing;
 }
 
-/* VR 單邊左側功能性 UI、死亡選單、輪盤與地圖（避開右上退出鈕） */
+/* VR 紅圈安全區全功能 UI（包包／設定／商店／小隊／排名／掃描／死亡選單／輪盤／快捷列） */
 body.vr-mode .modal-backdrop,
 body.vr-mode .death-overlay,
 body.vr-mode .dg-wipe-overlay,
@@ -336,34 +371,74 @@ body.vr-mode .gp-wheel-overlay {
   left: 0;
   right: auto;
   width: 50vw;
-  padding: calc(36px + var(--safe-top)) 8px calc(10px + var(--safe-bot)) calc(8px + var(--safe-left));
+  padding: 13dvh 6.5vw 13dvh 6.5vw;
+  display: grid;
+  place-items: center;
 }
+body.vr-mode .vr-right-modal-mirror:not(.hidden) {
+  display: grid !important;
+  place-items: center;
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 50vw;
+  width: 50vw;
+  padding: 13dvh 6.5vw 13dvh 6.5vw;
+  background: rgba(2, 6, 23, 0.72);
+  z-index: 1550;
+  overflow: hidden;
+}
+body.vr-mode .vr-right-modal-mirror.is-transparent-bg {
+  background: rgba(2, 6, 23, 0.42);
+}
+
+/* 讓彈窗本體等比縮放進中央 ~72% 紅圈內，右側按鈕、關閉鈕與底部頁籤皆完整可見 */
 body.vr-mode .modal,
 body.vr-mode .bag-shell,
 body.vr-mode .death-card {
-  max-width: 100%;
-  max-height: calc(100dvh - 48px - var(--safe-top) - var(--safe-bot));
+  width: 410px;
+  max-width: 410px;
+  max-height: 92dvh;
   border-radius: 14px;
+  transform: scale(0.72);
+  transform-origin: center center;
 }
 body.vr-mode .bag-layout {
-  max-height: calc(100dvh - 48px - var(--safe-top) - var(--safe-bot));
+  max-height: 92dvh;
 }
 body.vr-mode .bag-item-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+body.vr-mode .mc-top-stage {
+  grid-template-columns: 64px 1fr 62px;
+  padding: 7px;
+  gap: 6px;
+}
 body.vr-mode .map-overlay {
-  left: 0;
+  left: 6vw;
   right: auto;
-  width: 50vw;
-  padding-top: calc(34px + var(--safe-top));
+  top: 12dvh;
+  bottom: 12dvh;
+  width: 38vw;
+  border-radius: 14px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  overflow: hidden;
+  padding-top: 0;
 }
 body.vr-mode .gp-wheel-ring {
-  transform: scale(0.82);
+  transform: scale(0.66);
 }
 body.vr-mode .gp-hud-bar {
   left: 25vw;
-  width: min(46vw, 320px);
+  width: 340px;
   padding: 9px;
+  transform: translate(-50%, -50%) scale(0.72);
+}
+body.vr-mode .vr-right-modal-mirror .gp-hud-bar {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: scale(0.72);
 }
 body.vr-mode .shield-banner,
 body.vr-mode .cover-banner,
@@ -373,7 +448,11 @@ body.vr-mode .boss-warn-banner,
 body.vr-mode .dg-spectate-bar,
 body.vr-mode .toast-box {
   left: 25vw;
-  max-width: 46vw;
+  max-width: 34vw;
+  font-size: 9.5px;
+}
+body.vr-mode .toast-box {
+  top: 72dvh;
 }
 
 .overlay-fx { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.16s ease; }
@@ -678,6 +757,9 @@ body.vr-mode .toast-box {
   background: rgba(12, 18, 30, 0.92); border: 1px solid rgba(148, 163, 184, 0.28); padding: 6px 13px; border-radius: 999px;
   font-size: 12px; color: var(--text); text-align: center; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48); backdrop-filter: blur(8px);
 }
+/* ==========================================================
+   GLOBAL AR HUNT V11 - style.css [Part 2/2]
+   ========================================================== */
 
 /* ── 頂部三欄戰術 HUD ── */
 .hud-top {
@@ -788,7 +870,7 @@ body.vr-mode .toast-box {
 .hpr-fill.down { background: #ef4444; }
 .hpr-fill.armor { background: linear-gradient(90deg, #0284c7, #38bdf8); }
 
-/* 右上角：貼邊包包 → 快速矯正+排名+設定 → 樓層+隊伍+商店 → 快速戰鬥 */
+/* 右上角：貼邊包包 → 快速矯正+排名+設定 → 隊伍+商店 → 快速戰鬥 */
 .top-right-col {
   display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: auto;
   min-width: 0; max-width: 174px;
@@ -933,6 +1015,13 @@ body.vr-mode .toast-box {
 .context-dock > button {
   pointer-events: auto;
   margin: 0;
+}
+
+#btn-pvp-floor-sync {
+  background: linear-gradient(135deg, #d97706, #ea580c);
+  border-color: #fde047;
+  color: #fffbeb;
+  box-shadow: 0 6px 18px rgba(234, 88, 12, 0.55);
 }
 
 .dungeon-near-btn {
@@ -1302,7 +1391,6 @@ body.vr-mode .toast-box {
 .wipe-sec { color: #f87171; font-size: 22px; font-family: ui-monospace, monospace; }
 .death-note { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.45; }
 
-/* ── v10.5 被害者倒地擊殺嘲諷卡片 ── */
 .death-taunt-card {
   display: flex;
   align-items: center;
@@ -1402,7 +1490,6 @@ body.vr-mode .toast-box {
   padding: 10px 14px;
 }
 
-/* ── v10.5 設定頁群組框、嘲諷選單與穿著特徵掃描彈窗 ── */
 .settings-section-box {
   margin: 10px 0;
   padding: 10px 11px;
@@ -1749,7 +1836,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 }
 
 /* ══════════════════════════════════════════════════════════
-   橫屏自適應排版（修復左上角 RADAR 150m · 地圖超出框框）
+   橫屏自適應排版（非 VR 橫屏；VR 橫屏已由上方 body.vr-mode 規則精準接管）
    ══════════════════════════════════════════════════════════ */
 @media (orientation: landscape) and (max-height: 560px) {
   .hud-top {
@@ -1927,7 +2014,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .settings-tab { padding: 5px 8px; font-size: 11px; }
 }
 
-/* ── v10.5.1 手把長壓雙輪盤、右上角快捷列與彈窗焦點游標 ── */
+/* ── 手把長壓雙輪盤、功能快捷列與彈窗焦點游標 ── */
 .gp-wheel-overlay {
   position: fixed;
   inset: 0;
@@ -2064,7 +2151,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   box-shadow: 0 0 0 4px rgba(250, 204, 21, 0.32), 0 0 16px rgba(250, 204, 21, 0.75) !important;
 }
 
-/* ── v10.5.7 精簡登入折疊卡與 5 分頁系統設定 ── */
+/* ── 精簡登入折疊卡與 5 分頁系統設定 ── */
 .brand-header {
   display: flex;
   align-items: center;
