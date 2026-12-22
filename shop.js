@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 遊戲幣經濟、商店、積分造型商店、純重量負重與交易所模組 (shop.js)
-// 1. 串接 skin_ui.js?v=11.0 與 skins_data.js?v=11.0：商店新增「🎭 造型商店」分頁與黃金指揮官變現加成
-// 2. ensureDailyReset() 新增 zombieCount（喪屍圍城每日次數）與 skirmishCount 跨日重置支援
-// 3. 完整保留副本／突圍交易鎖定、純重量制負重、交易所與月度續獎池
+// GLOBAL AR HUNT V11 - 遊戲幣經濟、商店、積分造型商店、復活針、純重量負重與交易所模組 (shop.js)
+// 1. 下架復活卷並 1:1 退還榮譽幣；上架副本專用復活針（5 積分、每日限購 5 支、堆疊 10、0kg、配額 5 支、冷卻 3 分鐘）
+// 2. ensureDailyReset() 新增 pvpKillPoints（每日 3,000 上限）、reviveSyringeBought 與 zombieCount 跨日重置
+// 3. 支援榮譽幣購買物免掉落標記 (noDrop)、廢物／雜物掉落池變現，完整保留交易所、月度續獎池與純重量負重
 // ==========================================================
 import { $, escHtml } from "./utils.js?v=9.0";
 import { renderSkinShop } from "./skin_ui.js?v=11.0";
@@ -15,12 +15,19 @@ export const MEDKIT_COIN_DAILY_MAX = 10;
 export const HELL_KEY_DAILY_MAX = 2;
 export const AD_REVIVE_DAILY_MAX = 3;
 export const KILL_COIN_REWARD = 30;
+export const PVP_DAILY_POINTS_CAP = 3000;
 export const ADRENALINE_DURATION_MS = 30 * 1000;
 export const ADRENALINE_COOLDOWN_MS = 15 * 1000;
 export const SEDATIVE_DURATION_MS = 45 * 1000;
 export const AP_AMMO_DURATION_MS = 30 * 1000;
 export const RIOT_SHIELD_PTS_COST = 250;
 export const TECH_STONE_PTS_COST = 30;
+export const OLD_REVIVE_TICKET_PTS_PRICE = 100; // 舊復活卷原價（1:1 退還榮譽幣）
+export const REVIVE_SYRINGE_PTS_COST = 5;
+export const REVIVE_SYRINGE_DAILY_MAX = 5;
+export const REVIVE_SYRINGE_BAG_STACK = 10;
+export const REVIVE_SYRINGE_QUOTA_MAX = 5;
+export const REVIVE_SYRINGE_COOLDOWN_MS = 3 * 60 * 1000;
 export const RIOT_BROKEN_RESET_MS = 5 * 60 * 1000;
 export const QUICK_THROWABLE_MAX = 6;
 export const HONOR_TO_COINS_RATE = 10; // 1 榮譽幣 = 10 戰爭信用
@@ -41,6 +48,16 @@ const LOOT_TIER_STYLE = {
 
 const BP_BASE_COINS = { t1: 80, t2: 180, t3: 360, t4: 750, t5: 1500 };
 
+// 可賣錢的廢物／雜物掉落池（供 game.js / dungeon.js 掉落並於商店快速變現）
+export const JUNK_LOOT_POOL = [
+  { id: "junk_scrap_metal",   kind: "junk", tier: 1, icon: "🔩", name: "生鏽廢鐵片",   sellCoins: 15, weight: 0.25 },
+  { id: "junk_broken_radio",  kind: "junk", tier: 1, icon: "📻", name: "損壞對講機",   sellCoins: 22, weight: 0.30 },
+  { id: "junk_empty_shell",   kind: "junk", tier: 1, icon: "🥫", name: "空彈殼袋",     sellCoins: 18, weight: 0.20 },
+  { id: "junk_cracked_optic", kind: "junk", tier: 2, icon: "🔎", name: "裂鏡瞄具殘件", sellCoins: 38, weight: 0.22 },
+  { id: "junk_copper_coil",   kind: "junk", tier: 2, icon: "🧵", name: "廢棄銅線圈",   sellCoins: 45, weight: 0.35 },
+  { id: "junk_burnt_board",   kind: "junk", tier: 2, icon: "📟", name: "燒毀軍用主板", sellCoins: 55, weight: 0.18 },
+];
+
 export const AMMO_UNIT_WEIGHT = {
   "9mm": 0.012,
   "556": 0.015,
@@ -59,6 +76,7 @@ export const SUPPLY_UNIT_WEIGHT = {
   adrA: 0.15,
   adrB: 0.15,
   adrC: 0.15,
+  reviveSyringe: 0, // 復活針重量嚴格為 0
   dungeonKey: 0.05,
   hellKey: 0.08,
   frag: 0.42,
@@ -75,9 +93,9 @@ export const BAG_TIERS = [
 ];
 
 export const THROWABLE_SHOP_ITEMS = [
-  { id: "frag",  name: "破片手榴彈", icon: "💣", weight: 0.42, maxStack: 15, price: 60, cdMs: 0, desc: "0 冷卻 · 0.42 kg/顆（上限 15 顆）· 仰角控距 2~30m／準心鎖定目標，1 秒引爆高爆傷害" },
-  { id: "flash", name: "戰術閃光彈", icon: "⚡", weight: 0.35, maxStack: 15, price: 45, cdMs: 0, desc: "0 冷卻 · 0.35 kg/顆（上限 15 顆）· 1 秒引爆，範圍 18m 未背對者致盲 3.5 秒並斷 Boss 招" },
-  { id: "smoke", name: "戰術煙霧彈", icon: "💨", weight: 0.38, maxStack: 15, price: 45, cdMs: 0, desc: "0 冷卻 · 0.38 kg/顆（上限 15 顆）· 1 秒釋放濃煙持續 15 秒，進入霧區螢幕霧化掩蔽" },
+  { id: "frag",  name: "破片手榴彈", icon: "💣", weight: 0.42, maxStack: 15, price: 60, cdMs: 0, desc: "0 冷卻 · 0.42 kg/顆（上限 15 顆）· 落彈 2 秒引爆＋近爆耳鳴；PvP 顯示實體彈、滿血滿甲不單顆致命、不隔牆傷" },
+  { id: "flash", name: "戰術閃光彈", icon: "⚡", weight: 0.35, maxStack: 15, price: 45, cdMs: 0, desc: "0 冷卻 · 0.35 kg/顆（上限 15 顆）· 落彈 2 秒引爆，基準 2.5 秒依距離伸縮；直視強化致盲與耳鳴，背向不增強" },
+  { id: "smoke", name: "戰術煙霧彈", icon: "💨", weight: 0.38, maxStack: 15, price: 45, cdMs: 0, desc: "0 冷卻 · 0.38 kg/顆（上限 15 顆）· 落彈 2 秒釋放濃煙持續 15 秒，進入霧區螢幕霧化掩蔽" },
 ];
 
 export const AMMO_SHOP_ITEMS = [
@@ -86,20 +104,21 @@ export const AMMO_SHOP_ITEMS = [
   { id: "762",    name: "7.62mm 穿甲彈匣 (+40發)",    weight: 0.88, price: 120, rounds: 40, maxStack: 240, desc: "適用戰鬥步槍、精準射手與狙擊槍（7.62mm 口徑 · 上限 240 發）" },
   { id: "12g",    name: "12G 霰彈彈藥 (+24發)",       weight: 1.08, price: 85,  rounds: 24, maxStack: 120, desc: "適用霰彈槍（12 Gauge 口徑 · 上限 120 發）" },
   { id: "338",    name: ".338 狙擊彈匣 (+20發)",      weight: 0.80, price: 160, rounds: 20, maxStack: 100, desc: "適用重型狙擊槍（.338 口徑，高穿甲 · 上限 100 發）" },
-  { id: "40mm",   name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.75, price: 140, rounds: 3,  maxStack: 18,  desc: "專用 40mm 榴彈發射器（仰角控距 10~120m · 上限 18 發）" },
-  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",      weight: 1.40, price: 180, rounds: 1,  maxStack: 8,   desc: "專用反裝甲火箭筒（仰角控距 15~300m · 上限 8 發）" },
+  { id: "40mm",   name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.75, price: 140, rounds: 3,  maxStack: 18,  desc: "專用 40mm 榴彈發射器（仰角控距 10~120m · 上限 18 發 · 近爆耳鳴）" },
+  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",      weight: 1.40, price: 180, rounds: 1,  maxStack: 8,   desc: "專用反裝甲火箭筒（仰角控距 15~300m · 上限 8 發 · 近爆耳鳴）" },
 ];
 
 export const SHOP_ITEMS = [
-  { id: "plate",      name: "抗彈板",       shortName: "抗彈板", icon: "🛡️", dot: "cyan",   price: 80,  cdMs: 0,                      sub: "+100衣甲", desc: "修補防彈衣護值 +100（1.20 kg/片 · 0 秒冷卻，可連續換板）", inQuickBar: true,  isAdrenaline: false },
-  { id: "med",        name: "恢復針劑",     shortName: "急救針", icon: "💉", dot: "green",  price: 80,  cdMs: 3 * 1000,               sub: "+30%血",   desc: "立即回復 +30 HP（0.15 kg/支 · 冷卻縮短為 3s）", inQuickBar: true,  isAdrenaline: false },
-  { id: "sedative",   name: "神經鎮靜劑",   shortName: "鎮靜劑", icon: "🧪", dot: "cyan",   price: 120, cdMs: 15 * 1000, durMs: SEDATIVE_DURATION_MS, sub: "穩槍45s", desc: "45 秒內槍身晃動減半（×0.5），抵銷殘血與高負重手抖 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
-  { id: "apAmmo",     name: "穿甲彈匣",     shortName: "穿甲彈", icon: "🔥", dot: "red",    price: 150, cdMs: 15 * 1000, durMs: AP_AMMO_DURATION_MS,  sub: "破甲+50%", desc: "30 秒內對護甲與裝甲車傷害 +50% 並附加破甲 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
-  { id: "adrA",       name: "腎上腺素 A 型", shortName: "腎上腺A", buffLabel: "A型", icon: "🔴", dot: "red",    price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "目標+30%", desc: "目標框與命中判定放大 30% · 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
-  { id: "adrB",       name: "腎上腺素 B 型", shortName: "腎上腺B", buffLabel: "B型", icon: "🟡", dot: "yellow", price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "換彈-30%", desc: "換彈速度加快 30%（時間 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
-  { id: "adrC",       name: "腎上腺素 C 型", shortName: "腎上腺C", buffLabel: "C型", icon: "🔵", dot: "blue",   price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "散射-30%", desc: "減少子彈散射 30%（散佈 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
-  { id: "dungeonKey", name: "副本鑰匙",     shortName: "鑰匙",   icon: "🔑", dot: "gold",   price: 150, cdMs: 0, sub: "普/困用", desc: "立即跳過普通／困難據點 4 小時鎖定冷卻時間，直接開啟副本", inQuickBar: false, isAdrenaline: false },
-  { id: "hellKey",    name: "地獄副本鑰匙", shortName: "地獄鑰匙", icon: "🗝️", dot: "red",  price: 400, cdMs: 0, dailyLimit: HELL_KEY_DAILY_MAX, dailyKey: "hellKeyBought", sub: "地獄用", desc: `立即跳過地獄級據點 4 小時鎖定冷卻時間（單日限購 ${HELL_KEY_DAILY_MAX} 支）`, inQuickBar: false, isAdrenaline: false },
+  { id: "plate",         name: "抗彈板",       shortName: "抗彈板", icon: "🛡️", dot: "cyan",   price: 80,  cdMs: 0,                      sub: "+100衣甲", desc: "修補防彈衣護值 +100（1.20 kg/片 · 0 秒冷卻，可連續換板）", inQuickBar: true,  isAdrenaline: false },
+  { id: "med",           name: "恢復針劑",     shortName: "急救針", icon: "💉", dot: "green",  price: 80,  cdMs: 3 * 1000,               sub: "+30%血",   desc: "立即回復 +30 HP（0.15 kg/支 · 冷卻縮短為 3s）", inQuickBar: true,  isAdrenaline: false },
+  { id: "sedative",      name: "神經鎮靜劑",   shortName: "鎮靜劑", icon: "🧪", dot: "cyan",   price: 120, cdMs: 15 * 1000, durMs: SEDATIVE_DURATION_MS, sub: "穩槍45s", desc: "45 秒內槍身晃動減半（×0.5），抵銷殘血與高負重手抖 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
+  { id: "apAmmo",        name: "穿甲彈匣",     shortName: "穿甲彈", icon: "🔥", dot: "red",    price: 150, cdMs: 15 * 1000, durMs: AP_AMMO_DURATION_MS,  sub: "破甲+50%", desc: "30 秒內對護甲與裝甲車傷害 +50% 並附加破甲 · 冷卻 15s", inQuickBar: true, isAdrenaline: false },
+  { id: "adrA",          name: "腎上腺素 A 型", shortName: "腎上腺A", buffLabel: "A型", icon: "🔴", dot: "red",    price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "目標+30%", desc: "目標框與命中判定放大 30% · 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
+  { id: "adrB",          name: "腎上腺素 B 型", shortName: "腎上腺B", buffLabel: "B型", icon: "🟡", dot: "yellow", price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "換彈-30%", desc: "換彈速度加快 30%（時間 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
+  { id: "adrC",          name: "腎上腺素 C 型", shortName: "腎上腺C", buffLabel: "C型", icon: "🔵", dot: "blue",   price: 100, cdMs: ADRENALINE_COOLDOWN_MS, durMs: ADRENALINE_DURATION_MS, sub: "散射-30%", desc: "減少子彈散射 30%（散佈 ×0.7）· 持續 30s / 冷卻 15s（同時限 1 種）", inQuickBar: true,  isAdrenaline: true },
+  { id: "reviveSyringe", name: "復活針",       shortName: "復活針", icon: "🩺", dot: "gold",   price: REVIVE_SYRINGE_PTS_COST, currency: "honor", noDrop: true, boughtWithHonor: true, cdMs: REVIVE_SYRINGE_COOLDOWN_MS, sub: "副本救援", desc: "僅限副本內使用 · 冷卻 3 分鐘 · 0 kg（堆疊 10 / 配額 5）", inQuickBar: true, isAdrenaline: false, hideInCoinShop: true },
+  { id: "dungeonKey",    name: "副本鑰匙",     shortName: "鑰匙",   icon: "🔑", dot: "gold",   price: 150, cdMs: 0, sub: "普/困用", desc: "立即跳過普通／困難據點 4 小時鎖定冷卻時間，直接開啟副本", inQuickBar: false, isAdrenaline: false },
+  { id: "hellKey",       name: "地獄副本鑰匙", shortName: "地獄鑰匙", icon: "🗝️", dot: "red",  price: 400, cdMs: 0, dailyLimit: HELL_KEY_DAILY_MAX, dailyKey: "hellKeyBought", sub: "地獄用", desc: `立即跳過地獄級據點 4 小時鎖定冷卻時間（單日限購 ${HELL_KEY_DAILY_MAX} 支）`, inQuickBar: false, isAdrenaline: false },
 ];
 
 export const QUICK_SUPPLY_ITEMS = SHOP_ITEMS.filter((it) => it.inQuickBar);
@@ -121,7 +140,39 @@ function isTradeBlockedInDungeon(st) {
   return false;
 }
 
-// ── 防止服飾／背包／防彈背心被當作一般戰利品誤賣 ──
+// ── 榮譽幣購買物免掉落保護判定（供 game.js PvP 死亡掉落過濾） ──
+export function isNoDropHonorItem(it) {
+  if (!it) return false;
+  if (typeof it === "string") {
+    return it === "reviveSyringe" || it === "techStones" || it === "riotShield";
+  }
+  if (it.noDrop || it.boughtWithHonor || it.currency === "honor") return true;
+  if (it.id === "reviveSyringe" || it.kind === "skin") return true;
+  return false;
+}
+
+// ── 舊復活卷 1:1 退還榮譽幣（取消販賣復活卷後自動折現） ──
+export function refundLegacyReviveTickets(st, silent = false) {
+  if (!st || typeof st !== "object") return 0;
+  const legacyCount = Math.max(0, Math.floor(Number(st.revives || 0)));
+  if (legacyCount <= 0) return 0;
+  const refundPts = legacyCount * OLD_REVIVE_TICKET_PTS_PRICE;
+  st.revives = 0;
+  if (!st.devTestMode) {
+    st.points = Math.max(0, Number(st.points || 0)) + refundPts;
+  }
+  const noteEl = $("shop-revive-refund-note");
+  if (noteEl) {
+    noteEl.textContent = `💰 已將下架的 ${legacyCount} 張舊復活卷 1:1 折現退還 +${refundPts} 榮譽幣`;
+    noteEl.classList.remove("hidden");
+  }
+  if (!silent) {
+    deps?.showToast?.(`💰 舊復活卷已下架：${legacyCount} 張已 1:1 退還 +${refundPts} 榮譽幣`, 2600);
+  }
+  return refundPts;
+}
+
+// ── 防止服飾／背包／防彈背心被當作一般戰利品誤賣（junk 廢物可正常賣出） ──
 function isProtectedWearableLoot(it) {
   if (!it) return true;
   if (it.kind === "apparel" || it.kind === "bag" || it.kind === "vest") return true;
@@ -146,6 +197,7 @@ export function createDefaultInv() {
   return {
     plate: 0, med: 0, sedative: 0, apAmmo: 0,
     adrA: 0, adrB: 0, adrC: 0,
+    reviveSyringe: 0,
     dungeonKey: 0, hellKey: 0,
     frag: 0, flash: 0, smoke: 0,
   };
@@ -155,18 +207,22 @@ export function createDefaultQuickSupplies() {
   return {
     med: 0, plate: 0, sedative: 0, apAmmo: 0,
     adrA: 0, adrB: 0, adrC: 0,
+    reviveSyringe: 0,
   };
 }
 
 export function normalizeQuickSupplies(raw) {
   const base = createDefaultQuickSupplies();
   if (!raw || typeof raw !== "object") return base;
-  Object.keys(base).forEach((k) => { base[k] = Math.max(0, Math.floor(Number(raw[k] || 0))); });
+  Object.keys(base).forEach((k) => {
+    const val = Math.max(0, Math.floor(Number(raw[k] || 0)));
+    base[k] = k === "reviveSyringe" ? Math.min(REVIVE_SYRINGE_QUOTA_MAX, val) : val;
+  });
   return base;
 }
 
 export function createDefaultCd() {
-  return { plate: 0, med: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0 };
+  return { plate: 0, med: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0, reviveSyringe: 0 };
 }
 
 export function normalizeInv(raw) {
@@ -187,6 +243,8 @@ export function ensureDailyReset(state) {
       adReviveCount: 0,
       skirmishCount: 0,
       zombieCount: 0,
+      pvpKillPoints: 0,
+      reviveSyringeBought: 0,
     };
   } else {
     if (typeof state.daily.medCoinCount !== "number") state.daily.medCoinCount = 0;
@@ -194,8 +252,25 @@ export function ensureDailyReset(state) {
     if (typeof state.daily.adReviveCount !== "number") state.daily.adReviveCount = 0;
     if (typeof state.daily.skirmishCount !== "number") state.daily.skirmishCount = 0;
     if (typeof state.daily.zombieCount !== "number") state.daily.zombieCount = 0;
+    if (typeof state.daily.pvpKillPoints !== "number") state.daily.pvpKillPoints = 0;
+    if (typeof state.daily.reviveSyringeBought !== "number") state.daily.reviveSyringeBought = 0;
   }
   return state.daily;
+}
+
+// ── 從包包補充復活針至配額（配額上限 5 支） ──
+export function refillReviveSyringeFromBag(st, amount = REVIVE_SYRINGE_QUOTA_MAX) {
+  if (!st) return 0;
+  st.inv = st.inv || createDefaultInv();
+  st.quickSupplies = st.quickSupplies || createDefaultQuickSupplies();
+  const curQ = Math.max(0, Math.floor(Number(st.quickSupplies.reviveSyringe || 0)));
+  const bagCnt = Math.max(0, Math.floor(Number(st.inv.reviveSyringe || 0)));
+  const need = Math.max(0, REVIVE_SYRINGE_QUOTA_MAX - curQ);
+  const move = Math.min(need, bagCnt, Math.max(1, Math.floor(Number(amount) || need)));
+  if (move <= 0) return 0;
+  st.inv.reviveSyringe = bagCnt - move;
+  st.quickSupplies.reviveSyringe = curQ + move;
+  return move;
 }
 
 export function getActiveAdrenaline(state, now = nowMs()) {
@@ -211,7 +286,7 @@ export function getBagMeta(tier = 1) {
   return BAG_TIERS.find((b) => b.tier === tier) || BAG_TIERS[0];
 }
 
-// ── 純重量負重計算：已擁有槍械與配件不計入包包重量，僅副本撿獲品（lootBag）計重 ──
+// ── 純重量負重計算：已擁有槍械與配件不計入包包重量；復活針重量嚴格為 0 kg ──
 export function getLootBagSummary(state) {
   const bag = Array.isArray(state?.lootBag) ? state.lootBag : [];
   let totalCoins = 0;
@@ -220,7 +295,8 @@ export function getLootBagSummary(state) {
 
   bag.forEach((it) => {
     const qty = Math.max(1, Number(it?.count || 1));
-    totalWeight += Number(it?.weight || 0.25) * qty;
+    const itemW = typeof it?.weight === "number" ? it.weight : 0.25;
+    totalWeight += itemW * qty;
     if (!isProtectedWearableLoot(it)) {
       lootCount += qty;
       totalCoins += Number(it?.sellCoins || 25) * qty;
@@ -231,21 +307,26 @@ export function getLootBagSummary(state) {
     Object.keys(state.inv).forEach((k) => {
       const cnt = Math.max(0, Number(state.inv[k] || 0));
       if (cnt > 0) {
-        const uw = (typeof window !== "undefined" && window.ItemDB?.getItemUnitWeight?.("inv", k)) || SUPPLY_UNIT_WEIGHT[k] || 0.15;
-        totalWeight += cnt * uw;
+        const dbW = (typeof window !== "undefined") ? window.ItemDB?.getItemUnitWeight?.("inv", k) : undefined;
+        const uw = typeof SUPPLY_UNIT_WEIGHT[k] === "number"
+          ? SUPPLY_UNIT_WEIGHT[k]
+          : (typeof dbW === "number" ? dbW : 0.15);
+        if (uw > 0) totalWeight += cnt * uw;
       }
     });
   }
   if (state?.quickThrowables && typeof state.quickThrowables === "object") {
     ["frag", "flash", "smoke"].forEach((k) => {
       const cnt = Math.max(0, Number(state.quickThrowables[k] || 0));
-      if (cnt > 0) totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.4);
+      const uw = typeof SUPPLY_UNIT_WEIGHT[k] === "number" ? SUPPLY_UNIT_WEIGHT[k] : 0.4;
+      if (cnt > 0 && uw > 0) totalWeight += cnt * uw;
     });
   }
   if (state?.quickSupplies && typeof state.quickSupplies === "object") {
-    ["plate", "med", "sedative", "apAmmo", "adrA", "adrB", "adrC"].forEach((k) => {
+    ["plate", "med", "sedative", "apAmmo", "adrA", "adrB", "adrC", "reviveSyringe"].forEach((k) => {
       const cnt = Math.max(0, Number(state.quickSupplies[k] || 0));
-      if (cnt > 0) totalWeight += cnt * (SUPPLY_UNIT_WEIGHT[k] || 0.15);
+      const uw = typeof SUPPLY_UNIT_WEIGHT[k] === "number" ? SUPPLY_UNIT_WEIGHT[k] : 0.15;
+      if (cnt > 0 && uw > 0) totalWeight += cnt * uw;
     });
   }
   if (state?.craftParts && typeof state.craftParts === "object") {
@@ -307,7 +388,7 @@ export function sellAllLootInShop(bonusMult = 1) {
   const bag = Array.isArray(st?.lootBag) ? st.lootBag : [];
   const sellable = bag.filter((it) => !isProtectedWearableLoot(it));
   if (sellable.length === 0) {
-    deps.showToast("🎒 背包內目前沒有可變現的戰利品", 1500);
+    deps.showToast("🎒 背包內目前沒有可變現的戰利品或雜物", 1500);
     return 0;
   }
   const skinBonus = Number(getEquippedSkinMeta(st)?.perk?.coinBonus || 0);
@@ -319,11 +400,48 @@ export function sellAllLootInShop(bonusMult = 1) {
   if (!st.devTestMode) st.coins = (st.coins || 0) + earned;
   deps.playTone?.("loot");
   const bonusTag = skinBonus > 0 ? `（含造型 +${Math.round(skinBonus * 100)}%）` : "";
-  deps.showToast(`💰 已出售 ${count} 件戰利品！${st.devTestMode ? "（測試模式無限信用）" : `獲得 ＋${earned} 戰爭信用${bonusTag}`}`, 2000);
+  deps.showToast(`💰 已出售 ${count} 件戰利品／雜物！${st.devTestMode ? "（測試模式無限信用）" : `獲得 ＋${earned} 戰爭信用${bonusTag}`}`, 2000);
   renderShopModal();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
   return earned;
+}
+
+function buyReviveSyringe() {
+  const st = deps.getState();
+  if (isTradeBlockedInDungeon(st)) return;
+  const daily = ensureDailyReset(st);
+  st.inv = st.inv || createDefaultInv();
+  st.quickSupplies = st.quickSupplies || createDefaultQuickSupplies();
+
+  const boughtToday = Math.max(0, Number(daily.reviveSyringeBought || 0));
+  if (!st.devTestMode && boughtToday >= REVIVE_SYRINGE_DAILY_MAX) {
+    deps.showToast(`⏳ 復活針今日已達限購上限 (${REVIVE_SYRINGE_DAILY_MAX}/${REVIVE_SYRINGE_DAILY_MAX})，明日重置`, 1800);
+    return;
+  }
+  if (!st.devTestMode) {
+    if ((st.points || 0) < REVIVE_SYRINGE_PTS_COST) {
+      deps.showToast(`🏆 積分不足（需要 ${REVIVE_SYRINGE_PTS_COST} 分）`, 1400);
+      return;
+    }
+    st.points -= REVIVE_SYRINGE_PTS_COST;
+    daily.reviveSyringeBought = boughtToday + 1;
+  }
+
+  st.inv.reviveSyringe = (st.inv.reviveSyringe || 0) + 1;
+  // 若配額尚未滿 5 支，自動從包包順手裝填 1 支至配額
+  if ((st.quickSupplies.reviveSyringe || 0) < REVIVE_SYRINGE_QUOTA_MAX) {
+    refillReviveSyringeFromBag(st, 1);
+  }
+  deps.playTone?.("hit");
+  deps.showToast(
+    `💉 已購入復活針 x1（配額 ${st.quickSupplies.reviveSyringe}/${REVIVE_SYRINGE_QUOTA_MAX} · 包包 ${st.inv.reviveSyringe} · 0kg）`,
+    1800
+  );
+  renderShopModal();
+  renderSupplyStrip();
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
 }
 
 function buyThrowableItem(tItem) {
@@ -655,7 +773,14 @@ async function buyExchangeListing(listing) {
     st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
   } else if (listing.itemKind === "loot") {
     st.lootBag = st.lootBag || [];
-    st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3, count: 1 });
+    const baseLoot = listing.raw
+      ? { ...listing.raw }
+      : { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3, count: 1 };
+    if (isHonor) {
+      baseLoot.boughtWithHonor = true;
+      baseLoot.noDrop = true;
+    }
+    st.lootBag.push(baseLoot);
   }
 
   const sellerNet = Math.max(1, Math.floor(listing.price * (1 - EXCHANGE_TAX_RATE)));
@@ -873,6 +998,7 @@ export function initShopUi(options) {
   $("tab-shop-pts")?.addEventListener("click", () => switchShopTab("pts"));
   $("tab-shop-coins")?.addEventListener("click", () => switchShopTab("coins"));
   $("tab-shop-skins")?.addEventListener("click", () => switchShopTab("skins"));
+  $("btn-buy-syringe")?.addEventListener("click", buyReviveSyringe);
 
   $("btn-daily-signin")?.addEventListener("click", () => {
     const st = deps.getState();
@@ -934,6 +1060,12 @@ export function renderShopModal() {
   const daily = ensureDailyReset(st);
   const isDev = Boolean(st.devTestMode);
 
+  // 若尚有下架的舊復活卷，1:1 退還榮譽幣
+  if ((st.revives || 0) > 0) {
+    refundLegacyReviveTickets(st, false);
+    deps.syncSelf?.(true);
+  }
+
   if (currentTab === "exchange") {
     renderExchangePanel();
     return;
@@ -944,8 +1076,23 @@ export function renderShopModal() {
   }
 
   if ($("shop-pts")) $("shop-pts").textContent = isDev ? "∞ (測試)" : String(st.points);
-  if ($("shop-revives")) $("shop-revives").textContent = String(st.revives);
+  if ($("shop-revives")) $("shop-revives").textContent = "0";
   if ($("shop-coins")) $("shop-coins").textContent = isDev ? "∞ (測試)" : String(st.coins);
+
+  const syrBagCnt = Math.max(0, Number(st.inv?.reviveSyringe || 0));
+  const syrQuotaCnt = Math.max(0, Number(st.quickSupplies?.reviveSyringe || 0));
+  const syrBought = Math.max(0, Number(daily.reviveSyringeBought || 0));
+  const syrLeft = Math.max(0, REVIVE_SYRINGE_DAILY_MAX - syrBought);
+  if ($("shop-revive-syringes")) $("shop-revive-syringes").textContent = `${syrBagCnt}（配額 ${syrQuotaCnt}/${REVIVE_SYRINGE_QUOTA_MAX}）`;
+  if ($("shop-syringe-daily")) $("shop-syringe-daily").textContent = `${syrLeft}/${REVIVE_SYRINGE_DAILY_MAX}`;
+  const syrBtn = $("btn-buy-syringe");
+  if (syrBtn) {
+    const soldOut = !isDev && syrLeft <= 0;
+    syrBtn.disabled = soldOut;
+    syrBtn.textContent = soldOut ? "今日已滿" : (isDev ? "免費" : `${REVIVE_SYRINGE_PTS_COST} 分`);
+    syrBtn.classList.toggle("cant-afford", !isDev && !soldOut && (st.points || 0) < REVIVE_SYRINGE_PTS_COST);
+  }
+
   if ($("daily-med-info")) {
     $("daily-med-info").textContent = isDev
       ? "🛠️ 測試者模式：無限信用 / 無限榮譽，所有商店物品皆免費購買（關閉後還原原數值）"
@@ -957,9 +1104,6 @@ export function renderShopModal() {
     signBtn.textContent = daily.signedIn ? "✅ 今日已簽到" : `📅 每日簽到 +${DAILY_SIGNIN_COIN}`;
   }
 
-  const revBtn = $("btn-buy-revive");
-  if (revBtn) revBtn.textContent = isDev ? "免費" : "100 分";
-
   // 積分／榮譽幣商店
   const ptsPanel = $("shop-panel-pts");
   if (ptsPanel && !$("pts-dynamic-extras")) {
@@ -968,14 +1112,14 @@ export function renderShopModal() {
     extraWrap.innerHTML = `
       <div class="shop-item">
         <div class="shop-item-info">
-          <b>💎 技術祕石</b>（持有：<span id="shop-tech-stones">0</span>）
+          <b>💎 技術祕石</b>（持有：<span id="shop-tech-stones">0</span> · 榮譽幣購得免掉落）
           <div class="muted">合成槍械可於該槍下方投入 0～5 顆：每顆 +12% 成功率，失敗時提高零件退回比例（30%～95%）</div>
         </div>
         <button id="btn-buy-tech-stone" type="button" class="btn-mini accent">${TECH_STONE_PTS_COST} 分</button>
       </div>
       <div class="shop-item">
         <div class="shop-item-info">
-          <b>🛡️ 特勤防爆盾牌（永久解鎖）</b><span id="shop-shield-badge" class="muted"></span>
+          <b>🛡️ 特勤防爆盾牌（永久解鎖 · 免掉落）</b><span id="shop-shield-badge" class="muted"></span>
           <div class="muted">永久解鎖長壓舉盾（搭配副武手槍）；正面格擋至破盾後須等 5 分鐘才自動回復</div>
         </div>
         <button id="btn-buy-riot-shield" type="button" class="btn-mini gold">${RIOT_SHIELD_PTS_COST} 分</button>
@@ -1044,7 +1188,7 @@ export function renderShopModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // 1) 戰利品快速變現卡（僅變現副本／寶箱戰利品，不包含背包、防彈背心與服飾）
+  // 1) 戰利品與雜物快速變現卡
   const lootSum = getLootBagSummary(st);
   const sellableLoot = (st.lootBag || []).filter((it) => !isProtectedWearableLoot(it));
   const tb = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
@@ -1055,14 +1199,14 @@ export function renderShopModal() {
         const qtyTxt = (it.count || 1) > 1 ? `x${it.count}` : "";
         return `<span style="color:${ts.color};font-weight:700;">[T${it.tier || 1}] ${escHtml(it.name)}${qtyTxt}</span>`;
       }).join("、") + (sellableLoot.length > 6 ? ` 等 ${lootSum.count} 件` : "")
-    : "目前尚無可變現戰利品（擊毀裝甲車、開啟戰利品箱可獲得）";
+    : "目前尚無可變現戰利品或雜物（擊毀目標、開啟戰利品箱可獲得）";
 
   const lootCard = document.createElement("div");
   lootCard.className = "shop-item";
   lootCard.style.borderColor = lootSum.overweight ? "rgba(239, 68, 68, 0.7)" : "rgba(56, 189, 248, 0.55)";
   lootCard.innerHTML = `
     <div class="shop-item-info">
-      <b>💰 戰利品快速變現</b>（目前負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span>）
+      <b>💰 戰利品／雜物快速變現</b>（目前負重 <span class="coin-num">${lootSum.totalWeight}/${lootSum.maxWeight} kg</span>）
       <div class="muted">🔩 五級細項零件共 <b>${totalPartsCount}</b> 件 · 📜 藍圖 T1:${tb.t1 || 0} T2:${tb.t2 || 0} T3:${tb.t3 || 0} T4:${tb.t4 || 0} T5:${tb.t5 || 0} · 🧩 破碎:${st.brokenBlueprints || 0}</div>
       <div class="muted">${previewChips}</div>
     </div>
@@ -1108,8 +1252,8 @@ export function renderShopModal() {
     list.appendChild(row);
   });
 
-  // 4) 戰術消耗品與副本鑰匙清單
-  SHOP_ITEMS.forEach((item) => {
+  // 4) 戰術消耗品與副本鑰匙清單（排除僅限積分商店的復活針）
+  SHOP_ITEMS.filter((it) => !it.hideInCoinShop).forEach((item) => {
     const owned = st.inv[item.id] || 0;
     const maxStack = (typeof window !== "undefined" && window.ItemDB?.getItemStackLimit?.("inv", item.id)) || 15;
     const eqCnt = item.inQuickBar ? Number(st.quickSupplies?.[item.id] || 0) : 0;
@@ -1210,6 +1354,37 @@ export function useSupplyItem(itemId) {
   st.quickSupplies = st.quickSupplies || createDefaultQuickSupplies();
   const quickCnt = Number(st.quickSupplies[item.id] || 0);
   const bagCnt = Number(st.inv?.[item.id] || 0);
+
+  // 復活針專屬分支：僅限副本內使用、冷卻 3 分鐘、打開無距離限制可救目標選取彈窗
+  if (item.id === "reviveSyringe") {
+    if (!st.inDungeon) {
+      deps.showToast("🚫 復活針僅限副本內使用", 1600);
+      return;
+    }
+    if (!st.devTestMode && quickCnt <= 0) {
+      if (bagCnt > 0) {
+        const moved = refillReviveSyringeFromBag(st, REVIVE_SYRINGE_QUOTA_MAX);
+        if (moved > 0) {
+          deps.showToast(`🩺 已從包包補充 ${moved} 支復活針至配額`, 1500);
+        }
+      } else {
+        deps.showToast("🩺 復活針不足，請於積分商店購買（5 積分／支）", 1800);
+        return;
+      }
+    }
+    const cdLeft = Math.max((st.reviveSyringeCdUntil || 0), (st.itemCdUntil?.reviveSyringe || 0)) - now;
+    if (cdLeft > 0) {
+      deps.showToast(`⏳ 復活針冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1400);
+      return;
+    }
+    if (typeof deps.openReviveSyringeModal === "function") {
+      deps.openReviveSyringeModal();
+    } else {
+      deps.showToast("🩺 請於副本中選擇倒地隊友進行救援", 1500);
+    }
+    return;
+  }
+
   if (!st.devTestMode && quickCnt <= 0) {
     deps.showToast(
       bagCnt > 0
@@ -1366,7 +1541,9 @@ export function updateSupplyAndBuffTimers(st, now) {
     const isSedActive = item.id === "sedative" && now < (st.sedativeUntil || 0);
     const isApActive = item.id === "apAmmo" && now < (st.apAmmoUntil || 0);
     const isThisActive = activeId === item.id || isSedActive || isApActive;
-    const cdUntil = st.itemCdUntil[item.id] || 0;
+    const cdUntil = item.id === "reviveSyringe"
+      ? Math.max(st.reviveSyringeCdUntil || 0, st.itemCdUntil?.reviveSyringe || 0)
+      : (st.itemCdUntil[item.id] || 0);
     const inCd = !isThisActive && now < cdUntil;
     const blockedByOther = item.isAdrenaline && activeId && !isThisActive;
 
