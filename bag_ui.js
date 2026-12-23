@@ -1,13 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 整合式背包、服飾穿戴、工作台材料合成、配額與倉庫 UI 模組 (bag_ui.js)
-// 1. 升級串接 characters_3d.js?v=11.0、skins_data.js?v=11.0、shop.js?v=11.0 與 dungeon.js?v=11.0
-// 2. 背包 3D 角色展示台即時同步預覽已穿戴的 V11 積分造型，服飾頁同步顯示造型覆蓋狀態
-// 3. 完整保留 6 大類服飾換裝、7 大類工作台合成、拆解系統、純重量負重、配額與個人倉庫
+// GLOBAL AR HUNT V11 - 整合式背包、服飾與勳章穿戴、工作台材料合成、配額與倉庫 UI 模組 (bag_ui.js)
+// 1. 衣櫃新增「🏅 勳章」專屬分頁與穿戴／卸下介面，即時計算並套用勳章被動 (computeMedalPerks)
+// 2. 同步更名初階鑰匙／高階鑰匙，並將復活針 (0kg · 配額 5 支) 完整納入背包與配額頁管理
+// 3. 完整保留 3D 角色展示台（含 V11 積分造型預覽）、6 大類服飾、7 大類工作台、拆解與個人倉庫
 // ==========================================================
 import { $, clamp, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import {
-  QUICK_THROWABLE_MAX, THROWABLE_SHOP_ITEMS, getMonthKey, getLootBagSummary,
-  SUPPLY_UNIT_WEIGHT, AMMO_UNIT_WEIGHT,
+  QUICK_THROWABLE_MAX, THROWABLE_SHOP_ITEMS, REVIVE_SYRINGE_QUOTA_MAX,
+  getMonthKey, getLootBagSummary, SUPPLY_UNIT_WEIGHT, AMMO_UNIT_WEIGHT,
 } from "./shop.js?v=11.0";
 import { drawPaperdollPreview } from "./sprites.js?v=10.0";
 import { grantRandomCraftParts } from "./dungeon.js?v=11.0";
@@ -16,6 +16,9 @@ import {
   createCharacterRig, buildProfileForPlayer, applyLowReadyPose,
 } from "./characters_3d.js?v=11.0";
 import { getEquippedSkinMeta } from "./skins_data.js?v=11.0";
+import {
+  MEDAL_CATALOG, getMedalMeta, computeMedalPerks, ensureMissionsState,
+} from "./missions.js?v=11.0";
 
 export const QUICK_SUPPLY_LIMITS = {
   med: 3,
@@ -25,15 +28,17 @@ export const QUICK_SUPPLY_LIMITS = {
   adrA: 3,
   adrB: 3,
   adrC: 3,
+  reviveSyringe: REVIVE_SYRINGE_QUOTA_MAX,
 };
 export const ADR_GROUP_MAX = 3;
 const ADR_IDS = ["adrA", "adrB", "adrC"];
 
 const SUPPLY_QUOTA_ITEMS = [
-  { id: "med",      name: "醫療針劑",   icon: "💉", max: QUICK_SUPPLY_LIMITS.med },
-  { id: "plate",    name: "抗彈板",     icon: "🛡️", max: QUICK_SUPPLY_LIMITS.plate },
-  { id: "sedative", name: "神經鎮靜劑", icon: "🧪", max: QUICK_SUPPLY_LIMITS.sedative },
-  { id: "apAmmo",   name: "穿甲彈匣",   icon: "🔥", max: QUICK_SUPPLY_LIMITS.apAmmo },
+  { id: "med",           name: "醫療針劑",   icon: "💉", max: QUICK_SUPPLY_LIMITS.med },
+  { id: "plate",         name: "抗彈板",     icon: "🛡️", max: QUICK_SUPPLY_LIMITS.plate },
+  { id: "sedative",      name: "神經鎮靜劑", icon: "🧪", max: QUICK_SUPPLY_LIMITS.sedative },
+  { id: "apAmmo",        name: "穿甲彈匣",   icon: "🔥", max: QUICK_SUPPLY_LIMITS.apAmmo },
+  { id: "reviveSyringe", name: "復活針",     icon: "🩺", max: QUICK_SUPPLY_LIMITS.reviveSyringe },
 ];
 
 const ADR_QUOTA_ITEMS = [
@@ -52,22 +57,23 @@ const AMMO_META = {
 };
 
 const INV_NAMES = {
-  frag:       { name: "破片手榴彈", icon: "💣", sell: 30,  cat: "tactical" },
-  flash:      { name: "戰術閃光彈", icon: "⚡", sell: 22,  cat: "tactical" },
-  smoke:      { name: "戰術煙霧彈", icon: "💨", sell: 22,  cat: "tactical" },
-  med:        { name: "醫療針劑",   icon: "💉", sell: 40,  cat: "tactical" },
-  plate:      { name: "抗彈板",     icon: "🛡️", sell: 40,  cat: "tactical" },
-  sedative:   { name: "神經鎮靜劑", icon: "🧪", sell: 60,  cat: "tactical" },
-  apAmmo:     { name: "穿甲彈匣",   icon: "🔥", sell: 75,  cat: "tactical" },
-  adrA:       { name: "腎上腺素A",  icon: "🔴", sell: 50,  cat: "tactical" },
-  adrB:       { name: "腎上腺素B",  icon: "🟡", sell: 50,  cat: "tactical" },
-  adrC:       { name: "腎上腺素C",  icon: "🔵", sell: 50,  cat: "tactical" },
-  dungeonKey: { name: "副本鑰匙",   icon: "🔑", sell: 75,  cat: "tactical" },
-  hellKey:    { name: "地獄鑰匙",   icon: "🗝️", sell: 200, cat: "tactical" },
+  frag:          { name: "破片手榴彈", icon: "💣", sell: 30,  cat: "tactical" },
+  flash:         { name: "戰術閃光彈", icon: "⚡", sell: 22,  cat: "tactical" },
+  smoke:         { name: "戰術煙霧彈", icon: "💨", sell: 22,  cat: "tactical" },
+  med:           { name: "醫療針劑",   icon: "💉", sell: 40,  cat: "tactical" },
+  plate:         { name: "抗彈板",     icon: "🛡️", sell: 40,  cat: "tactical" },
+  sedative:      { name: "神經鎮靜劑", icon: "🧪", sell: 60,  cat: "tactical" },
+  apAmmo:        { name: "穿甲彈匣",   icon: "🔥", sell: 75,  cat: "tactical" },
+  adrA:          { name: "腎上腺素A",  icon: "🔴", sell: 50,  cat: "tactical" },
+  adrB:          { name: "腎上腺素B",  icon: "🟡", sell: 50,  cat: "tactical" },
+  adrC:          { name: "腎上腺素C",  icon: "🔵", sell: 50,  cat: "tactical" },
+  reviveSyringe: { name: "復活針",     icon: "🩺", sell: 0,   cat: "special" },
+  dungeonKey:    { name: "初階鑰匙",   icon: "🔑", sell: 75,  cat: "tactical" },
+  hellKey:       { name: "高階鑰匙",   icon: "🗝️", sell: 200, cat: "tactical" },
 };
 
 const QUOTA_ITEM_IDS = new Set([
-  "frag", "flash", "smoke", "med", "plate", "sedative", "apAmmo", "adrA", "adrB", "adrC",
+  "frag", "flash", "smoke", "med", "plate", "sedative", "apAmmo", "adrA", "adrB", "adrC", "reviveSyringe",
 ]);
 
 const TIER_COLORS = {
@@ -99,6 +105,7 @@ let ctx = {
   ensureTierBlueprints: () => ({ t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 }),
   renderArmoryModal: () => {},
   openModal: () => {},
+  onOpenMissions: null,
   playTone: () => {},
   showToast: () => {},
   updateHudDom: () => {},
@@ -368,9 +375,9 @@ export function setActiveBagCat(cat) {
 }
 
 export function ensureQuickSupplies(st) {
-  if (!st) return { med: 0, plate: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0 };
+  if (!st) return { med: 0, plate: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0, reviveSyringe: 0 };
   if (!st.quickSupplies || typeof st.quickSupplies !== "object") {
-    st.quickSupplies = { med: 0, plate: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0 };
+    st.quickSupplies = { med: 0, plate: 0, sedative: 0, apAmmo: 0, adrA: 0, adrB: 0, adrC: 0, reviveSyringe: 0 };
   }
   Object.keys(QUICK_SUPPLY_LIMITS).forEach((k) => {
     st.quickSupplies[k] = clamp(Math.floor(Number(st.quickSupplies[k] || 0)), 0, QUICK_SUPPLY_LIMITS[k]);
@@ -388,11 +395,12 @@ function getQuickAdrTotal(st) {
   return (qs.adrA || 0) + (qs.adrB || 0) + (qs.adrC || 0);
 }
 
-// ── 統一內嵌切換：包包 / 服飾 / 工作台 / 配額 / 槍械 / 倉庫 ──
+// ── 統一內嵌切換：包包 / 服飾與勳章 / 工作台 / 配額 / 槍械 / 倉庫 ──
 export function openBagModal(view = "bag") {
   const st = ctx.getState();
   if (!st) return;
   ensureApparelState(st);
+  ensureMissionsState(st, ctx.now());
   const now = ctx.now();
 
   if ((view === "armory" || view === "stash" || view === "workbench") && st.inDungeon) {
@@ -411,7 +419,7 @@ export function openBagModal(view = "bag") {
   if ($("bag-modal-title")) {
     const titles = {
       bag: "🎒 戰術背包與角色外觀",
-      wardrobe: "👕 服飾與防具穿戴（6 大類）",
+      wardrobe: "👕 服飾、防具與勳章衣櫃",
       workbench: "🛠️ 戰術工作台（7 大類材料合成）",
       quota: "🧰 戰術補給配額（快捷攜行量）",
       armory: "🔫 軍械庫與槍械改裝",
@@ -430,17 +438,19 @@ export function openBagModal(view = "bag") {
   else renderBagView();
 }
 
-// ── 分頁 2：服飾穿戴（帽子/頭盔、衣服、外衣/防彈背心、褲子、鞋子、包包） ──
+// ── 分頁 2：服飾與勳章穿戴（6 大類服飾 ＋ 🏅 勳章專屬裝備位） ──
 export function renderWardrobeView() {
   const st = ctx.getState();
   const wrap = $("wardrobe-container");
   const db = window.ApparelDB;
   if (!st || !wrap || !db) return;
   ensureApparelState(st);
+  ensureMissionsState(st, ctx.now());
 
   wrap.innerHTML = "";
   const eq = st.equippedApparel;
   const activeSkin = getEquippedSkinMeta(st);
+  const eqMedal = getMedalMeta(st.equippedMedal);
 
   const summary = document.createElement("div");
   summary.className = "stats-box";
@@ -449,12 +459,13 @@ export function renderWardrobeView() {
     const it = db.getById(eq[s.id]);
     return `${s.icon} <b>${escHtml(it?.name?.zh || "未穿戴")}</b>`;
   }).join(" · ");
+  const medalLine = `<div style="margin-top:4px;font-size:11px;color:${eqMedal ? eqMedal.color : "#94a3b8"};">🏅 勳章欄位：<b>${eqMedal ? `${eqMedal.icon} ${escHtml(eqMedal.name)}（${escHtml(eqMedal.desc)}）` : "尚未配戴（點擊下方「🏅 勳章」裝備）"}</b></div>`;
   const skinNote = activeSkin
-    ? `<div style="margin-top:4px;font-size:11px;color:#fde047;">🎭 目前穿戴積分造型：<b>${activeSkin.icon} ${escHtml(activeSkin.name)}</b>（覆蓋 3D 外觀，保留下方裝備數值；可至「商店 → 🎭 造型」卸下）</div>`
+    ? `<div style="margin-top:4px;font-size:11px;color:#fde047;">🎭 積分造型：<b>${activeSkin.icon} ${escHtml(activeSkin.name)}</b>（覆蓋 3D 外觀，保留下方裝備數值）</div>`
     : "";
   summary.innerHTML = `
-    <div style="font-weight:800;margin-bottom:4px;color:#7dd3fc;">👕 目前穿戴配置（同步顯示於 3D 角色）</div>
-    <div style="font-size:11px;line-height:1.6;">${eqLines}</div>${skinNote}`;
+    <div style="font-weight:800;margin-bottom:4px;color:#7dd3fc;">👕 目前穿戴配置（同步顯示於 3D 角色與 PvP 頭頂）</div>
+    <div style="font-size:11px;line-height:1.6;">${eqLines}</div>${medalLine}${skinNote}`;
   wrap.appendChild(summary);
 
   const pills = document.createElement("div");
@@ -470,12 +481,75 @@ export function renderWardrobeView() {
     btn.addEventListener("click", () => { activeWardrobeSlot = s.id; renderWardrobeView(); });
     pills.appendChild(btn);
   });
+
+  // 新增「🏅 勳章」衣櫃分頁按鈕
+  const ownedMedalCnt = st.devTestMode ? MEDAL_CATALOG.length : (st.ownedMedals || []).length;
+  const medalTabBtn = document.createElement("button");
+  medalTabBtn.type = "button";
+  medalTabBtn.className = "style-pill" + (activeWardrobeSlot === "medal" ? " active" : "");
+  medalTabBtn.textContent = `🏅 勳章(${ownedMedalCnt}/${MEDAL_CATALOG.length})`;
+  medalTabBtn.addEventListener("click", () => { activeWardrobeSlot = "medal"; renderWardrobeView(); });
+  pills.appendChild(medalTabBtn);
   wrap.appendChild(pills);
 
-  const items = db.getBySlot(activeWardrobeSlot);
   const grid = document.createElement("div");
   grid.className = "armory-list";
 
+  // 🏅 勳章裝備分頁
+  if (activeWardrobeSlot === "medal") {
+    MEDAL_CATALOG.forEach((md) => {
+      const owned = Boolean(st.devTestMode || (st.ownedMedals || []).includes(md.id));
+      const isEq = st.equippedMedal === md.id;
+      const tierBadge = md.tier === 2 ? "👑 傳奇勳章 (10萬階)" : "🎖️ 初階勳章 (1千階)";
+      const card = document.createElement("div");
+      card.className = "armory-card armory-card-compact" + (isEq ? " is-equipped" : "");
+      card.style.borderColor = isEq ? md.color : (owned ? `${md.color}66` : "rgba(148,163,184,0.22)");
+      card.innerHTML = `
+        <div class="armory-card-main">
+          <div class="armory-info">
+            <div class="armory-name" style="color:${owned ? md.color : "#94a3b8"};">
+              ${md.icon} ${escHtml(md.name)} <span style="font-size:10px;opacity:0.85;">· ${tierBadge}</span>
+            </div>
+            <div class="armory-brief">${escHtml(md.desc)}</div>
+          </div>
+          <div class="armory-actions">
+            ${isEq
+              ? `<button type="button" class="btn-mini js-unequip-medal">卸下</button>`
+              : (owned
+                ? `<button type="button" class="btn-mini gold js-equip-medal">🏅 配戴</button>`
+                : `<button type="button" class="btn-mini js-go-ach">🔒 看成就</button>`)}
+          </div>
+        </div>`;
+
+      card.querySelector(".js-equip-medal")?.addEventListener("click", () => {
+        st.equippedMedal = md.id;
+        computeMedalPerks(st);
+        ctx.playTone("loot");
+        ctx.showToast(`🏅 已配戴勳章【${md.icon} ${md.name}】：${md.desc}`, 2200);
+        renderWardrobeView();
+        ctx.updateHudDom();
+        ctx.syncSelf(true);
+      });
+      card.querySelector(".js-unequip-medal")?.addEventListener("click", () => {
+        st.equippedMedal = "";
+        computeMedalPerks(st);
+        ctx.playTone("hit");
+        ctx.showToast("已卸下勳章", 1400);
+        renderWardrobeView();
+        ctx.updateHudDom();
+        ctx.syncSelf(true);
+      });
+      card.querySelector(".js-go-ach")?.addEventListener("click", () => {
+        ctx.onOpenMissions?.("achievements");
+      });
+      grid.appendChild(card);
+    });
+    wrap.appendChild(grid);
+    return;
+  }
+
+  // 既定 6 大類服飾與防具
+  const items = db.getBySlot(activeWardrobeSlot);
   items.forEach((it) => {
     const owned = isApparelOwned(st, it.id);
     const isEquipped = eq[it.slot] === it.id;
@@ -593,7 +667,6 @@ export function renderWorkbenchView() {
   });
   wrap.appendChild(pills);
 
-  // 子分類：槍械（提供快速跳轉至完整軍械合成與改裝頁，並摘要現有藍圖與五金材料）
   if (activeWorkbenchCat === "weapon") {
     const tb = ctx.ensureTierBlueprints();
     const wPartSummary = [1, 2, 3, 4, 5].map((t) => {
@@ -613,7 +686,6 @@ export function renderWorkbenchView() {
     return;
   }
 
-  // 子分類：6 大類服飾、防彈背心與包包材料合成
   const items = db.getBySlot(activeWorkbenchCat);
   [1, 2, 3, 4, 5].forEach((tierNum) => {
     const tierItems = items.filter((it) => it.tier === tierNum);
@@ -825,7 +897,9 @@ export function renderQuotaView() {
   Object.keys(INV_NAMES).forEach((id) => {
     if (!QUOTA_ITEM_IDS.has(id)) return;
     const cnt = Number(st.inv?.[id] || 0);
-    const uw = window.ItemDB?.getItemUnitWeight?.("inv", id) || SUPPLY_UNIT_WEIGHT[id] || 0.15;
+    const uw = typeof SUPPLY_UNIT_WEIGHT[id] === "number"
+      ? SUPPLY_UNIT_WEIGHT[id]
+      : (window.ItemDB?.getItemUnitWeight?.("inv", id) || 0.15);
     if (cnt > 0) bagSupplies.push({ id, count: cnt, unitWeight: uw, ...INV_NAMES[id] });
   });
 
@@ -860,7 +934,9 @@ function buildBagItemList() {
   Object.keys(INV_NAMES).forEach((id) => {
     const cnt = Number(st.inv?.[id] || 0);
     if (cnt > 0) {
-      const unitWeight = window.ItemDB?.getItemUnitWeight?.("inv", id) || SUPPLY_UNIT_WEIGHT[id] || 0.15;
+      const unitWeight = typeof SUPPLY_UNIT_WEIGHT[id] === "number"
+        ? SUPPLY_UNIT_WEIGHT[id]
+        : (window.ItemDB?.getItemUnitWeight?.("inv", id) || 0.15);
       items.push({
         key: `inv_${id}`, kind: "inv", id, count: cnt,
         unitWeight, totalWeight: Number((unitWeight * cnt).toFixed(2)),
