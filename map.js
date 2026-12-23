@@ -1,13 +1,13 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 (獨立戰術地圖模組 map.js)
 // 更新：
-// 1. 12H 隨機喪屍據點外圈縮小為半徑 1.5km（置於最底層不攔截公園點擊）
-// 2. 固定喪屍清剿據點（PvPvE）支援 OSM 真實場地多邊形貼合繪製（無多邊形時退回圓形），並依母巢 3 型態變色
-// 3. 完整保留國家級戰術視野、OSM 建築輪廓與樓層標記、大型公園多邊形與雙位面隔離
+// 1. 監聽地圖拖曳／縮放停止 (moveend, zoom >= 14)，自動補抓全台任意縣市大型公園與固定喪屍據點 OSM 真實多邊形貼邊
+// 2. 室內模式戰術地圖同步隱藏不同樓層的敵對玩家與敵方生物，嚴格只顯示同樓層目標
+// 3. 完整保留 1.5km 隨機喪屍底層外圈、固定喪屍母巢 3 型態多邊形、國家視野與建築樓層標記
 // ==========================================================
 import {
   getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
-  isPointInPolygon, INTERACT_RANGE_EXTRACT_M,
+  isPointInPolygon, INTERACT_RANGE_EXTRACT_M, refreshViewportPolygons,
 } from "./dungeon.js?v=11.0";
 import {
   getCachedBuildings, subscribeBuildingsUpdated, refreshNearbyBuildings,
@@ -75,6 +75,7 @@ const FOV_H_DEG = 58;
 const UPDATE_INTERVAL_MS = 240;
 const EVENT_TIP_DURATION_MS = 8000;
 const FLOOR_LABEL_MIN_ZOOM = 16;
+const VIEWPORT_POLY_MIN_ZOOM = 14;
 
 let mapInst = null;
 let tileLayer = null;
@@ -84,6 +85,7 @@ let autoFollow = true;
 let lastUpdateMs = 0;
 let alertTimer = null;
 let unsubBuildings = null;
+let viewportPolyTimer = null;
 
 // 圖層群組（由下到上：1.5km 隨機感染區底層 → 建築 → 視角錐 → 特效 → 國家據點 → 公園與據點 → 火箭 → 實體）
 let selfMarker = null;
@@ -128,6 +130,20 @@ function fmtRemainMMSS(ms) {
 function fmtDistLabel(distM) {
   const d = Math.max(0, Math.round(Number(distM) || 0));
   return d >= 1000 ? `${(d / 1000).toFixed(1)}km` : `${d}m`;
+}
+
+function scheduleViewportPolygonFetch() {
+  if (!mapInst || !isOpen) return;
+  if (mapInst.getZoom() < VIEWPORT_POLY_MIN_ZOOM) return;
+  if (viewportPolyTimer) clearTimeout(viewportPolyTimer);
+  viewportPolyTimer = setTimeout(() => {
+    viewportPolyTimer = null;
+    if (!mapInst || !isOpen || mapInst.getZoom() < VIEWPORT_POLY_MIN_ZOOM) return;
+    const c = mapInst.getCenter();
+    if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
+      refreshViewportPolygons(c.lat, c.lng).catch(() => {});
+    }
+  }, 450);
 }
 
 function isHiddenByDungeon(state, lat, lng) {
@@ -337,6 +353,10 @@ function ensureMapInstance(state) {
 
   mapInst.on("zoomend", () => {
     renderBuildingOverlay();
+  });
+
+  mapInst.on("moveend", () => {
+    scheduleViewportPolygonFetch();
   });
 
   mapInst.on("click", (e) => {
@@ -684,11 +704,16 @@ export function openTacMap() {
   mapInst.setView([st.lat, st.lng], 17, { animate: false });
   requestAnimationFrame(() => mapInst?.invalidateSize());
   setTimeout(() => mapInst?.invalidateSize(), 100);
+  scheduleViewportPolygonFetch();
   updateTacMap(st, true);
 }
 
 export function closeTacMap() {
   isOpen = false;
+  if (viewportPolyTimer) {
+    clearTimeout(viewportPolyTimer);
+    viewportPolyTimer = null;
+  }
   clearTimedMapTip();
   $("map-overlay")?.classList.add("hidden");
   $("map-alert-banner")?.classList.add("hidden");
@@ -721,6 +746,8 @@ export function updateTacMap(state, force = false) {
 
   const L = window.L;
   const pos = [state.lat, state.lng];
+  const isIndoor = state.aiMode === "indoor";
+  const myFloor = Math.round(Number(state.floor || 1));
 
   selfMarker.setLatLng(pos);
   radarCircle.setLatLng(pos);
@@ -831,6 +858,7 @@ export function updateTacMap(state, force = false) {
 
     (v9.vehicles || []).forEach((veh) => {
       if (!veh || (veh.hp ?? 0) <= 0) return;
+      if (isIndoor && Math.round(Number(veh.floor ?? 1)) !== myFloor) return;
       const vLat = veh.dispLat ?? veh.lat;
       const vLng = veh.dispLng ?? veh.lng;
       const d = Math.round(deps.distMeters(state.lat, state.lng, vLat, vLng));
@@ -865,7 +893,7 @@ export function updateTacMap(state, force = false) {
     bindClickTip(mk, m.lat, m.lng, `💚 醫療包 · ${d}m`);
   });
 
-  // 3) 隊友與真人敵人（合併 11km 即時玩家 ＋ 同國遠距玩家）
+  // 3) 隊友與真人敵人（合併 11km 即時玩家 ＋ 同國遠距玩家；室內嚴格隱藏異層敵人）
   const mergedPlayers = new Map();
   state.enemies.forEach((e, uid) => mergedPlayers.set(uid, { ...e, _isLocalCell: true }));
   if (state.mapCountryView && state.countryPlayers instanceof Map) {
@@ -883,6 +911,7 @@ export function updateTacMap(state, force = false) {
     if ((e.deadUntil || 0) > now) return;
     if (!isAlly) {
       if (!isSameCombatPlane(state, e)) return;
+      if (isIndoor && Math.round(Number(e.floor ?? 1)) !== myFloor) return;
       if (e.inCover && !e.peeking) return;
     }
     visibleOnlineCount += 1;
@@ -930,10 +959,11 @@ export function updateTacMap(state, force = false) {
     gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · ${regionTag}${allyStr}${dropStr}${extractHudTxt}`;
   }
 
-  // 4) 副本敵人與喪屍母巢實體
+  // 4) 副本敵人與喪屍母巢實體（室內嚴格只顯示同樓層）
   if (state.dungeonEnemies && typeof state.dungeonEnemies.forEach === "function") {
     state.dungeonEnemies.forEach((mob) => {
       if ((mob.hp ?? 1) <= 0) return;
+      if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== myFloor) return;
       const d = Math.round(deps.distMeters(state.lat, state.lng, mob.lat, mob.lng));
       if (mob.isNest) {
         const pCol = NEST_PHASE_COLORS[mob.nestPhase] || "#a855f7";
@@ -989,6 +1019,7 @@ export function updateTacMap(state, force = false) {
   });
 
   state.flyingGrenades.forEach((g) => {
+    if (isIndoor && g.floor != null && Math.round(Number(g.floor)) !== myFloor) return;
     L.circleMarker([g.lat, g.lng], {
       radius: 5,
       color: g.type === "flash" ? COLORS.flash : "#e2e8f0",
@@ -1000,6 +1031,7 @@ export function updateTacMap(state, force = false) {
   });
 
   state.flyingRockets.forEach((rk) => {
+    if (isIndoor && rk.floor != null && Math.round(Number(rk.floor)) !== myFloor) return;
     L.circle([rk.lat, rk.lng], {
       radius: ROCKET_BLAST_M,
       color: COLORS.rocket,
