@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 (獨立戰術地圖模組 map.js)
 // 更新：
-// 1. 階段四、五：新增最底層 randomZombieGroup 繪製 12H 隨機喪屍據點 3km 極淡虛線圓（不攔截公園點擊）與中心標記
-// 2. 固定喪屍清剿據點（PvPvE）依母巢 3 型態（休眠／覺醒／狂暴）變色顯示，並支援場上母巢實體標記
-// 3. 完整保留國家級戰術視野、OSM 建築輪廓與樓層標記、大型公園多邊形與雙位面隔離（含隨機合作 PvE 位面）
+// 1. 12H 隨機喪屍據點外圈縮小為半徑 1.5km（置於最底層不攔截公園點擊）
+// 2. 固定喪屍清剿據點（PvPvE）支援 OSM 真實場地多邊形貼合繪製（無多邊形時退回圓形），並依母巢 3 型態變色
+// 3. 完整保留國家級戰術視野、OSM 建築輪廓與樓層標記、大型公園多邊形與雙位面隔離
 // ==========================================================
 import {
   getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
@@ -85,7 +85,7 @@ let lastUpdateMs = 0;
 let alertTimer = null;
 let unsubBuildings = null;
 
-// 圖層群組（由下到上：3km 隨機感染區底層 → 建築 → 視角錐 → 特效 → 國家據點 → 公園與據點 → 火箭 → 實體）
+// 圖層群組（由下到上：1.5km 隨機感染區底層 → 建築 → 視角錐 → 特效 → 國家據點 → 公園與據點 → 火箭 → 實體）
 let selfMarker = null;
 let selfAccCircle = null;
 let radarCircle = null;
@@ -369,7 +369,7 @@ function ensureMapInstance(state) {
     }
   });
 
-  // 最底層：12H 隨機喪屍據點 3km 範圍圈（永遠置於公園副本與建物下方，不攔截點擊）
+  // 最底層：12H 隨機喪屍據點 1.5km 範圍圈（永遠置於公園副本與建物下方，不攔截點擊）
   randomZombieGroup = L.layerGroup().addTo(mapInst);
 
   radarOuterCircle = L.circle([state.lat, state.lng], {
@@ -455,13 +455,13 @@ function renderDungeonMarkers() {
     const isFixedZombie = Boolean(item.isZombieClearSite);
     const col = resolveDungeonMarkerColor(item);
 
-    // 0) 12H 隨機喪屍據點（半徑 3km 合作 PvE）：外圈放最底層不擋公園點擊，中心放 ☣️ 標記
+    // 0) 12H 隨機喪屍據點（半徑 1.5km 合作 PvE）：外圈放最底層不擋公園點擊，中心放 ☣️ 標記
     if (isRandomZombie) {
       const isCleared = item.status === "cleared";
       const zCol = isCleared ? "#64748b" : "#22c55e";
       if (randomZombieGroup) {
         L.circle([item.lat, item.lng], {
-          radius: item.radiusM || 3000,
+          radius: item.radiusM || 1500,
           color: zCol,
           weight: 1.8,
           opacity: isCleared ? 0.28 : 0.52,
@@ -484,7 +484,7 @@ function renderDungeonMarkers() {
       const progTxt = item.progressText ? ` · ${item.progressText}` : "";
       const tipText = isCleared
         ? `☣️ ${item.name} · 本時段已清剿完畢（下輪倒數 ${remTxt}）`
-        : `☣️ ${item.name} [3km 合作 PvE·禁 PvP] · 剩 ${remTxt}${progTxt}`;
+        : `☣️ ${item.name} [1.5km 合作 PvE·禁 PvP] · 剩 ${remTxt}${progTxt}`;
 
       m.on("click", (ev) => {
         L.DomEvent.stopPropagation(ev);
@@ -494,20 +494,31 @@ function renderDungeonMarkers() {
       return;
     }
 
-    // 1) 固定喪屍清剿據點（PvPvE ＋ 喪屍母巢 3 型態）
+    // 1) 固定喪屍清剿據點（PvPvE ＋ 喪屍母巢 3 型態 ＋ OSM 真實多邊形貼合）
     if (isFixedZombie) {
       const phaseKey = item.nestPhase || "dormant";
       const phaseCol = NEST_PHASE_COLORS[phaseKey] || "#22c55e";
       const phaseLbl = item.nestPhaseLabel || NEST_PHASE_LABELS[phaseKey] || "🥚 休眠孵化期";
-      L.circle([item.lat, item.lng], {
-        radius: item.radiusM || 120,
-        color: phaseCol,
-        weight: 2.2,
-        dashArray: "5 4",
-        fillColor: phaseCol,
-        fillOpacity: 0.16,
-        interactive: false,
-      }).addTo(dungeonGroup);
+      if (Array.isArray(item.polygon) && item.polygon.length >= 3) {
+        L.polygon(item.polygon, {
+          color: phaseCol,
+          weight: 2.2,
+          dashArray: "5 4",
+          fillColor: phaseCol,
+          fillOpacity: 0.16,
+          interactive: false,
+        }).addTo(dungeonGroup);
+      } else {
+        L.circle([item.lat, item.lng], {
+          radius: item.radiusM || 120,
+          color: phaseCol,
+          weight: 2.2,
+          dashArray: "5 4",
+          fillColor: phaseCol,
+          fillOpacity: 0.16,
+          interactive: false,
+        }).addTo(dungeonGroup);
+      }
 
       const m = L.circleMarker([item.lat, item.lng], {
         radius: 9.5,
@@ -560,7 +571,7 @@ function renderDungeonMarkers() {
       return;
     }
 
-    // 3) 中小型公園／空投
+    // 3) 中小型公園／空投（維持圓形不做多邊形貼合）
     const radiusM = item.radiusM || (!isEnemy ? (isAirdrop ? 50 : 65) : 0);
     if (radiusM) {
       L.circle([item.lat, item.lng], {
