@@ -1,15 +1,15 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 全台 32 大公園、13 處座標校正、跨縣市視野 OSM 貼邊與道路貼邊 (parks_data.js)
+// GLOBAL AR HUNT V11 - 全台 33 大公園、面積加權 OSM 貼邊、6 處座標校正與恆春補點 (parks_data.js)
 // 更新：
-// 1. 校正鰲峰山運動公園與全台 12 處固定喪屍排除座標，並更新快取鍵自動清掉舊誤判
-// 2. 新增 refreshPolygonsForViewport ＋大型公園多邊形快取，地圖拖曳至全台任何縣市皆自動補抓 OSM 真實多邊形貼邊
-// 3. 完整保留嚴格 >= 15 公頃真實多邊形驗證、固定喪屍多邊形貼合與 OSRM／Overpass 道路貼邊
+// 1. 修正 fetchOneSiteExactPolygon 多邊形評分：加入面積權重與名稱吻合加分，杜絕吃路邊小綠地不吃大片公園
+// 2. 校正澎湖林投公園（離尖山電廠移回公園本體）與 5 處固定喪屍排除座標（中興文創／板橋／苗栗／南投／斗六）
+// 3. 補上恆春半島據點（墾丁大灣草坪＋恆春古城東門廣場），並更新快取鍵清掉舊誤判
 // ==========================================================
 import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v11_parks_fixed5";
-const ZOMBIE_POLY_CACHE_KEY = "ar_osm_zombie_polys_v11_2";
-const LARGE_POLY_CACHE_KEY = "ar_osm_large_polys_v11_1";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v11_parks_fixed6";
+const ZOMBIE_POLY_CACHE_KEY = "ar_osm_zombie_polys_v11_3";
+const LARGE_POLY_CACHE_KEY = "ar_osm_large_polys_v11_2";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const POLY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const POLY_RETRY_COOLDOWN_MS = 120 * 1000;
@@ -39,31 +39,32 @@ const MILITARY_RE = /營區|軍營|軍事|基地|部隊|指揮部|憲兵|空軍|
 const COMMUNITY_HALL_RE = /活動中心|聚會所|集會所|里民|社區中心|文化館|體育館/i;
 const PHOTON_NOISE_RE = /停車場|停車|公車|客運|車站|轉運站|站$|路$|街$|巷$|弄$|號$|診所|藥局|超商|飯店|旅館|民宿|餐廳|咖啡|銀行|郵局|國小|國中|高中|大學|幼稚園|幼兒園/i;
 
-// 固定喪屍清剿據點排除清單（已校正 12 處外縣市座標與花蓮 3 處座標）
-const FIXED_ZOMBIE_SITE_RE = /德興運動場|德興運動公園|德興體育場|花蓮縣立體育場|花蓮縣文化局|文化局廣場|東大門夜市|自由廣場|中正紀念堂|台北流行音樂中心|新北市市民廣場|新莊體育|桃園藝文廣場|桃園市立田徑場|新竹市立體育場|新竹縣體育場|苗栗縣立體育場|台中市民廣場|文心森林公園|彰化縣立體育場|南投縣立體育場|斗六體育場|嘉義市立體育場|台南市立體育場|高雄市文化中心|高雄國家體育場|世運主場館|屏東縣立體育場|中興文化創意園區|鐵花村/i;
+// 固定喪屍清剿據點排除清單（已校正 5 處座標＋新增恆春古城東門廣場）
+const FIXED_ZOMBIE_SITE_RE = /德興運動場|德興運動公園|德興體育場|花蓮縣立體育場|花蓮縣文化局|文化局廣場|東大門夜市|自由廣場|中正紀念堂|台北流行音樂中心|新北市市民廣場|新莊體育|桃園藝文廣場|桃園市立田徑場|新竹市立體育場|新竹縣體育場|苗栗縣立體育場|台中市民廣場|文心森林公園|彰化縣立體育場|南投縣立體育場|斗六體育場|膨鼠森林公園|嘉義市立體育場|台南市立體育場|高雄市文化中心|高雄國家體育場|世運主場館|屏東縣立體育場|恆春古城|中興文化創意園區|鐵花村/i;
 const FIXED_ZOMBIE_EXCLUSION_ZONES = [
-  { lat: 25.1306, lng: 121.7443, radiusM: 180 }, // 基隆文化／海洋廣場（已校正）
+  { lat: 25.1306, lng: 121.7443, radiusM: 180 }, // 基隆文化／海洋廣場
   { lat: 25.0344, lng: 121.5217, radiusM: 240 }, // 中正紀念堂自由廣場
   { lat: 25.0525, lng: 121.5987, radiusM: 200 }, // 台北流行音樂中心
-  { lat: 25.0123, lng: 121.4654, radiusM: 190 }, // 新北市市民廣場
+  { lat: 25.0135, lng: 121.4648, radiusM: 180 }, // 新北市市民廣場（板橋・已校正）
   { lat: 25.0410, lng: 121.4480, radiusM: 240 }, // 新莊體育園區
   { lat: 25.0165, lng: 121.3005, radiusM: 200 }, // 桃園藝文廣場
-  { lat: 24.9935, lng: 121.3248, radiusM: 220 }, // 桃園市立田徑場（已校正）
-  { lat: 24.8010, lng: 120.9818, radiusM: 160 }, // 新竹市立體育場（已校正）
-  { lat: 24.8211, lng: 121.0185, radiusM: 220 }, // 新竹縣體育場（已校正）
-  { lat: 24.5596, lng: 120.8323, radiusM: 220 }, // 苗栗縣立體育場（已校正）
-  { lat: 24.1501, lng: 120.6636, radiusM: 190 }, // 台中市民廣場（已校正）
-  { lat: 24.1458, lng: 120.6443, radiusM: 220 }, // 台中文心森林公園（已校正）
+  { lat: 24.9935, lng: 121.3248, radiusM: 220 }, // 桃園市立田徑場
+  { lat: 24.8010, lng: 120.9818, radiusM: 160 }, // 新竹市立體育場
+  { lat: 24.8211, lng: 121.0185, radiusM: 220 }, // 新竹縣體育場
+  { lat: 24.5706, lng: 120.8294, radiusM: 220 }, // 苗栗縣立體育場（已校正）
+  { lat: 24.1501, lng: 120.6636, radiusM: 190 }, // 台中市民廣場
+  { lat: 24.1458, lng: 120.6443, radiusM: 220 }, // 台中文心森林公園
   { lat: 24.0694, lng: 120.5567, radiusM: 220 }, // 彰化縣立體育場
-  { lat: 23.9116, lng: 120.6815, radiusM: 220 }, // 南投縣立體育場（已校正）
-  { lat: 23.6952, lng: 120.5292, radiusM: 220 }, // 雲林縣立斗六體育場（已校正）
+  { lat: 23.9038, lng: 120.6813, radiusM: 220 }, // 南投縣立體育場（已校正）
+  { lat: 23.6982, lng: 120.5300, radiusM: 220 }, // 斗六膨鼠森林公園（已校正）
   { lat: 23.4735, lng: 120.4619, radiusM: 220 }, // 嘉義市立體育場
-  { lat: 22.9781, lng: 120.2066, radiusM: 220 }, // 台南市立體育場（已校正）
+  { lat: 22.9781, lng: 120.2066, radiusM: 220 }, // 台南市立體育場
   { lat: 22.6270, lng: 120.3175, radiusM: 200 }, // 高雄市文化中心
   { lat: 22.7029, lng: 120.2949, radiusM: 260 }, // 高雄國家體育場
-  { lat: 22.6752, lng: 120.4932, radiusM: 220 }, // 屏東縣立體育場／屏東公園（已校正）
-  { lat: 24.6889, lng: 121.7736, radiusM: 220 }, // 宜蘭中興文創園區
-  { lat: 22.7517, lng: 121.1466, radiusM: 190 }, // 台東鐵花村草坪（已校正）
+  { lat: 22.6752, lng: 120.4932, radiusM: 220 }, // 屏東縣立體育場／屏東公園
+  { lat: 22.0055, lng: 120.7476, radiusM: 180 }, // 恆春古城東門廣場（新增）
+  { lat: 24.6915, lng: 121.7695, radiusM: 220 }, // 宜蘭中興文創園區（已校正）
+  { lat: 22.7517, lng: 121.1466, radiusM: 190 }, // 台東鐵花村草坪
   { lat: 23.9888, lng: 121.6296, radiusM: 200 }, // 花蓮縣文化局廣場
   { lat: 24.0033, lng: 121.5835, radiusM: 380 }, // 花蓮德興運動場／運動公園
   { lat: 23.9739, lng: 121.6110, radiusM: 200 }, // 花蓮東大門夜市廣場
@@ -286,7 +287,7 @@ function mkLargePark(id, name, cLat, cLng, areaHa, rxM, ryM, rotDeg = 0) {
   };
 }
 
-// ── 全台 32 處 >=15 公頃免費大型公園內建清單（已校正鰲峰山運動公園座標，避開嘉陽高中） ──
+// ── 全台 33 處 >=15 公頃免費大型公園內建清單（校正澎湖林投公園＋新增恆春墾丁大灣草坪） ──
 export const FALLBACK_PARKS = [
   mkLargePark("fb_tp_daan",      "大安森林公園",         25.0301, 121.5357, 26,   205, 310),
   mkLargePark("fb_tp_youth",     "青年公園",             25.0228, 121.5055, 25,   220, 240),
@@ -310,6 +311,7 @@ export const FALLBACK_PARKS = [
   mkLargePark("fb_kh_cijin",     "旗津海岸公園",         22.5965, 120.2795, 45,   95,  380, 35),
   mkLargePark("fb_pt_civic",     "屏東縣民公園",         22.6560, 120.4905, 20,   220, 190),
   mkLargePark("fb_pt_linhou",    "林後四林平地森林園區", 22.5378, 120.5895, 1005, 380, 360),
+  mkLargePark("fb_pt_dawan",     "恆春墾丁大灣草坪",     21.9436, 120.7995, 18,   240, 150, -18),
   mkLargePark("fb_il_luodong",   "羅東運動公園",         24.6838, 121.7556, 47,   360, 360),
   mkLargePark("fb_il_yilan",     "宜蘭運動公園",         24.7385, 121.7528, 27,   250, 230),
   mkLargePark("fb_il_dongshan",  "冬山河親水公園",       24.6725, 121.8128, 24,   260, 250),
@@ -319,7 +321,7 @@ export const FALLBACK_PARKS = [
   mkLargePark("fb_hl_danong",    "大農大富平地森林園區", 23.6152, 121.4145, 1250, 400, 400),
   mkLargePark("fb_tt_forest",    "臺東森林公園",         22.7652, 121.1583, 280,  380, 380),
   mkLargePark("fb_km_zhongshan", "中山紀念林",           24.4446, 118.3522, 100,  360, 360),
-  mkLargePark("fb_ph_lintou",    "林投公園",             23.5625, 119.6562, 20,   240, 220),
+  mkLargePark("fb_ph_lintou",    "林投公園",             23.5596, 119.6412, 20,   220, 190),
 ];
 
 let osmSites = [];
@@ -413,6 +415,16 @@ function applyLargeParkPolygons(sites) {
   return sites;
 }
 
+function hasNameOverlap(siteName, osmName) {
+  if (!siteName || !osmName) return false;
+  const clean = (s) => String(s).replace(/（.*?）|\(.*?\)|\/.*$|廣場|草坪|公園|園區|體育場/g, "").trim();
+  const a = clean(siteName);
+  const b = clean(osmName);
+  if (a.length < 2 || b.length < 2) return false;
+  return b.includes(a) || a.includes(b) || b.includes(a.slice(0, 2));
+}
+
+// ── 面積加權＋名稱匹配評分：優先抓取整片大型公園／體育場／廣場，不再誤吃路邊小三角綠地 ──
 async function fetchOneSiteExactPolygon(site, isLargePark = false) {
   const now = Date.now();
   const lastTry = attemptedPolyAt.get(site.id) || 0;
@@ -423,18 +435,18 @@ async function fetchOneSiteExactPolygon(site, isLargePark = false) {
   const cLng = site.centerLng ?? site.lng;
   const scanR = isLargePark
     ? clamp((site.radiusM || 260) + 180, 260, 520)
-    : clamp((site.radiusM || 140) + 110, 180, 300);
+    : clamp((site.radiusM || 140) + 130, 200, 320);
   const bbox = makeBboxStr(cLat, cLng, scanR);
   const q = isLargePark
     ? `[out:json][timeout:9][bbox:${bbox}];(way["leisure"~"^(park|nature_reserve)$"];relation["leisure"~"^(park|nature_reserve)$"];way["landuse"~"^(recreation_ground|forest|meadow)$"];relation["landuse"~"^(recreation_ground|forest)$"];);out geom 25;`
-    : `[out:json][timeout:9][bbox:${bbox}];(way["leisure"~"^(park|stadium|pitch|sports_centre|track)$"];relation["leisure"~"^(park|stadium|sports_centre)$"];way["amenity"~"^(arts_centre|community_centre|marketplace|theatre|cultural_centre)$"];way["landuse"~"^(recreation_ground|plaza)$"];way["place"="square"];way["tourism"~"^(attraction|theme_park)$"];);out geom 30;`;
+    : `[out:json][timeout:9][bbox:${bbox}];(way["leisure"~"^(park|stadium|pitch|sports_centre|track)$"];relation["leisure"~"^(park|stadium|sports_centre)$"];way["amenity"~"^(arts_centre|community_centre|marketplace|theatre|cultural_centre)$"];way["landuse"~"^(recreation_ground|plaza)$"];way["place"="square"];way["tourism"~"^(attraction|theme_park)$"];);out geom 35;`;
 
   const data = await fetchOverpassJson(q, 9500);
   if (!data?.elements?.length) return false;
 
-  const minArea = isLargePark ? 70000 : 2000;
-  const maxArea = isLargePark ? 18000000 : 420000;
-  const maxDrift = isLargePark ? 420 : 240;
+  const minArea = isLargePark ? 70000 : 3500;
+  const maxArea = isLargePark ? 18000000 : 480000;
+  const maxDrift = isLargePark ? 420 : 260;
 
   let bestPoly = null;
   let bestCenter = null;
@@ -450,8 +462,17 @@ async function fetchOneSiteExactPolygon(site, isLargePark = false) {
     if (!rc) continue;
     const d = distMeters(cLat, cLng, rc.lat, rc.lng);
     if (d > maxDrift) continue;
-    const insideBonus = isPointInPolygon(cLat, cLng, poly) ? 0.45 : 1.0;
-    const score = d * insideBonus;
+
+    const elName = String(el.tags?.name || el.tags?.["name:zh"] || "").trim();
+    const insideBonus = isPointInPolygon(cLat, cLng, poly) ? 0.55 : 1.0;
+    const nameBonus = hasNameOverlap(site.name, elName) ? 0.50 : 1.0;
+
+    // 面積加權：大片場地顯著優先於路邊小塊綠地
+    const areaFactor = isLargePark
+      ? (1 / Math.pow(Math.max(areaM2, 30000) / 100000, 0.35))
+      : (areaM2 < 7500 ? 2.6 : (1 / Math.pow(Math.max(areaM2, 7500) / 22000, 0.45)));
+
+    const score = (d + 25) * insideBonus * nameBonus * areaFactor;
     if (score < bestScore) {
       bestScore = score;
       bestPoly = poly;
@@ -482,7 +503,6 @@ async function fetchOneSiteExactPolygon(site, isLargePark = false) {
   return true;
 }
 
-// ── 為玩家 15km 內的固定喪屍據點抓取真實 OSM 邊界多邊形 ──
 export async function refreshFixedZombiePolygons(sites, lat, lng, onUpdated = null) {
   if (!Array.isArray(sites) || typeof lat !== "number" || typeof lng !== "number") return;
   applyFixedZombiePolygons(sites);
@@ -509,7 +529,6 @@ export async function refreshFixedZombiePolygons(sites, lat, lng, onUpdated = nu
   }
 }
 
-// ── 跨縣市地圖視野自動貼邊：滑到任何縣市 (zoom >= 14) 自動補抓大型公園與固定喪屍真實多邊形 ──
 export async function refreshPolygonsForViewport(centerLat, centerLng, fixedZombieSites = [], onUpdated = null) {
   if (!Number.isFinite(centerLat) || !Number.isFinite(centerLng)) return false;
   applyFixedZombiePolygons(fixedZombieSites);
