@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 藍牙手把控制、雙輪盤（含復活針）、VR 快捷列與全彈窗／死亡選單游標導航 (gamepad.js)
+// GLOBAL AR HUNT V11 - 藍牙手把控制、雙輪盤（含復活針）、Switch 快捷鍵優化與全彈窗游標導航 (gamepad.js)
 // 1. 長壓 LB + 推蘑菇頭選擇 + 按下 L3/R3 使用：8 格戰術用品輪盤（含副本復活針）；放開取消；短按 LB 快速補血
 // 2. 長壓 B  + 推蘑菇頭選擇 + 按下 L3/R3 裝備：4 格投擲物輪盤；放開取消；短按 B 快速切換/收起
-// 3. 十字鍵固定為快捷操作（右開包包、左開地圖、上開功能快捷列、下開商店），取消室內切樓層綁定
-// 4. 全彈窗（包包/商店/設定/排行/小隊/掃描/復活針/死亡選單/NPC）通用游標：方向鍵移焦點、LB/RB 切分頁、A 確認、B 關閉
+// 3. Switch 手把修正：左手 - 鍵改為退出副本／快速戰鬥（解除與方向左地圖重疊）；右手 + 鍵取消退出 VR，副本中可直接退出副本、非副本開快捷列
+// 4. 十字鍵固定為快捷操作（右開包包、左開地圖、上開功能快捷列、下開商店）；全彈窗通用游標導航
 // ==========================================================
 import { clamp, normDeg } from "./utils.js?v=9.0";
 
@@ -14,7 +14,6 @@ const MAX_OFFSET_Y = 0.26;
 const MAX_ADS_OFFSET_X = 0.11;
 const MAX_ADS_OFFSET_Y = 0.09;
 const WHEEL_HOLD_MS = 200;
-const VR_EXIT_HOLD_MS = 900;
 const UI_NAV_REPEAT_MS = 175;
 
 const SUPPLY_WHEEL_ITEMS = [
@@ -74,7 +73,8 @@ let deps = {
   onOpenCalib: null,
   onStartSkirmish: null,
   onOpenSettings: null,
-  onExitVr: null,
+  onExitDungeon: null, // Switch 左手 - / 右手 + 退出目前副本或快速戰鬥
+  onExitVr: null,      // 保留欄位維持外部相容，已取消手把退出 VR 綁定
   onStatusChanged: null,
 };
 
@@ -89,15 +89,13 @@ const padRuntime = {
   fireHeld: false,
   riotHeld: false,
 
-  // 長壓輪盤與 VR Start 長按狀態
+  // 長壓輪盤狀態
   lbDownAt: 0,
   bDownAt: 0,
-  startDownAt: 0,
-  startExitFired: false,
   activeWheel: null, // "supply" | "throw" | null
   wheelSelectedIdx: -1,
 
-  // 右上角 8 大功能快捷列狀態
+  // 8 大功能快捷列狀態
   hudBarOpen: false,
   hudBarIdx: 0,
 
@@ -283,7 +281,7 @@ function closeWheelDom() {
 }
 
 // ==========================================================
-// 二、8 大功能快捷列（Start 鍵或十字鍵上開啟；VR 下同步顯示於雙眼安全區，長按 Start 0.9s 退出 VR）
+// 二、8 大功能快捷列（十字鍵上或非副本時按 + 開啟；VR 下同步顯示於雙眼安全區）
 // ==========================================================
 function ensureHudBarDom() {
   if (hudBarDom) return hudBarDom;
@@ -686,9 +684,6 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     if (!isDeathUi && (justPressed(1) || justPressed(9))) {
       clearUiFocus();
       deps.onCloseModals?.();
-    } else if (!isDeathUi && justPressed(8)) {
-      clearUiFocus();
-      deps.onToggleMap?.();
     } else if (!isDeathUi && justPressed(4)) {
       cycleModalTab(-1);
     } else if (!isDeathUi && justPressed(5)) {
@@ -752,29 +747,20 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
-  // ── 分支 C：戰場中操作（Start 短按開快捷列；VR 模式下長按 Start 0.9s 退出 VR） ──
-  if (justPressed(9)) {
-    padRuntime.startDownAt = now;
-    padRuntime.startExitFired = false;
-  }
-  if (btns[9] && state.vrMode && padRuntime.startDownAt > 0 && !padRuntime.startExitFired && now - padRuntime.startDownAt >= VR_EXIT_HOLD_MS) {
-    padRuntime.startExitFired = true;
-    padRuntime.startDownAt = 0;
-    deps.onExitVr?.();
+  // ── 分支 C：戰場中操作（Switch 左手 - / 右手 + 退出副本；取消手把退出 VR，非副本按 + 開快捷列） ──
+  if (justPressed(8)) {
+    const exited = deps.onExitDungeon?.();
+    if (!exited) {
+      deps.showToast?.("ℹ️ 目前不在副本或快速戰鬥中", 1400);
+    }
     padRuntime.prevButtons = btns;
     return;
   }
-  if (justReleased(9)) {
-    if (!padRuntime.startExitFired && padRuntime.startDownAt > 0) {
+  if (justPressed(9)) {
+    const exited = deps.onExitDungeon?.();
+    if (!exited) {
       openHudBar();
     }
-    padRuntime.startDownAt = 0;
-    padRuntime.startExitFired = false;
-    padRuntime.prevButtons = btns;
-    return;
-  }
-  if (justPressed(8)) {
-    deps.onToggleMap?.();
     padRuntime.prevButtons = btns;
     return;
   }
