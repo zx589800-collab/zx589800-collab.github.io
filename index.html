@@ -97,7 +97,7 @@
           <ul class="rule-list">
             <li><b>全球 11km 地理分區與多國戰場：</b>實戰採 11km 九宮格無縫即時同步；戰術地圖支援國家級視野檢視同國玩家與據點，排行涵蓋全球與五大洲。</li>
             <li><b>VR 透視與手把頭手分離：</b>支援手機 VR 眼鏡雙眼 SBS 立體顯示、雙眼安全區鏡像 HUD、藍牙手把／雙分離 Joy-Con 自動合併，以及自由指派左／右搖桿獨立控制 3D 槍口指向。</li>
-            <li><b>快速戰鬥（60 秒遭遇戰／喪屍圍城）：</b>免找公園即可單人開打 60 秒遭遇戰或喪屍圍城；野外隨機 NPC 全面改發高額遊戲幣，每日 PvP 擊殺積分上限 3,000 分（副本不計入）。</li>
+            <li><b>快速戰鬥（遭遇戰 3 輪／喪屍圍城 3 輪）：</b>免找公園即可單人開打，每日各上限 3 次；野外隨機 NPC 全面改發高額遊戲幣，每日 PvP 擊殺積分上限 3,000 分（副本不計入）。</li>
             <li><b>安全與補給：</b>剛上線、剛復活、副本與遭遇戰結束皆強制開啟 <b>5 秒保護</b>；時速 <b>40～180 km/h</b> 自動載具保護（<b>&gt;180 km/h</b> 違規 3 次踢出）；背包／防彈衣與服飾統一於工作台製作。</li>
           </ul>
         </details>
@@ -110,7 +110,7 @@
           <span class="fold-chevron" data-i18n="expand">展開 ▾</span>
         </summary>
         <article class="guide-fold-body" aria-label="遊戲介紹與戰術指南">
-          <p><strong>GLOBAL AR HUNT</strong> 是一款結合真實 GPS 地理位置、手機 AR 實境與 VR 雙眼透視的多人即時戰術網頁遊戲。無需下載 App，開啟瀏覽器即可與好友進行室內 CQB 槍戰、隨時開打 60 秒遭遇戰或挑戰大型公園無限突圍。</p>
+          <p><strong>GLOBAL AR HUNT</strong> 是一款結合真實 GPS 地理位置、手機 AR 實境與 VR 雙眼透視的多人即時戰術網頁遊戲。無需下載 App，開啟瀏覽器即可與好友進行室內 CQB 槍戰、隨時開打 3 輪遭遇戰／喪屍圍城或挑戰大型公園無限突圍。</p>
 
           <h3>一、五大槍械與戰術裝備圖鑑</h3>
           <div class="guide-grid">
@@ -133,7 +133,7 @@
           </div>
 
           <h3>二、全副本、快速戰鬥與 AI 道路隨機 NPC</h3>
-          <p>涵蓋<strong>快速戰鬥（60 秒遭遇戰／喪屍圍城）</strong>、<strong>訊號塔守護</strong>、<strong>攻堅陣地 Boss 戰</strong>、<strong>高價值空投</strong>、<strong>大型公園 24H 無限突圍（4h 普通 T1~T4 / 2h 困難 T5~T7，每 10 分鐘動態撤出口）</strong>，以及沿道路兩側行走 500～800m 的 <strong>AI 道路隨機 NPC 委託</strong>。</p>
+          <p>涵蓋<strong>快速戰鬥（遭遇戰 3 輪／喪屍圍城 3 輪）</strong>、<strong>固定喪屍母巢清剿（PvPvE）</strong>、<strong>12H 區域喪屍清剿（3km 合作 PvE）</strong>、<strong>訊號塔守護</strong>、<strong>攻堅陣地 Boss 戰</strong>、<strong>高價值空投</strong>、<strong>大型公園 24H 無限突圍（4h 普通 T1~T4 / 2h 困難 T5~T7，每 10 分鐘動態撤出口）</strong>，以及沿道路兩側行走 500～800m 的 <strong>AI 道路隨機 NPC 委託</strong>。</p>
         </article>
       </details>
 
@@ -332,9 +332,9 @@
             </div>
           </div>
 
-          <!-- 快速戰鬥（合併遭遇戰與喪屍圍城，不顯示次數，進 360° 再選，強制單人） -->
+          <!-- 快速戰鬥（合併遭遇戰與喪屍圍城，進 360° 選擇並顯示每日上限 3 次／單場 3 輪） -->
           <div class="btn-row util-row" style="gap:4px;">
-            <button id="btn-skirmish" type="button" class="pill-btn skirmish-pill-btn" title="快速戰鬥（單人進場 · 60 秒遭遇戰／喪屍圍城）">⚡ 快速戰鬥</button>
+            <button id="btn-skirmish" type="button" class="pill-btn skirmish-pill-btn" title="快速戰鬥（單人進場 · 遭遇戰 3 輪／喪屍圍城 3 輪）">⚡ 快速戰鬥</button>
           </div>
         </div>
       </div>
@@ -346,6 +346,7 @@
     <footer class="hud-bottom">
       <div class="context-dock">
         <button id="btn-pvp-floor-sync" type="button" class="dungeon-near-btn hidden">⚠️ 疑似同層樓層誤差 · 點此對齊</button>
+        <button id="btn-join-random-zombie" type="button" class="dungeon-near-btn hidden">☣️ 投入區域喪屍清剿 (12H 合作 PvE)</button>
         <button id="btn-extract-now" type="button" class="extract-btn hidden">🚪 安全撤離</button>
         <button id="btn-near-dungeon" type="button" class="dungeon-near-btn hidden">🌲 進入副本據點</button>
         <button id="btn-open-airdrop" type="button" class="airdrop-loot-btn hidden">📦 開啟空投寶箱</button>
@@ -873,7 +874,7 @@
           </div>
         </div>
 
-        <!-- 分頁 3：室內外 AI 視覺、建築樓層校正與羅盤校準 -->
+        <!-- 分頁 3：室內外 AI 視覺、起始樓層／建築範圍校正與羅盤校準 -->
         <div class="settings-pane hidden" data-set-pane="ai">
           <div class="settings-section-box" style="margin-top:0;">
             <div class="settings-sec-title">🏠 室內外 AI 統一判讀與視覺貼合</div>
@@ -908,12 +909,12 @@
             <div id="ai-status" class="muted small-note" style="margin-bottom:2px;">狀態：AI 自動判定（室內外皆不可隔牆互射；低光偵測失敗時不鎖射擊）</div>
           </div>
 
-          <!-- 建築樓層範圍與手動樓層校正（統一收進設定頁，含 30 秒戰鬥鎖與 10 分鐘冷卻） -->
-          <div id="settings-floor-ctrl" class="settings-section-box hidden">
-            <div class="settings-sec-title">🏢 建築樓層範圍與手動校正</div>
+          <!-- 建築樓層範圍與起始／目前樓層手動校正（一律採用 - / + 按鈕，方便 VR 與手把操作） -->
+          <div id="settings-floor-ctrl" class="settings-section-box">
+            <div class="settings-sec-title">🏢 起始樓層與建築樓層範圍</div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
               <div>
-                <b>目前所在樓層</b>
+                <b>目前／起始樓層</b>
                 <div id="set-floor-lock-hint" class="muted" style="font-size:11px;">建築範圍內可校正（戰鬥鎖 30 秒 · 校正冷卻 10 分鐘）</div>
               </div>
               <div style="display:inline-flex;align-items:center;gap:6px;">
@@ -922,22 +923,21 @@
                 <button id="btn-set-floor-up" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">+</button>
               </div>
             </div>
-            <div class="dg-tool-row" style="gap:8px;align-items:center;flex-wrap:wrap;">
-              <label style="flex:1;min-width:110px;font-size:11px;">
-                <span class="muted">最高樓層（0/1=1F）</span>
-                <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
-                  <input id="input-set-max-floor" class="text-input compact-input" type="number" min="1" max="99" value="1" style="width:100%;" />
-                  <b>F</b>
-                </div>
-              </label>
-              <label style="flex:1;min-width:110px;font-size:11px;">
-                <span class="muted">最低地下層（0=無地下）</span>
-                <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
-                  <b>B</b>
-                  <input id="input-set-min-floor" class="text-input compact-input" type="number" min="0" max="10" value="0" style="width:100%;" />
-                  <b>F</b>
-                </div>
-              </label>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+              <span class="muted" style="font-size:11.5px;">最高樓層（1F 起）</span>
+              <div style="display:inline-flex;align-items:center;gap:6px;">
+                <button id="btn-set-max-floor-down" type="button" class="btn-mini" style="min-width:32px;">−</button>
+                <b id="set-max-floor-val" style="min-width:42px;text-align:center;font-size:13px;">1F</b>
+                <button id="btn-set-max-floor-up" type="button" class="btn-mini" style="min-width:32px;">+</button>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span class="muted" style="font-size:11.5px;">最低地下層（0=無地下）</span>
+              <div style="display:inline-flex;align-items:center;gap:6px;">
+                <button id="btn-set-min-floor-down" type="button" class="btn-mini" style="min-width:32px;">−</button>
+                <b id="set-min-floor-val" style="min-width:42px;text-align:center;font-size:13px;">無</b>
+                <button id="btn-set-min-floor-up" type="button" class="btn-mini" style="min-width:32px;">+</button>
+              </div>
             </div>
           </div>
 
@@ -1035,7 +1035,7 @@
       <div id="calib-list" class="modal-body"></div>
     </div>
 
-    <!-- V11 全副本／快速戰鬥 360° 周邊環境掃描與 AI 統一判讀／樓層／門框彈窗 -->
+    <!-- V11 全副本／快速戰鬥 360° 周邊環境掃描與 AI 統一判讀／起始樓層／門框彈窗 -->
     <div id="modal-space-scan" class="modal hidden" style="background:rgba(10,16,28,0.86);backdrop-filter:blur(6px);">
       <div class="modal-head">
         <h3 id="scan-mode-title">🔄 360° 周邊環境掃描</h3>
@@ -1046,12 +1046,12 @@
           請持手機<b>緩慢旋轉 360° 掃描周邊環境</b>，由 AI 統一判讀室內／室外環境與門框／樓梯上下樓地區。
         </div>
 
-        <!-- 快速戰鬥專屬模式切換（遭遇戰／喪屍圍城，強制單人進場） -->
+        <!-- 快速戰鬥專屬模式切換（遭遇戰 3 輪／喪屍圍城 3 輪，每日上限 3 次，強制單人進場） -->
         <div id="scan-quick-mode-row" class="stats-box hidden" style="margin:0 0 10px 0;">
-          <div class="muted" style="font-size:11px;margin-bottom:6px;">⚡ 選擇快速戰鬥模式（強制單人進場，隊員無法幫忙）：</div>
+          <div class="muted" style="font-size:11px;margin-bottom:6px;">⚡ 選擇快速戰鬥模式（強制單人進場 · 各 3 輪 · 每日上限 3 次）：</div>
           <div class="dg-tool-row" style="gap:6px;">
-            <button id="btn-scan-mode-skirmish" type="button" class="btn-mini gold" style="flex:1;padding:8px 6px;">⚡ 60 秒遭遇戰</button>
-            <button id="btn-scan-mode-siege" type="button" class="btn-mini" style="flex:1;padding:8px 6px;">🧟 喪屍圍城</button>
+            <button id="btn-scan-mode-skirmish" type="button" class="btn-mini gold" style="flex:1;padding:8px 6px;">⚡ 遭遇戰·3輪 (3/3)</button>
+            <button id="btn-scan-mode-siege" type="button" class="btn-mini" style="flex:1;padding:8px 6px;">🧟 喪屍圍城·3輪 (3/3)</button>
           </div>
         </div>
 
@@ -1077,12 +1077,12 @@
           🤖 AI 統一判讀結果：偵測中…
         </div>
 
-        <!-- 樓層設定（目前樓層、最高樓層 F、最低樓層 B?F；最低 0 為無地下層，最高 0 或 1 視為 1F） -->
-        <div id="scan-floor-row" class="stats-box hidden" style="margin:0 0 10px 0;">
+        <!-- 起始樓層與建築範圍設定（一律使用 - / + 按鈕，AI 掃描中隨時可選） -->
+        <div id="scan-floor-row" class="stats-box" style="margin:0 0 10px 0;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
             <div>
-              <b>🏢 目前所在樓層</b>
-              <div class="muted" style="font-size:11px;">AI 將以掃描到的門框／樓梯作為上下樓轉換點</div>
+              <b>🏢 起始樓層</b>
+              <div class="muted" style="font-size:11px;">室內作戰時 AI 將以掃描到的門框／樓梯作為上下樓轉換點</div>
             </div>
             <div style="display:inline-flex;align-items:center;gap:6px;">
               <button id="btn-scan-floor-down" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
@@ -1090,22 +1090,21 @@
               <button id="btn-scan-floor-up" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">+</button>
             </div>
           </div>
-          <div class="dg-tool-row" style="gap:8px;align-items:center;flex-wrap:wrap;">
-            <label style="flex:1;min-width:120px;font-size:11px;">
-              <span class="muted">最高樓層（0/1=1F）</span>
-              <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
-                <input id="input-scan-max-floor" class="text-input compact-input" type="number" min="0" max="99" value="1" style="width:100%;" />
-                <b>F</b>
-              </div>
-            </label>
-            <label style="flex:1;min-width:120px;font-size:11px;">
-              <span class="muted">最低地下層（0=無地下）</span>
-              <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
-                <b>B</b>
-                <input id="input-scan-min-floor" class="text-input compact-input" type="number" min="0" max="10" value="0" style="width:100%;" />
-                <b>F</b>
-              </div>
-            </label>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <span class="muted" style="font-size:11px;">最高樓層</span>
+            <div style="display:inline-flex;align-items:center;gap:6px;">
+              <button id="btn-scan-max-floor-down" type="button" class="btn-mini" style="min-width:32px;">−</button>
+              <b id="scan-max-floor-val" style="min-width:42px;text-align:center;font-size:13px;">1F</b>
+              <button id="btn-scan-max-floor-up" type="button" class="btn-mini" style="min-width:32px;">+</button>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span class="muted" style="font-size:11px;">最低地下層</span>
+            <div style="display:inline-flex;align-items:center;gap:6px;">
+              <button id="btn-scan-min-floor-down" type="button" class="btn-mini" style="min-width:32px;">−</button>
+              <b id="scan-min-floor-val" style="min-width:42px;text-align:center;font-size:13px;">無</b>
+              <button id="btn-scan-min-floor-up" type="button" class="btn-mini" style="min-width:32px;">+</button>
+            </div>
           </div>
         </div>
 
