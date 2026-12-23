@@ -1,17 +1,19 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - AR 渲染、15m 近距簡化、同層/轉場過濾、底層放大方位圈與 VR 雙眼引擎 (renderer.js)
+// GLOBAL AR HUNT V11 - AR 渲染、喪屍母巢 3 型態視覺化、12H 3km 主動投入分流與 VR 雙眼引擎 (renderer.js)
 // 1. DPR 降溫上限（非 VR 1.5 / VR 1.35）、複用 #vr-cam-canvas 去黑框，VR 互動提示與 2D 動作動畫左右眼同步
 // 2. 獨立 #ar-compass-canvas 圖層置於 3D 槍枝下方，半透明敵人方位圈放大至超出彈藥讀數外緣
-// 3. 室內敵方生物圖示與方位圈僅顯示「同樓層」與「正在上／下樓梯轉場中」目標（不顯示 +1F/-1F 小字）
-// 4. PvP 實體手榴彈視覺化、換彈／四發快裝／檢視槍枝動畫參數串接，完整保留曳光、機瞄與 BDC 密位線
+// 3. 階段四、五：新增「喪屍母巢」3 型態 AR 視覺（休眠紫護膜／覺醒綠毒巢／狂暴紅核心）與母巢戰利品箱標記
+// 4. 3km 12H 隨機喪屍據點獨立控制 #btn-join-random-zombie，不覆蓋公園副本入口並支援合作 PvE 位面隔離
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
-import { PARTY_COLORS, isAllyPlayer, getOnlineAllies } from "./party.js?v=9.0";
+import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M,
   INTERACT_RANGE_NPC_M, INTERACT_RANGE_CRATE_M, INTERACT_RANGE_EXTRACT_M,
+  FIXED_NEST_UNLOCK_KILLS, NEST_PHASE_META,
   getAllDungeonSites, getSiteVariant, canJoinActiveSlot, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint,
+  isPlayerInRandomZombieRange,
 } from "./dungeon.js?v=11.0";
 import {
   drawPixelMob, drawArmoredVehicle, drawFieldNPC, drawLootCrate,
@@ -31,7 +33,7 @@ import {
   isSameExtractionPlane, isSameIndoorCqbPlane, isHiddenByDungeon,
   getEffectiveBallisticAim, calcPitchThrowDist, getLauncherRangeMeta,
   calcPitchLauncherDist, calcImpactScatterRadiusM,
-  renderRadarToContext, drawRadar,
+  drawRadar,
 } from "./radar.js?v=11.0";
 import {
   INDOOR_PRESENCE_MAX_M, INDOOR_CLOTHING_MAX_M,
@@ -68,6 +70,7 @@ let compassCtx = null;
 
 function isMobFloorVisible(state, mob, floorDiff, now) {
   if (state?.aiMode !== "indoor") return true;
+  if (mob?.isNest) return true;
   if ((Number(floorDiff) || 0) === 0) return true;
   return Boolean(mob?.floorTransitionDir && Number(mob?.floorTransitionUntil || 0) > now);
 }
@@ -467,7 +470,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 1) 副本與隨機事件敵軍（室內模式僅顯示同樓層與正在上／下樓轉場中的目標）
+  // 1) 副本與隨機事件敵軍（含喪屍母巢；室內模式僅顯示同樓層與正在上／下樓轉場中的目標）
   if (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.length > 0) {
     state.dungeonEnemies.forEach((mob) => {
       if (!mob || (mob.hp ?? 0) <= 0) return;
@@ -478,14 +481,17 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const p = projectGeo(state, mLat, mLng, floorDiff, viewW, ch, zoom, elevDiffM);
       if (p.dist > AR_MAX_RANGE_M) return;
 
+      const isNest = Boolean(mob.isNest);
       const isDrone = mob.kind === "drone" || mob.kind === "fpv_drone" || Boolean(mob.isFlying);
       const isLow = mob.kind === "wardog" || Boolean(mob.isLow);
-      const bossMult = mob.isBoss ? 1.35 : (mob.kind === "juggernaut" ? 1.25 : ((mob.kind === "heavy_mg" || mob.kind === "flamer") ? 1.12 : 1));
-      const box3d = isDrone
-        ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.25, viewW, ch, 22, 150, 20, 120, 1.05, elevDiffM)
-        : (isLow
-          ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.15, viewW, ch, 22, 150, 20, 120, 0, elevDiffM)
-          : projectEntityBox3D(state, mLat, mLng, floorDiff, 1.84 * bossMult * sizeBoost, 0.54, viewW, ch, 18, 160, 24, 240, 0, elevDiffM));
+      const bossMult = isNest ? 1.65 : (mob.isBoss ? 1.35 : (mob.kind === "juggernaut" ? 1.25 : ((mob.kind === "heavy_mg" || mob.kind === "flamer") ? 1.12 : 1)));
+      const box3d = isNest
+        ? projectEntityBox3D(state, mLat, mLng, floorDiff, 2.75 * sizeBoost, 0.85, viewW, ch, 40, 220, 48, 260, 0, elevDiffM)
+        : (isDrone
+          ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.25, viewW, ch, 22, 150, 20, 120, 1.05, elevDiffM)
+          : (isLow
+            ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.15, viewW, ch, 22, 150, 20, 120, 0, elevDiffM)
+            : projectEntityBox3D(state, mLat, mLng, floorDiff, 1.84 * bossMult * sizeBoost, 0.54, viewW, ch, 18, 160, 24, 240, 0, elevDiffM)));
 
       if (box3d) {
         if (!box3d.visible) return;
@@ -494,8 +500,8 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       }
       if (!p.visible) return;
       const sc = clamp(15 / Math.max(p.dist, 2), 0.14, 1.05) * Math.min(zoom, 2.4) * bossMult;
-      const w = clamp((isDrone || isLow ? 76 : 82) * sc * sizeBoost, 18, 132);
-      const h = clamp((isDrone || isLow ? 56 : 104) * sc * sizeBoost, 20, 152);
+      const w = clamp((isNest ? 115 : (isDrone || isLow ? 76 : 82)) * sc * sizeBoost, isNest ? 36 : 18, isNest ? 190 : 132);
+      const h = clamp((isNest ? 132 : (isDrone || isLow ? 56 : 104)) * sc * sizeBoost, isNest ? 44 : 20, isNest ? 220 : 152);
       list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, floorDiff, elevDiffM, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, cqbCloseRange: false, wallBlocked: false, dead: false });
     });
   }
@@ -530,15 +536,18 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 3) 真人玩家與測試標靶
+  // 3) 真人玩家與測試標靶（12H 隨機喪屍合作 PvE 位面內隔離敵對 PvP 玩家）
   const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
   const isIndoor = state.aiMode === "indoor";
+  const selfInRandomZombie = Boolean(state.inDungeon && state.dungeon?.modeId === "random_zombie");
   const indoorMaxRange = (isIndoor && state.indoorMatchMode === "clothing") ? INDOOR_CLOTHING_MAX_M : INDOOR_PRESENCE_MAX_M;
 
   const playerEntries = [];
   const pushPlayerBase = (raw, isTest) => {
     if (!raw) return;
     const isAlly = !isTest && isAllyPlayer(raw, state);
+    if (!isTest && !isAlly && selfInRandomZombie) return;
+    if (!isTest && !isAlly && Boolean(raw.inRandomZombie) !== selfInRandomZombie) return;
     if (!isTest && !isAlly && !isSameExtractionPlane(state, raw)) return;
     if (!isTest && !isAlly && !isSameIndoorCqbPlane(state, raw)) return;
     if (!isTest && !isAlly && state.aiMode !== "indoor" && raw.inCover && !raw.peeking) return;
@@ -602,6 +611,81 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   return list;
 }
 
+// ── 喪屍母巢 3 階段型態 AR 視覺繪製（休眠紫護膜／覺醒綠毒巢／狂暴紅核心） ──
+function drawZombieNestAr(ctx, mob, x, y, w, h, now) {
+  const phase = mob.nestPhase || "dormant";
+  const cx = x + w * 0.5;
+  const cy = y + h * 0.54;
+  const rx = w * 0.44;
+  const ry = h * 0.44;
+  const pulse = 0.5 + 0.5 * Math.sin(now * (phase === "enraged" ? 0.011 : 0.0055));
+
+  ctx.save();
+  // 底部生化菌毯陰影
+  ctx.fillStyle = phase === "enraged"
+    ? "rgba(220, 38, 38, 0.32)"
+    : (phase === "awakened" ? "rgba(22, 163, 74, 0.32)" : "rgba(147, 51, 234, 0.28)");
+  ctx.beginPath();
+  ctx.ellipse(cx, y + h * 0.92, rx * 1.15, ry * 0.28, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 母巢生物主體
+  const bodyGrad = ctx.createRadialGradient(cx, cy - ry * 0.2, rx * 0.12, cx, cy, Math.max(rx, ry));
+  if (phase === "dormant") {
+    bodyGrad.addColorStop(0, "#7e22ce");
+    bodyGrad.addColorStop(0.65, "#3b0764");
+    bodyGrad.addColorStop(1, "#1e1b4b");
+  } else if (phase === "awakened") {
+    bodyGrad.addColorStop(0, "#4ade80");
+    bodyGrad.addColorStop(0.55, "#166534");
+    bodyGrad.addColorStop(1, "#052e16");
+  } else {
+    bodyGrad.addColorStop(0, "#fef08a");
+    bodyGrad.addColorStop(0.35, "#ef4444");
+    bodyGrad.addColorStop(0.75, "#7f1d1d");
+    bodyGrad.addColorStop(1, "#2a0a0a");
+  }
+  ctx.fillStyle = bodyGrad;
+  ctx.strokeStyle = phase === "enraged" ? "#fca5a5" : (phase === "awakened" ? "#86efac" : "#d8b4fe");
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx * (0.94 + pulse * 0.06), ry * (0.96 + pulse * 0.04), 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // 脈動孢子囊／弱點核心
+  if (phase === "enraged") {
+    ctx.fillStyle = `rgba(254, 240, 138, ${0.72 + pulse * 0.28})`;
+    ctx.shadowColor = "#ef4444";
+    ctx.shadowBlur = 16;
+    ctx.beginPath();
+    ctx.arc(cx, cy - ry * 0.06, rx * (0.28 + pulse * 0.1), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  } else {
+    const sporeCol = phase === "awakened" ? "rgba(134, 239, 172, 0.78)" : "rgba(216, 180, 254, 0.65)";
+    ctx.fillStyle = sporeCol;
+    const offsets = [[-0.28, -0.18, 0.14], [0.26, -0.1, 0.12], [-0.12, 0.22, 0.13], [0.2, 0.2, 0.11]];
+    offsets.forEach(([ox, oy, or]) => {
+      ctx.beginPath();
+      ctx.arc(cx + rx * ox, cy + ry * oy, rx * or * (0.88 + pulse * 0.22), 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // 休眠期無敵保護膜／覺醒毒氣環／狂暴危險環
+  ctx.strokeStyle = phase === "dormant"
+    ? `rgba(192, 132, 252, ${0.65 + pulse * 0.3})`
+    : (phase === "awakened" ? `rgba(74, 222, 128, ${0.45 + pulse * 0.25})` : `rgba(248, 113, 113, ${0.65 + pulse * 0.3})`);
+  ctx.lineWidth = phase === "dormant" ? 2.6 : 1.8;
+  ctx.setLineDash(phase === "dormant" ? [6, 4] : [3, 5]);
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx * (1.14 + pulse * 0.06), ry * (1.12 + pulse * 0.05), 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
 // 放大半透明敵人方位圈：完整包覆並超出彈藥顯示多一點點
 function getCompassRingRadius(viewW, ch, vrMode = false) {
   const minDim = Math.min(viewW, ch);
@@ -632,13 +716,14 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
       const dist = distMeters(state.lat, state.lng, lat, lng);
       if (dist > 180) return;
       const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
-      markers.push({ rel, dist, floorDiff, isMob: true });
+      markers.push({ rel, dist, floorDiff, isMob: true, isNest: Boolean(mob.isNest), nestPhase: mob.nestPhase || "" });
     });
   }
 
   if (showHostilePlayers && state.enemies && typeof state.enemies.forEach === "function") {
     state.enemies.forEach((e) => {
       if (!e || (e.deadUntil || 0) > now || isAllyPlayer(e, state)) return;
+      if (e.inRandomZombie) return;
       if (!isSameExtractionPlane(state, e)) return;
       const lat = e.dispLat ?? e.lat;
       const lng = e.dispLng ?? e.lng;
@@ -646,7 +731,7 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
       if (dist > 260) return;
       const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
       const floorDiff = state.aiMode === "indoor" ? (Number(e.floor ?? 1) - Number(state.floor ?? 1)) : 0;
-      markers.push({ rel, dist, floorDiff, isMob: false });
+      markers.push({ rel, dist, floorDiff, isMob: false, isNest: false });
     });
   }
 
@@ -667,9 +752,11 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
 
   markers.forEach((mk) => {
     const rad = toRad(mk.rel - 90);
-    const tipR = ringR + arrowOut;
+    const tipR = ringR + (mk.isNest ? arrowOut + 4 : arrowOut);
     const baseR = ringR - arrowIn;
-    const theme = getFloorColorTheme(mk.floorDiff, mk.isMob);
+    const theme = mk.isNest
+      ? { main: (NEST_PHASE_META[mk.nestPhase]?.color || "#a855f7"), stroke: "#fde047", alpha: 1.0 }
+      : getFloorColorTheme(mk.floorDiff, mk.isMob);
 
     const tx = cx + Math.cos(rad) * tipR;
     const ty = cy + Math.sin(rad) * tipR;
@@ -682,7 +769,7 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
     ctx.globalAlpha = theme.alpha * (mk.dist <= CQB_CLOSE_RANGE_M ? 0.96 : 0.82);
     ctx.fillStyle = theme.main;
     ctx.strokeStyle = theme.stroke;
-    ctx.lineWidth = mk.floorDiff === 0 ? 1.7 : 1.2;
+    ctx.lineWidth = mk.isNest || mk.floorDiff === 0 ? 1.8 : 1.2;
     ctx.beginPath();
     ctx.moveTo(tx, ty);
     ctx.lineTo(lx, ly);
@@ -706,7 +793,6 @@ function drawPhysicalGrenade(ctx, x, y, g, now) {
   ctx.save();
   ctx.translate(x, y);
 
-  // 彈體主結構（深綠戰術破片蛋形／閃光圓筒）
   ctx.fillStyle = isFrag ? "#3f4f38" : (isFlash ? "#475569" : "#64748b");
   ctx.strokeStyle = "#0f172a";
   ctx.lineWidth = 1.4;
@@ -716,7 +802,6 @@ function drawPhysicalGrenade(ctx, x, y, g, now) {
   ctx.fill();
   ctx.stroke();
 
-  // 引信頭與金屬安全握柄
   ctx.fillStyle = "#94a3b8";
   ctx.fillRect(-2.5, -10, 5, 3.5);
   ctx.strokeStyle = "#cbd5e1";
@@ -727,7 +812,6 @@ function drawPhysicalGrenade(ctx, x, y, g, now) {
   ctx.lineTo(5.5, 3);
   ctx.stroke();
 
-  // PvP 高可視警示閃燈
   ctx.fillStyle = blinkOn ? gCol : "#ffffff";
   ctx.shadowColor = gCol;
   ctx.shadowBlur = blinkOn ? 9 : 4;
@@ -902,7 +986,6 @@ export function renderArFrame({
   const cw = canvas.clientWidth || window.innerWidth;
   const ch = canvas.clientHeight || window.innerHeight;
   const vrMode = Boolean(state?.vrMode);
-  // 降溫與畫質取捨：鎖定 DPR 上限（VR 1.35 / 非 VR 1.5），大幅壓低發燙並維持可讀性
   const dpr = Math.min(window.devicePixelRatio || 1, vrMode ? 1.35 : 1.5);
   if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
     canvas.width = Math.round(cw * dpr);
@@ -971,16 +1054,18 @@ export function renderArFrame({
     if (!isTestDg) {
       (v9.crates || []).forEach((c) => {
         if (!c || c.opened) return;
-        if (state.inDungeon && !c.isExtractionDrop && isHiddenByDungeon(state, c.lat, c.lng)) return;
+        if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
         const p = projectGeo(state, c.lat, c.lng, 0, viewW, ch, zoom, 0);
         const interactR = Math.max(INTERACT_RANGE_CRATE_M, 5);
         if (p.dist <= interactR && (!nearestCrate || p.dist < nearestCrate.dist)) {
           nearestCrate = {
             type: "crate", target: c, dist: p.dist,
-            label: c.isRoadQuestItem ? `🎯 回收任務箱 (${p.dist.toFixed(1)}m)` : `📦 開啟 T${c.tier || 1} 寶箱 (${p.dist.toFixed(1)}m)`,
+            label: c.isNestLoot
+              ? `👑 搶奪母巢戰利品箱 (${p.dist.toFixed(1)}m)`
+              : (c.isRoadQuestItem ? `🎯 回收任務箱 (${p.dist.toFixed(1)}m)` : `📦 開啟 T${c.tier || 1} 寶箱 (${p.dist.toFixed(1)}m)`),
           };
         }
-        const inRange = c.isRoadQuestItem ? p.dist <= 45 : checkHysteresisVisible(c.id, p.dist, CRATE_AR_VISIBLE_M, CRATE_AR_HIDE_M);
+        const inRange = (c.isRoadQuestItem || c.isNestLoot) ? p.dist <= 60 : checkHysteresisVisible(c.id, p.dist, CRATE_AR_VISIBLE_M, CRATE_AR_HIDE_M);
         if (!inRange) return;
         const box3d = projectEntityBox3D(state, c.lat, c.lng, 0, 0.72, 1.35, viewW, ch, 26, 120, 22, 96, 0, 0);
         if (box3d) {
@@ -1014,12 +1099,12 @@ export function renderArFrame({
     v9.activeContext = nearestNpc || nearestCrate || null;
   }
 
-  // 3) 同步 3D 實體（15m 近距交戰敵對玩家不貼合 3D 角色，避開遮擋真人視線與準心）
+  // 3) 同步 3D 實體（15m 近距敵對玩家與喪屍母巢改由 2D AR 專用繪製，避免人形模型重疊）
   let chars3DActive = false;
   let vehCrates3DActive = false;
   if (scene3dReady) {
     try {
-      const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange);
+      const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange && !t.raw?.isNest);
       chars3DActive = Boolean(syncCharacters3D({ state, targets: targetsFor3D, npcs: visibleNpcs, now, dt: safeDt, sizeBoost }));
       vehCrates3DActive = Boolean(syncVehiclesAndCrates3D({ state, vehicles: visibleVehicles, crates: visibleCrates, now, dt: safeDt, sizeBoost }));
     } catch (_) {
@@ -1033,6 +1118,24 @@ export function renderArFrame({
   const vrInteractLabels = [];
 
   if (nearExtract) vrInteractLabels.push(`🚪 撤離 (${nearExtract.dist.toFixed(0)}m)`);
+
+  // 12H 半徑 3km 隨機喪屍據點（主動投入合作 PvE 位面，與一般公園副本按鈕獨立分流）
+  const rzBtn = $("btn-join-random-zombie");
+  if (rzBtn) {
+    if (!state.inDungeon && !isSpectating && now >= state.deadUntil) {
+      const rzInfo = isPlayerInRandomZombieRange(state, now);
+      if (rzInfo.inRange && rzInfo.zone && rzInfo.zone.status !== "cleared") {
+        rzBtn.classList.remove("hidden");
+        rzBtn.classList.toggle("locked", acLock.locked);
+        rzBtn.textContent = `☣️ 投入區域喪屍清剿 (${rzInfo.zone.progressText} · 禁PvP)`;
+        vrInteractLabels.push(`☣️ 區域喪屍清剿`);
+      } else {
+        rzBtn.classList.add("hidden");
+      }
+    } else {
+      rzBtn.classList.add("hidden");
+    }
+  }
 
   const lootBtn = $("btn-open-airdrop");
   const nearBtn = $("btn-near-dungeon");
@@ -1055,6 +1158,7 @@ export function renderArFrame({
       let nearest = null;
       const nearbySites = [];
       for (const s of sitesList) {
+        if (s.isRandomZombieZone) continue; // 3km 隨機據點由 #btn-join-random-zombie 獨立顯示，不覆蓋公園副本
         const d = s.isLargePark ? getDistanceToLargeParkBoundary(state.lat, state.lng, s) : distMeters(state.lat, state.lng, s.lat, s.lng);
         const openMaxD = s.isTest ? 999 : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : (s.isZombieClearSite ? (s.radiusM || 120) : SITE_OPEN_M));
         if (d <= openMaxD) {
@@ -1320,8 +1424,11 @@ export function renderArFrame({
         ctx.textAlign = "center";
         ctx.shadowColor = "rgba(0,0,0,0.92)";
         ctx.shadowBlur = 3;
-        ctx.fillStyle = c.isRoadQuestItem ? "#fde047" : (CRATE_RADAR_COLORS[c.tier] || "#fde68a");
-        ctx.fillText(c.isRoadQuestItem ? "🎯 任務物資箱" : `📦 T${c.tier || 1} 寶箱`, p.sx, p.sy - chCrate / 2 - 6);
+        ctx.fillStyle = c.isNestLoot ? "#fbbf24" : (c.isRoadQuestItem ? "#fde047" : (CRATE_RADAR_COLORS[c.tier] || "#fde68a"));
+        ctx.fillText(
+          c.isNestLoot ? "👑 母巢戰利品箱 (PvP 爭奪)" : (c.isRoadQuestItem ? "🎯 任務物資箱" : `📦 T${c.tier || 1} 寶箱`),
+          p.sx, p.sy - chCrate / 2 - 6
+        );
         ctx.fillStyle = "#e2e8f0";
         ctx.fillText(`${p.dist.toFixed(1)}m`, p.sx, p.sy + chCrate / 2 + 12);
       } catch (_) {} finally { ctx.restore(); }
@@ -1362,10 +1469,9 @@ export function renderArFrame({
       ctx.restore();
     });
 
-    // E) 敵軍、載具與真人玩家標籤與血甲條（已依 floorDiff 排序，同層優先；不顯示 +1F/-1F 小字）
+    // E) 敵軍、喪屍母巢、載具與真人玩家標籤與血甲條
     projectedTargets.forEach((t) => {
       if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
-      // 15m 近距交戰敵對玩家：取消人物貼合與紅框，僅留地圖與外圍方位圈箭頭
       if (t.cqbCloseRange) return;
 
       const x = t.sx - t.w / 2, y = t.sy - t.h / 2;
@@ -1410,6 +1516,37 @@ export function renderArFrame({
 
         if (t.isMob) {
           const mob = t.raw;
+
+          // ── 喪屍母巢專屬 3 階段型態視覺化與狀態條 ──
+          if (mob.isNest) {
+            drawZombieNestAr(ctx, mob, x, y, t.w, t.h, now);
+            const pMeta = NEST_PHASE_META[mob.nestPhase] || NEST_PHASE_META.dormant;
+            const bw = Math.max(68, t.w * 0.96), barY = y - 12;
+            ctx.fillStyle = "rgba(0,0,0,0.82)";
+            ctx.fillRect(t.sx - bw / 2, barY, bw, 6.5);
+            ctx.fillStyle = pMeta.color;
+            ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(mob.hp / Math.max(1, mob.maxHp), 0, 1), 6.5);
+            if ((mob.maxArmor || 0) > 0 && mob.nestPhase !== "dormant") {
+              ctx.fillStyle = PARTY_COLORS.shield;
+              ctx.fillRect(t.sx - bw / 2, barY - 5, bw * clamp((mob.armor || 0) / mob.maxArmor, 0, 1), 3.8);
+            }
+            ctx.font = "bold 11px sans-serif";
+            ctx.textAlign = "center";
+            ctx.shadowColor = "rgba(0,0,0,0.95)";
+            ctx.shadowBlur = 4;
+            ctx.fillStyle = mob.nestPhase === "enraged" ? "#fde047" : (mob.nestPhase === "awakened" ? "#86efac" : "#e9d5ff");
+            ctx.fillText(`${pMeta.icon} 喪屍母巢 · ${pMeta.label}`, t.sx, barY - 10);
+
+            const unlockNeed = mob.unlockKills || FIXED_NEST_UNLOCK_KILLS;
+            const curKills = Math.min(unlockNeed, Number(state.dungeon?.sharedKills || 0));
+            const footTxt = mob.nestPhase === "dormant"
+              ? `${Math.round(t.dist)}m · 🛡️ 護膜無敵（清剿 ${curKills}/${unlockNeed} 解鎖）`
+              : `${Math.round(t.dist)}m · HP ${Math.round(mob.hp)}/${Math.round(mob.maxHp)}${mob.nestPhase === "enraged" ? " · 🔥易傷+35%" : ""}`;
+            ctx.fillStyle = "#f8fafc";
+            ctx.fillText(footTxt, t.sx, y + t.h + 14);
+            return;
+          }
+
           const mobTheme = getFloorColorTheme(fd, true);
           ctx.globalAlpha = mobTheme.alpha;
 
@@ -1530,7 +1667,6 @@ export function renderArFrame({
           drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, getEntityViewDir8(state, t.raw), t.isAlly);
         }
 
-        // PvP 其他玩家真實彈道方向曳光
         const tracerAge = t.raw.localFireTracerAt ? (now - t.raw.localFireTracerAt) : 9999;
         const showAutoBurst = Boolean(t.raw.fireAuto && isPlayerFiring && tracerAge >= 0 && tracerAge < 900);
         const showSingleTracer = tracerAge >= 0 && tracerAge < 200;
@@ -1627,7 +1763,7 @@ export function renderArFrame({
       } catch (_) {} finally { ctx.restore(); }
     });
 
-    // F) 飛行與落地實體手榴彈（PvP 玩家可見實體彈位置）、火箭、爆炸、煙霧與曳光彈道
+    // F) 飛行與落地實體手榴彈、火箭、爆炸、煙霧與曳光彈道
     ctx.save();
     try {
       const allGrenades = Array.isArray(state.flyingGrenades) ? state.flyingGrenades : [];
