@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 喪屍模式階段四、五：5 大喪屍、固定據點母巢 3 型態與 12H 3km 隨機合作據點 (zombie_mode.js)
+// GLOBAL AR HUNT V11 - 喪屍模式：5 大喪屍、固定據點母巢 3 型態與 12H 1.5km 隨機合作據點 (zombie_mode.js)
 // 1. 內建行屍、狂奔喪屍、毒液噴吐者、自爆毒屍、重裝暴君 5 種喪屍 ＋ 喪屍母巢 (z_nest)
 // 2. 喪屍母巢 3 階段型態：休眠孵化期（無敵護膜）→ 覺醒防禦期（毒霧＋增援）→ 狂暴核心暴露期（<35% 弱點增傷）
-// 3. 12H 隨機喪屍據點（00:00~12:00 / 12:00~00:00）：半徑 3km、同區共識種子優先選 OSM 建物密集點、避開公園中心 300m
-// 4. 支援貢獻分（擊殺數 × 怪物階級）比例分配與「生化防疫官」抗毒減傷 (toxinResist)
+// 3. 12H 隨機喪屍據點（00:00~12:00 / 12:00~00:00）：半徑 1.5km、同區共識種子優先選 OSM 建物密集點、避開公園中心 300m
+// 4. 支援貢獻分（擊殺數 × 怪物階級）比例分配、生化防疫官與勳章抗毒減傷 (toxinResist)
 // ==========================================================
 import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=9.0";
 import { getEquippedSkinMeta } from "./skins_data.js?v=11.0";
@@ -12,7 +12,7 @@ const TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const HALF_DAY_MS = 12 * 60 * 60 * 1000;
 
 export const FIXED_NEST_UNLOCK_KILLS = 12;        // 固定據點累積擊殺 12 隻解鎖母巢護膜
-export const RANDOM_ZOMBIE_RADIUS_M = 3000;       // 12H 隨機喪屍據點半徑 3 公里
+export const RANDOM_ZOMBIE_RADIUS_M = 1500;       // 12H 隨機喪屍據點半徑 1.5 公里
 export const RANDOM_ZOMBIE_CLEAR_GOAL = 30;       // 12H 隨機據點合作清剿目標擊殺數
 export const RANDOM_ZOMBIE_AVOID_SITE_M = 300;    // 隨機中心點與公園／固定據點最小避讓距離
 
@@ -115,7 +115,7 @@ export function getRandomZombieWindowInfo(now = Date.now()) {
   return { windowKey, dayIdx, slotIdx, startAt, expiresAt, remainMs, label };
 }
 
-// ── 依地區代碼＋12H 時段產生共識 3km 隨機喪屍據點（優先取 OSM 建物密集街道點，避開公園中心 300m） ──
+// ── 依地區代碼＋12H 時段產生共識 1.5km 隨機喪屍據點（優先取 OSM 建物密集街道點，避開公園中心 300m） ──
 export function buildRandomZombieZone(playerLat, playerLng, opts = {}) {
   const now = Number(opts.now || Date.now());
   const win = getRandomZombieWindowInfo(now);
@@ -133,7 +133,6 @@ export function buildRandomZombieZone(playerLat, playerLng, opts = {}) {
     return false;
   };
 
-  // 以地理格中心為基準（約 11km 格的中心），確保同區玩家算出一致中心點
   let anchorLat = Number.isFinite(opts.cellCenterLat) ? opts.cellCenterLat : playerLat;
   let anchorLng = Number.isFinite(opts.cellCenterLng) ? opts.cellCenterLng : playerLng;
   if (!Number.isFinite(opts.cellCenterLat) && Number.isFinite(playerLat) && Number.isFinite(playerLng)) {
@@ -153,7 +152,7 @@ export function buildRandomZombieZone(playerLat, playerLng, opts = {}) {
       const bLat = Number(b?.centerLat ?? b?.lat);
       const bLng = Number(b?.centerLng ?? b?.lng);
       if (!Number.isFinite(bLat) || !Number.isFinite(bLng)) continue;
-      if (distMeters(playerLat, playerLng, bLat, bLng) > RANDOM_ZOMBIE_RADIUS_M * 0.9) continue;
+      if (distMeters(playerLat, playerLng, bLat, bLng) > RANDOM_ZOMBIE_RADIUS_M * 0.85) continue;
       if (isTooCloseToAvoid(bLat, bLng)) continue;
       candidates.push({ lat: bLat, lng: bLng });
     }
@@ -165,12 +164,12 @@ export function buildRandomZombieZone(playerLat, playerLng, opts = {}) {
     }
   }
 
-  // 若尚無 OSM 建物快取，以固定種子在基準點附近 350m~900m 內選點（維持市區與避開公園中心）
+  // 若尚無 OSM 建物快取，以固定種子在附近 320m~740m 內選點（維持半徑 1.5km 內並避開公園中心）
   if (!pickedFromBuildings && Number.isFinite(playerLat) && Number.isFinite(playerLng)) {
     for (let attempt = 0; attempt < 12; attempt++) {
       const h = hashStr(`${seed}_try_${attempt}`);
       const bear = h % 360;
-      const distM = 360 + ((h >>> 9) % 520);
+      const distM = 320 + ((h >>> 9) % 420);
       const pt = offsetLatLng(playerLat, playerLng, distM, bear);
       if (!isTooCloseToAvoid(pt.lat, pt.lng)) {
         pickedLat = pt.lat;
@@ -186,7 +185,7 @@ export function buildRandomZombieZone(playerLat, playerLng, opts = {}) {
     zoneId: zoneDocId,
     zoneType: "random_zombie",
     name: `區域喪屍清剿 (${win.label})`,
-    category: "12H 隨機據點 · 合作 PvE（禁 PvP）",
+    category: "12H 隨機據點 · 1.5km 合作 PvE（禁 PvP）",
     lat: Number(pickedLat.toFixed(6)),
     lng: Number(pickedLng.toFixed(6)),
     radiusM: RANDOM_ZOMBIE_RADIUS_M,
@@ -266,7 +265,6 @@ export function calcCoopClearReward(myScore, totalScore, basePool = { coins: 420
   const total = Math.max(mine, Number(totalScore || 0));
   if (mine <= 0 || total <= 0) return { ratio: 0, coins: 0, pts: 0, partsCount: 0 };
   const ratio = clamp(mine / total, 0.05, 1.0);
-  // 單人清完取 65% 上限，多人依貢獻比例平滑加權並保底
   const coins = Math.max(45, Math.round((basePool.coins || 420) * (0.25 + ratio * 0.75)));
   const pts = Math.max(8, Math.round((basePool.pts || 60) * (0.25 + ratio * 0.75)));
   const partsCount = ratio >= 0.35 ? 4 : (ratio >= 0.15 ? 3 : 2);
@@ -340,7 +338,9 @@ export function buildZombieWaveMobs(wave, centerLat, centerLng, floor = 1, now =
 export function stepZombieBehaviors(state, now, callbacks = {}) {
   if (!state || !Array.isArray(state.dungeonEnemies) || state.dungeonEnemies.length === 0) return;
   const skinMeta = getEquippedSkinMeta(state);
-  const toxinResist = clamp(Number(skinMeta?.perk?.toxinResist || 0), 0, 0.6);
+  const skinResist = Number(skinMeta?.perk?.toxinResist || 0);
+  const medalResist = Number(state.medalPerks?.toxinResist || 0);
+  const toxinResist = clamp(skinResist + medalResist, 0, 0.75);
   const sharedKills = Number(callbacks.sharedKills ?? state.dungeon?.sharedKills ?? 0);
   const spawnList = [];
 
@@ -361,7 +361,7 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
           callbacks.showToast?.("🦠 喪屍母巢護膜已破裂！進入【覺醒防禦期】，可開始集火母巢！", 3200);
         } else if (nextMeta.id === "enraged") {
           callbacks.playTone?.("explosion");
-          callbacks.showToast?.("🔥 喪屍母巢進入【狂暴核心暴露期】！弱點外露（傷害 +35%），小心高频毒霧！", 3200);
+          callbacks.showToast?.("🔥 喪屍母巢進入【狂暴核心暴露期】！弱點外露（傷害 +35%），小心高頻毒霧！", 3200);
         }
       }
 
@@ -382,7 +382,7 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
             callbacks.onPlayerHit?.(finalDmg, "喪屍母巢毒霧", "torso", { isExplosive: true, isPve: true });
             callbacks.showToast?.(
               toxinResist > 0
-                ? `☣️ 母巢釋放毒霧！生化防護減傷 -${Math.round(toxinResist * 100)}%`
+                ? `☣️ 母巢釋放毒霧！抗毒減傷 -${Math.round(toxinResist * 100)}%`
                 : "☣️ 喪屍母巢噴發劇毒孢子霧！",
               1800
             );
@@ -427,7 +427,7 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
       const finalDmg = Math.max(1, Math.round(raw * (1 - toxinResist)));
       callbacks.onPlayerHit?.(finalDmg, "自爆毒屍毒爆", "torso", { isExplosive: true, isPve: true });
       if (toxinResist > 0) {
-        callbacks.showToast?.(`☣️ 生化防護服減免毒爆傷害 -${Math.round(toxinResist * 100)}%！`, 1600);
+        callbacks.showToast?.(`☣️ 抗毒防護減免毒爆傷害 -${Math.round(toxinResist * 100)}%！`, 1600);
       } else if (proximityTrigger) {
         callbacks.showToast?.("💥 自爆毒屍近身引爆毒霧！", 1600);
       }
