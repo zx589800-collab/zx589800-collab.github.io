@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 藍牙手把控制、雙輪盤（含復活針）、Switch 快捷鍵優化與全彈窗游標導航 (gamepad.js)
+// GLOBAL AR HUNT V11 - 藍牙手把控制、雙輪盤（含復活針）、Switch + 開任務鍵與全彈窗游標導航 (gamepad.js)
 // 1. 長壓 LB + 推蘑菇頭選擇 + 按下 L3/R3 使用：8 格戰術用品輪盤（含副本復活針）；放開取消；短按 LB 快速補血
 // 2. 長壓 B  + 推蘑菇頭選擇 + 按下 L3/R3 裝備：4 格投擲物輪盤；放開取消；短按 B 快速切換/收起
-// 3. Switch 手把修正：左手 - 鍵改為退出副本／快速戰鬥（解除與方向左地圖重疊）；右手 + 鍵取消退出 VR，副本中可直接退出副本、非副本開快捷列
-// 4. 十字鍵固定為快捷操作（右開包包、左開地圖、上開功能快捷列、下開商店）；全彈窗通用游標導航
+// 3. Switch 手把配置：右手 + 鍵開啟「任務（日／週／成就）」、左手 - 鍵退出副本／快速戰鬥
+// 4. 功能快捷列擴充為 9 格 3x3（納入任務），LB/RB 支援切換任務分頁；十字鍵固定右包包／左地圖／上快捷列／下商店
 // ==========================================================
 import { clamp, normDeg } from "./utils.js?v=9.0";
 
@@ -15,6 +15,7 @@ const MAX_ADS_OFFSET_X = 0.11;
 const MAX_ADS_OFFSET_Y = 0.09;
 const WHEEL_HOLD_MS = 200;
 const UI_NAV_REPEAT_MS = 175;
+const HUD_BAR_COLS = 3;
 
 const SUPPLY_WHEEL_ITEMS = [
   { id: "med",           icon: "💉", label: "急救針" },
@@ -35,6 +36,7 @@ const THROW_WHEEL_ITEMS = [
 ];
 
 const HUD_BAR_ITEMS = [
+  { id: "missions", icon: "📋", label: "任務成就" },
   { id: "bag",      icon: "🎒", label: "包包換槍" },
   { id: "map",      icon: "🗺️", label: "戰術地圖" },
   { id: "shop",     icon: "🛒", label: "補給商店" },
@@ -69,12 +71,13 @@ let deps = {
   onOpenBag: null,
   onOpenShop: null,
   onOpenParty: null,
+  onOpenMissions: null, // Switch 右手 + 鍵開啟任務（日任務／週任務／成就）
   onOpenRank: null,
   onOpenCalib: null,
   onStartSkirmish: null,
   onOpenSettings: null,
-  onExitDungeon: null, // Switch 左手 - / 右手 + 退出目前副本或快速戰鬥
-  onExitVr: null,      // 保留欄位維持外部相容，已取消手把退出 VR 綁定
+  onExitDungeon: null,  // Switch 左手 - 鍵退出目前副本或快速戰鬥
+  onExitVr: null,       // 保留欄位維持外部相容，已取消手把退出 VR 綁定
   onStatusChanged: null,
 };
 
@@ -95,7 +98,7 @@ const padRuntime = {
   activeWheel: null, // "supply" | "throw" | null
   wheelSelectedIdx: -1,
 
-  // 8 大功能快捷列狀態
+  // 9 大功能快捷列狀態（3x3）
   hudBarOpen: false,
   hudBarIdx: 0,
 
@@ -155,7 +158,7 @@ function refreshConnectionSummary(pads, silent = false) {
         const modeNote = isSplitDual
           ? "（雙分離手把已自動合併）"
           : (isMiniPad ? "（單手精簡模式）" : "");
-        deps.showToast?.(`🎮 手把已連線：${names[0]}${modeNote} · 長壓LB/B選後按L3/R3使用`, 2800);
+        deps.showToast?.(`🎮 手把已連線：${names[0]}${modeNote} · + 任務 / - 撤退 / 長壓LB,B輪盤`, 2800);
       } else {
         closeWheelDom();
         closeHudBar();
@@ -281,7 +284,7 @@ function closeWheelDom() {
 }
 
 // ==========================================================
-// 二、8 大功能快捷列（十字鍵上或非副本時按 + 開啟；VR 下同步顯示於雙眼安全區）
+// 二、9 大功能快捷列（十字鍵上開啟，3x3 排版；VR 下同步顯示於雙眼安全區）
 // ==========================================================
 function ensureHudBarDom() {
   if (hudBarDom) return hudBarDom;
@@ -290,7 +293,7 @@ function ensureHudBarDom() {
   bar.className = "gp-hud-bar hidden";
   bar.innerHTML = `
     <div class="gp-hud-bar-head">🎮 戰術功能快捷列（方向鍵選擇 · A 開啟 · B 關閉）</div>
-    <div class="gp-hud-bar-grid">
+    <div class="gp-hud-bar-grid" style="grid-template-columns:repeat(${HUD_BAR_COLS},minmax(0,1fr));">
       ${HUD_BAR_ITEMS.map((it, idx) => `
         <div class="gp-hud-bar-item" data-hidx="${idx}">
           <span>${it.icon}</span><b>${it.label}</b>
@@ -324,6 +327,7 @@ function renderHudBarHighlight() {
 function executeHudBarAction(id) {
   closeHudBar();
   switch (id) {
+    case "missions": deps.onOpenMissions?.(); break;
     case "bag":      deps.onOpenBag?.(); break;
     case "map":      deps.onToggleMap?.(); break;
     case "shop":     deps.onOpenShop?.(); break;
@@ -337,7 +341,7 @@ function executeHudBarAction(id) {
 }
 
 // ==========================================================
-// 三、全彈窗、死亡選單、復活針清單與 NPC 對話框通用手把焦點導航引擎
+// 三、全彈窗、任務成就、死亡選單、復活針清單與 NPC 對話框通用手把焦點導航引擎
 // ==========================================================
 function clearUiFocus() {
   if (padRuntime.focusedEl) {
@@ -504,6 +508,8 @@ function cycleModalTab(delta) {
     tabs = Array.from(container.querySelectorAll(".bag-side-tab"));
   } else if (container.id === "modal-shop") {
     tabs = Array.from(container.querySelectorAll(".shop-tab"));
+  } else if (container.id === "modal-missions") {
+    tabs = Array.from(container.querySelectorAll("#mission-tabs .shop-tab"));
   } else if (container.id === "modal-settings") {
     tabs = Array.from(container.querySelectorAll(".settings-tab"));
   } else if (container.id === "modal-rank") {
@@ -671,7 +677,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
   const activeContainer = getActiveModalContainer();
   const modalOpen = Boolean(activeContainer || deps.isModalOpen?.());
 
-  // ── 分支 A：任何彈窗、死亡選單、復活針清單、NPC 對話框或地圖開啟中 → 啟用通用手把導航 ──
+  // ── 分支 A：任何彈窗、任務成就、死亡選單、復活針清單、NPC 對話框或地圖開啟中 → 啟用通用手把導航 ──
   if (modalOpen) {
     if (padRuntime.activeWheel) closeWheelDom();
     if (padRuntime.hudBarOpen) closeHudBar();
@@ -719,10 +725,13 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
-  // ── 分支 B：8 大功能快捷列開啟中 ──
+  // ── 分支 B：9 大功能快捷列開啟中（3x3） ──
   if (padRuntime.hudBarOpen) {
-    if (justPressed(1) || justPressed(9)) {
+    if (justPressed(1)) {
       closeHudBar();
+    } else if (justPressed(9)) {
+      closeHudBar();
+      deps.onOpenMissions?.();
     } else if (justPressed(0)) {
       const picked = HUD_BAR_ITEMS[padRuntime.hudBarIdx];
       if (picked) executeHudBarAction(picked.id);
@@ -730,11 +739,11 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
       let step = 0;
       if (justPressed(14)) step = -1;
       else if (justPressed(15)) step = 1;
-      else if (justPressed(12)) step = -4;
-      else if (justPressed(13)) step = 4;
+      else if (justPressed(12)) step = -HUD_BAR_COLS;
+      else if (justPressed(13)) step = HUD_BAR_COLS;
       else if (now - padRuntime.lastUiNavMs >= UI_NAV_REPEAT_MS) {
         if (Math.abs(leftX) > 0.55) step = Math.sign(leftX);
-        else if (Math.abs(leftY) > 0.55) step = Math.sign(leftY) * 4;
+        else if (Math.abs(leftY) > 0.55) step = Math.sign(leftY) * HUD_BAR_COLS;
       }
       if (step !== 0) {
         padRuntime.lastUiNavMs = now;
@@ -747,7 +756,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
-  // ── 分支 C：戰場中操作（Switch 左手 - / 右手 + 退出副本；取消手把退出 VR，非副本按 + 開快捷列） ──
+  // ── 分支 C：戰場中操作（Switch 左手 - 退出副本／快速戰鬥；右手 + 直接開啟任務） ──
   if (justPressed(8)) {
     const exited = deps.onExitDungeon?.();
     if (!exited) {
@@ -757,10 +766,8 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
   if (justPressed(9)) {
-    const exited = deps.onExitDungeon?.();
-    if (!exited) {
-      openHudBar();
-    }
+    triggerGamepadRumble("tick");
+    deps.onOpenMissions?.();
     padRuntime.prevButtons = btns;
     return;
   }
