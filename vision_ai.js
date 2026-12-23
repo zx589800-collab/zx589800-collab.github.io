@@ -1,9 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、360° 空間掃描、即時上下樓判定優化與室外自動遮蔽 (vision_ai.js)
-// 1. 修復低頭下樓(-50°~-72°)與抬頭上樓(+16°~+32°)無反應，放寬階梯橫紋門檻以適配木頭／低對比階梯
-// 2. 修復開火後座力與平地晃動誤觸跳樓層（開火後 1.8s 鎖定步伐與累計；無樓梯視覺時提高門檻並須具明確方向特徵）
-// 3. 縮短確認時間(2.2s)與連爬冷卻(4.2s)，觸頂／觸底邊界僅緩衝 2s，轉身折返上下樓不漏判
-// 4. 完整保留 AI 統一判定、室外自動遮蔽、30s 戰鬥鎖＋10m 手動校正冷卻、COCO-SSD 與 HSV 穿著建檔
+// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、360° 空間掃描鎖定、即時上下樓判定與室外自動遮蔽 (vision_ai.js)
+// 1. 修復室內白牆／日光燈與室內精準 GPS(±6m) 誤判室外，加入門框／樓梯室內加權與 360° 掃完鎖定多數決
+// 2. 修復射擊與換彈期間掉幀：開火中／射擊後 450ms／換彈中暫停 TF.js 推論搶 GPU，同時保留既有鎖定框
+// 3. 完整保留低頭下樓(-72°)與木梯偵測、開火後座力防誤觸、室外自動遮蔽、30s 戰鬥鎖＋10m 手動校正冷卻
 // ==========================================================
 import { $, clamp, normDeg, diffDeg, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import { playTone } from "./audio.js?v=10.0";
@@ -75,7 +74,7 @@ let lastStairStepCheckMs = 0;
 let floorAutoCooldownUntil = 0;
 let lastFloorBoundHintAt = 0;
 
-// ── V11 360° 掃描狀態與副本動態室內外檢測狀態 ──
+// ── V11 360° 掃描狀態（掃滿鎖定整圈多數決，避免最後一幀翻盤） ──
 let spaceScan = {
   active: false,
   accumDeg: 0,
@@ -87,6 +86,7 @@ let spaceScan = {
   doorCandidates: [],
   stairCandidates: [],
   completed: false,
+  lockedSuggestion: null,
 };
 
 let lastDynamicEnvCheckMs = 0;
@@ -110,6 +110,13 @@ function isFiringRecoilWindow(now = nowMs()) {
   return lastShot > 0 && (now - lastShot) < FIRE_MOTION_IGNORE_MS;
 }
 
+function isGunAnimBusy(now = nowMs()) {
+  if (state.firing) return true;
+  if ((state.reloadingUntil || 0) > now || state.pumpReloadActive) return true;
+  const lastShot = Math.max(Number(state.lastFireAt || 0), Number(state.lastShotMs || 0));
+  return lastShot > 0 && (now - lastShot) < 450;
+}
+
 function handleFloorMotionEvent(e) {
   if (!state.inGame || state.aiMode !== "indoor") return;
   const ag = e?.accelerationIncludingGravity;
@@ -131,7 +138,6 @@ function handleFloorMotionEvent(e) {
   if (gMag < 3.0) return;
 
   const now = nowMs();
-  // 開火後座力視窗內忽略垂直加速度脈衝，避免射擊震動誤判為爬樓梯步伐
   if (isFiringRecoilWindow(now)) {
     prevVertNegDip = 0;
     return;
@@ -335,7 +341,7 @@ export function manualAdjustSpaceFloor(delta = 1, opts = {}) {
   return { ok: true, floor: f };
 }
 
-// ── V11 輕量鏡頭特徵取樣：天空比例、低光旗標、暖色室內光源、落地門框與階梯橫紋（適配木頭／低對比階梯） ──
+// ── V11 輕量鏡頭特徵取樣：收緊陰天天空門檻，排除室內白牆／日光燈誤判為天空 ──
 function sampleEnvCameraMetrics(force = false) {
   const now = nowMs();
   if (isCameraInSwitchCooldown(now)) return lastCamEnvMetrics;
@@ -378,10 +384,11 @@ function sampleEnvCameraMetrics(force = false) {
         const r = data[idx], g = data[idx + 1], b = data[idx + 2];
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         fullSum += lum;
-        if (r > b + 14 && lum > 55 && lum < 235) warmPixels += 1;
+        if (r > b + 12 && lum > 50 && lum < 235) warmPixels += 1;
 
-        const isBlueSky = b > r + 14 && b > 115 && lum > 95;
-        const isBrightOvercastSky = lum > 205 && Math.abs(r - b) < 16 && b >= r - 6;
+        // 藍天要求明顯偏藍；陰天天空要求高亮度且略偏冷色（避免室內白牆／米白吸頂燈誤判）
+        const isBlueSky = b > r + 18 && b > 125 && lum > 100;
+        const isBrightOvercastSky = lum > 224 && b >= r + 3 && Math.abs(r - g) < 12;
 
         if (x >= 3 && x <= W - 4) {
           rowSum += lum;
@@ -430,7 +437,6 @@ function sampleEnvCameraMetrics(force = false) {
       }
     }
 
-    // 調優樓梯橫紋明暗交替偵測（y=5..16、差值 >= 4.2），兼容木頭樓梯與磨石子階梯
     let stairTransitions = 0;
     let stairStrength = 0;
     let prevSign = 0;
@@ -470,7 +476,7 @@ function sampleEnvCameraMetrics(force = false) {
   return lastCamEnvMetrics;
 }
 
-// ── V11 即時室內 AI 上下樓偵測（解決低頭下樓不反應、上木梯不反應，並杜絕平走／開槍誤觸） ──
+// ── V11 即時室內 AI 上下樓偵測 ──
 export function stepFloorTransitionDetection(now = nowMs()) {
   if (!state.inGame || state.aiMode !== "indoor" || isCameraInSwitchCooldown(now)) {
     if (state.floorTransitionDir && now >= (state.floorTransitionUntil || 0)) {
@@ -483,7 +489,6 @@ export function stepFloorTransitionDetection(now = nowMs()) {
   if (now - lastStairStepCheckMs < 220) return;
   lastStairStepCheckMs = now;
 
-  // 開火中或剛開火 1.8 秒內、以及開鏡／機瞄中且沒看到樓梯時，快速衰減避免後座力與手晃誤觸
   const firingLock = isFiringRecoilWindow(now);
   const cam = sampleEnvCameraMetrics(false);
   const hasStairVisual = Boolean(cam.valid && cam.stairScore >= 5.6 && cam.stairTransitions >= 2);
@@ -508,13 +513,11 @@ export function stepFloorTransitionDetection(now = nowMs()) {
     (p) => p && p.kind === "stairs" && Math.abs(diffDeg(curH, p.headingDeg ?? curH)) <= 62
   );
 
-  // 放寬俯仰角範圍至 -72° ~ +32°，涵蓋低頭看腳下階梯(-58°)與抬頭上樓(+25°)
   const pitch = Number.isFinite(state.pitch) ? state.pitch : 0;
   const stairPitch = pitch >= -72 && pitch <= 32;
   const isLookingDownStairs = pitch <= -24;
   const isLookingUpStairs = pitch >= -12 && pitch <= 32;
 
-  // 沒看到樓梯橫紋且沒對準樓梯口時，嚴格要求連續 3 步以上明顯垂直步伐且非純平走晃動
   const hasVertMotion = (now - lastVertSampleAt < 1400) && recentSteps >= 2;
   const hasStrongStairMotion = (now - lastVertSampleAt < 1200) && recentSteps >= 3 && lastVertPeakVal >= 2.25;
 
@@ -568,7 +571,6 @@ export function stepFloorTransitionDetection(now = nowMs()) {
         const limitTxt = delta > 0 ? `最高 ${formatFloorLabel(maxFloor)}` : `最低 ${formatFloorLabel(minAllowed)}`;
         deps.showToast(`🪜 偵測到${delta > 0 ? "上樓" : "下樓"}動作，但建築範圍已設為${limitTxt}（可於設定 → AI/羅盤調整）`, 2400);
       }
-      // 撞邊界僅緩衝 2 秒，方便剛到 1F/頂樓立刻轉身反方向上下樓
       floorAutoCooldownUntil = now + 2000;
       return;
     }
@@ -582,14 +584,24 @@ export function stepFloorTransitionDetection(now = nowMs()) {
   }
 }
 
-// ── V11 室內／戶外環境 AI 綜合判定（建物位置 + GPS 精度 + 鏡頭天空／室內光特徵） ──
+// ── V11 室內／戶外環境 AI 綜合判定（納入已掃描門框／樓梯加權，降低單純 GPS 精準度誤判） ──
 export function detectEnvironmentSuggestion(forceCamSample = false) {
+  if (spaceScan.active && spaceScan.completed && spaceScan.lockedSuggestion) {
+    state.aiEnvSuggestion = spaceScan.lockedSuggestion;
+    return spaceScan.lockedSuggestion;
+  }
+
   const acc = Number(state.accuracy || 999);
   const hasGps = Boolean(state.hasGps);
   const inBuilding = Boolean(
     Number.isFinite(state.lat) && Number.isFinite(state.lng) && isPointInsideAnyBuilding(state.lat, state.lng)
   );
   const cam = sampleEnvCameraMetrics(forceCamSample);
+
+  const scanPortalCnt = (spaceScan.doorCandidates?.length || 0) + (spaceScan.stairCandidates?.length || 0);
+  const statePortalCnt = (Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [])
+    .filter((p) => p && (p.kind === "door" || p.kind === "stairs")).length;
+  const hasIndoorStructures = scanPortalCnt > 0 || statePortalCnt > 0;
 
   let indoorScore = 0;
   let outdoorScore = 0;
@@ -599,24 +611,29 @@ export function detectEnvironmentSuggestion(forceCamSample = false) {
     indoorScore += 42;
     reasons.push("位於建物輪廓內");
   }
+  if (hasIndoorStructures) {
+    indoorScore += 26;
+    reasons.push("已偵測門框／樓梯結構");
+  }
   if (!hasGps || acc > 26) {
     indoorScore += !hasGps ? 36 : 26;
     reasons.push(!hasGps ? "無戶外 GPS" : `GPS 誤差 ±${Math.round(acc)}m`);
   } else if (acc <= 10 && !inBuilding) {
-    outdoorScore += 32;
-    reasons.push(`GPS 精準 ±${Math.round(acc)}m`);
+    // 透天厝或靠窗室內也常有 ±6m GPS，僅給輕微室外提示，避免壓過室內鏡頭與門框證據
+    outdoorScore += 14;
+    reasons.push(`GPS ±${Math.round(acc)}m`);
   }
 
   if (cam.valid) {
-    if (cam.skyRatio >= 0.24) {
+    if (cam.skyRatio >= 0.30) {
       outdoorScore += 44;
       reasons.push("鏡頭偵測戶外天空");
-    } else if (cam.skyRatio <= 0.04) {
-      indoorScore += 22;
-      if (cam.warmRatio >= 0.25) {
+    } else if (cam.skyRatio <= 0.06) {
+      indoorScore += 24;
+      if (cam.warmRatio >= 0.22) {
         indoorScore += 16;
         reasons.push("室內天花板與暖色光源");
-      } else if (cam.fullMean < 95) {
+      } else if (cam.fullMean < 135) {
         indoorScore += 14;
         reasons.push(cam.lowLight ? "室內低光環境" : "室內亮度特徵");
       }
@@ -627,13 +644,13 @@ export function detectEnvironmentSuggestion(forceCamSample = false) {
   }
 
   if (spaceScan.active && (spaceScan.indoorVotes + spaceScan.outdoorVotes) >= 4) {
-    if (spaceScan.indoorVotes > spaceScan.outdoorVotes) indoorScore += 18;
-    else outdoorScore += 18;
+    if (spaceScan.indoorVotes >= spaceScan.outdoorVotes) indoorScore += 20;
+    else outdoorScore += 20;
   }
 
   const mode = indoorScore >= outdoorScore ? "indoor" : "outdoor";
   const diff = Math.abs(indoorScore - outdoorScore);
-  const confidence = clamp(0.55 + diff / 110, 0.55, 0.96);
+  const confidence = clamp(0.55 + diff / 105, 0.55, 0.96);
   const reason = reasons.length > 0
     ? reasons.slice(0, 2).join(" · ")
     : (mode === "indoor" ? "室內環境特徵吻合" : "室外開闊環境特徵");
@@ -650,7 +667,7 @@ export function detectEnvironmentSuggestion(forceCamSample = false) {
   return state.aiEnvSuggestion;
 }
 
-// ── V11 360° 旋轉掃描、門框 55° 去重與樓梯轉接口紀錄 ──
+// ── V11 360° 旋轉掃描、門框 55° 去重、樓梯轉接口紀錄與掃完多數決鎖定 ──
 export function startSpaceScan360() {
   spaceScan = {
     active: true,
@@ -663,6 +680,7 @@ export function startSpaceScan360() {
     doorCandidates: [],
     stairCandidates: [],
     completed: false,
+    lockedSuggestion: null,
   };
   detectEnvironmentSuggestion(true);
   return getSpaceScanState();
@@ -671,6 +689,7 @@ export function startSpaceScan360() {
 export function stepSpaceScan360(now = nowMs()) {
   if (!spaceScan.active) return getSpaceScanState();
   if (isCameraInSwitchCooldown(now)) return getSpaceScanState();
+  if (spaceScan.completed) return getSpaceScanState();
 
   const curH = Number.isFinite(state.heading) ? state.heading : 0;
   if (spaceScan.lastHeading != null) {
@@ -726,6 +745,24 @@ export function stepSpaceScan360(now = nowMs()) {
     spaceScan.completed = true;
     spaceScan.accumDeg = 360;
     commitScanPortalsToState(now);
+
+    const totalVotes = Math.max(1, spaceScan.indoorVotes + spaceScan.outdoorVotes);
+    const portalEvidence = (spaceScan.doorCandidates.length + spaceScan.stairCandidates.length) >= 2;
+    const finalIndoor = spaceScan.indoorVotes >= spaceScan.outdoorVotes || (portalEvidence && spaceScan.indoorVotes >= totalVotes * 0.4);
+    const winVotes = finalIndoor ? Math.max(spaceScan.indoorVotes, Math.ceil(totalVotes * 0.6)) : spaceScan.outdoorVotes;
+    const lockedConf = Number(clamp(0.62 + (winVotes / totalVotes) * 0.32, 0.62, 0.96).toFixed(2));
+    spaceScan.lockedSuggestion = {
+      mode: finalIndoor ? "indoor" : "outdoor",
+      confidence: lockedConf,
+      reason: finalIndoor
+        ? (portalEvidence ? "360° 掃描鎖定 · 室內門框／樓梯特徵" : "360° 掃描多數決 · 室內環境")
+        : "360° 掃描多數決 · 室外開闊環境",
+      inBuilding: Boolean(state.aiEnvSuggestion?.inBuilding),
+      skyRatio: Number(state.aiEnvSuggestion?.skyRatio || 0),
+      lowLight: Boolean(state.aiLowLight),
+      updatedAt: now,
+    };
+    state.aiEnvSuggestion = spaceScan.lockedSuggestion;
   }
   return getSpaceScanState();
 }
@@ -807,8 +844,12 @@ function commitScanPortalsToState(now = nowMs()) {
 
 export function stopSpaceScan360(commitPortals = true) {
   if (commitPortals) commitScanPortalsToState(nowMs());
+  const finalSug = spaceScan.lockedSuggestion || state.aiEnvSuggestion || detectEnvironmentSuggestion(false);
   spaceScan.active = false;
-  return getSpaceScanState();
+  return {
+    ...getSpaceScanState(),
+    suggestion: finalSug,
+  };
 }
 
 export function getSpaceScanState() {
@@ -820,7 +861,7 @@ export function getSpaceScanState() {
     completed: spaceScan.completed,
     doorCount: spaceScan.doorCandidates.length,
     stairCount: spaceScan.stairCandidates.length,
-    suggestion: state.aiEnvSuggestion || detectEnvironmentSuggestion(false),
+    suggestion: spaceScan.lockedSuggestion || state.aiEnvSuggestion || detectEnvironmentSuggestion(false),
     portals: Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [],
   };
 }
@@ -876,7 +917,7 @@ export function stepDynamicEnvCheck(now = nowMs()) {
   lastDynamicEnvCheckMs = now;
 
   const sug = detectEnvironmentSuggestion(true);
-  if (sug.confidence < 0.68) return;
+  if (sug.confidence < 0.72) return;
 
   const curIsIndoor = state.aiMode === "indoor";
   const wantIndoor = sug.mode === "indoor";
@@ -1263,6 +1304,11 @@ export function stepPersonAiDetection(now) {
       state.aiDetectFailed = false;
       state.aiDetectStatus = "off";
     }
+    return;
+  }
+
+  // 射擊中、剛開火 450ms 內或換彈期間暫停 TF.js 推論，避免與 Three.js 搶 GPU 導致掉幀（保留既有鎖定框）
+  if (isGunAnimBusy(now)) {
     return;
   }
 
