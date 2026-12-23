@@ -1,18 +1,18 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 副本輪替、全台 25 處喪屍據點、個人 30 分鐘冷卻、初高階鑰匙與快速戰鬥 (dungeon.js) [Part 1/2]
-// 1. 擴充全台 25 處固定喪屍清剿據點（已校正花蓮文化局／德興運動場／東大門夜市座標），並串接 OSM 真實多邊形貼合
-// 2. 12H 隨機喪屍據點縮小為半徑 1.5km（合作 PvE · 禁 PvP）
-// 3. 大型突圍／固定喪屍／隨機喪屍改為個人 30 分鐘冷卻，並嚴格檢查全隊冷卻與每人鑰匙持有，杜絕隊長繞過帶入
-// 4. 所有副本皆可對任意倒地玩家施打復活針（無距離限制）；預留副本倒地 30 秒與移出 15m 撤出常數
+// GLOBAL AR HUNT V11 - 副本輪替、全台 25 處校正喪屍據點、道路／門口±1樓出怪與個人冷卻 (dungeon.js) [Part 1/2]
+// 1. 校正全台 12 處跑偏固定喪屍據點座標，並新增 refreshViewportPolygons 支援跨縣市拖曳自動貼邊
+// 2. 12H 1.5km 隨機喪屍據點改採 0.06° 鄉鎮市區固定網格快取，不再以玩家為中心漂移
+// 3. 隨機喪屍室外強制於道路生成；隨機與固定喪屍副本掃描到門口／樓梯通道且有上下樓層時，啟用 ±1 樓出怪
+// 4. 完整保留個人 30 分鐘冷卻、初高階鑰匙組隊檢核、全副本復活針與 30 秒倒地常數
 // ==========================================================
 import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
-import { isPointInsideAnyBuilding, getCachedBuildings } from "./buildings.js?v=11.0";
+import { isPointInsideAnyBuilding } from "./buildings.js?v=11.0";
 import {
   FALLBACK_PARKS, isPointInPolygon, getDistanceToLargeParkBoundary,
   getOsmSites, getOsmStatus, getMilitaryZonesCount, isNearMilitaryZone,
   loadOsmCache, refreshNearbyParkSites as refreshOsmSitesRaw,
-  applyFixedZombiePolygons, refreshFixedZombiePolygons,
+  applyFixedZombiePolygons, refreshFixedZombiePolygons, refreshPolygonsForViewport,
   pickRoadsidePoint,
 } from "./parks_data.js?v=10.0";
 import {
@@ -57,7 +57,6 @@ export const ZOMBIE_DAILY_MAX = 3;
 export const ZOMBIE_MAX_ROUNDS = 3;
 export const REVIVE_SYRINGE_COOLDOWN_MS = 3 * 60 * 1000;
 
-// ── V11 個人 30 分鐘副本冷卻（突圍／固定喪屍／隨機喪屍）與副本 30 秒倒地等待 ──
 export const PERSONAL_DUNGEON_CD_MS = 30 * 60 * 1000;
 export const DUNGEON_DOWN_WAIT_MS = 30 * 1000;
 export const DUNGEON_DOWN_MOVE_EXIT_M = 15;
@@ -84,36 +83,35 @@ function mkFixedZombieSite(id, name, lat, lng, radiusM = 140) {
   };
 }
 
-// ── 全台 25 處固定喪屍清剿據點（含花蓮文化局／德興運動場／東大門夜市校正座標） ──
+// ── 全台 25 處固定喪屍清剿據點（已全面校正 12 處外縣市＋3 處花蓮座標） ──
 export const OPEN_ZOMBIE_CLEAR_SITES = [
-  mkFixedZombieSite("open_zombie_kl_culture",      "基隆市文化／海洋廣場",       25.1317, 121.7426, 110),
-  mkFixedZombieSite("open_zombie_tp_liberty",      "中正紀念堂自由廣場",         25.0344, 121.5217, 160),
-  mkFixedZombieSite("open_zombie_tp_tmc",          "台北流行音樂中心戶外廣場",   25.0525, 121.5987, 130),
-  mkFixedZombieSite("open_zombie_nt_civic",        "新北市市民廣場（板橋）",     25.0123, 121.4654, 130),
-  mkFixedZombieSite("open_zombie_nt_xinzhuang",    "新莊體育園區陽光草坪",       25.0410, 121.4480, 150),
-  mkFixedZombieSite("open_zombie_ty_arts",         "桃園藝文廣場",               25.0165, 121.3005, 140),
-  mkFixedZombieSite("open_zombie_ty_stadium",      "桃園市立田徑場／巨蛋廣場",   24.9946, 121.3204, 150),
-  mkFixedZombieSite("open_zombie_hc_stadium",      "新竹市立體育場廣場",         24.7995, 120.9781, 130),
-  mkFixedZombieSite("open_zombie_hcc_stadium",     "新竹縣體育場廣場（竹北）",   24.8226, 121.0209, 150),
-  mkFixedZombieSite("open_zombie_ml_stadium",      "苗栗縣立體育場",             24.5572, 120.8225, 140),
-  mkFixedZombieSite("open_zombie_tc_civic",        "台中市民廣場（草悟道）",     24.1510, 120.6638, 130),
-  mkFixedZombieSite("open_zombie_tc_wenxin",       "台中文心森林公園圓滿劇場",   24.1456, 120.6463, 140),
-  mkFixedZombieSite("open_zombie_ch_stadium",      "彰化縣立體育場",             24.0694, 120.5567, 150),
-  mkFixedZombieSite("open_zombie_ntou_stadium",    "南投縣立體育場",             23.9116, 120.6869, 140),
-  mkFixedZombieSite("open_zombie_yl_stadium",      "雲林縣立斗六體育場",         23.7024, 120.5335, 140),
-  mkFixedZombieSite("open_zombie_cy_stadium",      "嘉義市立體育場",             23.4735, 120.4619, 140),
-  mkFixedZombieSite("open_zombie_tn_stadium",      "台南市立體育場廣場",         22.9794, 120.2054, 150),
-  mkFixedZombieSite("open_zombie_kh_culture",      "高雄市文化中心圓形廣場",     22.6270, 120.3175, 140),
-  mkFixedZombieSite("open_zombie_kh_national",     "高雄國家體育場（世運廣場）", 22.7029, 120.2949, 160),
-  mkFixedZombieSite("open_zombie_pt_stadium",      "屏東縣立體育場／千禧廣場",   22.6713, 120.4912, 140),
-  mkFixedZombieSite("open_zombie_il_zhongxing",    "宜蘭中興文化創意園區廣場",   24.6889, 121.7736, 140),
-  mkFixedZombieSite("open_zombie_tt_tiehua",       "台東鐵花村／鐵道藝術村草坪", 22.7524, 121.1476, 130),
-  mkFixedZombieSite("open_zombie_hualien_culture", "花蓮縣文化局廣場",           23.9888, 121.6296, 120),
-  mkFixedZombieSite("open_zombie_hualien_dexing",  "花蓮德興運動場",             24.0033, 121.5835, 150),
-  mkFixedZombieSite("open_zombie_hualien_dongdamen","花蓮東大門夜市廣場",        23.9739, 121.6110, 140),
+  mkFixedZombieSite("open_zombie_kl_culture",       "基隆市文化／海洋廣場",       25.1306, 121.7443, 110),
+  mkFixedZombieSite("open_zombie_tp_liberty",       "中正紀念堂自由廣場",         25.0344, 121.5217, 160),
+  mkFixedZombieSite("open_zombie_tp_tmc",           "台北流行音樂中心戶外廣場",   25.0525, 121.5987, 130),
+  mkFixedZombieSite("open_zombie_nt_civic",         "新北市市民廣場（板橋）",     25.0123, 121.4654, 130),
+  mkFixedZombieSite("open_zombie_nt_xinzhuang",     "新莊體育園區陽光草坪",       25.0410, 121.4480, 150),
+  mkFixedZombieSite("open_zombie_ty_arts",          "桃園藝文廣場",               25.0165, 121.3005, 140),
+  mkFixedZombieSite("open_zombie_ty_stadium",       "桃園市立田徑場／巨蛋廣場",   24.9935, 121.3248, 150),
+  mkFixedZombieSite("open_zombie_hc_stadium",       "新竹市立體育場廣場",         24.8010, 120.9818, 120),
+  mkFixedZombieSite("open_zombie_hcc_stadium",      "新竹縣體育場廣場（竹北）",   24.8211, 121.0185, 150),
+  mkFixedZombieSite("open_zombie_ml_stadium",       "苗栗縣立體育場",             24.5596, 120.8323, 140),
+  mkFixedZombieSite("open_zombie_tc_civic",         "台中市民廣場（草悟道）",     24.1501, 120.6636, 130),
+  mkFixedZombieSite("open_zombie_tc_wenxin",        "台中文心森林公園圓滿劇場",   24.1458, 120.6443, 140),
+  mkFixedZombieSite("open_zombie_ch_stadium",       "彰化縣立體育場",             24.0694, 120.5567, 150),
+  mkFixedZombieSite("open_zombie_ntou_stadium",     "南投縣立體育場",             23.9116, 120.6815, 140),
+  mkFixedZombieSite("open_zombie_yl_stadium",       "雲林縣立斗六體育場",         23.6952, 120.5292, 140),
+  mkFixedZombieSite("open_zombie_cy_stadium",       "嘉義市立體育場",             23.4735, 120.4619, 140),
+  mkFixedZombieSite("open_zombie_tn_stadium",       "台南市立體育場廣場",         22.9781, 120.2066, 150),
+  mkFixedZombieSite("open_zombie_kh_culture",       "高雄市文化中心圓形廣場",     22.6270, 120.3175, 140),
+  mkFixedZombieSite("open_zombie_kh_national",      "高雄國家體育場（世運廣場）", 22.7029, 120.2949, 160),
+  mkFixedZombieSite("open_zombie_pt_stadium",       "屏東縣立體育場／屏東公園",   22.6752, 120.4932, 140),
+  mkFixedZombieSite("open_zombie_il_zhongxing",     "宜蘭中興文化創意園區廣場",   24.6889, 121.7736, 140),
+  mkFixedZombieSite("open_zombie_tt_tiehua",        "台東鐵花村／鐵道藝術村草坪", 22.7517, 121.1466, 130),
+  mkFixedZombieSite("open_zombie_hualien_culture",  "花蓮縣文化局廣場",           23.9888, 121.6296, 120),
+  mkFixedZombieSite("open_zombie_hualien_dexing",   "花蓮德興運動場",             24.0033, 121.5835, 150),
+  mkFixedZombieSite("open_zombie_hualien_dongdamen","花蓮東大門夜市廣場",         23.9739, 121.6110, 140),
 ];
 
-// 可賣錢的廢物／雜物掉落池（與 shop.js 一致）
 const JUNK_DROP_TABLE = [
   { id: "junk_scrap_metal",   kind: "junk", tier: 1, icon: "🔩", name: "生鏽廢鐵片",   sellCoins: 15, weight: 0.25 },
   { id: "junk_broken_radio",  kind: "junk", tier: 1, icon: "📻", name: "損壞對講機",   sellCoins: 22, weight: 0.30 },
@@ -389,7 +387,6 @@ function getOnlinePartyMates(playerState, now = ctx.now()) {
   return mates;
 }
 
-// 嚴格檢核全隊個人冷卻與「每人皆須持有對應鑰匙」規則，防止隊長帶冷卻中隊員繞過
 export function checkPartyPersonalCooldown(playerState, modeId, site, useKey = false, now = ctx.now()) {
   const cdKey = getPersonalCooldownKey(modeId, site);
   const keyMeta = getRequiredKeyMeta(getSiteVariant(site, now)?.difficulty || "normal", modeId);
@@ -463,14 +460,14 @@ export function getZombieZoneDoc(zoneId) {
   return zombieZoneDocsMap.get(zoneId) || zombieZoneDocsMap.get(makeSafeDocId(zoneId)) || null;
 }
 
-// ── 取得當期 12H 半徑 1.5km 隨機喪屍據點（依地理格＋日期＋上下半日自動對齊共識中心點） ──
+// ── 取得當期 12H 半徑 1.5km 隨機喪屍據點（依 0.06° 市／區／鄉鎮固定網格生成，不隨玩家移動漂移） ──
 export function getCurrentRandomZombieZone(playerState = ctx.getState?.(), now = ctx.now()) {
   const st = playerState;
   if (!st || !Number.isFinite(st.lat) || !Number.isFinite(st.lng)) return null;
   const win = getRandomZombieWindowInfo(now);
-  const geoCell = st.geoCell || `${Math.floor(st.lat * 10)}_${Math.floor(st.lng * 10)}`;
-  const bldgs = getCachedBuildings?.() || [];
-  const sig = `${geoCell}|${win.windowKey}|${bldgs.length > 0 ? 1 : 0}`;
+  const gx = Math.floor(st.lat / 0.06);
+  const gy = Math.floor(st.lng / 0.06);
+  const sig = `tw_${gx}_${gy}|${win.windowKey}`;
 
   if (!cachedRandomZombieZone || cachedRandomZoneSig !== sig) {
     const osm = getOsmSites();
@@ -478,9 +475,6 @@ export function getCurrentRandomZombieZone(playerState = ctx.getState?.(), now =
     const avoidSites = [...parks, ...OPEN_ZOMBIE_CLEAR_SITES];
     cachedRandomZombieZone = buildRandomZombieZone(st.lat, st.lng, {
       now,
-      geoCell,
-      regionName: st.countryName || "LOCAL",
-      buildings: bldgs,
       avoidSites,
     });
     cachedRandomZoneSig = sig;
@@ -511,7 +505,6 @@ export function isPlayerInRandomZombieRange(playerState = ctx.getState?.(), now 
   return { inRange: distM <= (zone.radiusM || RANDOM_ZOMBIE_RADIUS_M), zone, distM };
 }
 
-// ── 副本模式與全副本通用復活針輔助介面 ──
 export function isZombieDungeonMode(playerState) {
   const st = playerState || ctx.getState?.();
   if (!st) return false;
@@ -525,7 +518,6 @@ export function isZombieDungeonMode(playerState) {
   return false;
 }
 
-// 所有副本內皆可對「所有倒地玩家」使用復活針（不限是否同隊、無距離限制）
 export function getReviveSyringeCandidates(playerState, now = ctx.now()) {
   const st = playerState || ctx.getState?.();
   if (!st || !st.inDungeon) return [];
@@ -558,7 +550,6 @@ export function getReviveSyringeCandidates(playerState, now = ctx.now()) {
   return list;
 }
 
-// 副本死亡失敗判定：單人副本死亡即失敗（等候 30 秒救援窗）；組隊副本需全隊團滅才失敗
 export function checkDungeonFailCondition(playerState, now = ctx.now()) {
   const st = playerState || ctx.getState?.();
   if (!st || !st.inDungeon || !st.dungeon) return { failed: false, isSolo: true };
@@ -574,7 +565,7 @@ export function checkDungeonFailCondition(playerState, now = ctx.now()) {
   return { failed: !anyMateAlive, isSolo: false };
 }
 
-// ── 室內 360° 跨樓層生怪分配（嚴格遵守建築 [minBasement, maxFloor]，絕不超出最高樓層） ──
+// ── 室內 360° 跨樓層生怪與隨機／固定喪屍道路＋門口通道 ±1 樓出怪控制 ──
 function clampFloorToBounds(rawFloor, maxFloor, minBasement) {
   const maxF = Math.max(1, Math.round(Number(maxFloor) || 1));
   const minB = Math.max(0, Math.round(Number(minBasement) || 0));
@@ -590,7 +581,42 @@ function pickAdjacentFloor(curFloor, maxFloor, minBasement, dir) {
   return clampFloorToBounds(target, maxFloor, minBasement);
 }
 
-function assignIndoorMobFloors(mobs, playerState) {
+function buildZombieSpawnOptions(playerState, centerLat, centerLng, isRandomZombie = false) {
+  const isIndoor = playerState?.aiMode === "indoor";
+  const maxF = Math.max(1, Math.round(Number(playerState?.maxFloor || 1)));
+  const minB = Math.max(0, Math.round(Number(playerState?.minBasement || 0)));
+  const curF = isIndoor ? clampFloorToBounds(playerState?.floor || 1, maxF, minB) : 1;
+  const portals = (Array.isArray(playerState?.aiEntryPortals) ? playerState.aiEntryPortals : [])
+    .filter((p) => p && (p.kind === "door" || p.kind === "stairs"));
+  const canUp = isIndoor && curF < maxF;
+  const canDown = isIndoor && ((minB > 0 && curF > -minB) || curF > 1);
+  const canUsePortalFloors = isIndoor && portals.length > 0 && (canUp || canDown);
+
+  return {
+    isZombieHordeMob: false,
+    pickSpawnPos: (_kind, idx) => {
+      // 有掃描到門口／樓梯通道且建築有上下樓層：部分喪屍從通道 ±1 樓生成再上下樓追擊
+      if (canUsePortalFloors && (idx % 3 === 1 || idx % 3 === 2)) {
+        const portal = portals[idx % portals.length];
+        const dir = (idx % 3 === 1 && canDown) ? -1 : (canUp ? 1 : -1);
+        const targetF = pickAdjacentFloor(curF, maxF, minB, dir);
+        const bear = typeof portal?.headingDeg === "number"
+          ? normDeg(portal.headingDeg + (Math.random() * 20 - 10))
+          : Math.random() * 360;
+        const pos = offsetLatLng(centerLat, centerLng, 10 + Math.random() * 8, bear);
+        return { lat: pos.lat, lng: pos.lng, floor: targetF };
+      }
+      // 隨機喪屍副本在室外時，強制只在道路上生成
+      if (isRandomZombie && !isIndoor) {
+        const rp = pickRoadsidePoint(centerLat, centerLng, 16, 38);
+        return { lat: rp.lat, lng: rp.lng, floor: 1 };
+      }
+      return { floor: curF };
+    },
+  };
+}
+
+function assignIndoorMobFloors(mobs, playerState, opts = null) {
   if (!Array.isArray(mobs) || !playerState) return mobs;
   const isIndoor = playerState.aiMode === "indoor";
   const maxF = Math.max(1, Math.round(Number(playerState.maxFloor || 1)));
@@ -602,6 +628,17 @@ function assignIndoorMobFloors(mobs, playerState) {
       if (!m) return;
       m.floor = 1;
       m.spawnFloor = 1;
+      m.floorTransitionDir = "";
+      m.floorTransitionUntil = 0;
+    });
+    return mobs;
+  }
+
+  if (opts?.preserveAssignedFloors) {
+    mobs.forEach((m) => {
+      if (!m) return;
+      m.floor = m.isBoss || m.isNest ? curF : clampFloorToBounds(m.floor ?? curF, maxF, minB);
+      m.spawnFloor = m.floor;
       m.floorTransitionDir = "";
       m.floorTransitionUntil = 0;
     });
@@ -642,7 +679,8 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
     : 1;
 
   if (modeId === "zombie") {
-    const zMobs = buildZombieWaveMobs(wave, siteLat, siteLng, safeFloor, now);
+    const spawnOpts = buildZombieSpawnOptions(st, siteLat, siteLng, false);
+    const zMobs = buildZombieWaveMobs(wave, siteLat, siteLng, safeFloor, now, spawnOpts);
     zMobs.forEach((m) => { m.isZombieHordeMob = false; m.isFixedZombieMob = true; });
     if (wave === 1) {
       const site = st?.dungeon?.site;
@@ -660,13 +698,14 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
       nest.dmgTakenMult = ph.dmgTakenMult;
       zMobs.unshift(nest);
     }
-    return assignIndoorMobFloors(zMobs, st);
+    return assignIndoorMobFloors(zMobs, st, { preserveAssignedFloors: true });
   }
 
   if (modeId === "random_zombie") {
-    const rMobs = buildZombieWaveMobs(wave, siteLat, siteLng, safeFloor, now);
+    const spawnOpts = buildZombieSpawnOptions(st, siteLat, siteLng, true);
+    const rMobs = buildZombieWaveMobs(wave, siteLat, siteLng, safeFloor, now, spawnOpts);
     rMobs.forEach((m) => { m.isZombieHordeMob = false; m.isRandomZombieMob = true; });
-    return assignIndoorMobFloors(rMobs, st);
+    return assignIndoorMobFloors(rMobs, st, { preserveAssignedFloors: true });
   }
 
   if (modeId === "extraction") {
@@ -676,7 +715,6 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
   return assignIndoorMobFloors(coreMobs, st);
 }
 
-// ── 尋找無牆體阻擋的切線繞行方向（±45° / ±90° / 180°） ──
 function findClearSlidePos(fromLat, fromLng, baseBear, stepM, checkBuilding) {
   const offsets = [45, -45, 90, -90, 135, -135, 180];
   for (let i = 0; i < offsets.length; i++) {
@@ -688,7 +726,6 @@ function findClearSlidePos(fromLat, fromLng, baseBear, stepM, checkBuilding) {
   return offsetLatLng(fromLat, fromLng, stepM, normDeg(baseBear + 90));
 }
 
-// ── 殭屍防磁鐵貼臉、敵怪防卡牆、防重疊、上下樓轉場標記與 PvE 異層 18 秒防呆拉怪 ──
 function stepMobAntiStuckAndFloorClimb(state, now, dt) {
   const mobs = Array.isArray(state?.dungeonEnemies) ? state.dungeonEnemies : [];
   if (mobs.length === 0) {
@@ -1248,6 +1285,11 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
   return res;
 }
 
+// 供 map.js 於地圖拖曳／縮放停止時呼叫，自動補抓外縣市大型公園與固定喪屍真實多邊形
+export async function refreshViewportPolygons(centerLat, centerLng) {
+  return refreshPolygonsForViewport(centerLat, centerLng, OPEN_ZOMBIE_CLEAR_SITES, () => ctx.onSitesUpdated?.());
+}
+
 export function getDungeonStats() {
   return {
     osmCount: getOsmSites().length,
@@ -1413,7 +1455,6 @@ export function getSiteVariant(site, now = ctx.now()) {
   return DUNGEON_VARIANTS.find((v) => v.id === vid) || DUNGEON_VARIANTS[0];
 }
 
-// ── 鑰匙更名分流：初階鑰匙（訊號塔／攻堅普困／隨機喪屍）與高階鑰匙（地獄／突圍／固定喪屍） ──
 export function getRequiredKeyMeta(difficulty, modeId = "") {
   const isHigh = difficulty === "hell" || modeId === "extraction" || modeId === "zombie";
   if (isHigh) {
@@ -1534,7 +1575,10 @@ export function canJoinActiveSlot(site, playerState, now = ctx.now()) {
   return { ok: true, hasTeamSlot: true, slot };
 }
 // ==========================================================
-// GLOBAL AR HUNT V11 - 副本輪替、全台 25 處喪屍據點、個人 30 分鐘冷卻、初高階鑰匙與快速戰鬥 (dungeon.js) [Part 2/2]
+// GLOBAL AR HUNT V11 - 副本輪替、全台 25 處校正喪屍據點、道路／門口±1樓出怪與個人冷卻 (dungeon.js) [Part 2/2]
+// 1. 固定喪屍與 12H 隨機喪屍後續補波皆套用 buildZombieSpawnOptions（室外鎖道路／掃到門口通道啟用 ±1 樓出怪）
+// 2. 巡邏載具攻擊補上室內嚴格同樓層檢核，杜絕跨樓層砲擊傷害
+// 3. 完整保留雲端進度同步、個人 30 分鐘冷卻、初高階鑰匙組隊檢核、快速戰鬥 3 輪與 NPC 委託
 // ==========================================================
 
 // ── 喪屍據點（固定母巢 PvPvE / 12H 1.5km 隨機合作 PvE）雲端進度同步與結算 ──
@@ -1649,7 +1693,6 @@ function settleFixedZombieNestClear(st, dg, nestMob) {
   const totalScore = Math.max(myScore, Number(dg.sharedScore || 0));
   const medalNestBonus = 1 + Math.max(0, Number(st.medalPerks?.nestBonus || 0));
 
-  // 防偷雞機制：場內存活且具輸出貢獻者依比例領取保底獎勵，另於現場掉落高階實體箱供 PvP 爭奪
   if (!dg.site?.isTest && !st.devTestMode && (myDmg > 0 || myScore > 0) && st.hp > 0) {
     const rw = calcCoopClearReward(myScore || myDmg, totalScore || Math.max(1, nestMob?.maxHp || 2200), { coins: 320, pts: 45 });
     const finalCoins = Math.round(rw.coins * medalNestBonus);
@@ -1696,7 +1739,6 @@ function settleRandomZombieZoneClear(st, dg) {
     const tb = st.tierBlueprints || (st.tierBlueprints = { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 });
     if (rw.ratio >= 0.25) tb.t3 = Number(tb.t3 || 0) + 1;
     else tb.t2 = Number(tb.t2 || 0) + 1;
-    // 僅於取得額外清剿獎勵時，計入「隨機喪屍據點清剿完成」成就 1 次
     ctx.onMissionProgress?.("random_zombie_clear", 1);
     ctx.playTone?.("loot");
     ctx.showToast?.(
@@ -1733,9 +1775,10 @@ function stepFixedZombieNestMode(state, now) {
       ? clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0)
       : 1;
     const freshNest = createZombieNestMob(site.lat, site.lng, dg.teamCount || 1, activeFloor, now, site.unlockKills || FIXED_NEST_UNLOCK_KILLS);
-    const waveMobs = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now);
+    const spawnOpts = buildZombieSpawnOptions(state, state.lat, state.lng, false);
+    const waveMobs = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now, spawnOpts);
     waveMobs.forEach((m) => { m.isZombieHordeMob = false; m.isFixedZombieMob = true; });
-    state.dungeonEnemies = assignIndoorMobFloors([freshNest, ...waveMobs], state);
+    state.dungeonEnemies = assignIndoorMobFloors([freshNest, ...waveMobs], state, { preserveAssignedFloors: true });
     ctx.showToast?.(`🥚 新一輪喪屍母巢於「${site.name}」孵化中！累積擊殺解鎖護膜`, 2800);
     return;
   }
@@ -1746,9 +1789,10 @@ function stepFixedZombieNestMode(state, now) {
     const activeFloor = state.aiMode === "indoor"
       ? clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0)
       : 1;
-    const nextWave = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now);
+    const spawnOpts = buildZombieSpawnOptions(state, state.lat, state.lng, false);
+    const nextWave = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now, spawnOpts);
     nextWave.forEach((m) => { m.isZombieHordeMob = false; m.isFixedZombieMob = true; });
-    assignIndoorMobFloors(nextWave, state);
+    assignIndoorMobFloors(nextWave, state, { preserveAssignedFloors: true });
     state.dungeonEnemies.push(...nextWave);
     ctx.showToast?.(`🧟 固定據點第 ${dg.wave} 波護衛屍潮來襲！`, 2000);
   }
@@ -1793,9 +1837,10 @@ function stepRandomZombieCoopMode(state, now) {
       const activeFloor = state.aiMode === "indoor"
         ? clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0)
         : 1;
-      const nextWave = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now);
+      const spawnOpts = buildZombieSpawnOptions(state, state.lat, state.lng, true);
+      const nextWave = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now, spawnOpts);
       nextWave.forEach((m) => { m.isZombieHordeMob = false; m.isRandomZombieMob = true; });
-      assignIndoorMobFloors(nextWave, state);
+      assignIndoorMobFloors(nextWave, state, { preserveAssignedFloors: true });
       state.dungeonEnemies.push(...nextWave);
       ctx.showToast?.(`☣️ 區域清剿第 ${dg.wave} 波來襲（合作進度 ${dg.sharedKills}/${clearGoal}）`, 2000);
     }
@@ -1815,7 +1860,6 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
     return { ok: true, runId: `test_${now}_${Math.random().toString(36).slice(2, 7)}`, consumedKey: false, consumedKeyId: null, prevCooldownUntil: 0 };
   }
 
-  // 1) 12H 半徑 1.5km 隨機喪屍據點（單人／組隊皆可；個人 30 分鐘冷卻；初階鑰匙全員各自扣除）
   if (site.isRandomZombieZone) {
     const dist = distMeters(playerState.lat, playerState.lng, site.lat, site.lng);
     const maxR = site.radiusM || RANDOM_ZOMBIE_RADIUS_M;
@@ -1837,7 +1881,6 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
     };
   }
 
-  // 2) 固定喪屍清剿據點（單人／組隊皆可；OSM 多邊形邊界 5m 內或半徑內；個人 30 分鐘冷卻；高階鑰匙）
   if (site.isZombieClearSite) {
     const hasPoly = Array.isArray(site.polygon) && site.polygon.length >= 3;
     const dist = hasPoly
@@ -1863,7 +1906,6 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
     };
   }
 
-  // 3) 大型公園突圍（單人／組隊皆可；任一邊界 3m 內；個人 30 分鐘冷卻；高階鑰匙）
   if (site.isLargePark || modeId === "extraction") {
     const dist = getDistanceToLargeParkBoundary(playerState.lat, playerState.lng, site);
     if (dist > EXTRACTION_ENTRANCE_OPEN_M) {
@@ -1880,7 +1922,6 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
     };
   }
 
-  // 4) 中小型公園（訊號塔／攻堅戰）與空投
   const dist = distMeters(playerState.lat, playerState.lng, site.lat, site.lng);
   if (dist > SITE_OPEN_M) return { ok: false, error: `需走近至 ${SITE_OPEN_M}m 內才可開啟副本（目前 ${dist.toFixed(1)}m）` };
   if (site.isAirdrop) return { ok: true, runId: `air_${now}_${Math.random().toString(36).slice(2, 7)}`, consumedKey: false, consumedKeyId: null, prevCooldownUntil: 0 };
@@ -1898,7 +1939,6 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
     if (!playerState.devTestMode && Number(playerState.inv?.[keyMeta.keyId] || 0) <= 0) {
       return { ok: false, error: `${keyMeta.name}不足` };
     }
-    // 組隊使用鑰匙跳過冷卻：全體線上隊員皆須各自持有對應鑰匙
     const mates = getOnlinePartyMates(playerState, now);
     const missingMates = mates.filter((m) => Number(m?.inv?.[keyMeta.keyId] ?? m?.keyCounts?.[keyMeta.keyId] ?? 0) <= 0);
     if (missingMates.length > 0) {
@@ -1943,7 +1983,6 @@ export async function releaseSiteSlot(db, fb, site, playerState, cleared, prevCo
   const modeId = playerState?.dungeon?.modeId || (site.isLargePark ? "extraction" : (site.isZombieClearSite ? "zombie" : (site.isRandomZombieZone ? "random_zombie" : "")));
   const isExtraction = Boolean(site.isLargePark || modeId === "extraction");
 
-  // 大型突圍／固定喪屍／隨機喪屍：無論死亡、退出或成功撤離，皆寫入該玩家個人 30 分鐘冷卻
   if (!site.isTest && (isExtraction || site.isZombieClearSite || site.isRandomZombieZone)) {
     setPersonalDungeonCooldown(playerState, modeId, site, now);
   }
@@ -2174,7 +2213,6 @@ function stepZombieHordeMode(state, now) {
   }
 }
 
-// ── V11 遭遇戰（快速戰鬥：強制單人進場、每日上限 3 次、每輪 60 秒共 3 輪、死亡即結束） ──
 function spawnSkirmishRoundMobs(st, round, now) {
   const pool = round >= 3
     ? ["grunt", "rusher", "flanker", "drone", "wardog"]
@@ -2935,7 +2973,10 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
   }
   if (!Array.isArray(v9Scene.vehicles) || v9Scene.vehicles.length === 0) return;
 
+  const isIndoor = state.aiMode === "indoor";
+  const myFloor = isIndoor ? clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0) : 1;
   const playerAlive = !state.manualRevivePending && now >= (state.deadUntil || 0) && !(state.inDungeon && state.dungeon?.spectating);
+
   for (const veh of v9Scene.vehicles) {
     if (!veh || veh.hp <= 0) continue;
     const dist = distMeters(veh.lat, veh.lng, state.lat, state.lng);
@@ -2979,7 +3020,8 @@ export function stepV9Scene(state, now = ctx.now(), dt = 0.05) {
     veh.lat = nextPos.lat; veh.lng = nextPos.lng; veh.dispLat = veh.lat; veh.dispLng = veh.lng;
     veh.turretHeading = lerpAngle(veh.turretHeading ?? veh.heading, bearToPlayer, Math.min(1, dt * 2.8));
 
-    if (playerAlive && !state.shieldOn && !state.vehicleShieldOn && now >= (state.forcedShieldUntil || 0) && dist <= (veh.range || 80)) {
+    const sameFloor = !isIndoor || Math.round(Number(veh.floor ?? 1)) === myFloor;
+    if (sameFloor && playerAlive && !state.shieldOn && !state.vehicleShieldOn && now >= (state.forcedShieldUntil || 0) && dist <= (veh.range || 80)) {
       if (veh.rapidFire) {
         if (now >= (veh.nextAttackAt || 0) && Math.abs(diffDeg(veh.turretHeading, bearToPlayer)) <= 28) {
           veh.recoilUntil = now + 140;
