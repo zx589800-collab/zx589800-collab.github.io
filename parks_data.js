@@ -1,14 +1,16 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 全台 32 大公園座標校正、美崙山保底防漂移、排除固定喪屍據點與道路貼邊系統 (parks_data.js)
+// GLOBAL AR HUNT V11 - 全台 32 大公園、嚴格 >=15 公頃真實多邊形檢核、固定喪屍據點多邊形貼合與道路貼邊 (parks_data.js)
 // 更新：
-// 1. 排除德興運動場、文化局廣場、東大門夜市等固定喪屍據點，避免被 OSM 誤判成大型突圍公園
-// 2. 收緊保底大型公園比對半徑（450m）與多邊形偏移檢核（<=350m），徹底修復美崙山生態公園偶發消失或飄移問題
-// 3. 更新快取鍵（v11_parks_fixed3）立即清除舊快取，保留 2km 掃描、Photon 反查與 OSRM 道路貼邊
+// 1. 移除 Math.max(15, exactHa) 面積灌水，非保底 OSM 公園須經真實多邊形驗證 >= 15 公頃才列為大型突圍
+// 2. 排除德興運動公園與全台 25 處固定喪屍據點（已校正花蓮文化局／德興／東大門座標），更新快取鍵清掉舊誤判
+// 3. 新增 refreshFixedZombiePolygons / applyFixedZombiePolygons，為固定喪屍清剿據點套用 OSM 真實多邊形貼合且不飄移
 // ==========================================================
 import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v11_parks_fixed3";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v11_parks_fixed4";
+const ZOMBIE_POLY_CACHE_KEY = "ar_osm_zombie_polys_v11_1";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const ZOMBIE_POLY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
 const FAIL_COOLDOWN_MS = 60 * 1000;
 const SMALL_PARK_SCAN_M = 2000;
@@ -35,12 +37,34 @@ const MILITARY_RE = /營區|軍營|軍事|基地|部隊|指揮部|憲兵|空軍|
 const COMMUNITY_HALL_RE = /活動中心|聚會所|集會所|里民|社區中心|文化館|體育館/i;
 const PHOTON_NOISE_RE = /停車場|停車|公車|客運|車站|轉運站|站$|路$|街$|巷$|弄$|號$|診所|藥局|超商|飯店|旅館|民宿|餐廳|咖啡|銀行|郵局|國小|國中|高中|大學|幼稚園|幼兒園/i;
 
-// 固定喪屍清剿據點排除清單（避免 OSM 將德興運動場等場域誤判為大型公園突圍）
-const FIXED_ZOMBIE_SITE_RE = /德興運動場|德興體育場|花蓮縣立體育場|文化局廣場|東大門夜市/i;
+// 固定喪屍清剿據點排除清單（避免 OSM 將德興運動公園／文化局／全台體育場與廣場誤判為突圍公園）
+const FIXED_ZOMBIE_SITE_RE = /德興運動場|德興運動公園|德興體育場|花蓮縣立體育場|花蓮縣文化局|文化局廣場|東大門夜市|自由廣場|中正紀念堂|台北流行音樂中心|新北市市民廣場|新莊體育|桃園藝文廣場|桃園市立田徑場|新竹市立體育場|新竹縣體育場|苗栗縣立體育場|台中市民廣場|文心森林公園|彰化縣立體育場|南投縣立體育場|斗六體育場|嘉義市立體育場|台南市立體育場|高雄市文化中心|高雄國家體育場|世運主場館|屏東縣立體育場|中興文化創意園區|鐵花村/i;
 const FIXED_ZOMBIE_EXCLUSION_ZONES = [
-  { lat: 23.9974, lng: 121.5945, radiusM: 320 }, // 花蓮德興運動場
-  { lat: 23.9888, lng: 121.6226, radiusM: 200 }, // 花蓮縣文化局廣場
-  { lat: 23.9737, lng: 121.6114, radiusM: 200 }, // 花蓮東大門夜市廣場
+  { lat: 25.1317, lng: 121.7426, radiusM: 180 }, // 基隆文化／海洋廣場
+  { lat: 25.0344, lng: 121.5217, radiusM: 240 }, // 中正紀念堂自由廣場
+  { lat: 25.0525, lng: 121.5987, radiusM: 200 }, // 台北流行音樂中心
+  { lat: 25.0123, lng: 121.4654, radiusM: 190 }, // 新北市市民廣場
+  { lat: 25.0410, lng: 121.4480, radiusM: 240 }, // 新莊體育園區
+  { lat: 25.0165, lng: 121.3005, radiusM: 200 }, // 桃園藝文廣場
+  { lat: 24.9946, lng: 121.3204, radiusM: 220 }, // 桃園市立田徑場
+  { lat: 24.7995, lng: 120.9781, radiusM: 180 }, // 新竹市立體育場
+  { lat: 24.8226, lng: 121.0209, radiusM: 220 }, // 新竹縣體育場
+  { lat: 24.5572, lng: 120.8225, radiusM: 220 }, // 苗栗縣立體育場
+  { lat: 24.1510, lng: 120.6638, radiusM: 190 }, // 台中市民廣場
+  { lat: 24.1456, lng: 120.6463, radiusM: 220 }, // 台中文心森林公園
+  { lat: 24.0694, lng: 120.5567, radiusM: 220 }, // 彰化縣立體育場
+  { lat: 23.9116, lng: 120.6869, radiusM: 220 }, // 南投縣立體育場
+  { lat: 23.7024, lng: 120.5335, radiusM: 220 }, // 雲林縣立斗六體育場
+  { lat: 23.4735, lng: 120.4619, radiusM: 220 }, // 嘉義市立體育場
+  { lat: 22.9794, lng: 120.2054, radiusM: 220 }, // 台南市立體育場
+  { lat: 22.6270, lng: 120.3175, radiusM: 200 }, // 高雄市文化中心
+  { lat: 22.7029, lng: 120.2949, radiusM: 260 }, // 高雄國家體育場
+  { lat: 22.6713, lng: 120.4912, radiusM: 220 }, // 屏東縣立體育場
+  { lat: 24.6889, lng: 121.7736, radiusM: 220 }, // 宜蘭中興文創園區
+  { lat: 22.7524, lng: 121.1476, radiusM: 190 }, // 台東鐵花村草坪
+  { lat: 23.9888, lng: 121.6296, radiusM: 200 }, // 花蓮縣文化局廣場（已校正）
+  { lat: 24.0033, lng: 121.5835, radiusM: 380 }, // 花蓮德興運動場／運動公園（已校正）
+  { lat: 23.9739, lng: 121.6110, radiusM: 200 }, // 花蓮東大門夜市廣場（已校正）
 ];
 
 function isFixedZombieExclusion(lat, lng, rawName = "") {
@@ -307,6 +331,10 @@ let osmFetching = false;
 let osmStatus = "尚未掃描";
 let lastHttpErr = "";
 
+// 固定喪屍清剿據點真實多邊形快取（siteId -> { polygon, ts }）
+let fixedZombiePolyMap = new Map();
+let fixedZombiePolyFetching = false;
+
 // ── 周邊真實道路線段快取（供 NPC 與路上寶箱貼路邊生成） ──
 let roadPoints = [];
 let lastRoadFetchMs = 0;
@@ -323,7 +351,102 @@ export function isNearMilitaryZone(lat, lng) {
   return militaryZones.some((mz) => distMeters(lat, lng, mz.lat, mz.lng) <= MILITARY_EXCLUSION_M);
 }
 
+function loadFixedZombiePolyCache() {
+  try {
+    const raw = localStorage.getItem(ZOMBIE_POLY_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return;
+    const now = Date.now();
+    Object.entries(parsed).forEach(([id, entry]) => {
+      if (entry && Array.isArray(entry.polygon) && entry.polygon.length >= 3 && (now - (entry.ts || 0)) < ZOMBIE_POLY_TTL_MS) {
+        fixedZombiePolyMap.set(id, entry);
+      }
+    });
+  } catch (_) {}
+}
+
+function saveFixedZombiePolyCache() {
+  try {
+    const obj = {};
+    fixedZombiePolyMap.forEach((v, k) => { obj[k] = v; });
+    localStorage.setItem(ZOMBIE_POLY_CACHE_KEY, JSON.stringify(obj));
+  } catch (_) {}
+}
+
+export function applyFixedZombiePolygons(sites) {
+  if (!Array.isArray(sites)) return sites;
+  sites.forEach((s) => {
+    if (!s || !s.id) return;
+    const cached = fixedZombiePolyMap.get(s.id);
+    if (cached && Array.isArray(cached.polygon) && cached.polygon.length >= 3) {
+      s.polygon = cached.polygon;
+      s.hasExactPoly = true;
+    }
+  });
+  return sites;
+}
+
+// ── 為玩家 15km 內的固定喪屍據點抓取真實 OSM 邊界多邊形（保持校正座標不飄移） ──
+export async function refreshFixedZombiePolygons(sites, lat, lng, onUpdated = null) {
+  if (!Array.isArray(sites) || typeof lat !== "number" || typeof lng !== "number") return;
+  applyFixedZombiePolygons(sites);
+  if (fixedZombiePolyFetching) return;
+  if (Date.now() - lastFailMs < FAIL_COOLDOWN_MS) return;
+
+  const targets = sites
+    .filter((s) => s && s.isZombieClearSite && !fixedZombiePolyMap.has(s.id) && distMeters(lat, lng, s.lat, s.lng) <= 15000)
+    .sort((a, b) => distMeters(lat, lng, a.lat, a.lng) - distMeters(lat, lng, b.lat, b.lng))
+    .slice(0, 4);
+  if (targets.length === 0) return;
+
+  fixedZombiePolyFetching = true;
+  let updated = false;
+  try {
+    for (const site of targets) {
+      const scanR = clamp((site.radiusM || 140) + 90, 160, 280);
+      const bbox = makeBboxStr(site.lat, site.lng, scanR);
+      const q = `[out:json][timeout:8][bbox:${bbox}];(way["leisure"~"^(park|stadium|pitch|sports_centre|track)$"];relation["leisure"~"^(park|stadium|sports_centre)$"];way["amenity"~"^(arts_centre|community_centre|marketplace|theatre)$"];way["landuse"~"^(recreation_ground|plaza)$"];way["place"="square"];);out geom 25;`;
+      const data = await fetchOverpassJson(q, 9000);
+      if (data?.elements?.length) {
+        let bestPoly = null;
+        let bestScore = Infinity;
+        for (const el of data.elements) {
+          const poly = extractElementPolygon(el);
+          if (poly.length < 3) continue;
+          const areaM2 = calcPolygonAreaM2(poly);
+          if (areaM2 < 2200 || areaM2 > 360000) continue;
+          const rc = calcRingCenter(poly);
+          if (!rc) continue;
+          const d = distMeters(site.lat, site.lng, rc.lat, rc.lng);
+          if (d > 220) continue;
+          const insideBonus = isPointInPolygon(site.lat, site.lng, poly) ? 0.5 : 1.0;
+          const score = d * insideBonus;
+          if (score < bestScore) {
+            bestScore = score;
+            bestPoly = poly;
+          }
+        }
+        if (bestPoly) {
+          fixedZombiePolyMap.set(site.id, { polygon: bestPoly, ts: Date.now() });
+          site.polygon = bestPoly;
+          site.hasExactPoly = true;
+          updated = true;
+        }
+      }
+      await sleep(900);
+    }
+    if (updated) {
+      saveFixedZombiePolyCache();
+      onUpdated?.();
+    }
+  } finally {
+    fixedZombiePolyFetching = false;
+  }
+}
+
 export function loadOsmCache() {
+  loadFixedZombiePolyCache();
   try {
     const raw = localStorage.getItem(OSM_CACHE_KEY);
     if (!raw) return;
@@ -621,8 +744,9 @@ function calcRingCenter(ring) {
   return { lat: Number((sLat / ring.length).toFixed(6)), lng: Number((sLng / ring.length).toFixed(6)) };
 }
 
+// ── 嚴格驗證 OSM 真實多邊形面積：不滿 15 公頃的非保底公園標記 _invalidLarge 避免誤判 ──
 async function hydrateLargeParkPolygons(largeSites) {
-  const targets = (largeSites || []).filter((s) => s.osmType && s.osmId && !s.hasExactPoly).slice(0, 6);
+  const targets = (largeSites || []).filter((s) => s.osmType && s.osmId && !s.hasExactPoly).slice(0, 8);
   if (targets.length === 0) return;
   const wayIds = targets.filter((s) => s.osmType === "way").map((s) => s.osmId);
   const relIds = targets.filter((s) => s.osmType === "relation").map((s) => s.osmId);
@@ -644,15 +768,21 @@ async function hydrateLargeParkPolygons(largeSites) {
     const poly = extractElementPolygon(el);
     if (poly.length >= 3) {
       const exactM2 = calcPolygonAreaM2(poly);
-      const exactHa = exactM2 > 0 ? Number((exactM2 / 10000).toFixed(1)) : site.areaHa;
+      const exactHa = exactM2 > 0 ? Number((exactM2 / 10000).toFixed(1)) : 0;
       const rc = calcRingCenter(poly);
-      // 若多邊形還原後面積過小或偏移過大，捨棄該不完整多邊形
-      if (exactHa < 10) continue;
-      if (rc && distMeters(site.centerLat ?? site.lat, site.centerLng ?? site.lng, rc.lat, rc.lng) > 450) continue;
+      if (exactHa < 10) {
+        site._invalidLarge = true;
+        continue;
+      }
+      if (rc && distMeters(site.centerLat ?? site.lat, site.centerLng ?? site.lng, rc.lat, rc.lng) > 450) {
+        site._invalidLarge = true;
+        continue;
+      }
       site.polygon = poly;
       site.hasExactPoly = true;
-      site.areaHa = Math.max(15, exactHa);
-      site.category = `大型公園 (${site.areaHa}公頃·突圍)`;
+      site.areaHa = exactHa;
+      site.category = `大型公園 (${exactHa}公頃·突圍)`;
+      if (exactHa < 15) site._invalidLarge = true;
       if (rc) {
         site.lat = rc.lat;
         site.lng = rc.lng;
@@ -663,7 +793,7 @@ async function hydrateLargeParkPolygons(largeSites) {
   }
 }
 
-// ── 合併保底 32 大公園與 OSM 大型公園（確保美崙山永遠存在且不被鄰近場域或德興運動場劫持） ──
+// ── 合併保底 32 大公園與 OSM 大型公園（非保底公園須通過真實多邊形 >= 15 公頃才加入） ──
 function mergeLargeWithFallbacks(osmLargeList) {
   const out = FALLBACK_PARKS.map((p) => ({ ...p, polygon: p.polygon.slice() }));
   for (const lg of (osmLargeList || [])) {
@@ -678,18 +808,21 @@ function mergeLargeWithFallbacks(osmLargeList) {
     if (matchIdx >= 0) {
       const base = out[matchIdx];
       const driftM = distMeters(base.centerLat ?? base.lat, base.centerLng ?? base.lng, cLat, cLng);
-      // 僅在多邊形完整、偏移 <= 350m 且面積合理時採用真實邊界，否則保留校正後的保底邊界
-      if (lg.hasExactPoly && Array.isArray(lg.polygon) && lg.polygon.length >= 3 && driftM <= 350 && (lg.areaHa || 0) >= 12) {
+      // 既定保底公園：只要 OSM 多邊形完整、偏移 <= 350m、面積 >= 10ha，即套用精準真實邊界貼合
+      if (lg.hasExactPoly && Array.isArray(lg.polygon) && lg.polygon.length >= 3 && driftM <= 350 && (lg.areaHa || 0) >= 10) {
         out[matchIdx] = {
           ...base,
           lat: cLat, lng: cLng, centerLat: cLat, centerLng: cLng,
           osmType: lg.osmType, osmId: lg.osmId,
-          polygon: lg.polygon, hasExactPoly: true, areaHa: lg.areaHa,
+          polygon: lg.polygon, hasExactPoly: true,
+          areaHa: Math.max(base.areaHa || 15, lg.areaHa || 15),
           radiusM: lg.radiusM || base.radiusM,
-          category: lg.category,
+          category: `大型公園 (${Math.max(base.areaHa || 15, lg.areaHa || 15)}公頃·突圍)`,
         };
       }
     } else {
+      // 非保底的新 OSM 公園：必須已完成真實多邊形還原且面積嚴格 >= 15 公頃，杜絕狹長公園誤判
+      if (lg._invalidLarge || !lg.hasExactPoly || (lg.areaHa || 0) < 15) continue;
       out.push({ ...lg });
     }
   }
@@ -805,15 +938,15 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
           polygon: makeApproxPolyFromBounds(cLat, cLng, el.bounds, approxR),
           hasExactPoly: false, areaHa, isLargePark: true, radiusM: clamp(approxR, 160, 450),
         });
-      } else {
-        rawSmallParks.push({
-          id: `osm_${ek}`, name: rawName || "鄰里公園", lat: cLat, lng: cLng,
-          areaM2: areaM2 > 0 ? areaM2 : 9000, areaHa: areaM2 > 0 ? areaHa : 0.9,
-        });
       }
+      // 同步保留於候選中小型公園（若第 2 段真實多邊形驗證不滿 15ha，仍可作為正常中小型公園）
+      rawSmallParks.push({
+        id: `osm_${ek}`, name: rawName || "鄰里公園", lat: cLat, lng: cLng,
+        areaM2: areaM2 > 0 ? areaM2 : 9000, areaHa: areaM2 > 0 ? areaHa : 0.9,
+      });
     }
 
-    const initialLarge = mergeLargeWithFallbacks(foundLargeFromSmall);
+    const initialLarge = mergeLargeWithFallbacks([]);
     rawSmallParks.sort((a, b) => b.areaM2 - a.areaM2);
     const finalSmall = [];
 
@@ -822,7 +955,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
       const dupSm = finalSmall.some((fs) => distMeters(pk.lat, pk.lng, fs.lat, fs.lng) < SMALL_DEDUP_M);
       if (insideLarge || dupSm) continue;
 
-      if (pk.areaHa >= 7) {
+      if (pk.areaHa >= 7 && pk.areaHa < 15) {
         const subR = clamp(Math.round(Math.sqrt((pk.areaM2 * 0.42) / Math.PI)), 50, 120);
         const spanM = clamp(Math.round(Math.sqrt(pk.areaM2) * 0.28), 70, 135);
         const bearBase = hashStr(`${pk.id}_7`) % 180;
@@ -864,7 +997,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
     saveOsmCache(lat, lng, osmSites, militaryZones);
     onUpdated?.();
 
-    // ── 第 2 段：節流延遲 1.8 秒後再補抓 10km 大型公園與真實多邊形 ──
+    // ── 第 2 段：節流延遲 1.8 秒後補抓 10km 大型公園真實多邊形並嚴格驗證 >= 15 公頃 ──
     try {
       await sleep(1800);
       const largeBbox = makeBboxStr(lat, lng, LARGE_PARK_SCAN_M);
@@ -904,8 +1037,11 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
         await sleep(1800);
         await hydrateLargeParkPolygons(extraLarge);
         const mergedLarge = mergeLargeWithFallbacks(extraLarge);
-        osmSites = [...mergedLarge, ...keptSmall];
-        osmStatus = `已載入 ${mergedLarge.length} 大型突圍 / ${keptSmall.length} 中小型據點 (${srcTag})`;
+        const filteredSmall = keptSmall.filter((sm) =>
+          !mergedLarge.some((lg) => getDistanceToLargeParkBoundary(sm.lat, sm.lng, lg) <= 30)
+        );
+        osmSites = [...mergedLarge, ...filteredSmall];
+        osmStatus = `已載入 ${mergedLarge.length} 大型突圍 / ${filteredSmall.length} 中小型據點 (${srcTag})`;
         saveOsmCache(lat, lng, osmSites, militaryZones);
         onUpdated?.();
       }
