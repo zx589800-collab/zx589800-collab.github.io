@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 1/2]
-// 1. 嚴格封堵室內跨樓層射擊、手榴彈／閃光彈／火箭穿地板傷害，所有投擲物與爆風皆鎖定同樓層判定
-// 2. 射擊改走 HUD 節流與精簡戰鬥快傳封包，並將 VR 右眼鏡像節流優化至 100ms，大幅降低射擊／機瞄卡頓
+// 1. 新增連發震動 90ms 節流與小雷達變動／250ms 降頻狀態，徹底改善射擊與換彈期間掉幀卡頓
+// 2. 嚴格封堵室內跨樓層射擊、手榴彈／閃光彈／火箭穿地板傷害，所有投擲物與爆風皆鎖定同樓層判定
 // 3. 完整保留任務／成就／20 枚勳章、貓 Meme GIF 嘲諷、副本 30 秒倒地、全副本復活針與個人 30 分鐘冷卻
 // ==========================================================
 import {
@@ -136,6 +136,7 @@ const BLAST_BASE_SEC = 2.5;
 const GUEST_EXPIRE_MS = 30 * 24 * 60 * 60 * 1000;
 const VR_HUD_POS_KEY = "ar_vr_hud_pos_v11";
 const VR_WIDE_CAM_KEY = "ar_vr_wide_cam_v11";
+const RAPID_HAPTIC_TYPES = new Set(["pistol", "smg", "ar", "lmg", "br", "dmr", "shotgun", "sniper"]);
 void THROW_FUSE_MS;
 void RESPAWN_MS;
 
@@ -159,7 +160,11 @@ let scanFloorVal = 1;
 let scanMaxFloorVal = 1;
 let scanMinBasementVal = 0;
 let lastScanUiMs = 0;
-let radarFrameCount = 0;
+let lastRadarDrawMs = 0;
+let lastRadarHeading = -999;
+let lastRadarLat = 0;
+let lastRadarLng = 0;
+let lastHapticMs = 0;
 let idleInspectCooldownUntil = 0;
 let lastVrMirrorMs = 0;
 let lastVrHudHtml = "";
@@ -770,7 +775,13 @@ function isSameExtractionPlane(otherInExt, otherSiteId = "") {
 
 const isSameIndoorCqbPlane = (otherInIndoor) => (state.aiMode === "indoor") === Boolean(otherInIndoor);
 
+// ── 連發開火震動 90ms 節流，避免高射速連發觸發大量震動 IPC 導致微卡頓 ──
 function triggerHaptic(type) {
+  const now = nowMs();
+  if (RAPID_HAPTIC_TYPES.has(type)) {
+    if (now - lastHapticMs < 90) return;
+    lastHapticMs = now;
+  }
   if (state.gamepadConnected) {
     const rumbleType = (type === "headshot" || type === "kill")
       ? "headshot"
@@ -1283,7 +1294,6 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
   const now = nowMs();
   if (!state.inGame || state.manualRevivePending || now < state.deadUntil || (state.inDungeon && state.dungeon?.spectating)) return;
   if (state.devTestMode && state.devGodMode) {
-    // 無敵模式下保留輕量跳彈音效，讓測試者明確感知敵方已命中（不扣血）
     if (now - lastGodBlockSfxMs >= 420) {
       lastGodBlockSfxMs = now;
       playTone("ricochet");
@@ -1766,7 +1776,6 @@ function fireOneShot() {
       if (t.dead || t.isAlly || t.dist > w.range) continue;
       if ((t.isMob || t.isVehicle) && (t.raw.hp ?? 0) <= 0) continue;
 
-      // 室內模式嚴格禁止跨樓層命中（敵方生物、載具與 PvP 玩家一體適用）
       if (selfIndoor && !t.isTest) {
         const tgtFloor = Math.round(Number(t.raw.floor ?? 1));
         if (tgtFloor !== myFloor) continue;
@@ -2122,9 +2131,9 @@ function stepProjectiles(now) {
 }
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 2/2]
-// 1. 敵怪攻擊嚴格限定同樓層、寫入 mob.lastAttackAt 驅動火光彈道並播放敵方槍聲（無敵模式也清晰可見）
-// 2. syncSelf(false, true) 開火改傳精簡戰鬥封包，不再每次開槍深拷貝背包與倉庫；HUD 改為 10Hz 節流更新
-// 3. PvP 命中／手榴彈／閃光彈事件全面附帶 fromFloor，室內跨樓層事件一律攔截
+// 1. 小雷達改採變動／250ms 智慧降頻重繪（射擊與換彈中放寬至 320ms），避免重複重繪 9 張 OSM 圖磚造成掉幀
+// 2. 敵怪攻擊嚴格限定同樓層、寫入 mob.lastAttackAt 驅動火光彈道並播放敵方槍聲（無敵模式也清晰可見）
+// 3. syncSelf(false, true) 開火精簡封包、HUD 10Hz 節流與 PvP 跨樓層命中事件攔截
 // ==========================================================
 
 const MELEE_MOB_KIND_SET = new Set(["z_walker", "z_runner", "z_bloater", "z_brute", "wardog", "bomber", "berserker"]);
@@ -2528,7 +2537,6 @@ function stepDungeonAi(now, dt) {
     if (!picked) continue;
     stepMobMovement(mob, picked.target, picked.dist, dg.site, now, dt, { isIndoor });
 
-    // 室內嚴格禁止異層敵軍攻擊或開大招
     if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== activeFloor) continue;
 
     if (mob.isBoss) {
@@ -3862,8 +3870,21 @@ function mainLoop(ts) {
     riotMaxHp: effRiotMax, rocketBlastM: ROCKET_BLAST_M, calcRocketDamage, dungeonSites: sites,
   });
 
-  radarFrameCount = (radarFrameCount + 1) % 3;
-  if (radarFrameCount === 0) drawRadar(state, now, ROCKET_BLAST_M, sites, w);
+  // 小雷達智慧降頻：開火／換彈中放寬至 320ms；平時轉向／移動達門檻 (>=1.5° 或位移) 最高 110ms 重繪，靜止 250ms 刷新
+  const isGunBusy = Boolean(state.firing || (state.reloadingUntil || 0) > now || state.pumpReloadActive);
+  const radarElapsed = now - lastRadarDrawMs;
+  const headingChanged = Math.abs(diffDeg(state.heading || 0, lastRadarHeading)) >= 1.5;
+  const posChanged = Math.abs((state.lat || 0) - lastRadarLat) > 0.00001 || Math.abs((state.lng || 0) - lastRadarLng) > 0.00001;
+  const needRadarDraw = isGunBusy
+    ? radarElapsed >= 320
+    : (radarElapsed >= 250 || ((headingChanged || posChanged) && radarElapsed >= 110));
+  if (needRadarDraw) {
+    lastRadarDrawMs = now;
+    lastRadarHeading = state.heading || 0;
+    lastRadarLat = state.lat || 0;
+    lastRadarLng = state.lng || 0;
+    drawRadar(state, now, ROCKET_BLAST_M, sites, w);
+  }
   if (state.vrMode) syncVrRightEyeMirrors(now, false);
 
   updateSupplyAndBuffTimers(state, now);
