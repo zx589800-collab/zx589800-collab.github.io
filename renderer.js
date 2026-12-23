@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - AR 渲染、PvP 頭頂勳章、喪屍母巢 3 型態視覺化、12H 1.5km 分流與 VR 雙眼引擎 (renderer.js)
-// 1. DPR 降溫上限（非 VR 1.5 / VR 1.35）、複用 #vr-cam-canvas 去黑框，VR 互動提示與 2D 動作動畫左右眼同步
-// 2. 獨立 #ar-compass-canvas 圖層置於 3D 槍枝下方，半透明敵人方位圈放大至超出彈藥讀數外緣
-// 3. 玩家名字上方即時顯示配戴勳章標籤（串接 missions.js），保留喪屍母巢 3 型態 AR 視覺與母巢戰利品箱標記
-// 4. 固定喪屍據點支援 OSM 多邊形邊界 5m 觸發，12H 1.5km 隨機喪屍據點獨立控制 #btn-join-random-zombie
+// GLOBAL AR HUNT V11 - AR 渲染、15m 近距 PvP 修正、嚴格同層顯示、敵怪開火視覺與去卡頓優化 (renderer.js)
+// 1. 解除 15m 近距 PvP 的 AI 配對封鎖：隱藏假人模型不擋視線，保留輕量四角瞄準框、血條與頭頂勳章
+// 2. 室內模式嚴格只顯示同樓層 (floorDiff === 0) 的玩家與敵方生物（含 3D、2D 與準心方位圈）
+// 3. 補齊衝鋒突擊手 (rusher)、側翼獵手 (flanker) 與全兵種的瞄準／開火文字、槍口火光與敵方彈道
+// 4. 移除高耗能 shadowBlur 並加入同幀 getProjectedTargets 投影快取，大幅改善射擊、機瞄與 VR 流暢度
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -49,7 +49,7 @@ export {
 };
 
 export const AR_MAX_RANGE_M = 1000;
-export const CQB_CLOSE_RANGE_M = 15; // 近距光束對戰切換門檻（不影響遠距射擊）
+export const CQB_CLOSE_RANGE_M = 15; // 近距隱藏假人模型、保留瞄準框與 AI 貼合
 export const NPC_AR_VISIBLE_M = 12;
 export const NPC_AR_HIDE_M = 15;
 export const CRATE_AR_VISIBLE_M = 12;
@@ -59,6 +59,7 @@ export const FOV_V_DEG = 46;
 
 const GROUND_FLOOR_OFFSET = -0.5;
 const SUBSONIC_WEAPON_IDS = new Set(["S12", "A12", "D07"]);
+const MELEE_MOB_KINDS = new Set(["z_walker", "z_runner", "z_bloater", "z_brute", "wardog", "bomber", "berserker"]);
 
 const visibleFieldIds = new Set();
 let lastSplitNormX = 0;
@@ -69,11 +70,28 @@ let lastVrPreferWide = null;
 let compassCanvas = null;
 let compassCtx = null;
 
-function isMobFloorVisible(state, mob, floorDiff, now) {
+// 同幀目標投影快取（避免單幀射擊、投擲解算與渲染重複呼叫 3D 投影與 AI 配對）
+let projCache = { now: -1, cw: 0, ch: 0, zoom: 0, heading: 0, pitch: 0, floor: 1, vr: false, list: null };
+
+// ── 室內模式嚴格同樓層顯示：上下層敵方生物與玩家一律隱藏 ──
+function isMobFloorVisible(state, mob, floorDiff) {
   if (state?.aiMode !== "indoor") return true;
-  if (mob?.isNest) return true;
-  if ((Number(floorDiff) || 0) === 0) return true;
-  return Boolean(mob?.floorTransitionDir && Number(mob?.floorTransitionUntil || 0) > now);
+  if (mob?.isNest) return (Number(floorDiff) || 0) === 0;
+  return (Number(floorDiff) || 0) === 0;
+}
+
+function isPlayerFloorVisible(state, floorDiff) {
+  if (state?.aiMode !== "indoor") return true;
+  return (Number(floorDiff) || 0) === 0;
+}
+
+function drawOutlinedText(ctx, text, x, y, fillStyle, strokeStyle = "rgba(0,0,0,0.86)", lineWidth = 2.6) {
+  ctx.lineWidth = lineWidth;
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineJoin = "round";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = fillStyle;
+  ctx.fillText(text, x, y);
 }
 
 function dedupeReserveAmmoText(text) {
@@ -95,7 +113,6 @@ function getCompassLayerContext(cw, ch, dpr) {
     if (!compassCanvas) {
       compassCanvas = document.createElement("canvas");
       compassCanvas.id = "ar-compass-canvas";
-      // 置於 #ar-3d-canvas 之前且同為 z-index:2，確保 3D 槍枝永遠顯示在半透明方位圈之上
       compassCanvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;";
       const c3d = $("ar-3d-canvas");
       if (c3d && c3d.parentNode) {
@@ -152,7 +169,6 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     return;
   }
 
-  // iOS Safari 保持 video 可見解碼但透明，避免 visibility:hidden 凍結影格
   if (video) {
     video.style.visibility = "visible";
     video.style.opacity = "0";
@@ -173,7 +189,6 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
   vrCamCanvas.style.zIndex = "1";
   vrCamCanvas.style.display = "block";
 
-  // 降溫畫質鎖定：直接以邏輯像素 1x 繪製背景透視，不浪費多餘像素填充率
   const w = Math.max(2, Math.round(cw));
   const h = Math.max(2, Math.round(ch));
   if (vrCamCanvas.width !== w || vrCamCanvas.height !== h) {
@@ -203,7 +218,6 @@ function updateVrCameraPassthrough(vrMode, cw, ch, ipdMm = 64) {
     sy = (vh - sh) * 0.5;
   }
 
-  // 同源滿版複製到左右眼，完全消除黑框
   void ipdMm;
   vrCamCtx.drawImage(video, sx, sy, sw, sh, 0, 0, drawW, h);
   vrCamCtx.drawImage(video, sx, sy, sw, sh, eyeW, 0, drawW, h);
@@ -216,8 +230,8 @@ function fmtRemainMMSS(ms) {
 
 function getEntityVerticalParams(state, ent) {
   if (state?.aiMode === "indoor") {
-    const targetFloor = Number(ent?.floor ?? 1);
-    const selfFloor = Number(state?.floor ?? 1);
+    const targetFloor = Math.round(Number(ent?.floor ?? 1));
+    const selfFloor = Math.round(Number(state?.floor ?? 1));
     return { floorDiff: targetFloor - selfFloor, elevDiffM: 0 };
   }
   const selfElev = state?.groundElev;
@@ -228,7 +242,6 @@ function getEntityVerticalParams(state, ent) {
   return { floorDiff: 0, elevDiffM };
 }
 
-// ── 跨樓層顏色對應（上一層：亮紅/亮黑；同層：標準紅/純黑；下一層：灰紅/灰黑） ──
 function getFloorColorTheme(floorDiff, isMob = false) {
   const d = Number(floorDiff) || 0;
   if (isMob) {
@@ -266,7 +279,6 @@ function checkHysteresisVisible(id, dist, showM, hideM) {
   return false;
 }
 
-// ── 輕量彈道下墜系統（歸零距離內零下墜，長槍管配件減少 15% 下墜） ──
 export function getBallisticProfile(weapon, equippedMods = null) {
   if (!weapon) return { zeroM: 100, vEff: 560, ticks: [200, 300] };
   const cat = weapon.cat || "";
@@ -324,7 +336,6 @@ export function calcBulletDropPx(weapon, distM, viewW, ch, zoom = 1, vrMode = fa
   return clamp((dropDeg / effFovV) * ch, 0, ch * 0.42);
 }
 
-// ── 開鏡最小散佈半徑下限 ──
 export function getMinSpreadPx(weapon, zoom = 1, isIron = false) {
   if (isIron || zoom < 1.8) return 8;
   const cat = weapon?.cat || "";
@@ -334,7 +345,6 @@ export function getMinSpreadPx(weapon, zoom = 1, isIron = false) {
   return 8;
 }
 
-// ── 準心中心計算（對齊 VR 單眼寬度 ＋ 手把頭手分離偏移 ＋ 殘血抖動） ──
 export function getCrosshairCenter(state, cw, ch, now) {
   const viewW = state?.vrMode ? cw * 0.5 : cw;
   const baseCx = viewW / 2;
@@ -363,7 +373,6 @@ export function getCrosshairCenter(state, cw, ch, now) {
   return { x: cx + jx, y: cy + jy, jitterPx: amp, splitActive, isAiming, normX, normY, baseCx, baseCy };
 }
 
-// ── 散佈計算 ──
 export function calcEffectiveSpreadDeg(state, weapon, zoom, now) {
   const cat = weapon?.cat || "";
   const wModelId = weapon?.modelId || weapon?.id || "rifle";
@@ -457,8 +466,21 @@ function projectEntityBox3D(state, lat, lng, floorDiff, entityH, widthRatio, cw,
 }
 
 export function getProjectedTargets(state, cw, ch, zoom, now) {
-  const list = [];
   const vrMode = Boolean(state?.vrMode);
+  const curFloor = Math.round(Number(state?.floor ?? 1));
+  if (
+    projCache.list
+    && Math.abs(now - projCache.now) <= 10
+    && projCache.cw === cw && projCache.ch === ch
+    && projCache.zoom === zoom && projCache.vr === vrMode
+    && projCache.floor === curFloor
+    && Math.abs(projCache.heading - (state.heading || 0)) < 0.05
+    && Math.abs(projCache.pitch - (state.pitch || 0)) < 0.05
+  ) {
+    return projCache.list;
+  }
+
+  const list = [];
   const viewW = vrMode ? cw * 0.5 : cw;
   const sizeBoost = getActiveAdrenaline(state, now) === "adrA" ? 1.3 : 1;
   const { fovH, fovV } = getActiveFov(viewW, ch, vrMode);
@@ -471,14 +493,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 1) 副本與隨機事件敵軍（含喪屍母巢；室內模式僅顯示同樓層與正在上／下樓轉場中的目標）
+  // 1) 副本與隨機事件敵軍（室內模式嚴格只顯示同樓層 floorDiff === 0）
   if (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.length > 0) {
     state.dungeonEnemies.forEach((mob) => {
       if (!mob || (mob.hp ?? 0) <= 0) return;
       const mLat = mob.dispLat ?? mob.lat;
       const mLng = mob.dispLng ?? mob.lng;
       const { floorDiff, elevDiffM } = getEntityVerticalParams(state, mob);
-      if (!isMobFloorVisible(state, mob, floorDiff, now)) return;
+      if (!isMobFloorVisible(state, mob, floorDiff)) return;
       const p = projectGeo(state, mLat, mLng, floorDiff, viewW, ch, zoom, elevDiffM);
       if (p.dist > AR_MAX_RANGE_M) return;
 
@@ -507,7 +529,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 2) 全 7 種巡邏載具（免掩蔽與上下樓作畫）
+  // 2) 全 7 種巡邏載具（室內模式同樣只顯示同樓層）
   const v9 = getV9SceneEntities?.();
   if (v9 && Array.isArray(v9.vehicles)) {
     v9.vehicles.forEach((veh) => {
@@ -515,6 +537,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const vLat = veh.dispLat ?? veh.lat;
       const vLng = veh.dispLng ?? veh.lng;
       const { floorDiff, elevDiffM } = getEntityVerticalParams(state, veh);
+      if (state.aiMode === "indoor" && floorDiff !== 0) return;
       const p = projectGeo(state, vLat, vLng, floorDiff, viewW, ch, zoom, elevDiffM);
       if (p.dist > AR_MAX_RANGE_M) return;
 
@@ -537,7 +560,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 3) 真人玩家與測試標靶（12H 隨機喪屍合作 PvE 位面內隔離敵對 PvP 玩家）
+  // 3) 真人玩家與測試標靶（室內嚴格同層；解除 15m 近距 AI 視覺配對封鎖）
   const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
   const isIndoor = state.aiMode === "indoor";
   const selfInRandomZombie = Boolean(state.inDungeon && state.dungeon?.modeId === "random_zombie");
@@ -556,12 +579,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     const lat = isTest ? raw.lat : (raw.dispLat ?? raw.lat);
     const lng = isTest ? raw.lng : (raw.dispLng ?? raw.lng);
     const { floorDiff, elevDiffM } = getEntityVerticalParams(state, raw);
+    if (!isTest && !isPlayerFloorVisible(state, floorDiff)) return;
+
     const p = projectGeo(state, lat, lng, floorDiff, viewW, ch, zoom, elevDiffM);
     if (p.dist > AR_MAX_RANGE_M) return;
 
     const mult = isAlly ? 1 : sizeBoost;
     const cqbCloseRange = Boolean(!isTest && !isAlly && p.dist <= CQB_CLOSE_RANGE_M);
-    const isIndoorCandidate = Boolean(aiActive && isIndoor && !isTest && !cqbCloseRange && floorDiff === 0 && p.dist <= indoorMaxRange);
+    const isIndoorCandidate = Boolean(aiActive && isIndoor && !isTest && floorDiff === 0 && p.dist <= indoorMaxRange);
     const box3d = projectEntityBox3D(state, lat, lng, floorDiff, 1.84 * mult, 0.52, viewW, ch, isTest ? 22 : 12, 160, isTest ? 32 : 16, 240, 0, elevDiffM);
 
     let sx = p.sx, sy = p.sy, w = 0, h = 0, visible = p.visible;
@@ -592,27 +617,18 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   state.enemies.forEach((e) => pushPlayerBase(e, false));
   if (state.targetsEnabled) state.targets.forEach((t) => pushPlayerBase(t, true));
 
-  // 4) 室內／室外 AI 視覺配對（15m 內近距敵對玩家不做人物貼合，避免遮蔽準心）
-  const matchableEntries = playerEntries.filter((ent) => !ent.cqbCloseRange);
-  applyAiVisualMatching({ state, playerEntries: matchableEntries, viewW, ch, fovH, fovV, zoom, now });
+  // 4) 室內／室外 AI 視覺配對（全距離含 15m 內近距皆參與貼合，徹底解決近距互射打不到）
+  applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, fovV, zoom, now });
 
   playerEntries.forEach((ent) => {
     if (ent.visible || ent.aiSnapped) list.push(ent);
   });
 
-  // 跨樓層重疊優先：下一層最先畫 → 上一層其次 → 同層最後畫（最高優先權）
-  const floorOrder = (t) => {
-    const fd = Number(t.floorDiff) || 0;
-    if (fd < 0) return 0;
-    if (fd > 0) return 1;
-    return 2;
-  };
-  list.sort((a, b) => floorOrder(a) - floorOrder(b));
-
+  projCache = { now, cw, ch, zoom, heading: state.heading || 0, pitch: state.pitch || 0, floor: curFloor, vr: vrMode, list };
   return list;
 }
 
-// ── 喪屍母巢 3 階段型態 AR 視覺繪製（休眠紫護膜／覺醒綠毒巢／狂暴紅核心） ──
+// ── 喪屍母巢 3 階段型態 AR 視覺繪製（移除 shadowBlur 改為多層光暈） ──
 function drawZombieNestAr(ctx, mob, x, y, w, h, now) {
   const phase = mob.nestPhase || "dormant";
   const cx = x + w * 0.5;
@@ -622,7 +638,6 @@ function drawZombieNestAr(ctx, mob, x, y, w, h, now) {
   const pulse = 0.5 + 0.5 * Math.sin(now * (phase === "enraged" ? 0.011 : 0.0055));
 
   ctx.save();
-  // 底部生化菌毯陰影
   ctx.fillStyle = phase === "enraged"
     ? "rgba(220, 38, 38, 0.32)"
     : (phase === "awakened" ? "rgba(22, 163, 74, 0.32)" : "rgba(147, 51, 234, 0.28)");
@@ -630,7 +645,6 @@ function drawZombieNestAr(ctx, mob, x, y, w, h, now) {
   ctx.ellipse(cx, y + h * 0.92, rx * 1.15, ry * 0.28, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // 母巢生物主體
   const bodyGrad = ctx.createRadialGradient(cx, cy - ry * 0.2, rx * 0.12, cx, cy, Math.max(rx, ry));
   if (phase === "dormant") {
     bodyGrad.addColorStop(0, "#7e22ce");
@@ -654,15 +668,15 @@ function drawZombieNestAr(ctx, mob, x, y, w, h, now) {
   ctx.fill();
   ctx.stroke();
 
-  // 脈動孢子囊／弱點核心
   if (phase === "enraged") {
-    ctx.fillStyle = `rgba(254, 240, 138, ${0.72 + pulse * 0.28})`;
-    ctx.shadowColor = "#ef4444";
-    ctx.shadowBlur = 16;
+    ctx.fillStyle = `rgba(239, 68, 68, ${0.32 + pulse * 0.2})`;
     ctx.beginPath();
-    ctx.arc(cx, cy - ry * 0.06, rx * (0.28 + pulse * 0.1), 0, Math.PI * 2);
+    ctx.arc(cx, cy - ry * 0.06, rx * (0.42 + pulse * 0.12), 0, Math.PI * 2);
     ctx.fill();
-    ctx.shadowBlur = 0;
+    ctx.fillStyle = `rgba(254, 240, 138, ${0.76 + pulse * 0.24})`;
+    ctx.beginPath();
+    ctx.arc(cx, cy - ry * 0.06, rx * (0.26 + pulse * 0.08), 0, Math.PI * 2);
+    ctx.fill();
   } else {
     const sporeCol = phase === "awakened" ? "rgba(134, 239, 172, 0.78)" : "rgba(216, 180, 254, 0.65)";
     ctx.fillStyle = sporeCol;
@@ -674,7 +688,6 @@ function drawZombieNestAr(ctx, mob, x, y, w, h, now) {
     });
   }
 
-  // 休眠期無敵保護膜／覺醒毒氣環／狂暴危險環
   ctx.strokeStyle = phase === "dormant"
     ? `rgba(192, 132, 252, ${0.65 + pulse * 0.3})`
     : (phase === "awakened" ? `rgba(74, 222, 128, ${0.45 + pulse * 0.25})` : `rgba(248, 113, 113, ${0.65 + pulse * 0.3})`);
@@ -687,7 +700,6 @@ function drawZombieNestAr(ctx, mob, x, y, w, h, now) {
   ctx.restore();
 }
 
-// 放大半透明敵人方位圈：完整包覆並超出彈藥顯示多一點點
 function getCompassRingRadius(viewW, ch, vrMode = false) {
   const minDim = Math.min(viewW, ch);
   return vrMode
@@ -695,7 +707,7 @@ function getCompassRingRadius(viewW, ch, vrMode = false) {
     : clamp(minDim * 0.34, 122, 168);
 }
 
-// ── 放大版準心外圍半透明方位圈（獨立繪於槍枝下方圖層；敵方生物僅顯同層與正在上下樓轉場中） ──
+// ── 放大版準心外圍半透明方位圈（室內嚴格只顯示同樓層目標） ──
 function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
   if (!state || now < (state.deadUntil || 0)) return;
   const vrMode = Boolean(state.vrMode);
@@ -710,8 +722,8 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
   if (showHostileMobs && Array.isArray(state.dungeonEnemies)) {
     state.dungeonEnemies.forEach((mob) => {
       if (!mob || (mob.hp ?? 0) <= 0) return;
-      const floorDiff = state.aiMode === "indoor" ? (Number(mob.floor ?? 1) - Number(state.floor ?? 1)) : 0;
-      if (!isMobFloorVisible(state, mob, floorDiff, now)) return;
+      const floorDiff = state.aiMode === "indoor" ? (Math.round(Number(mob.floor ?? 1)) - Math.round(Number(state.floor ?? 1))) : 0;
+      if (!isMobFloorVisible(state, mob, floorDiff)) return;
       const lat = mob.dispLat ?? mob.lat;
       const lng = mob.dispLng ?? mob.lng;
       const dist = distMeters(state.lat, state.lng, lat, lng);
@@ -726,19 +738,17 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
       if (!e || (e.deadUntil || 0) > now || isAllyPlayer(e, state)) return;
       if (e.inRandomZombie) return;
       if (!isSameExtractionPlane(state, e)) return;
+      if (!isSameIndoorCqbPlane(state, e)) return;
+      const floorDiff = state.aiMode === "indoor" ? (Math.round(Number(e.floor ?? 1)) - Math.round(Number(state.floor ?? 1))) : 0;
+      if (!isPlayerFloorVisible(state, floorDiff)) return;
       const lat = e.dispLat ?? e.lat;
       const lng = e.dispLng ?? e.lng;
       const dist = distMeters(state.lat, state.lng, lat, lng);
       if (dist > 260) return;
       const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
-      const floorDiff = state.aiMode === "indoor" ? (Number(e.floor ?? 1) - Number(state.floor ?? 1)) : 0;
       markers.push({ rel, dist, floorDiff, isMob: false, isNest: false });
     });
   }
-
-  // 同層優先顯示於最上層（不顯示 +1F/-1F 小字）
-  const orderVal = (fd) => (fd === 0 ? 2 : (fd > 0 ? 1 : 0));
-  markers.sort((a, b) => orderVal(a.floorDiff) - orderVal(b.floorDiff));
 
   ctx.save();
   ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
@@ -770,7 +780,7 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
     ctx.globalAlpha = theme.alpha * (mk.dist <= CQB_CLOSE_RANGE_M ? 0.96 : 0.82);
     ctx.fillStyle = theme.main;
     ctx.strokeStyle = theme.stroke;
-    ctx.lineWidth = mk.isNest || mk.floorDiff === 0 ? 1.8 : 1.2;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.moveTo(tx, ty);
     ctx.lineTo(lx, ly);
@@ -784,7 +794,6 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
   ctx.restore();
 }
 
-// ── 繪製實體手榴彈／投擲物（讓 PvP 玩家清楚看得到實體彈在哪裡） ──
 function drawPhysicalGrenade(ctx, x, y, g, now) {
   const isFrag = g.type === "frag";
   const isFlash = g.type === "flash";
@@ -813,16 +822,19 @@ function drawPhysicalGrenade(ctx, x, y, g, now) {
   ctx.lineTo(5.5, 3);
   ctx.stroke();
 
+  if (blinkOn) {
+    ctx.fillStyle = "rgba(255,255,255,0.35)";
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.fillStyle = blinkOn ? gCol : "#ffffff";
-  ctx.shadowColor = gCol;
-  ctx.shadowBlur = blinkOn ? 9 : 4;
   ctx.beginPath();
   ctx.arc(0, 0, isFrag ? 2.4 : 2.1, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
 
-// ── 倍鏡專用：動態 BDC 密位下墜刻度線 ──
 function drawScopeBdcTicks(ctx, cx, cy, weapon, zoom, viewW, ch, vrMode, equippedMods) {
   if (zoom < 1.8 || !weapon) return;
   const prof = getBallisticProfile(weapon, equippedMods);
@@ -853,8 +865,6 @@ function drawScopeBdcTicks(ctx, cx, cy, weapon, zoom, viewW, ch, vrMode, equippe
   ctx.font = "bold 9px ui-monospace, SFMono-Regular, monospace";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
-  ctx.shadowBlur = 3;
 
   let prevY = -999;
   validTicks.forEach(({ distM, dropPx }, idx) => {
@@ -869,17 +879,15 @@ function drawScopeBdcTicks(ctx, cx, cy, weapon, zoom, viewW, ch, vrMode, equippe
     ctx.lineTo(cx + halfW, ty);
     ctx.stroke();
 
-    ctx.fillStyle = "rgba(253, 224, 71, 0.92)";
-    ctx.fillText(`${distM}m`, cx + halfW + 4, ty);
+    drawOutlinedText(ctx, `${distM}m`, cx + halfW + 4, ty, "rgba(253, 224, 71, 0.94)", "rgba(0,0,0,0.85)", 2.2);
   });
 
-  ctx.fillStyle = "rgba(148, 163, 184, 0.85)";
   ctx.textAlign = "center";
-  ctx.fillText(`ZERO ${prof.zeroM}m`, cx, cy - 22);
+  drawOutlinedText(ctx, `ZERO ${prof.zeroM}m`, cx, cy - 22, "rgba(148, 163, 184, 0.92)", "rgba(0,0,0,0.85)", 2.2);
   ctx.restore();
 }
 
-// ── 經典 FPS 機械瞄具 ──
+// ── 輕量 FPS 機械瞄具（移除高耗能 shadowBlur = 16，徹底修復機瞄與 VR 掉幀） ──
 function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   const shotAge = now - (state.lastShotMs || 0);
   const recKick = (shotAge >= 0 && shotAge < 130)
@@ -897,9 +905,11 @@ function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   ctx.scale(scale, scale);
 
   if (isPistol) {
+    ctx.fillStyle = "rgba(34, 197, 94, 0.35)";
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = "#4ade80";
-    ctx.shadowColor = "#22c55e";
-    ctx.shadowBlur = 6;
     ctx.beginPath();
     ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
     ctx.fill();
@@ -911,14 +921,8 @@ function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   const outerRingThick = peepR * 0.72;
   const frontR = peepR * 0.72;
 
-  ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
-  ctx.shadowBlur = 16;
-
   ctx.fillStyle = "rgba(10, 14, 22, 0.86)";
-  ctx.beginPath();
-  ctx.rect(-peepR * 1.42, peepR * 0.72, peepR * 2.84, ch * 0.36);
-  ctx.fill();
+  ctx.fillRect(-peepR * 1.42, peepR * 0.72, peepR * 2.84, ch * 0.36);
 
   ctx.strokeStyle = "rgba(10, 14, 22, 0.88)";
   ctx.lineWidth = outerRingThick;
@@ -926,16 +930,11 @@ function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   ctx.arc(0, 0, peepR + outerRingThick * 0.44, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.shadowBlur = 0;
-  const innerGrad = ctx.createRadialGradient(0, 0, peepR * 0.65, 0, 0, peepR * 1.08);
-  innerGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
-  innerGrad.addColorStop(0.75, "rgba(8, 12, 18, 0.18)");
-  innerGrad.addColorStop(1, "rgba(8, 12, 18, 0.78)");
-  ctx.fillStyle = innerGrad;
+  ctx.strokeStyle = "rgba(8, 12, 18, 0.55)";
+  ctx.lineWidth = Math.max(4, peepR * 0.16);
   ctx.beginPath();
-  ctx.arc(0, 0, peepR * 1.08, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  ctx.arc(0, 0, peepR * 0.98, 0, Math.PI * 2);
+  ctx.stroke();
 
   ctx.strokeStyle = "#111827";
   ctx.lineWidth = Math.max(3, peepR * 0.085);
@@ -967,9 +966,11 @@ function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   ctx.arc(0, frontR * 0.62, Math.max(1.8, peepR * 0.042), 0, Math.PI * 2);
   ctx.fill();
 
+  ctx.fillStyle = "rgba(34, 197, 94, 0.35)";
+  ctx.beginPath();
+  ctx.arc(0, 1.2, Math.max(3.6, peepR * 0.085), 0, Math.PI * 2);
+  ctx.fill();
   ctx.fillStyle = "#4ade80";
-  ctx.shadowColor = "#22c55e";
-  ctx.shadowBlur = 5;
   ctx.beginPath();
   ctx.arc(0, 1.2, Math.max(1.8, peepR * 0.044), 0, Math.PI * 2);
   ctx.fill();
@@ -1001,7 +1002,6 @@ export function renderArFrame({
   const viewW = vrMode ? cw * 0.5 : cw;
   const eyeInnerW = Math.max(1, viewW);
 
-  // ── VR 雙眼同源相機複製層（置於 3D 畫布正後方，無黑框） ──
   updateVrCameraPassthrough(vrMode, cw, ch, state?.vrIpdMm || 64);
 
   const scene3dReady = isScene3DReady() || initScene3D("ar-3d-canvas");
@@ -1022,7 +1022,6 @@ export function renderArFrame({
   const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
   const v9 = getV9SceneEntities?.();
   const isIndoorMode = state.aiMode === "indoor";
-  const hasCloseRangePvp = projectedTargets.some((t) => t.cqbCloseRange && !t.dead);
 
   // 1) 撤離點檢查
   const extractBtn = $("btn-extract-now");
@@ -1100,7 +1099,7 @@ export function renderArFrame({
     v9.activeContext = nearestNpc || nearestCrate || null;
   }
 
-  // 3) 同步 3D 實體（15m 近距敵對玩家與喪屍母巢改由 2D AR 專用繪製，避免人形模型重疊）
+  // 3) 同步 3D 實體（15m 內近距敵對玩家不畫 3D 假人模型，避免遮擋真人；但 2D 瞄準框仍會繪製）
   let chars3DActive = false;
   let vehCrates3DActive = false;
   if (scene3dReady) {
@@ -1120,7 +1119,6 @@ export function renderArFrame({
 
   if (nearExtract) vrInteractLabels.push(`🚪 撤離 (${nearExtract.dist.toFixed(0)}m)`);
 
-  // 12H 半徑 1.5km 隨機喪屍據點（主動投入合作 PvE 位面，與一般公園副本按鈕獨立分流）
   const rzBtn = $("btn-join-random-zombie");
   if (rzBtn) {
     if (!state.inDungeon && !isSpectating && now >= state.deadUntil) {
@@ -1159,7 +1157,7 @@ export function renderArFrame({
       let nearest = null;
       const nearbySites = [];
       for (const s of sitesList) {
-        if (s.isRandomZombieZone) continue; // 1.5km 隨機據點由 #btn-join-random-zombie 獨立顯示，不覆蓋公園副本
+        if (s.isRandomZombieZone) continue;
         const hasPoly = Boolean(Array.isArray(s.polygon) && s.polygon.length >= 3);
         const d = (s.isLargePark || (s.isZombieClearSite && hasPoly))
           ? getDistanceToLargeParkBoundary(state.lat, state.lng, s)
@@ -1254,7 +1252,7 @@ export function renderArFrame({
     }
   }
 
-  // 5) 計算頭手分離準心、動態甩槍散射擴圈並驅動 3D 第一人稱槍口指向
+  // 5) 頭手分離準心與 3D 第一人稱槍口指向
   const chPos = getCrosshairCenter(state, cw, ch, now);
   if (chPos.splitActive) {
     const dMove = Math.hypot((chPos.normX || 0) - lastSplitNormX, (chPos.normY || 0) - lastSplitNormY);
@@ -1272,7 +1270,7 @@ export function renderArFrame({
 
   if (scene3dReady) setViewmodelAimOffset(chPos.normX || 0, chPos.normY || 0);
 
-  // 5.5) 先在 #ar-compass-canvas（位於 3D 槍枝正下方圖層）繪製放大版半透明敵人方位圈
+  // 5.5) 放大版半透明敵人方位圈（位於 3D 槍枝正下方圖層）
   const bgCompassCtx = getCompassLayerContext(cw, ch, dpr);
   if (bgCompassCtx) {
     const drawCompassEye = (eyeOffsetX) => {
@@ -1319,7 +1317,6 @@ export function renderArFrame({
     });
   } catch (_) {}
 
-  // VR 模式將 2D 動作動畫（打針／補抗彈板／腎上腺素等）同步鏡像至右眼
   if (vrMode) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1349,8 +1346,8 @@ export function renderArFrame({
     ctx.rect(0, 0, eyeClipW, ch);
     ctx.clip();
 
-    // A) AI 偵測框（15m 近距交戰時不繪製貼合框覆蓋準心）
-    if (state.aiEnabled && state.aiBoxes?.length && !hasCloseRangePvp) {
+    // A) AI 偵測框（路人過濾虛線框；已吸附至真人玩家的框由下方 E 段精準繪製）
+    if (state.aiEnabled && state.aiBoxes?.length) {
       ctx.save();
       state.aiBoxes.forEach((b) => {
         const bx = b.x * viewW, by = b.y * ch, bw = b.w * viewW, bh = b.h * ch;
@@ -1365,7 +1362,7 @@ export function renderArFrame({
           ctx.fillStyle = "rgba(203, 213, 225, 0.78)";
           ctx.fillText("路人·已過濾", bx + bw * 0.5, Math.max(14, by - 4));
         } else {
-          ctx.strokeStyle = state.aiCrowdWarn ? "rgba(250, 204, 21, 0.35)" : "rgba(46, 242, 184, 0.30)";
+          ctx.strokeStyle = state.aiCrowdWarn ? "rgba(250, 204, 21, 0.32)" : "rgba(46, 242, 184, 0.28)";
           ctx.setLineDash([4, 4]);
           ctx.lineWidth = 1;
           ctx.strokeRect(bx, by, bw, bh);
@@ -1374,7 +1371,7 @@ export function renderArFrame({
       ctx.restore();
     }
 
-    if (state.aiEnabled && state.aiCrowdWarn && !hasCloseRangePvp) {
+    if (state.aiEnabled && state.aiCrowdWarn) {
       ctx.save();
       ctx.font = "bold 10.5px sans-serif";
       ctx.textAlign = "center";
@@ -1383,7 +1380,7 @@ export function renderArFrame({
       ctx.fillStyle = "#fde047";
       ctx.fillText("⚠️ 現場含路人干擾 · 已收緊 AI 磁吸", viewW * 0.5, 106);
       ctx.restore();
-    } else if (state.aiEnabled && isIndoorMode && state.indoorMatchMode === "clothing" && !vrMode && !hasCloseRangePvp) {
+    } else if (state.aiEnabled && isIndoorMode && state.indoorMatchMode === "clothing" && !vrMode) {
       ctx.save();
       ctx.font = "bold 10px sans-serif";
       ctx.textAlign = "center";
@@ -1414,12 +1411,8 @@ export function renderArFrame({
         ctx.stroke();
         ctx.font = "bold 11.5px sans-serif";
         ctx.textAlign = "center";
-        ctx.shadowColor = "rgba(0,0,0,0.92)";
-        ctx.shadowBlur = 4;
-        ctx.fillStyle = "#86efac";
-        ctx.fillText(`🚪 公園撤離點 (${nearExtract.dist.toFixed(1)}m)`, pEx.sx, pEx.sy - 48);
-        ctx.fillStyle = "#dcfce7";
-        ctx.fillText(`換點倒數 ${nearExtract.remTxt}`, pEx.sx, pEx.sy - 33);
+        drawOutlinedText(ctx, `🚪 公園撤離點 (${nearExtract.dist.toFixed(1)}m)`, pEx.sx, pEx.sy - 48, "#86efac");
+        drawOutlinedText(ctx, `換點倒數 ${nearExtract.remTxt}`, pEx.sx, pEx.sy - 33, "#dcfce7");
         ctx.restore();
       }
     }
@@ -1435,15 +1428,13 @@ export function renderArFrame({
         if (!vehCrates3DActive) drawLootCrate(ctx, c, p.sx - cwCrate / 2, p.sy - chCrate / 2, cwCrate, chCrate, now);
         ctx.font = "bold 10.5px sans-serif";
         ctx.textAlign = "center";
-        ctx.shadowColor = "rgba(0,0,0,0.92)";
-        ctx.shadowBlur = 3;
-        ctx.fillStyle = c.isNestLoot ? "#fbbf24" : (c.isRoadQuestItem ? "#fde047" : (CRATE_RADAR_COLORS[c.tier] || "#fde68a"));
-        ctx.fillText(
+        const cCol = c.isNestLoot ? "#fbbf24" : (c.isRoadQuestItem ? "#fde047" : (CRATE_RADAR_COLORS[c.tier] || "#fde68a"));
+        drawOutlinedText(
+          ctx,
           c.isNestLoot ? "👑 母巢戰利品箱 (PvP 爭奪)" : (c.isRoadQuestItem ? "🎯 任務物資箱" : `📦 T${c.tier || 1} 寶箱`),
-          p.sx, p.sy - chCrate / 2 - 6
+          p.sx, p.sy - chCrate / 2 - 6, cCol
         );
-        ctx.fillStyle = "#e2e8f0";
-        ctx.fillText(`${p.dist.toFixed(1)}m`, p.sx, p.sy + chCrate / 2 + 12);
+        drawOutlinedText(ctx, `${p.dist.toFixed(1)}m`, p.sx, p.sy + chCrate / 2 + 12, "#e2e8f0");
       } catch (_) {} finally { ctx.restore(); }
     });
 
@@ -1458,12 +1449,8 @@ export function renderArFrame({
         if (!chars3DActive) drawFieldNPC(ctx, npc, nx, ny, nw, nh, now, getEntityViewDir8(state, npc));
         ctx.font = "bold 10.5px sans-serif";
         ctx.textAlign = "center";
-        ctx.shadowColor = "rgba(0,0,0,0.92)";
-        ctx.shadowBlur = 3;
-        ctx.fillStyle = "#e9d5ff";
-        ctx.fillText(`💬 ${npc.name}`, p.sx, ny - 6);
-        ctx.fillStyle = p.dist <= interactR ? "#86efac" : "#cbd5e1";
-        ctx.fillText(p.dist <= interactR ? `${p.dist.toFixed(1)}m · 可對話` : `${p.dist.toFixed(1)}m`, p.sx, ny + nh + 12);
+        drawOutlinedText(ctx, `💬 ${npc.name}`, p.sx, ny - 6, "#e9d5ff");
+        drawOutlinedText(ctx, p.dist <= interactR ? `${p.dist.toFixed(1)}m · 可對話` : `${p.dist.toFixed(1)}m`, p.sx, ny + nh + 12, p.dist <= interactR ? "#86efac" : "#cbd5e1");
       } catch (_) {} finally { ctx.restore(); }
     });
 
@@ -1482,10 +1469,9 @@ export function renderArFrame({
       ctx.restore();
     });
 
-    // E) 敵軍、喪屍母巢、載具與真人玩家標籤（含 PvP 頭頂配戴勳章）與血甲條
+    // E) 敵軍、喪屍母巢、載具與真人玩家標籤（含 15m 近距輕量瞄準框與敵怪開火視覺）
     projectedTargets.forEach((t) => {
       if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
-      if (t.cqbCloseRange) return;
 
       const x = t.sx - t.w / 2, y = t.sy - t.h / 2;
       const fd = isIndoorMode ? (Number(t.floorDiff) || 0) : 0;
@@ -1516,21 +1502,17 @@ export function renderArFrame({
 
           ctx.font = "bold 10.5px sans-serif";
           ctx.textAlign = "center";
-          ctx.shadowColor = "rgba(0,0,0,0.92)";
-          ctx.shadowBlur = 3;
-          ctx.fillStyle = isCharging ? "#fde047" : (isHeli ? "#bae6fd" : (isHumvee ? "#fef08a" : "#fed7aa"));
+          const vCol = isCharging ? "#fde047" : (isHeli ? "#bae6fd" : (isHumvee ? "#fef08a" : "#fed7aa"));
           const tierTag = veh.tier ? `[T${veh.tier}] ` : "";
           const vIcon = isHeli ? "🚁" : (veh.kind === "pickup" ? "🛻" : (veh.kind === "ugv" ? "🤖" : (isHumvee ? "🚙" : "🚜")));
-          ctx.fillText(`${vIcon} ${tierTag}${veh.name || "裝甲載具"}${isCharging ? " ⚡蓄力!" : ""}`, t.sx, barY - ((veh.maxArmor || 0) > 0 ? 8 : 4));
-          ctx.fillStyle = "#e2e8f0";
-          ctx.fillText(`${Math.round(t.dist)}m · HP ${Math.round(veh.hp)}`, t.sx, y + t.h + 12);
+          drawOutlinedText(ctx, `${vIcon} ${tierTag}${veh.name || "裝甲載具"}${isCharging ? " ⚡蓄力!" : ""}`, t.sx, barY - ((veh.maxArmor || 0) > 0 ? 8 : 4), vCol);
+          drawOutlinedText(ctx, `${Math.round(t.dist)}m · HP ${Math.round(veh.hp)}`, t.sx, y + t.h + 12, "#e2e8f0");
           return;
         }
 
         if (t.isMob) {
           const mob = t.raw;
 
-          // ── 喪屍母巢專屬 3 階段型態視覺化與狀態條 ──
           if (mob.isNest) {
             drawZombieNestAr(ctx, mob, x, y, t.w, t.h, now);
             const pMeta = NEST_PHASE_META[mob.nestPhase] || NEST_PHASE_META.dormant;
@@ -1545,18 +1527,15 @@ export function renderArFrame({
             }
             ctx.font = "bold 11px sans-serif";
             ctx.textAlign = "center";
-            ctx.shadowColor = "rgba(0,0,0,0.95)";
-            ctx.shadowBlur = 4;
-            ctx.fillStyle = mob.nestPhase === "enraged" ? "#fde047" : (mob.nestPhase === "awakened" ? "#86efac" : "#e9d5ff");
-            ctx.fillText(`${pMeta.icon} 喪屍母巢 · ${pMeta.label}`, t.sx, barY - 10);
+            const nCol = mob.nestPhase === "enraged" ? "#fde047" : (mob.nestPhase === "awakened" ? "#86efac" : "#e9d5ff");
+            drawOutlinedText(ctx, `${pMeta.icon} 喪屍母巢 · ${pMeta.label}`, t.sx, barY - 10, nCol);
 
             const unlockNeed = mob.unlockKills || FIXED_NEST_UNLOCK_KILLS;
             const curKills = Math.min(unlockNeed, Number(state.dungeon?.sharedKills || 0));
             const footTxt = mob.nestPhase === "dormant"
               ? `${Math.round(t.dist)}m · 🛡️ 護膜無敵（清剿 ${curKills}/${unlockNeed} 解鎖）`
               : `${Math.round(t.dist)}m · HP ${Math.round(mob.hp)}/${Math.round(mob.maxHp)}${mob.nestPhase === "enraged" ? " · 🔥易傷+35%" : ""}`;
-            ctx.fillStyle = "#f8fafc";
-            ctx.fillText(footTxt, t.sx, y + t.h + 14);
+            drawOutlinedText(ctx, footTxt, t.sx, y + t.h + 14, "#f8fafc");
             return;
           }
 
@@ -1567,11 +1546,13 @@ export function renderArFrame({
           const isCharging = Boolean(mob.chargeEndAt && now < mob.chargeEndAt);
           const isDashing = now < (mob.dashUntil || 0);
           const isEnraged = Boolean(mob.enraged || (mob.isBoss && mob.maxHp > 0 && mob.hp / mob.maxHp <= 0.35));
-          const isTransitioning = Boolean(mob.floorTransitionDir && Number(mob.floorTransitionUntil || 0) > now);
+          const atkAge = mob.lastAttackAt ? (now - mob.lastAttackAt) : 9999;
+          const isFiringNow = !isStunned && atkAge >= 0 && atkAge < 520;
           const timeToAtk = (mob.nextAttackAt && mob.nextAttackAt > now) ? (mob.nextAttackAt - now) : Infinity;
-          const isAiming = !isStunned && (
+          const isMeleeMob = MELEE_MOB_KINDS.has(mob.kind);
+          const isAiming = !isStunned && !isFiringNow && (
             (mob.kind === "sniper" && timeToAtk < 1200)
-            || (["shooter", "grunt", "heavy_mg", "juggernaut", "flamer", "jammer", "berserker", "drone", "commando", "stealth", "wardog"].includes(mob.kind) && timeToAtk < 850)
+            || (!isMeleeMob && timeToAtk < 850)
           );
           const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
           const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
@@ -1583,10 +1564,38 @@ export function renderArFrame({
             finally { ctx.restore(); }
           }
 
+          // ── 敵怪開火槍口火光與射向玩家的曳光彈道（無敵模式下也清楚可見） ──
+          if (isFiringNow && !isMeleeMob) {
+            const mx = t.sx;
+            const my = y + t.h * 0.36;
+            const endX = viewW * 0.5 + (t.sx - viewW * 0.5) * 0.16;
+            const endY = ch * 0.86;
+            if (atkAge < 220) {
+              const pFly = clamp(atkAge / 170, 0, 1);
+              const t0 = Math.max(0, pFly - 0.35);
+              ctx.save();
+              ctx.globalAlpha = clamp(1 - atkAge / 220, 0, 0.92);
+              ctx.strokeStyle = mob.kind === "z_spitter" ? "#4ade80" : "#fde047";
+              ctx.lineWidth = 2.2;
+              ctx.lineCap = "round";
+              ctx.beginPath();
+              ctx.moveTo(mx + (endX - mx) * t0, my + (endY - my) * t0);
+              ctx.lineTo(mx + (endX - mx) * pFly, my + (endY - my) * pFly);
+              ctx.stroke();
+              if (atkAge < 95) {
+                ctx.fillStyle = mob.kind === "z_spitter" ? "#86efac" : "#fb923c";
+                ctx.beginPath();
+                ctx.arc(mx, my, clamp(t.w * 0.16, 4, 12), 0, Math.PI * 2);
+                ctx.fill();
+              }
+              ctx.restore();
+            }
+          }
+
           const bw = Math.max(34, t.w), barY = isStunned ? y - 16 : y - 9;
           ctx.fillStyle = "rgba(0,0,0,0.75)";
           ctx.fillRect(t.sx - bw / 2, barY, bw, 5);
-          ctx.fillStyle = isEnraged ? "#ef4444" : (mob.isBoss ? "#f59e0b" : (mob.isRoadQuestMob ? "#fde047" : (fd < 0 ? "#94a3b8" : "#e2e8f0")));
+          ctx.fillStyle = isEnraged ? "#ef4444" : (mob.isBoss ? "#f59e0b" : (mob.isRoadQuestMob ? "#fde047" : "#e2e8f0"));
           ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(mob.hp / Math.max(1, mob.maxHp), 0, 1), 5);
           if (mob.maxArmor > 0) {
             ctx.fillStyle = PARTY_COLORS.shield;
@@ -1595,12 +1604,10 @@ export function renderArFrame({
 
           ctx.font = "bold 10px sans-serif";
           ctx.textAlign = "center";
-          ctx.shadowColor = "rgba(0,0,0,0.92)";
-          ctx.shadowBlur = 3;
 
           let mobColor = mobTheme.text;
-          if (mob.isRoadQuestMob || isCharging) mobColor = "#fde047";
-          else if (isTransitioning) mobColor = "#7dd3fc";
+          if (isFiringNow) mobColor = "#fde047";
+          else if (mob.isRoadQuestMob || isCharging) mobColor = "#fde047";
           else if (isStunned) mobColor = "#93c5fd";
           else if (isEnraged) mobColor = "#fca5a5";
           else if (isThrowing) mobColor = "#fb923c";
@@ -1608,12 +1615,11 @@ export function renderArFrame({
           else if (mob.kind === "flamer" || mob.kind === "bomber") mobColor = "#fdba74";
           else if (isAiming) mobColor = "#fde047";
           else if (isHealing) mobColor = "#4ade80";
-          ctx.fillStyle = mobColor;
 
           let stateTag = "";
-          if (isTransitioning) stateTag = mob.floorTransitionDir === "up" ? " 🪜上樓中" : " 🪜下樓中";
-          else if (isCharging) stateTag = " ⚡蓄力中!";
+          if (isCharging) stateTag = " ⚡蓄力中!";
           else if (isStunned) stateTag = " 💫暈眩";
+          else if (isFiringNow) stateTag = isMeleeMob ? " ⚔️攻擊!" : " 🔥開火!";
           else if (isEnraged) stateTag = " 🔥狂暴";
           else if (isThrowing) stateTag = " 💣擲彈!";
           else if (mob.kind === "flamer" && isAiming) stateTag = " 🔥噴火!";
@@ -1629,9 +1635,8 @@ export function renderArFrame({
 
           const tierLabel = mob.tier ? `[T${mob.tier}] ` : "";
           const questPrefix = mob.isRoadQuestMob ? "🎯任務·" : (mob.isSkirmishMob ? "⚡遭遇·" : "⬛ ");
-          ctx.fillText(`${questPrefix}${tierLabel}${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4));
-          ctx.fillStyle = fd < 0 ? "#94a3b8" : "#e2e8f0";
-          ctx.fillText(`${Math.round(t.dist)}m · HP ${mob.hp}`, t.sx, y + t.h + 12);
+          drawOutlinedText(ctx, `${questPrefix}${tierLabel}${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4), mobColor);
+          drawOutlinedText(ctx, `${Math.round(t.dist)}m · HP ${mob.hp}`, t.sx, y + t.h + 12, "#e2e8f0");
           return;
         }
 
@@ -1644,10 +1649,8 @@ export function renderArFrame({
           ctx.setLineDash([]);
           ctx.font = "bold 10px sans-serif";
           ctx.textAlign = "center";
-          ctx.fillStyle = "#cbd5e1";
-          ctx.fillText(`🧱 ${t.raw.codename || "敵人"} · 牆後遮蔽`, t.sx, y - 6);
-          ctx.fillStyle = "#94a3b8";
-          ctx.fillText(`${Math.round(t.dist)}m · 不可射擊`, t.sx, y + t.h + 12);
+          drawOutlinedText(ctx, `🧱 ${t.raw.codename || "敵人"} · 牆後遮蔽`, t.sx, y - 6, "#cbd5e1");
+          drawOutlinedText(ctx, `${Math.round(t.dist)}m · 不可射擊`, t.sx, y + t.h + 12, "#94a3b8");
           return;
         }
 
@@ -1659,6 +1662,7 @@ export function renderArFrame({
         const hasHelmet = (t.raw.helmetHp || 0) > 0;
         const isPlayerFiring = !t.isTest && (now < (t.raw.localFireUntil || 0) || (t.raw.lastFireAt && (now - t.raw.lastFireAt) < 750));
 
+        // 15m 內近距真人不畫假人頭像（避免擋住鏡頭前的真人），但保留瞄準角框、血條與頭頂勳章
         if (t.isTest) {
           if (!chars3DActive) {
             drawPixelMob(ctx, {
@@ -1676,7 +1680,7 @@ export function renderArFrame({
           ctx.moveTo(x + 2, legY); ctx.lineTo(x + 9, legY);
           ctx.moveTo(x + t.w - 9, legY); ctx.lineTo(x + t.w - 2, legY);
           ctx.stroke();
-        } else if (!chars3DActive) {
+        } else if (!chars3DActive && !t.cqbCloseRange) {
           drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, getEntityViewDir8(state, t.raw), t.isAlly);
         }
 
@@ -1757,7 +1761,7 @@ export function renderArFrame({
         if (hasArmor) { ctx.fillStyle = "#38bdf8"; ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp((t.raw.armorHp || 0) / 200, 0, 1), 3); topBarY -= 4; }
         if (t.raw.riotActive && (t.raw.riotHp || 0) > 0) { ctx.fillStyle = PARTY_COLORS.shield; ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 3); topBarY -= 4; }
 
-        // ── 名字上方顯示玩家配戴的成就勳章（PvP / 隊友皆可見，牆後目標不顯示） ──
+        // 名字上方顯示玩家配戴的成就勳章
         const eqMedal = !t.isTest && t.raw.equippedMedal ? getMedalMeta(t.raw.equippedMedal) : null;
         if (eqMedal) {
           const mTxt = `${eqMedal.icon} ${eqMedal.name}`;
@@ -1788,7 +1792,7 @@ export function renderArFrame({
 
         ctx.font = "bold 10px sans-serif";
         ctx.textAlign = "center";
-        ctx.fillStyle = isPlayerFiring ? "#fde047" : (t.isAlly ? "#e0f2fe" : pTheme.text);
+        const nameCol = isPlayerFiring ? "#fde047" : (t.isAlly ? "#e0f2fe" : pTheme.text);
         const prefix = t.isAlly ? "[隊] " : (t.raw.inExtraction ? "🌲 " : (t.aiSnapped ? (t.clothingMatchPct > 0 ? "👕 " : "🤖 ") : ""));
         const elevTag = !isIndoorMode && Math.abs(t.elevDiffM || 0) >= 2 ? ` [⛰️${t.elevDiffM > 0 ? "+" : ""}${Math.round(t.elevDiffM)}m]` : "";
         const shMark = t.raw.npcSafe ? " 💬任務保護" : (hasShield ? " 🛡️" : "");
@@ -1796,12 +1800,11 @@ export function renderArFrame({
         const coverMark = t.isAlly && t.raw.inCover && !t.raw.peeking ? " 🧱" : "";
         const peekMark = t.raw.peeking ? " 👀" : "";
         const fireMark = isPlayerFiring ? " 🔥開火" : "";
-        ctx.fillText(`${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")}${elevTag}${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2);
+        drawOutlinedText(ctx, `${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")}${elevTag}${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2, nameCol);
         const distLabel = t.aiSnapped && t.aiDistM
           ? `${t.aiDistM.toFixed(1)}m · ${t.clothingMatchPct > 0 ? `穿著 ${t.clothingMatchPct}%` : "AI鎖定"}`
           : `${Math.round(t.dist)}m${!t.isTest && (t.raw.accuracy || 0) >= 18 ? ` (±${Math.round(t.raw.accuracy)}m)` : ""}`;
-        ctx.fillStyle = col;
-        ctx.fillText(distLabel, t.sx, y + t.h + 12);
+        drawOutlinedText(ctx, distLabel, t.sx, y + t.h + 12, col);
       } catch (_) {} finally { ctx.restore(); }
     });
 
@@ -1812,6 +1815,7 @@ export function renderArFrame({
       const grenWarnR = getCompassRingRadius(eyeClipW, ch, vrMode) + (vrMode ? 18 : 22);
       allGrenades.forEach((g) => {
         if (!g) return;
+        if (isIndoorMode && g.floor != null && Math.round(Number(g.floor)) !== Math.round(Number(state.floor || 1))) return;
         const flightEnd = g.landedAt || g.detonateAt;
         const flyProg = clamp((now - g.startMs) / Math.max(1, flightEnd - g.startMs), 0, 1);
         const startZ = -0.12, endZ = GROUND_FLOOR_OFFSET;
@@ -1835,12 +1839,9 @@ export function renderArFrame({
           ctx.stroke();
           ctx.restore();
 
-          ctx.fillStyle = gCol;
           ctx.font = "bold 11px sans-serif";
           ctx.textAlign = "center";
-          ctx.shadowColor = "rgba(0,0,0,0.92)";
-          ctx.shadowBlur = 3;
-          ctx.fillText(`${gIcon} ${remainSec}s`, pEnd.sx, pEnd.sy - 22);
+          drawOutlinedText(ctx, `${gIcon} ${remainSec}s`, pEnd.sx, pEnd.sy - 22, gCol);
         }
         if (pCur.visible) {
           drawPhysicalGrenade(ctx, pCur.sx, pCur.sy, g, now);
@@ -1850,10 +1851,9 @@ export function renderArFrame({
           const wx = eyeChX + Math.cos(ang) * grenWarnR;
           const wy = eyeChY + Math.sin(ang) * grenWarnR;
           ctx.save();
-          ctx.fillStyle = "#ef4444";
           ctx.font = "bold 11px sans-serif";
           ctx.textAlign = "center";
-          ctx.fillText(`💣 ${Math.round(pEnd.dist)}m`, wx, wy);
+          drawOutlinedText(ctx, `💣 ${Math.round(pEnd.dist)}m`, wx, wy, "#ef4444");
           ctx.restore();
         }
       });
@@ -1937,14 +1937,13 @@ export function renderArFrame({
         if (tr.label) {
           ctx.globalAlpha = clamp(remain / 170, 0, 1);
           ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center";
-          ctx.shadowColor = "rgba(0, 0, 0, 0.9)"; ctx.shadowBlur = 3;
-          ctx.fillStyle = tr.color; ctx.fillText(tr.label, tr.x2, tr.y2 - 8 - age * 14);
+          drawOutlinedText(ctx, tr.label, tr.x2, tr.y2 - 8 - age * 14, tr.color);
         }
         ctx.restore();
       });
     } catch (_) {} finally { ctx.restore(); }
 
-    // G) 頭手分離腰射參考點（方位圈已移至 #ar-compass-canvas，位於槍枝下方）
+    // G) 頭手分離腰射參考點
     if (chPos.splitActive && !chPos.isAiming) {
       ctx.save();
       ctx.strokeStyle = "rgba(56, 189, 248, 0.42)"; ctx.lineWidth = 1.2;
@@ -1952,7 +1951,7 @@ export function renderArFrame({
       ctx.restore();
     }
 
-    // H) 準心、中空景深覘孔、倍鏡密位線、投擲／榴彈爆圈與彈藥讀數
+    // H) 準心、輕量機械瞄具、倍鏡密位線、投擲／榴彈爆圈與彈藥讀數
     ctx.save();
     try {
       if (heldThrow) {
@@ -1986,7 +1985,6 @@ export function renderArFrame({
         ctx.stroke();
 
         ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
-        ctx.shadowColor = "rgba(0,0,0,0.9)"; ctx.shadowBlur = 4; ctx.fillStyle = col;
         const ctrlTag = chPos.splitActive ? "搖桿/仰角" : "仰角";
         const estSelfDmg = danger ? calcRocketDamage(aimDist, FRAG_BLAST_M, 95, 35) : 0;
         const subTxt = danger
@@ -1994,7 +1992,7 @@ export function renderArFrame({
           : (rangedName && rangedDist > 0
             ? `${meta.icon} 落點 ${aimDist}m (±${errM}m) · 測距 ${rangedName} ${rangedDist}m`
             : `${meta.icon} ${meta.name} · ${ctrlTag}落點 ${aimDist}m (±${errM}m)`);
-        ctx.fillText(subTxt, eyeChX, eyeChY + Math.max(ringR + 14, 38));
+        drawOutlinedText(ctx, subTxt, eyeChX, eyeChY + Math.max(ringR + 14, 38), col);
       } else if (isLauncherMode) {
         const lMeta = getLauncherRangeMeta(weapon);
         const aim = getEffectiveBallisticAim(state, activeFovH);
@@ -2027,7 +2025,6 @@ export function renderArFrame({
         ctx.stroke();
 
         ctx.font = "bold 11.5px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
-        ctx.shadowColor = "rgba(0,0,0,0.9)"; ctx.shadowBlur = 4; ctx.fillStyle = col;
         const ctrlTag = chPos.splitActive ? "搖桿/仰角" : "仰角";
         const estSelfDmg = danger ? calcRocketDamage(aimDist, blastM, 90, 35) : 0;
         const subTxt = danger
@@ -2035,7 +2032,7 @@ export function renderArFrame({
           : (rangedName && rangedDist > 0
             ? `${lMeta.icon} 落點 ${aimDist}m (±${errM}m) · 測距 ${rangedName} ${rangedDist}m`
             : `${lMeta.icon} ${lMeta.label} · ${ctrlTag}落點 ${aimDist}m (±${errM}m)`);
-        ctx.fillText(subTxt, eyeChX, eyeChY + Math.max(ringR + 18, 44));
+        drawOutlinedText(ctx, subTxt, eyeChX, eyeChY + Math.max(ringR + 18, 44), col);
 
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode ? "∞" : (lMeta.isGrenadeLauncher ? (state.ammoReserve?.["40mm"] ?? 0) : (state.rockets ?? 0));
@@ -2047,10 +2044,8 @@ export function renderArFrame({
         const ammoText = dedupeReserveAmmoText(rawAmmoText);
         const ammoX = eyeChX + Math.max(ringR, 26) + 12;
         ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
-        ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
-        ctx.strokeText(ammoText, ammoX, eyeChY);
-        ctx.fillStyle = isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa"));
-        ctx.fillText(ammoText, ammoX, eyeChY);
+        ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        drawOutlinedText(ctx, ammoText, ammoX, eyeChY, isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa")), "rgba(0,0,0,0.78)", 3);
       } else {
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode ? "∞" : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
@@ -2102,15 +2097,11 @@ export function renderArFrame({
 
         ctx.font = smallFont ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 18px ui-monospace, SFMono-Regular, monospace";
         ctx.textAlign = "right"; ctx.textBaseline = "top";
-        ctx.shadowColor = "rgba(0, 0, 0, 0.92)"; ctx.shadowBlur = 4;
-        ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
-        ctx.strokeText(ammoText, eyeChX - 28, eyeChY + 26);
-        ctx.fillStyle = ammoCol;
-        ctx.fillText(ammoText, eyeChX - 28, eyeChY + 26);
+        drawOutlinedText(ctx, ammoText, eyeChX - 28, eyeChY + 26, ammoCol, "rgba(0, 0, 0, 0.78)", 3);
       }
     } catch (_) {} finally { ctx.restore(); }
 
-    // I) VR 互動提示同步顯示於左右雙眼紅圈安全區內緣，維持雙眼融像舒適
+    // I) VR 互動提示同步顯示於左右雙眼安全區內緣
     if (vrMode && vrInteractLabels.length > 0) {
       ctx.save();
       const hintTxt = vrInteractLabels.length > 1
