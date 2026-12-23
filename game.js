@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 1/2]
-// 1. 10 秒純手動復活、PvP 每日 3,000 分上限、舊復活卷 1:1 退還榮譽幣、副本 3 分鐘復活針（無距離限制）
-// 2. 階段四、五：固定據點喪屍母巢 3 型態傷害判定（休眠護膜無敵／狂暴 1.35x 易傷）與雲端協作計分回寫
-// 3. 階段四、五：12H 半徑 3km 隨機喪屍據點（Co-op PvE）禁 PvP 互射、免受外界干擾與獨立位面同步
-// 4. VR 雙眼安全區鏡像同步、全面 - / + 樓層按鈕、快速戰鬥 3 輪／日限 3 次與遊客 30 天 TTL
+// 1. 整合日／週任務、10 大階梯成就與 20 枚勳章被動（傷害／抗毒／防爆盾／負重／回血／換彈加速）
+// 2. 死亡嘲諷升級為網路梗貓 Meme GIF ＋ 自訂文字 ＋ 擊殺者配戴勳章顯示
+// 3. 副本倒地改為等待 30 秒（移動超過 15m 判定撤出）；所有副本皆可對任意倒地玩家使用復活針
+// 4. 大型突圍／固定喪屍／1.5km 隨機喪屍個人 30 分鐘冷卻雲端同步、初高階鑰匙組隊檢核與 Switch + 開任務
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -27,8 +27,10 @@ import {
   SKIRMISH_DAILY_MAX, SKIRMISH_MAX_ROUNDS, startSkirmishRun, isSkirmishActive,
   ZOMBIE_DAILY_MAX, ZOMBIE_MAX_ROUNDS, startZombieHordeRun, isZombieHordeActive,
   FIXED_NEST_UNLOCK_KILLS, RANDOM_ZOMBIE_RADIUS_M, RANDOM_ZOMBIE_CLEAR_GOAL, NEST_PHASE_META,
+  DUNGEON_DOWN_WAIT_MS, DUNGEON_DOWN_MOVE_EXIT_M,
+  checkPartyPersonalCooldown, getPersonalCooldownKey,
   getCurrentRandomZombieZone, getZombieZoneDoc, recordZombieZoneKill, recordFixedNestHit,
-  checkDungeonFailCondition, getReviveSyringeCandidates, isZombieDungeonMode,
+  checkDungeonFailCondition, getReviveSyringeCandidates,
   initDungeon, getDungeonStats, getTestSiteVariant, setTestSiteVariant, setTestSiteEnabled,
   clearTestSiteCooldown, refreshNearbyParkSites, spawnAirdropNow, removeActiveAirdrop,
   stepAirdropSpawner, getAllDungeonSites, getSiteById, getNextRotationMs, getSiteVariant,
@@ -43,6 +45,10 @@ import {
   isNpcSafeModeActive, hasActiveTestVehicle,
   getActiveMissionTracker, abandonActiveMission,
 } from "./dungeon.js?v=11.0";
+import {
+  initMissionsUi, openMissionsModal, ensureMissionsState,
+  recordMissionProgress, updateMissionBadgeDom, getMedalMeta, computeMedalPerks,
+} from "./missions.js?v=11.0";
 import {
   MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, AD_REVIVE_DAILY_MAX,
   PVP_DAILY_POINTS_CAP, REVIVE_SYRINGE_COOLDOWN_MS, REVIVE_SYRINGE_QUOTA_MAX,
@@ -172,6 +178,7 @@ if (typeof state.vrPreferWideCam !== "boolean") {
 if (typeof state.vrHudDragMode !== "boolean") state.vrHudDragMode = false;
 
 const isSelfInRandomZombie = () => Boolean(state.inDungeon && state.dungeon?.modeId === "random_zombie");
+const getEffectiveRiotMaxHp = () => Math.round(RIOT_MAX_HP * (1 + Math.max(0, Number(state.medalPerks?.riotMaxHpBonus || 0))));
 
 function getActiveFovHNow() {
   const canvas = $("ar-canvas");
@@ -279,7 +286,6 @@ function syncVrRightEyeMirrors(now = nowMs(), force = false) {
   if (!force && now - lastVrMirrorMs < 35) return;
   lastVrMirrorMs = now;
 
-  // 1) 同步右眼 HUD（雷達、純浮空血條護甲、隊員名冊）＋ Toast 提示
   const hudMirror = $("vr-right-hud-mirror");
   const srcCluster = $("hud-left-cluster");
   const srcToast = $("toast-box");
@@ -314,12 +320,11 @@ function syncVrRightEyeMirrors(now = nowMs(), force = false) {
     }
   }
 
-  // 2) 同步右眼彈窗／手把輪盤／功能快捷列／戰術地圖／死亡選單／NPC 對話框
   const modMirror = $("vr-right-modal-mirror");
   if (!modMirror) return;
 
   let activeNode = null;
-  let bgMode = "modal"; // "modal" | "wheel" | "clear"
+  let bgMode = "modal";
   const gpWheel = $("gp-wheel-overlay");
   const gpBar = $("gp-hud-bar");
   const wipeEl = $("dg-wipe-overlay");
@@ -601,7 +606,7 @@ function applyPvpDeathDrop() {
   return { lostCoins, lostItems };
 }
 
-// ── 副本內「復活針」救援彈窗（無距離限制；3 分鐘冷卻；喪屍副本可救非隊友） ──
+// ── 副本內「復活針」救援彈窗（所有副本皆可對任意倒地玩家施打；無距離限制；3 分鐘冷卻） ──
 function openReviveSyringeModal() {
   const now = nowMs();
   if (!state.inDungeon) { showToast("🚫 復活針僅限副本內使用", 1600); return; }
@@ -620,15 +625,12 @@ function openReviveSyringeModal() {
   const listEl = $("revive-syringe-list");
   const statusEl = $("revive-syringe-status");
   const candidates = getReviveSyringeCandidates(state, now);
-  const allowNonParty = isZombieDungeonMode(state);
   if (statusEl) {
-    statusEl.textContent = allowNonParty
-      ? `🧟 喪屍副本模式：可救援隊友與非組隊倒地玩家（無距離限制 · 配額剩 ${state.devTestMode ? "∞" : qs.reviveSyringe} 支）`
-      : `👥 組隊副本模式：可救援倒地隊友（無距離限制 · 配額剩 ${state.devTestMode ? "∞" : qs.reviveSyringe} 支）`;
+    statusEl.textContent = `🩺 全副本通用：可救援任意倒地玩家（不限同隊 · 無距離限制 · 配額剩 ${state.devTestMode ? "∞" : qs.reviveSyringe} 支）`;
   }
   if (listEl) {
     if (candidates.length === 0) {
-      listEl.innerHTML = `<div class="muted center-note" style="padding:14px 0;">目前副本內沒有可救援的倒地目標。</div>`;
+      listEl.innerHTML = `<div class="muted center-note" style="padding:14px 0;">目前副本內沒有可救援的倒地玩家。</div>`;
     } else {
       listEl.innerHTML = candidates.map((c) => `
         <div class="party-member-card">
@@ -646,7 +648,7 @@ function openReviveSyringeModal() {
   openModal("modal-revive-syringe");
 }
 
-async function executeReviveSyringe(targetUid, targetName = "隊友") {
+async function executeReviveSyringe(targetUid, targetName = "玩家") {
   const now = nowMs();
   if (!state.inDungeon || !targetUid) return;
   const qs = ensureQuickSupplies(state);
@@ -679,15 +681,17 @@ async function executeReviveSyringe(targetUid, targetName = "隊友") {
   renderSupplyStrip(); updateHudDom(); syncSelf(true);
 }
 
+// ── 貓 Meme GIF 擊殺嘲諷設定與陣亡展示（附擊殺者配戴勳章） ──
 function renderTauntSettingsUi() {
   const grid = $("taunt-sticker-grid");
   const inp = $("input-taunt-text");
   if (inp && inp !== document.activeElement) inp.value = state.killTaunt?.text || "太輕鬆了";
   if (!grid) return;
-  const curId = state.killTaunt?.stickerId || "cool";
+  const curId = state.killTaunt?.stickerId || KILL_TAUNT_STICKERS[0].id;
   grid.innerHTML = KILL_TAUNT_STICKERS.map((s) => `
     <button type="button" class="taunt-sticker-btn ${s.id === curId ? "active" : ""}" data-sticker-id="${s.id}" data-default-txt="${escHtml(s.label)}">
-      ${s.icon}<span>${escHtml(s.label.slice(0, 4))}</span>
+      <img src="${escHtml(s.gif)}" alt="${escHtml(s.name)}" loading="lazy" style="width:38px;height:38px;object-fit:cover;border-radius:6px;display:block;margin:0 auto 2px;" onerror="this.outerHTML='<span style=&quot;font-size:24px;&quot;>${s.icon}</span>'" />
+      <span>${escHtml(s.name)}</span>
     </button>`).join("");
 }
 
@@ -696,7 +700,24 @@ function showDeathTauntCard(tauntInfo) {
   if (!card) return;
   if (!tauntInfo) { card.classList.add("hidden"); return; }
   const stMeta = getTauntStickerMeta(tauntInfo.stickerId);
-  if ($("death-taunt-sticker")) $("death-taunt-sticker").textContent = stMeta.icon;
+  const stickerEl = $("death-taunt-sticker");
+  if (stickerEl) {
+    stickerEl.innerHTML = stMeta.gif
+      ? `<img src="${escHtml(stMeta.gif)}" alt="${escHtml(stMeta.name || "")}" style="width:62px;height:62px;object-fit:cover;border-radius:8px;display:block;" onerror="this.outerHTML='${stMeta.icon}'" />`
+      : stMeta.icon;
+  }
+  const medalEl = $("death-taunt-medal");
+  if (medalEl) {
+    const mMeta = tauntInfo.medalId ? getMedalMeta(tauntInfo.medalId) : null;
+    if (mMeta) {
+      medalEl.textContent = `${mMeta.icon} ${mMeta.name}`;
+      medalEl.style.color = mMeta.color || "#fde047";
+      medalEl.classList.remove("hidden");
+    } else {
+      medalEl.textContent = "";
+      medalEl.classList.add("hidden");
+    }
+  }
   if ($("death-taunt-killer")) {
     $("death-taunt-killer").textContent = `${tauntInfo.killerName || "敵方特勤"}${tauntInfo.weaponName ? ` · ${tauntInfo.weaponName}` : ""}`;
   }
@@ -1121,12 +1142,19 @@ async function loadCloudProfile(uid) {
     if (d.equippedApparel && typeof d.equippedApparel === "object") state.equippedApparel = { ...d.equippedApparel };
     if (Array.isArray(d.ownedSkins)) state.ownedSkins = d.ownedSkins.slice();
     if (typeof d.equippedSkin === "string") state.equippedSkin = d.equippedSkin;
+    if (d.missions && typeof d.missions === "object") state.missions = d.missions;
+    if (Array.isArray(d.ownedMedals)) state.ownedMedals = d.ownedMedals.slice();
+    if (typeof d.equippedMedal === "string") state.equippedMedal = d.equippedMedal;
+    if (d.personalDungeonCd && typeof d.personalDungeonCd === "object") state.personalDungeonCd = { ...d.personalDungeonCd };
     if (d.killTaunt && typeof d.killTaunt === "object" && d.killTaunt.stickerId) {
-      state.killTaunt = { stickerId: String(d.killTaunt.stickerId), text: String(d.killTaunt.text || "太輕鬆了").slice(0, 16) };
+      const m = getTauntStickerMeta(d.killTaunt.stickerId);
+      state.killTaunt = { stickerId: m.id, text: String(d.killTaunt.text || m.label).slice(0, 16) };
       try { localStorage.setItem(KILL_TAUNT_KEY, JSON.stringify(state.killTaunt)); } catch (_) {}
     }
     if (d.clothingSig && typeof d.clothingSig === "object" && Array.isArray(d.clothingSig.u)) state.clothingSig = d.clothingSig;
     ensureApparelState(state);
+    ensureMissionsState(state, nowMs());
+    computeMedalPerks(state);
 
     if (state.revives > 0) refundLegacyReviveTickets(state, false);
 
@@ -1280,7 +1308,6 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
     playTone("hurt"); triggerHaptic("hurt");
   }
 
-  // PvP 手榴彈滿血＋滿甲狀態不可單顆直接致命（強制保底留 1 HP）
   if (opts.isPvp && opts.isFragGrenade && wasFullHpAndArmor && state.hp - dmg <= 0) {
     dmg = Math.max(1, state.hp - 1);
   }
@@ -1305,22 +1332,12 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
     state.heldThrowable = null; state.fragEquipped = false; state.rocketEquipped = false;
     clearReloadState();
 
+    // 副本中倒地：統一等待 30 秒救援窗（期間任意玩家皆可施打復活針；移動超過 15m 判定退出副本）
     if (state.inDungeon && state.dungeon) {
       state.dungeon.spectating = true;
-      const failCheck = checkDungeonFailCondition(state, now);
-      if (failCheck.failed) {
-        state.dungeon.wipeEndAt = now + 5000;
-        showToast(
-          failCheck.isSolo
-            ? `💀 單人副本挑戰失敗（遭 ${attackerName} 擊倒）`
-            : `💀 全隊團滅！副本挑戰失敗`,
-          2600
-        );
-      } else {
-        state.dungeon.wipeEndAt = 0;
-        $("dg-spectate-bar")?.classList.remove("hidden");
-        showToast(`💀 你在組隊副本中倒地！等待隊友使用「復活針」救援`, 2600);
-      }
+      state.dungeonDownOrigin = { lat: state.lat, lng: state.lng };
+      state.dungeon.wipeEndAt = now + DUNGEON_DOWN_WAIT_MS;
+      showToast(`💀 你在副本中倒地！等待救援 30 秒（移動超過 ${DUNGEON_DOWN_MOVE_EXIT_M}m 判定退出）`, 3200);
     } else {
       state.deadUntil = now + PVP_MANUAL_RESPAWN_MS;
       state.manualRevivePending = true;
@@ -1328,12 +1345,13 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
         applyPvpDeathDrop();
         if (opts.fromUid) sendPvpKillCreditEvent(opts.fromUid);
         const killerObj = opts.fromUid ? state.enemies.get(opts.fromUid) : null;
-        const kt = killerObj?.killTaunt || { stickerId: "cool", text: "太輕鬆了" };
+        const kt = killerObj?.killTaunt || { stickerId: KILL_TAUNT_STICKERS[0].id, text: "太輕鬆了" };
         state.lastKillerTaunt = {
           killerName: attackerName || killerObj?.codename || "敵方特勤",
           weaponName: opts.weaponName || "",
-          stickerId: kt.stickerId || "cool",
+          stickerId: kt.stickerId || KILL_TAUNT_STICKERS[0].id,
           text: kt.text || "太輕鬆了",
+          medalId: killerObj?.equippedMedal || "",
         };
         showDeathTauntCard(state.lastKillerTaunt);
       } else {
@@ -1590,6 +1608,16 @@ function throwGrenade(type) {
   return true;
 }
 
+function getMedalMobDmgMult(mob) {
+  if (!mob) return 1;
+  const mp = state.medalPerks || {};
+  let mult = 1;
+  if (mob.isZombie) mult += Math.max(0, Number(mp.zombieDmgBonus || 0));
+  else mult += Math.max(0, Number(mp.mobDmgBonus || 0));
+  if (mob.isBoss) mult += Math.max(0, Number(mp.bossDmgBonus || 0));
+  return mult;
+}
+
 function fireOneShot() {
   const now = nowMs();
   const ac = getAcLockState();
@@ -1756,7 +1784,6 @@ function fireOneShot() {
       }
     } else if (bestHit.isMob) {
       const mob = bestHit.raw;
-      // 喪屍母巢休眠護膜無敵判定
       if (mob.isNest && mob.invulnerable) {
         if (!playedHitSound) { playTone("ricochet"); playedHitSound = true; }
         state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: "#c084fc", label: pIdx === 0 ? "🛡️護膜無敵" : "", endMs: now + 240 });
@@ -1771,7 +1798,8 @@ function fireOneShot() {
       if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
       recordMobAggro(mob, state.uid, now);
       const nestMult = mob.isNest ? (Number(mob.dmgTakenMult) || 1) : 1;
-      const scaledDmg = Math.max(1, Math.round(dmg * nestMult));
+      const medalMult = getMedalMobDmgMult(mob);
+      const scaledDmg = Math.max(1, Math.round(dmg * nestMult * medalMult));
       let eff = scaledDmg;
       if (zone !== "limb" && (mob.armor || 0) > 0) {
         const armorDmg = Math.round(scaledDmg * apBoost), absorb = Math.min(mob.armor, Math.round(armorDmg * 0.7));
@@ -1795,6 +1823,7 @@ function fireOneShot() {
         playTone("kill"); triggerHaptic("kill");
         if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) {
           state.kills += 1;
+          recordMissionProgress(state, mob.isZombie ? "kill_zombie" : "kill_mob", 1);
           if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, mob);
           else if (!mob.isNest && (state.dungeon?.modeId === "zombie" || state.dungeon?.modeId === "random_zombie")) {
             recordZombieZoneKill(db, fb, state, mob);
@@ -1838,7 +1867,6 @@ function fireOneShot() {
     }
   }
 
-  // 單次射擊彙整同步喪屍母巢傷害（避免霰彈 8 顆彈丸重複寫入雲端）
   if (nestHitMob && nestHitDmgTotal > 0) {
     recordFixedNestHit(db, fb, state, nestHitMob, nestHitDmgTotal);
   }
@@ -1905,12 +1933,14 @@ function stepProjectiles(now) {
   const applyExplosiveToMob = (m, rawDmg) => {
     if (!m || m.hp <= 0 || rawDmg <= 0) return;
     if (m.isNest && m.invulnerable) return;
-    const eff = m.isNest ? Math.max(1, Math.round(rawDmg * (Number(m.dmgTakenMult) || 1))) : rawDmg;
+    const nestMult = m.isNest ? (Number(m.dmgTakenMult) || 1) : 1;
+    const eff = Math.max(1, Math.round(rawDmg * nestMult * getMedalMobDmgMult(m)));
     m.hp = Math.max(0, m.hp - eff);
     if (m.isNest) {
       recordFixedNestHit(db, fb, state, m, eff);
     } else if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob && !m.isZombieHordeMob) {
       state.kills += 1;
+      recordMissionProgress(state, m.isZombie ? "kill_zombie" : "kill_mob", 1);
       if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, m);
       else if (state.dungeon?.modeId === "zombie" || state.dungeon?.modeId === "random_zombie") {
         recordZombieZoneKill(db, fb, state, m);
@@ -2044,7 +2074,7 @@ function stepProjectiles(now) {
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 2/2]
 // ==========================================================
 
-// ── 副本進出、固定母巢 PvPvE、12H 隨機合作 PvE、AI 戰鬥與廣告／復活流程 ──
+// ── 副本進出、固定母巢 PvPvE、12H 1.5km 隨機合作 PvE、個人 30 分鐘冷卻與初／高階鑰匙彈窗 ──
 function openDungeonSiteModal(site) {
   if (!site) return;
   selectedDungeonSite = site;
@@ -2053,17 +2083,26 @@ function openDungeonSiteModal(site) {
   const isLargeExt = Boolean(site.isLargePark || v.modeId === "extraction");
   const isZombieSite = Boolean(site.isZombieClearSite);
   const isRandomZombie = Boolean(site.isRandomZombieZone);
-  const dist = isLargeExt ? getDistanceToLargeParkBoundary(state.lat, state.lng, site) : distMeters(state.lat, state.lng, site.lat, site.lng);
+  const hasFixedPoly = Boolean(isZombieSite && Array.isArray(site.polygon) && site.polygon.length >= 3);
+  const dist = (isLargeExt || hasFixedPoly)
+    ? getDistanceToLargeParkBoundary(state.lat, state.lng, site)
+    : distMeters(state.lat, state.lng, site.lat, site.lng);
   const openNeedM = isLargeExt
     ? EXTRACTION_ENTRANCE_OPEN_M
-    : (isRandomZombie ? (site.radiusM || RANDOM_ZOMBIE_RADIUS_M) : (isZombieSite ? (site.radiusM || 120) : 5));
-  const keyMeta = getRequiredKeyMeta(v.difficulty);
+    : (isRandomZombie ? (site.radiusM || RANDOM_ZOMBIE_RADIUS_M) : (isZombieSite ? (hasFixedPoly ? 5 : (site.radiusM || 120)) : 5));
+  const keyMeta = getRequiredKeyMeta(v.difficulty, v.modeId);
   const reward = getModeReward(v.modeId, v.difficulty, true, Boolean(site.isTest));
   const modeInfo = DUNGEON_MODES[v.modeId] || DUNGEON_MODES.tower;
   const extCyc = isLargeExt ? getExtractionCycleInfo(now, site.id) : null;
   const zCloud = (isZombieSite || isRandomZombie) ? getZombieZoneDoc(site.id) : null;
   const nestPhaseKey = zCloud?.nestPhase || "dormant";
   const nestPhaseMeta = NEST_PHASE_META[nestPhaseKey] || NEST_PHASE_META.dormant;
+
+  // 檢查大型突圍／固定喪屍／隨機喪屍的全隊個人 30 分鐘冷卻狀態（防隊長繞過）
+  const pCdKey = getPersonalCooldownKey(v.modeId, site);
+  const partyCdInfo = pCdKey ? checkPartyPersonalCooldown(state, v.modeId, site, false, now) : { ok: true, blockedMembers: [] };
+  const isPartyOrSelfPersonalCd = Boolean(pCdKey && !partyCdInfo.ok);
+  const isCooldownState = st.status === "cooldown" || isPartyOrSelfPersonalCd;
 
   if ($("dg-modal-title")) $("dg-modal-title").textContent = `${v.icon} ${site.name}`;
   if ($("dg-variant-badge")) $("dg-variant-badge").textContent = `${v.icon} ${v.label}`;
@@ -2078,7 +2117,9 @@ function openDungeonSiteModal(site) {
   if ($("dg-site-meta")) {
     const distLabel = isLargeExt
       ? (dist <= 0.5 ? "園區內部" : `距邊界 ${dist.toFixed(1)}m`)
-      : (isRandomZombie ? `距中心 ${dist >= 1000 ? `${(dist / 1000).toFixed(2)}km` : `${Math.round(dist)}m`}（半徑 3km）` : `距離 ${dist.toFixed(1)}m`);
+      : (isRandomZombie
+        ? `距中心 ${dist >= 1000 ? `${(dist / 1000).toFixed(2)}km` : `${Math.round(dist)}m`}（半徑 1.5km）`
+        : (hasFixedPoly ? (dist <= 0.5 ? "場域內部" : `距邊界 ${dist.toFixed(1)}m`) : `距離 ${dist.toFixed(1)}m`));
     $("dg-site-meta").textContent = `${site.category || "公園"} · ${distLabel} · ${modeInfo.desc}`;
   }
 
@@ -2087,30 +2128,36 @@ function openDungeonSiteModal(site) {
     statusEl.className = "dg-site-status";
     if (joinInfo.hasTeamSlot) { statusEl.classList.add("is-joinable"); statusEl.textContent = "狀態：隊友作戰中（可免鑰匙加入共鬥）"; }
     else if (st.status === "cleared" && isRandomZombie) { statusEl.classList.add("is-cooldown"); statusEl.textContent = "狀態：本 12H 時段已清剿完畢，請等待下個時段輪替"; }
-    else if (st.status === "cooldown") { statusEl.classList.add("is-cooldown"); statusEl.textContent = `狀態：進出鎖定 4 小時中（剩 ${fmtDuration(st.cooldownLeftMs)}）`; }
-    else if (st.status === "active") { statusEl.classList.add("is-active"); statusEl.textContent = `狀態：${st.ownerLabel} 挑戰中`; }
+    else if (isPartyOrSelfPersonalCd) {
+      statusEl.classList.add("is-cooldown");
+      const names = (partyCdInfo.blockedMembers || []).map((c) => `${c.codename}(${fmtMMSS(c.leftMs)})`).join("、");
+      statusEl.textContent = `狀態：個人 30 分鐘冷卻中 — ${names}（可使用${keyMeta.name}免等）`;
+    } else if (st.status === "cooldown") {
+      statusEl.classList.add("is-cooldown");
+      statusEl.textContent = `狀態：進出鎖定 4 小時中（剩 ${fmtDuration(st.cooldownLeftMs)}）`;
+    } else if (st.status === "active") { statusEl.classList.add("is-active"); statusEl.textContent = `狀態：${st.ownerLabel} 挑戰中`; }
     else if (site.isTest) statusEl.textContent = "狀態：測試副本（無獎勵・結束自動回復原狀態）";
     else if (isRandomZombie) {
       const curK = Math.max(0, Number(zCloud?.totalKills || site.totalKills || 0));
       const goalK = Number(site.clearGoal || RANDOM_ZOMBIE_CLEAR_GOAL);
       statusEl.textContent = dist <= openNeedM
-        ? `狀態：已位於 3km 感染區內，可投入合作清剿（全區進度 ${Math.min(curK, goalK)}/${goalK} · 禁 PvP）`
-        : `狀態：需進入 3km 感染區內才可投入合作清剿`;
+        ? `狀態：已位於 1.5km 感染區內，可投入合作清剿（全區進度 ${Math.min(curK, goalK)}/${goalK} · 禁 PvP）`
+        : `狀態：需進入 1.5km 感染區內才可投入合作清剿`;
     } else if (isZombieSite) {
       const curK = Math.max(0, Number(zCloud?.totalKills || 0));
       const needK = Number(site.unlockKills || FIXED_NEST_UNLOCK_KILLS);
       statusEl.textContent = dist <= openNeedM
         ? `狀態：已進入清剿場域 · 母巢【${nestPhaseMeta.icon}${nestPhaseMeta.label}】（破膜進度 ${Math.min(curK, needK)}/${needK} · 可 PvP）`
-        : `狀態：需進入場域 ${openNeedM}m 內開啟喪屍清剿`;
-    } else if (isLargeExt) statusEl.textContent = dist <= openNeedM ? `狀態：可立即突圍 [${extCyc.label}]（禁買賣・每10分換撤出口）` : `狀態：大型公園突圍 24H 開放 [${extCyc.label}]（走近任一邊界 3m 開啟）`;
+        : `狀態：需進入場域${hasFixedPoly ? "邊界 5m 內" : ` ${openNeedM}m 內`}開啟喪屍清剿`;
+    } else if (isLargeExt) statusEl.textContent = dist <= openNeedM ? `狀態：可立即突圍 [${extCyc.label}]（禁買賣・結束個人冷卻 30 分）` : `狀態：大型公園突圍 24H 開放 [${extCyc.label}]（走近任一邊界 3m 開啟）`;
     else statusEl.textContent = dist <= openNeedM ? "狀態：已進入 5m 內，可立即挑戰（進出皆鎖 4 小時）" : "狀態：需走近至 5m 內開啟（進出皆鎖 4 小時）";
   }
 
   if ($("dg-reward-box")) {
     if (site.isTest) $("dg-reward-box").innerHTML = "🧪 <b>測試副本模式</b>：無實際獎勵與寶箱，結束無論成敗<b>自動回復測試前血量、護甲、護盾、彈藥與消耗品</b>。";
-    else if (isRandomZombie) $("dg-reward-box").innerHTML = `☣️ <b>12H 區域合作清剿（純 PvE · 禁 PvP）</b>：與同區玩家共同累積清剿目標，完成後依<b>擊殺數 × 怪物階級</b>貢獻比例分配獎勵（最高 +420幣/+60分/零件/藍圖）；逾時未清完無額外獎勵。隨時可按撤退或手把 -/+ 切回一般世界！`;
-    else if (isZombieSite) $("dg-reward-box").innerHTML = `🧟 <b>固定據點喪屍母巢（PvPvE）</b>：場內開放 PvP 且禁一鍵撤出！共用進度解鎖母巢 3 型態（休眠無敵→覺醒毒霧→狂暴核心）；擊破時存活輸出者領取<b>傷害比例保底獎勵</b>，並掉落高階實體箱供場內 PvP 爭奪！`;
-    else if (isLargeExt) $("dg-reward-box").innerHTML = `🌲 <b>突圍規則</b>：無限回合刷怪（4h普通T1~T4 / 2h困難T5~T7），內含補給與專屬配件掉落，<b>嚴禁買賣與一鍵撤出</b>，走到公園內撤出口 10m 內即可安全撤離！`;
+    else if (isRandomZombie) $("dg-reward-box").innerHTML = `☣️ <b>12H 區域合作清剿（1.5km 純 PvE · 禁 PvP）</b>：單人／組隊皆可，依<b>擊殺數 × 怪物階級</b>貢獻分配獎勵（最高 +420幣/+60分/零件/藍圖）；結束後個人冷卻 30 分鐘（可用🔑初階鑰匙跳過）。`;
+    else if (isZombieSite) $("dg-reward-box").innerHTML = `🧟 <b>固定據點喪屍母巢（PvPvE）</b>：單人／組隊皆可，場內開放 PvP 且禁一鍵撤出！共用進度解鎖母巢 3 型態，擊破領保底獎勵並掉落實體箱爭奪；結束後個人冷卻 30 分鐘（可用🗝️高階鑰匙跳過）。`;
+    else if (isLargeExt) $("dg-reward-box").innerHTML = `🌲 <b>突圍規則</b>：單人／組隊皆可，無限回合刷怪（4h普通T1~T4 / 2h困難T5~T7），內含補給與專屬配件掉落，走到撤出口 10m 內安全撤離；結束後個人冷卻 30 分鐘（可用🗝️高階鑰匙跳過）。`;
     else {
       const partName = v.difficulty === "hell" ? "T3~T5 高階細項零件＋T3/T4藍圖" : (v.difficulty === "hard" ? "T2~T4 細項零件＋T2/T3藍圖" : "T1~T3 細項零件＋T1/T2藍圖");
       $("dg-reward-box").innerHTML = `🎁 通關獎勵：🪙 <b>+${reward.coins} 幣</b> · 🏆 <b>+${reward.pts} 分</b> · 🪖 頭盔 · 🔩 ${partName}${v.difficulty === "hell" ? " · 💎機率掉祕石" : ""}`;
@@ -2119,14 +2166,18 @@ function openDungeonSiteModal(site) {
 
   const keyRow = $("dg-key-row"), ownedKey = state.inv[keyMeta.keyId] || 0;
   if (keyRow) {
-    keyRow.classList.toggle("hidden", st.status !== "cooldown");
+    keyRow.classList.toggle("hidden", !isCooldownState);
     if ($("dg-key-label")) $("dg-key-label").innerHTML = `${keyMeta.icon} 持有${keyMeta.name}：<b id="dg-key-count">${ownedKey}</b> 把`;
-    if ($("dg-key-hint")) $("dg-key-hint").textContent = "可跳過 4 小時冷卻";
+    if ($("dg-key-hint")) $("dg-key-hint").textContent = pCdKey ? "組隊免等須冷卻中成員每人消耗 1 把" : "組隊免等須每人消耗 1 把";
   }
-  const hideStart = st.status === "cooldown" || st.status === "cleared" || joinInfo.hasTeamSlot;
+  const keyStartBtn = $("btn-dg-start-key");
+  if (keyStartBtn) {
+    keyStartBtn.classList.toggle("hidden", !isCooldownState);
+    keyStartBtn.textContent = `${keyMeta.icon} 消耗 1 把${keyMeta.name}立即開打`;
+  }
+  const hideStart = isCooldownState || st.status === "cleared" || joinInfo.hasTeamSlot;
   $("btn-dg-join")?.classList.toggle("hidden", !joinInfo.hasTeamSlot);
   $("btn-dg-start")?.classList.toggle("hidden", hideStart);
-  $("btn-dg-start-key")?.classList.toggle("hidden", st.status !== "cooldown");
   openModal("modal-dungeon");
 }
 
@@ -2138,11 +2189,12 @@ async function enterDungeon(useKey = false, isJoin = false) {
   const res = isJoin
     ? { ok: true, runId: getSiteStatus(site, state, now).slot?.runId || `join_${now}` }
     : await tryClaimSiteSlot(db, fb, site, v.modeId, v.difficulty, useKey, state);
-  if (!res.ok) { showToast(`⚠️ ${res.error}`, 2400); return; }
+  if (!res.ok) { showToast(`⚠️ ${res.error}`, 2800); return; }
   if (res.consumedKey && res.consumedKeyId && !state.devTestMode) state.inv[res.consumedKeyId] = Math.max(0, (state.inv[res.consumedKeyId] || 0) - 1);
 
   state.preDungeonVitals = { hp: state.hp, armorHp: state.armorHp };
   state.testSnapshot = site.isTest ? createVitalsSnapshot() : null;
+  state.dungeonDownOrigin = null;
   state.shieldOn = false; state.preRaidLoadoutIds = state.loadoutIds.slice();
   state.raidFoundWeapons = []; state.raidFoundMods = [];
 
@@ -2168,10 +2220,16 @@ async function enterDungeon(useKey = false, isJoin = false) {
   };
   state.dungeonEnemies = buildWaveMobs(v.modeId, v.difficulty, 1, spawnLat, spawnLng, teamCount, activeFloor, now);
 
+  // 記錄進場類成就與任務（大型公園突圍／固定據點喪屍清剿）
+  if (!site.isTest) {
+    if (v.modeId === "extraction") recordMissionProgress(state, "enter_extraction", 1);
+    else if (v.modeId === "zombie") recordMissionProgress(state, "enter_fixed_zombie", 1);
+  }
+
   closeAllModals(); closeTacMap(); playTone("hit");
   const teamTag = teamCount > 1 ? `（${teamCount} 人組隊動態難度）` : "";
   const extraHint = v.modeId === "random_zombie"
-    ? "已切換至合作 PvE 位面（禁 PvP），隨時可撤回一般世界！"
+    ? "已切換至 1.5km 合作 PvE 位面（禁 PvP），隨時可撤回一般世界！"
     : (v.modeId === "zombie"
       ? "場內開放 PvP，累積清剿破除喪屍母巢護膜！"
       : (site.isTest ? "（測試模式：結束自動回復狀態）" : "副本中禁止買賣，清剿敵軍！"));
@@ -2218,6 +2276,10 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
     playTone("loot");
     showToast(`🧪 測試副本「${dg.variant.label}」結束：血甲、護盾、彈藥與消耗品已全數回復（附 5 秒保護）！`, 2800);
   } else if (cleared && !isCustomSettledZombie) {
+    if (dg.modeId === "tower") recordMissionProgress(state, "clear_tower", 1);
+    else if (dg.modeId === "boss") recordMissionProgress(state, "clear_boss", 1);
+    else if (dg.modeId === "airdrop") recordMissionProgress(state, "clear_airdrop", 1);
+
     if (state.raidFoundWeapons.length > 0) state.ownedWeapons = Array.from(new Set([...state.ownedWeapons, ...state.raidFoundWeapons]));
     if (state.raidFoundMods.length > 0) state.ownedMods = Array.from(new Set([...state.ownedMods, ...state.raidFoundMods]));
     const gearSummary = settleRaidGearOnExtract();
@@ -2225,15 +2287,16 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
     state.coins += rw.coins; state.points += rw.pts;
 
     const tb = ensureTierBlueprints();
+    const extraPart = Math.random() < Number(state.medalPerks?.extraPartChance || 0) ? 1 : 0;
     let bpTxt = "";
     if (dg.difficulty === "hell") {
-      grantRandomCraftParts(state, 5, 5, 3);
+      grantRandomCraftParts(state, 5 + extraPart, 5, 3);
       if (Math.random() < 0.45) { tb.t4 += 1; bpTxt = "📜T4藍圖x1"; } else { tb.t3 += 1; bpTxt = "📜T3藍圖x1"; }
     } else if (dg.difficulty === "hard") {
-      grantRandomCraftParts(state, 4, 4, 2);
+      grantRandomCraftParts(state, 4 + extraPart, 4, 2);
       if (Math.random() < 0.35) { tb.t3 += 1; bpTxt = "📜T3藍圖x1"; } else { tb.t2 += 1; bpTxt = "📜T2藍圖x1"; }
     } else {
-      grantRandomCraftParts(state, 3, 3, 1);
+      grantRandomCraftParts(state, 3 + extraPart, 3, 1);
       if (Math.random() < 0.35) { tb.t2 += 1; bpTxt = "📜T2藍圖x1"; } else { tb.t1 += 1; bpTxt = "📜T1藍圖x1"; }
     }
     const hellStoneRoll = dg.difficulty === "hell" && Math.random() < 0.65 ? (Math.random() < 0.35 ? 2 : 1) : 0;
@@ -2260,6 +2323,7 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
   }
 
   state.raidFoundWeapons = []; state.raidFoundMods = []; state.preRaidLoadoutIds = null; state.preDungeonVitals = null;
+  state.dungeonDownOrigin = null;
   await releaseSiteSlot(db, fb, dg.site, state, cleared, dg.prevCooldownUntil, dg.difficulty, { runId: dg.runId, failedPenalty });
   if (!isTest && state.hp <= 0) { state.hp = MAX_HP; state.armorHp = Math.max(state.armorHp, 100); }
 
@@ -2271,7 +2335,7 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
   captureAcLedger(); renderWeaponStrip(); syncDungeonMapPins(); updateHudDom(); syncSelf(true);
 }
 
-// ── Switch 手把 - / + 鍵一鍵退出分流（嚴格排除大型公園突圍與固定據點喪屍清剿；允許 12H 隨機合作 PvE） ──
+// ── Switch 左手 - 鍵一鍵退出分流（嚴格排除大型公園突圍與固定據點喪屍清剿；允許 12H 隨機合作 PvE） ──
 function handleGamepadExitDungeon() {
   if (isSkirmishActive() || isZombieHordeActive()) {
     abandonActiveMission(state);
@@ -2337,19 +2401,27 @@ function stepDungeonAi(now, dt) {
   if (!state.inDungeon || !state.dungeon) { stepFieldMobsAi(now, dt); return; }
   const dg = state.dungeon;
   if (dg.spectating) {
-    const failCheck = checkDungeonFailCondition(state, now);
-    if (failCheck.failed && !dg.wipeEndAt) {
-      dg.wipeEndAt = now + 5000;
+    // 副本倒地 30 秒等待救援：期間若在被施打復活針前移動超過 15m，直接判定退出副本
+    if (state.dungeonDownOrigin && Number.isFinite(state.dungeonDownOrigin.lat) && Number.isFinite(state.dungeonDownOrigin.lng)) {
+      const movedM = distMeters(state.dungeonDownOrigin.lat, state.dungeonDownOrigin.lng, state.lat, state.lng);
+      if (movedM > DUNGEON_DOWN_MOVE_EXIT_M) {
+        showToast(`🏃 倒地期間移動超過 ${DUNGEON_DOWN_MOVE_EXIT_M}m（${Math.round(movedM)}m），已判定退出副本！`, 2800);
+        exitDungeon(false, true);
+        return;
+      }
     }
-    if (dg.wipeEndAt > 0) {
-      $("dg-spectate-bar")?.classList.add("hidden");
-      $("dg-wipe-overlay")?.classList.remove("hidden");
-      if ($("dg-wipe-title")) $("dg-wipe-title").textContent = failCheck.isSolo ? "💀 單人副本挑戰失敗" : "💀 全隊覆滅！";
-      if ($("dg-wipe-timer")) $("dg-wipe-timer").textContent = String(Math.max(0, Math.ceil((dg.wipeEndAt - now) / 1000)));
-      if (now >= dg.wipeEndAt && !adState) { showToast("💀 副本挑戰失敗，已撤出並恢復整備狀態", 2200); exitDungeon(false, true); }
-    } else {
-      $("dg-spectate-bar")?.classList.remove("hidden");
-      $("dg-wipe-overlay")?.classList.add("hidden");
+    if (!dg.wipeEndAt) dg.wipeEndAt = now + DUNGEON_DOWN_WAIT_MS;
+    const failCheck = checkDungeonFailCondition(state, now);
+    const remSec = Math.max(0, Math.ceil((dg.wipeEndAt - now) / 1000));
+    $("dg-spectate-bar")?.classList.add("hidden");
+    $("dg-wipe-overlay")?.classList.remove("hidden");
+    if ($("dg-wipe-title")) {
+      $("dg-wipe-title").textContent = failCheck.isSolo ? "💀 副本倒地等待救援" : "💀 倒地等待隊友／玩家救援";
+    }
+    if ($("dg-wipe-timer")) $("dg-wipe-timer").textContent = String(remSec);
+    if (now >= dg.wipeEndAt && !adState) {
+      showToast("💀 30 秒救援時間結束，已撤出副本並進入整備狀態", 2400);
+      exitDungeon(false, true);
     }
     return;
   }
@@ -2364,7 +2436,6 @@ function stepDungeonAi(now, dt) {
   const activeFloor = state.aiMode === "indoor" ? Number(state.floor || 1) : 1;
   const aliveMobs = state.dungeonEnemies.filter((m) => m.hp > 0);
   if (aliveMobs.length === 0) {
-    // 突圍、固定母巢與 12H 隨機合作據點皆由各自專用步進函式處理補波與結算
     if (dg.modeId === "extraction" || dg.modeId === "zombie" || dg.modeId === "random_zombie") return;
     if (dg.wave < dg.maxWaves) {
       dg.wave += 1;
@@ -2477,14 +2548,14 @@ function startAdFlow(mode = "recover") {
         state.coins += share; captureAcLedger(); playTone("loot");
         showToast(`💰 已透過廣告保險取回 30% 物資份額：＋${share} 戰爭信用（隊伍 ${teamCount} 人平分）`, 3200);
         exitDungeon(false, true);
-      } else { daily.adReviveCount += 1; revivePlayer(50, 100); }
+      } else { daily.adReviveCount += 1; revivePlayer(50, Math.round(getEffectiveRiotMaxHp() * 0.5)); }
     }
   }, 1000);
 }
 
 function cancelAdRevive() { if (adTimerId) { clearInterval(adTimerId); adTimerId = null; } adState = null; $("ad-overlay")?.classList.add("hidden"); }
 
-function revivePlayer(hp = MAX_HP, riotHp = RIOT_MAX_HP) {
+function revivePlayer(hp = MAX_HP, riotHp = getEffectiveRiotMaxHp()) {
   const now = nowMs();
   state.hp = hp; state.armorHp = Math.max(state.armorHp, 100);
   state.lastDamagedAt = hp < MAX_HP ? now : 0; state.hpRegenActive = false;
@@ -2492,6 +2563,7 @@ function revivePlayer(hp = MAX_HP, riotHp = RIOT_MAX_HP) {
   if (state.hasRiotShield || state.devTestMode) { state.riotHp = riotHp; state.riotBrokenUntil = 0; }
   state.deadUntil = 0;
   state.manualRevivePending = false;
+  state.dungeonDownOrigin = null;
   state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, now + FORCE_PROTECT_MS);
   if (state.inDungeon && state.dungeon) { state.dungeon.spectating = false; state.dungeon.wipeEndAt = 0; }
   $("death-overlay")?.classList.add("hidden"); $("dg-wipe-overlay")?.classList.add("hidden"); $("dg-spectate-bar")?.classList.add("hidden");
@@ -2503,7 +2575,7 @@ function revivePlayer(hp = MAX_HP, riotHp = RIOT_MAX_HP) {
 async function sendDevReviveEvent(targetUid, targetName = "玩家") {
   if (!state.devTestMode) { showToast("⚠️ 請先開啟測試權限才能協助他人復活", 1600); return; }
   if (!targetUid) return;
-  if (targetUid === state.uid) { revivePlayer(MAX_HP, RIOT_MAX_HP); return; }
+  if (targetUid === state.uid) { revivePlayer(MAX_HP, getEffectiveRiotMaxHp()); return; }
   if (!db || !fb?.addDoc || !fb?.collection) { showToast("⚠️ 雲端未連線，無法發送復活指令", 1600); return; }
   try {
     await fb.addDoc(fb.collection(db, "hit_events"), {
@@ -2688,7 +2760,7 @@ async function loadAndRenderRankModal(scope = "global") {
   }
 }
 
-// ── 玩家即時同步（含非 Google 遊客 30 天 TTL 清理時間戳 guestExpireAt 與 12H 合作 PvE 位面標記） ──
+// ── 玩家即時同步（含任務／成就／勳章／個人 30 分鐘冷卻／鑰匙持有量與遊客 30 天 TTL） ──
 async function syncSelf(force = false, fastFire = false) {
   if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return;
   verifyAntiTamperIntegrity();
@@ -2697,6 +2769,7 @@ async function syncSelf(force = false, fastFire = false) {
   if (!force && now - lastSyncMs < minInterval) { state.syncSkipped += 1; return; }
   lastSyncMs = now;
   ensureApparelState(state);
+  ensureMissionsState(state, now);
   const npcSafe = isNpcSafeModeActive();
   const inExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const extractionSiteId = inExtraction ? String(state.dungeon?.site?.id || "") : "";
@@ -2714,6 +2787,10 @@ async function syncSelf(force = false, fastFire = false) {
   const countryName = state.countryName || "Global";
   const continent = state.continent || guessContinentByCoords(state.lat, state.lng);
   const spectating = Boolean(state.inDungeon && state.dungeon?.spectating);
+  const keyCounts = {
+    dungeonKey: Math.max(0, Number(state.inv?.dungeonKey || 0)),
+    hellKey: Math.max(0, Number(state.inv?.hellKey || 0)),
+  };
 
   try {
     const rawPayload = state.devTestMode
@@ -2737,6 +2814,9 @@ async function syncSelf(force = false, fastFire = false) {
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking),
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
           appearance: state.appearance, equippedSkin: state.equippedSkin || "",
+          equippedMedal: state.equippedMedal || "",
+          personalDungeonCd: state.personalDungeonCd || {},
+          keyCounts,
           lastSeenMs: now,
         }
       : {
@@ -2753,13 +2833,17 @@ async function syncSelf(force = false, fastFire = false) {
           coins: Math.max(0, Math.floor(state.coins)),
           stashCoins: Math.max(0, Math.floor(state.stashCoins || 0)),
           starterClaimed: state.starterClaimed, starterMigratedV92: true, rockets: state.rockets, revives: 0,
-          lotteryTicketMonth: state.lotteryTicketMonth || "", inv: state.inv,
+          lotteryTicketMonth: state.lotteryTicketMonth || "", inv: state.inv, keyCounts,
           quickThrowables: state.quickThrowables, quickSupplies: ensureQuickSupplies(state),
           daily: state.daily || null, bagTier: state.bagTier, maxBagWeight: state.maxBagWeight,
           lootBag: state.lootBag.slice(0, 60), stash: state.stash.slice(0, STASH_MAX_SLOTS),
           appearance: state.appearance, ownedApparel: state.ownedApparel, equippedApparel: state.equippedApparel,
           ownedSkins: Array.isArray(state.ownedSkins) ? state.ownedSkins : [],
           equippedSkin: state.equippedSkin || "",
+          missions: state.missions || null,
+          ownedMedals: Array.isArray(state.ownedMedals) ? state.ownedMedals : [],
+          equippedMedal: state.equippedMedal || "",
+          personalDungeonCd: state.personalDungeonCd || {},
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
           ownedWeapons: state.ownedWeapons, loadoutIds: state.loadoutIds, equippedMods: state.equippedMods, ownedMods: state.ownedMods,
           ammoReserve: state.ammoReserve, blueprints: state.blueprints, uniBlueprints: state.uniBlueprints,
@@ -2928,15 +3012,15 @@ function attachHitEventsListener() {
         if ((ev.ts || 0) < (state.loginTs - CLOCK_SKEW_GRACE_MS)) return;
 
         if (ev.eventType === "revive") {
-          revivePlayer(MAX_HP, RIOT_MAX_HP);
+          revivePlayer(MAX_HP, getEffectiveRiotMaxHp());
           showToast(`✨ ${ev.fromName || "測試管理員"} 已協助你立即滿血復活！`, 2600);
           return;
         }
 
         if (ev.eventType === "syringe_revive") {
           if (state.inDungeon && state.dungeon?.spectating) {
-            revivePlayer(50, RIOT_MAX_HP);
-            showToast(`💉 ${ev.fromName || "隊友"} 對你施打了復活針，已重返副本！`, 2600);
+            revivePlayer(50, getEffectiveRiotMaxHp());
+            showToast(`💉 ${ev.fromName || "玩家"} 對你施打了復活針，已重返副本！`, 2600);
           }
           return;
         }
@@ -2947,12 +3031,14 @@ function attachHitEventsListener() {
           const addPts = Math.max(0, Math.min(Number(ev.pts || 3), PVP_DAILY_POINTS_CAP - curPvpPts));
           if (!state.devTestMode) {
             state.kills += 1;
+            recordMissionProgress(state, "kill_pvp", 1);
             if (addPts > 0) {
               daily.pvpKillPoints = curPvpPts + addPts;
               state.points = (state.points || 0) + addPts;
             }
             const allies = state.partyKey ? (getOnlineAllies(state, ACTIVE_WINDOW_MS, nowMs()).length + 1) : 1;
-            const shareCoins = Math.max(1, Math.round(Number(ev.coins || 30) / allies));
+            const medalPvpMult = 1 + Math.max(0, Number(state.medalPerks?.pvpCoinBonus || 0));
+            const shareCoins = Math.max(1, Math.round((Number(ev.coins || 30) * medalPvpMult) / allies));
             state.coins = (state.coins || 0) + shareCoins;
             captureAcLedger();
             playTone("kill");
@@ -2967,7 +3053,6 @@ function attachHitEventsListener() {
           return;
         }
 
-        // 12H 隨機喪屍據點（合作 PvE）與 NPC 保護狀態全面免疫外界 PvP 事件
         if (isNpcSafeModeActive() || isSelfInRandomZombie() || ev.fromInRandomZombie) return;
         if (!isSameExtractionPlane(ev.fromInExtraction, ev.fromExtractionSiteId)) return;
 
@@ -3084,10 +3169,10 @@ function updateGamepadStatusDom(status = getGamepadStatus()) {
   const el = $("gamepad-status-text");
   if (!el) return;
   if (!status.connected) {
-    el.textContent = "🎮 手把狀態：未偵測到手把（配對後按任意鍵即自動啟用，支援雙分離 Joy-Con 自動合併）";
+    el.textContent = "🎮 手把狀態：未偵測到手把（配對後按任意鍵即自動啟用，Switch 右手把 + 開任務）";
   } else {
     const modeTag = status.isSplitDual ? "雙分離手把已合併" : (status.isMiniPad ? "單手迷你模式" : "標準手把模式");
-    el.textContent = `🎮 已連線：${status.names.join(" + ")}（${modeTag}）`;
+    el.textContent = `🎮 已連線：${status.names.join(" + ")}（${modeTag} · + 任務 / - 撤退）`;
   }
 }
 
@@ -3095,7 +3180,9 @@ function updateHudDom() {
   const now = nowMs();
   if ($("player-name")) {
     const devTag = state.devTestMode ? (state.devGodMode ? " ✨" : " 🛠️") : "";
-    $("player-name").textContent = (state.helmetHp > 0 ? `${state.codename} 🪖` : state.codename) + devTag;
+    const eqMedal = state.equippedMedal ? getMedalMeta(state.equippedMedal) : null;
+    const medalPrefix = eqMedal ? `${eqMedal.icon} ` : "";
+    $("player-name").textContent = medalPrefix + (state.helmetHp > 0 ? `${state.codename} 🪖` : state.codename) + devTag;
   }
 
   const maxArm = state.maxArmorHp || MAX_ARMOR_HP;
@@ -3191,13 +3278,14 @@ function updateHudDom() {
     syrCtxBtn.classList.toggle("hidden", !hasSyringeTarget);
   }
 
+  const effRiotMax = getEffectiveRiotMaxHp();
   const hasShieldAccess = state.hasRiotShield || state.devTestMode;
   $("ctrl-riot-wrap")?.classList.toggle("empty-slot", !hasShieldAccess);
   const riotPill = $("riot-pill");
   if (riotPill && hasShieldAccess) {
     const broken = now < state.riotBrokenUntil || state.riotHp <= 0;
     riotPill.classList.toggle("broken", broken);
-    riotPill.textContent = broken ? `💥 破盾 ${fmtMMSS(Math.max(0, state.riotBrokenUntil - now))}` : `🛡️ ${Math.round(state.riotHp)}/${RIOT_MAX_HP}`;
+    riotPill.textContent = broken ? `💥 破盾 ${fmtMMSS(Math.max(0, state.riotBrokenUntil - now))}` : `🛡️ ${Math.round(state.riotHp)}/${effRiotMax}`;
   }
   $("btn-riot")?.classList.toggle("active", state.riotActive);
   $("controls-grid")?.classList.toggle("left-hand", Boolean(state.leftHand));
@@ -3251,6 +3339,7 @@ function updateHudDom() {
   }
 
   updateMissionTrackerDom(now);
+  updateMissionBadgeDom(state);
 
   const curW = getCurrentWeapon(), isLauncherMode = !state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(curW));
   const btnFire = $("btn-fire");
@@ -3313,7 +3402,7 @@ function updateHudDom() {
         const goalK = Number(dg.site?.clearGoal || RANDOM_ZOMBIE_CLEAR_GOAL);
         const curK = Math.min(goalK, Number(dg.sharedKills || 0));
         const remTxt = fmtDuration(Math.max(0, (dg.site?.expiresAt || now) - now));
-        $("dg-banner-text").textContent = `☣️ 12H 合作清剿 [禁PvP] · 進度 ${curK}/${goalK} · 我的貢獻 ${dg.myContribScore || 0} 分 · 剩 ${remTxt}`;
+        $("dg-banner-text").textContent = `☣️ 12H 合作清剿 [1.5km 禁PvP] · 進度 ${curK}/${goalK} · 我的貢獻 ${dg.myContribScore || 0} 分 · 剩 ${remTxt}`;
       } else {
         $("dg-banner-text").textContent = `${dg.variant.icon} ${dg.variant.label}${tTag} · 第 ${dg.wave}/${dg.maxWaves === Infinity ? "∞" : dg.maxWaves} 波 · 剩 ${aliveCnt} 隻`;
       }
@@ -3400,7 +3489,7 @@ async function enterBattlefield(isGoogle = false) {
   state.devTestMode = false; state.devGodMode = false; state.devBackupSnapshot = null; state.testVehicleSnapshot = null; state.testRoadSnapshot = null;
   state.isGoogle = isGoogle; state.sessionId = generateSessionId(); state.loginTs = nowMs(); state.acViolations = 0;
   state.lastDamagedAt = 0; state.hpRegenActive = false; state.floor = 1; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
-  state.manualRevivePending = false; state.deadUntil = 0; state.pvpFloorDesyncCandidate = null;
+  state.manualRevivePending = false; state.deadUntil = 0; state.pvpFloorDesyncCandidate = null; state.dungeonDownOrigin = null;
   state.forcedShieldUntil = state.loginTs + FORCE_PROTECT_MS;
   resetCoverSampleState();
 
@@ -3414,7 +3503,8 @@ async function enterBattlefield(isGoogle = false) {
   saveDeviceLoginLock(isGoogle, state.uid, state.codename);
   $("boot-error-box")?.classList.add("hidden");
   claimStarterCoins(state, isGoogle, cloudClaimed);
-  ensureDailyReset(state); ensureCraftPartsObj(); ensureQuickSupplies(state); ensureApparelState(state); ensureLocalMedkits(); clampAllSlotAmmo(); captureAcLedger();
+  ensureDailyReset(state); ensureMissionsState(state, state.loginTs); computeMedalPerks(state);
+  ensureCraftPartsObj(); ensureQuickSupplies(state); ensureApparelState(state); ensureLocalMedkits(); clampAllSlotAmmo(); captureAcLedger();
   renderTauntSettingsUi();
 
   state.inGame = true;
@@ -3427,7 +3517,7 @@ async function enterBattlefield(isGoogle = false) {
   showToast(
     state.isDevChen
       ? "🛠️ 歡迎 Chen！剛上線強制開啟 5 秒自動保護，可於「⚙️ 設定」啟用測試權限"
-      : "🛡️ 已部署至戰場！剛上線強制開啟 5 秒自動保護（隨時可按右上角「⚡ 快速戰鬥」開打）",
+      : "🛡️ 已部署至戰場！記得點「📋 任務」領取每日簽到 +500 戰爭信用！",
     2800
   );
 
@@ -3462,7 +3552,7 @@ async function logoutToLobby(isKicked = false) {
   state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
   state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiEntryPortals = []; state.aiCrowdWarn = false;
   state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0; state.manualRevivePending = false;
-  state.pvpFloorDesyncCandidate = null;
+  state.pvpFloorDesyncCandidate = null; state.dungeonDownOrigin = null;
   activeGeoCell = "";
   clearReloadState(); syncAiModeUi();
   clearTutorialHighlight(); clearV9Scene(); closeAllModals(); closeTacMap();
@@ -3582,9 +3672,10 @@ function mainLoop(ts) {
     }
   }
 
+  const effRiotMax = getEffectiveRiotMaxHp();
   if ((state.hasRiotShield || state.devTestMode) && state.riotHp <= 0 && now >= state.riotBrokenUntil) {
-    state.riotBrokenUntil = 0; state.riotHp = RIOT_MAX_HP;
-    showToast("🛡️ 防爆盾冷卻完畢，耐久已自動回復 (300/300)", 2200);
+    state.riotBrokenUntil = 0; state.riotHp = effRiotMax;
+    showToast(`🛡️ 防爆盾冷卻完畢，耐久已自動回復 (${effRiotMax}/${effRiotMax})`, 2200);
   } else if (state.riotBrokenUntil > 0 && now >= state.riotBrokenUntil) state.riotBrokenUntil = 0;
   if (state.forcedShieldUntil > 0 && now >= state.forcedShieldUntil) state.forcedShieldUntil = 0;
 
@@ -3649,7 +3740,7 @@ function mainLoop(ts) {
     state, now, dt, weapon: w, zoom: getCurrentZoom(), acLock: getAcLockState(),
     isSpectating: Boolean(state.inDungeon && state.dungeon?.spectating),
     medkitPickupM: MEDKIT_PICKUP_M, medkitHeal: MEDKIT_HEAL,
-    riotMaxHp: RIOT_MAX_HP, rocketBlastM: ROCKET_BLAST_M, calcRocketDamage, dungeonSites: sites,
+    riotMaxHp: effRiotMax, rocketBlastM: ROCKET_BLAST_M, calcRocketDamage, dungeonSites: sites,
   });
 
   radarFrameCount = (radarFrameCount + 1) % 3;
@@ -3809,8 +3900,13 @@ function triggerPrimaryContextInteract() {
   if (!state.inDungeon && !state.manualRevivePending && now >= state.deadUntil) {
     getAllDungeonSites().forEach((s) => {
       if (s.isRandomZombieZone) return;
-      const d = s.isLargePark ? getDistanceToLargeParkBoundary(state.lat, state.lng, s) : distMeters(state.lat, state.lng, s.lat, s.lng);
-      const openMaxD = s.isTest ? 999 : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : (s.isZombieClearSite ? (s.radiusM || 120) : 5));
+      const hasPoly = Boolean(Array.isArray(s.polygon) && s.polygon.length >= 3);
+      const d = (s.isLargePark || (s.isZombieClearSite && hasPoly))
+        ? getDistanceToLargeParkBoundary(state.lat, state.lng, s)
+        : distMeters(state.lat, state.lng, s.lat, s.lng);
+      const openMaxD = s.isTest
+        ? 999
+        : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : (s.isZombieClearSite ? (hasPoly ? 5 : (s.radiusM || 120)) : 5));
       if (d <= openMaxD) {
         const v = getSiteVariant(s, now);
         actions.push({ label: `${s.icon || v.icon || "🌲"} ${s.name} [${v.shortTag}] (${s.isTest ? "測試" : `${d.toFixed(1)}m`})`, run: () => openDungeonSiteModal(s) });
@@ -3859,19 +3955,21 @@ function bindUiEvents() {
   on("btn-settings-close", "click", closeAllModals);
   on("modal-backdrop", "click", (e) => { if (e.target.id === "modal-backdrop") closeAllModals(); });
 
+  // 任務與成就按鈕（位於隊伍左側）
+  on("btn-missions", "click", () => openMissionsModal("daily"));
+
   // 倉庫遊戲幣存入／取出／全存
   on("btn-stash-coin-dep", "click", () => depositStashCoins(false));
   on("btn-stash-coin-wd", "click", withdrawStashCoins);
   on("btn-stash-coin-dep-all", "click", () => depositStashCoins(true));
 
-  // 12H 半徑 3km 隨機喪屍據點（主動投入合作 PvE 位面）
+  // 12H 半徑 1.5km 隨機喪屍據點（主動投入合作 PvE 位面）
   on("btn-join-random-zombie", "click", () => {
     const zone = getCurrentRandomZombieZone(state, nowMs());
     if (!zone) { showToast("⚠️ 無法定位本區 12H 喪屍據點，請確認 GPS", 1800); return; }
     openDungeonSiteModal(zone);
   });
 
-  // 副本復活針與 PvP 面對面樓層誤差對齊
   on("btn-open-revive-syringe", "click", openReviveSyringeModal);
   on("btn-pvp-floor-sync", "click", () => {
     const cand = state.pvpFloorDesyncCandidate;
@@ -3883,7 +3981,6 @@ function bindUiEvents() {
     updateHudDom();
   });
 
-  // 設定頁「AI/羅盤」起始／目前樓層與建築上下限（全面 - / + 按鈕，VR 與手把友善）
   on("btn-set-floor-up", "click", () => {
     if (state.aiMode === "indoor") manualAdjustSpaceFloor(1);
     else adjustSpaceFloor(1, false);
@@ -3911,7 +4008,6 @@ function bindUiEvents() {
     updateHudDom();
   });
 
-  // V11 360° 周邊環境掃描彈窗（快速戰鬥切換＋起始樓層／最高 F／最低 B?F 全面 - / + 按鈕）
   on("btn-scan-close-x", "click", cancelSpaceScanModal);
   on("btn-scan-cancel", "click", cancelSpaceScanModal);
   on("btn-scan-confirm", "click", confirmSpaceScanAndLaunch);
@@ -3933,7 +4029,6 @@ function bindUiEvents() {
     renderSpaceScanUi();
   });
 
-  // VR 廣角鏡頭、HUD 拖曳定位與藍牙手把設定
   bindVrHudDragging();
   on("btn-vr-exit", "click", () => setVrMode(false, true));
   on("btn-vr-hud-drag", "click", () => {
@@ -4003,29 +4098,34 @@ function bindUiEvents() {
     });
   }
 
-  // 擊殺嘲諷設定
+  // 貓 Meme GIF 擊殺嘲諷設定與預覽（同步預覽配戴勳章）
   $("taunt-sticker-grid")?.addEventListener("click", (e) => {
     const btn = e.target?.closest?.(".taunt-sticker-btn");
     if (!btn) return;
-    state.killTaunt = { stickerId: btn.dataset.stickerId || "cool", text: btn.dataset.defaultTxt || "太輕鬆了" };
+    state.killTaunt = { stickerId: btn.dataset.stickerId || KILL_TAUNT_STICKERS[0].id, text: btn.dataset.defaultTxt || "太輕鬆了" };
     if ($("input-taunt-text")) $("input-taunt-text").value = state.killTaunt.text;
     renderTauntSettingsUi();
   });
   on("btn-taunt-save", "click", () => {
     const txt = ($("input-taunt-text")?.value || "").trim().slice(0, 16) || getTauntStickerMeta(state.killTaunt?.stickerId).label;
-    state.killTaunt = { stickerId: state.killTaunt?.stickerId || "cool", text: txt };
+    state.killTaunt = { stickerId: state.killTaunt?.stickerId || KILL_TAUNT_STICKERS[0].id, text: txt };
     try { localStorage.setItem(KILL_TAUNT_KEY, JSON.stringify(state.killTaunt)); } catch (_) {}
     renderTauntSettingsUi(); syncSelf(true); playTone("hit");
-    showToast(`😈 已儲存擊殺嘲諷：${getTauntStickerMeta(state.killTaunt.stickerId).icon}「${txt}」`, 1800);
+    showToast(`😈 已儲存貓 Meme 擊殺嘲諷：${getTauntStickerMeta(state.killTaunt.stickerId).name}「${txt}」`, 1800);
   });
   on("btn-taunt-preview", "click", () => {
     const txt = ($("input-taunt-text")?.value || "").trim().slice(0, 16) || getTauntStickerMeta(state.killTaunt?.stickerId).label;
     closeAllModals();
-    showDeathTauntCard({ killerName: state.codename, weaponName: getCurrentWeapon()?.shortName || "M4A1", stickerId: state.killTaunt?.stickerId || "cool", text: txt });
-    state.tauntPreviewUntil = nowMs() + 2600; updateHudDom();
+    showDeathTauntCard({
+      killerName: state.codename,
+      weaponName: getCurrentWeapon()?.shortName || "M4A1",
+      stickerId: state.killTaunt?.stickerId || KILL_TAUNT_STICKERS[0].id,
+      text: txt,
+      medalId: state.equippedMedal || "",
+    });
+    state.tauntPreviewUntil = nowMs() + 2800; updateHudDom();
   });
 
-  // AI 統一判定與穿著掃描
   on("btn-ai-apply-suggest", "click", async () => {
     await applyAutoEnvMode({ silent: false });
     updateHudDom();
@@ -4187,6 +4287,7 @@ function bindUiEvents() {
     const daily = ensureDailyReset(state);
     let extra = "";
     if (daily.medCoinCount < MEDKIT_COIN_DAILY_MAX) { daily.medCoinCount += 1; state.coins += MEDKIT_COIN_REWARD; extra = ` · +${MEDKIT_COIN_REWARD} 幣`; }
+    recordMissionProgress(state, "pickup_med", 1);
     playTone("hit"); showToast(`💚 已拾取醫療包 +${MEDKIT_HEAL} HP${extra}`, 1800);
     ensureLocalMedkits(); updateHudDom(); syncSelf(true);
   });
@@ -4218,7 +4319,7 @@ function bindUiEvents() {
       showToast(`⏳ 復活冷卻中，剩餘 ${Math.ceil((state.deadUntil - now) / 1000)} 秒`, 1200);
       return;
     }
-    revivePlayer(MAX_HP, RIOT_MAX_HP);
+    revivePlayer(MAX_HP, getEffectiveRiotMaxHp());
   });
   on("btn-dg-wipe-recover", "click", () => startAdFlow("recover"));
   on("btn-ad-skip", "click", cancelAdRevive);
@@ -4375,6 +4476,7 @@ function bindUiEvents() {
     onOpenBag: () => openBagModal("bag"),
     onOpenShop: () => { if (state.inDungeon) { showToast("🚫 副本與突圍進行中嚴禁購買或販售物品", 1800); return; } openShopModal("coins"); },
     onOpenParty: () => $("btn-party")?.click(),
+    onOpenMissions: (tab) => openMissionsModal(tab || "daily"),
     onOpenRank: () => $("btn-rank")?.click(),
     onOpenCalib: openCalib,
     onStartSkirmish: () => { unlockAudio(); openSpaceScanModal({ kind: "quick", title: "快速戰鬥（單人）" }); },
@@ -4396,9 +4498,15 @@ async function boot() {
     showToast, updateHudDom, syncSelf, syncDistanceWheelPanel, renderWeaponStrip, closeAllModals, captureAcLedger, revivePlayer, sendDevReviveEvent,
   });
 
+  initMissionsUi({
+    getState: () => state, now: nowMs, openModal, showToast, playTone, updateHudDom, syncSelf, grantRandomCraftParts,
+  });
+
   initBagUi({
     getState: () => state, now: nowMs, MAX_ARMOR_HP, HELMET_TIERS, STASH_MAX_WEIGHT, STASH_MAX_SLOTS,
-    ensureCraftPartsObj, ensureTierBlueprints, renderArmoryModal, openModal, playTone, showToast, updateHudDom, syncSelf,
+    ensureCraftPartsObj, ensureTierBlueprints, renderArmoryModal, openModal,
+    onOpenMissions: (tab) => openMissionsModal(tab || "achievements"),
+    playTone, showToast, updateHudDom, syncSelf,
   });
   initArmoryUi({
     getState: () => state, WEAPON_CATALOG, WEAPON_MAP, DEFAULT_WEAPONS,
@@ -4411,6 +4519,7 @@ async function boot() {
   initShopUi({
     getState: () => state, getDb: () => db, getFb: () => fb, now: nowMs, RIOT_MAX_HP, fmtMMSS,
     playTone, showToast, openModal, updateHudDom, syncSelf, openReviveSyringeModal,
+    onOpenMissions: (tab) => openMissionsModal(tab || "daily"),
   });
   initPartyUi({
     getState: () => state, now: nowMs, distMeters, activeWindowMs: ACTIVE_WINDOW_MS, openModal, showToast,
@@ -4434,6 +4543,8 @@ async function boot() {
   initDungeon({
     getState: () => state, now: nowMs, distMeters, offsetLatLng, fmtMMSS, showToast, playTone, updateHudDom, syncSelf, renderSupplyStrip,
     onSitesUpdated: syncDungeonMapPins, onPlayerHit: applyPlayerDamage,
+    onLootPickup: () => recordMissionProgress(state, "loot_crate", 1),
+    onMissionProgress: (key, amt) => recordMissionProgress(state, key, amt),
     onTestVehicleCleared: () => restoreTestVehicleSnapshot("擊毀測試載具"),
     onTestRoadStart: captureTestRoadSnapshot, onTestRoadFinished: (completed) => restoreTestRoadSnapshot(completed),
     onRandomZombieAutoExit: (cleared, msg) => {
