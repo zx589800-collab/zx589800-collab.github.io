@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 (獨立戰術地圖模組 map.js)
 // 更新：
-// 1. 新增國家級戰術視野（🌐 國家視野）：整合同國在線玩家 (countryPlayers) 與全國活躍副本據點 (countryDungeonSlots)
-// 2. 串接 buildings.js?v=11.0：繪製半透明建築物輪廓與樓層標記（縮放 >= 16 顯示），自動適應暗黑／街道底圖
-// 3. 完整保留雙位面隔離、大型公園獨立輪替、全 7 種載具、突圍動態撤出口與 8 秒事件氣泡
+// 1. 階段四、五：新增最底層 randomZombieGroup 繪製 12H 隨機喪屍據點 3km 極淡虛線圓（不攔截公園點擊）與中心標記
+// 2. 固定喪屍清剿據點（PvPvE）依母巢 3 型態（休眠／覺醒／狂暴）變色顯示，並支援場上母巢實體標記
+// 3. 完整保留國家級戰術視野、OSM 建築輪廓與樓層標記、大型公園多邊形與雙位面隔離（含隨機合作 PvE 位面）
 // ==========================================================
 import {
   getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
@@ -44,6 +44,19 @@ const COLORS = {
   heli: "#ef4444",
   npc: "#a855f7",
   extract: "#22c55e",
+  randomZombie: "#22c55e",
+};
+
+const NEST_PHASE_COLORS = {
+  dormant: "#a855f7",
+  awakened: "#22c55e",
+  enraged: "#ef4444",
+};
+
+const NEST_PHASE_LABELS = {
+  dormant: "🥚 休眠孵化期（護膜無敵）",
+  awakened: "🦠 覺醒防禦期（毒霧＋增援）",
+  enraged: "🔥 狂暴核心暴露期（弱點外露）",
 };
 
 const CRATE_COLORS = {
@@ -72,11 +85,12 @@ let lastUpdateMs = 0;
 let alertTimer = null;
 let unsubBuildings = null;
 
-// 圖層群組
+// 圖層群組（由下到上：3km 隨機感染區底層 → 建築 → 視角錐 → 特效 → 國家據點 → 公園與據點 → 火箭 → 實體）
 let selfMarker = null;
 let selfAccCircle = null;
 let radarCircle = null;
 let radarOuterCircle = null;
+let randomZombieGroup = null;
 let fovCone = null;
 let buildingGroup = null;
 let fxGroup = null;
@@ -105,9 +119,10 @@ function nowMs() {
 
 function fmtRemainMMSS(ms) {
   const sec = Math.max(0, Math.ceil(ms / 1000));
-  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const h = Math.floor(sec / 3600);
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
   const s = String(sec % 60).padStart(2, "0");
-  return `${m}:${s}`;
+  return h > 0 ? `${h}h${m}m` : `${m}:${s}`;
 }
 
 function fmtDistLabel(distM) {
@@ -118,6 +133,7 @@ function fmtDistLabel(distM) {
 function isHiddenByDungeon(state, lat, lng) {
   if (!state?.inDungeon || !state.dungeon?.site) return false;
   const s = state.dungeon.site;
+  if (s.isRandomZombieZone) return false;
   if (Array.isArray(s.polygon) && s.polygon.length >= 3) {
     return isPointInPolygon(lat, lng, s.polygon);
   }
@@ -125,7 +141,7 @@ function isHiddenByDungeon(state, lat, lng) {
   return deps.distMeters(s.centerLat ?? s.lat, s.centerLng ?? s.lng, lat, lng) <= r;
 }
 
-// ── 雙位面隔離判定（突圍內外 + 室內 CQB 內外） ──
+// ── 雙位面隔離判定（突圍內外 + 12H 隨機合作 PvE 位面 + 室內 CQB 內外） ──
 function isSameCombatPlane(state, other) {
   const selfInExt = Boolean(state?.inDungeon && state.dungeon?.modeId === "extraction");
   const otherInExt = Boolean(other?.inExtraction);
@@ -135,6 +151,11 @@ function isSameCombatPlane(state, other) {
     const otherId = String(other.extractionSiteId || "");
     if (selfId && otherId && selfId !== otherId) return false;
   }
+
+  const selfInRz = Boolean(state?.inDungeon && state.dungeon?.modeId === "random_zombie");
+  const otherInRz = Boolean(other?.inRandomZombie);
+  if (selfInRz !== otherInRz) return false;
+
   const selfInIndoor = state?.aiMode === "indoor";
   if (selfInIndoor !== Boolean(other?.inIndoorCqb)) return false;
   return true;
@@ -190,6 +211,8 @@ function buildConeLatLngs(lat, lng, headingDeg, rangeM, fovDeg) {
 
 function resolveDungeonMarkerColor(item) {
   if (item.color) return item.color;
+  if (item.isRandomZombieZone) return item.status === "cleared" ? "#64748b" : COLORS.randomZombie;
+  if (item.isZombieClearSite) return NEST_PHASE_COLORS[item.nestPhase] || "#22c55e";
   if (item.isEnemy || item.type === "enemy") return COLORS.dungeonEnemy;
   if (item.isAirdrop) return item.difficulty === "hard" ? "#ef4444" : "#f59e0b";
   if (item.status === "cooldown") return "#64748b";
@@ -346,6 +369,9 @@ function ensureMapInstance(state) {
     }
   });
 
+  // 最底層：12H 隨機喪屍據點 3km 範圍圈（永遠置於公園副本與建物下方，不攔截點擊）
+  randomZombieGroup = L.layerGroup().addTo(mapInst);
+
   radarOuterCircle = L.circle([state.lat, state.lng], {
     radius: RADAR_OUTER_M,
     color: COLORS.self,
@@ -418,15 +444,89 @@ function renderDungeonMarkers() {
   const L = window.L;
   const now = nowMs();
   dungeonGroup.clearLayers();
+  if (randomZombieGroup) randomZombieGroup.clearLayers();
 
   pendingDungeonItems.forEach((item) => {
     if (item.isAirdrop && item.expiresAt && now >= item.expiresAt) return;
     const isEnemy = Boolean(item.isEnemy || item.type === "enemy");
     const isAirdrop = Boolean(item.isAirdrop);
     const isLargePark = Boolean(item.isLargePark || item.variantId === "extraction_park");
+    const isRandomZombie = Boolean(item.isRandomZombieZone);
+    const isFixedZombie = Boolean(item.isZombieClearSite);
     const col = resolveDungeonMarkerColor(item);
 
-    // 1) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘
+    // 0) 12H 隨機喪屍據點（半徑 3km 合作 PvE）：外圈放最底層不擋公園點擊，中心放 ☣️ 標記
+    if (isRandomZombie) {
+      const isCleared = item.status === "cleared";
+      const zCol = isCleared ? "#64748b" : "#22c55e";
+      if (randomZombieGroup) {
+        L.circle([item.lat, item.lng], {
+          radius: item.radiusM || 3000,
+          color: zCol,
+          weight: 1.8,
+          opacity: isCleared ? 0.28 : 0.52,
+          dashArray: "10 8",
+          fillColor: zCol,
+          fillOpacity: isCleared ? 0.02 : 0.045,
+          interactive: false,
+        }).addTo(randomZombieGroup);
+      }
+
+      const m = L.circleMarker([item.lat, item.lng], {
+        radius: 10,
+        color: "#bbf7d0",
+        weight: 2.8,
+        fillColor: zCol,
+        fillOpacity: 0.96,
+      }).addTo(dungeonGroup);
+
+      const remTxt = item.expiresAt ? fmtRemainMMSS(item.expiresAt - now) : "12H";
+      const progTxt = item.progressText ? ` · ${item.progressText}` : "";
+      const tipText = isCleared
+        ? `☣️ ${item.name} · 本時段已清剿完畢（下輪倒數 ${remTxt}）`
+        : `☣️ ${item.name} [3km 合作 PvE·禁 PvP] · 剩 ${remTxt}${progTxt}`;
+
+      m.on("click", (ev) => {
+        L.DomEvent.stopPropagation(ev);
+        showTimedMapTip(item.lat, item.lng, tipText, EVENT_TIP_DURATION_MS);
+        if (typeof item.onClick === "function") item.onClick(item);
+      });
+      return;
+    }
+
+    // 1) 固定喪屍清剿據點（PvPvE ＋ 喪屍母巢 3 型態）
+    if (isFixedZombie) {
+      const phaseKey = item.nestPhase || "dormant";
+      const phaseCol = NEST_PHASE_COLORS[phaseKey] || "#22c55e";
+      const phaseLbl = item.nestPhaseLabel || NEST_PHASE_LABELS[phaseKey] || "🥚 休眠孵化期";
+      L.circle([item.lat, item.lng], {
+        radius: item.radiusM || 120,
+        color: phaseCol,
+        weight: 2.2,
+        dashArray: "5 4",
+        fillColor: phaseCol,
+        fillOpacity: 0.16,
+        interactive: false,
+      }).addTo(dungeonGroup);
+
+      const m = L.circleMarker([item.lat, item.lng], {
+        radius: 9.5,
+        color: "#fde047",
+        weight: 2.6,
+        fillColor: phaseCol,
+        fillOpacity: 0.98,
+      }).addTo(dungeonGroup);
+
+      const tipText = `🧟 ${item.name} [固定清剿·PvPvE] · 母巢：${phaseLbl}`;
+      m.on("click", (ev) => {
+        L.DomEvent.stopPropagation(ev);
+        showTimedMapTip(item.lat, item.lng, tipText, EVENT_TIP_DURATION_MS);
+        if (typeof item.onClick === "function") item.onClick(item);
+      });
+      return;
+    }
+
+    // 2) 大型公園突圍：繪製真實公園多邊形邊界與中心圖釘
     if (isLargePark && Array.isArray(item.polygon) && item.polygon.length >= 3) {
       const extCyc = getExtractionCycleInfo(now, item.id);
       const parkCol = extCyc.isHard ? "#f97316" : "#10b981";
@@ -460,7 +560,7 @@ function renderDungeonMarkers() {
       return;
     }
 
-    // 2) 中小型公園／空投
+    // 3) 中小型公園／空投
     const radiusM = item.radiusM || (!isEnemy ? (isAirdrop ? 50 : 65) : 0);
     if (radiusM) {
       L.circle([item.lat, item.lng], {
@@ -690,17 +790,17 @@ export function updateTacMap(state, force = false) {
   if (v9) {
     (v9.crates || []).forEach((c) => {
       if (!c || c.opened) return;
-      if (state.inDungeon && !c.isExtractionDrop && isHiddenByDungeon(state, c.lat, c.lng)) return;
+      if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
       const d = Math.round(deps.distMeters(state.lat, state.lng, c.lat, c.lng));
-      const cCol = CRATE_COLORS[c.tier] || CRATE_COLORS[3];
+      const cCol = c.isNestLoot ? "#fbbf24" : (CRATE_COLORS[c.tier] || CRATE_COLORS[3]);
       const mk = L.circleMarker([c.lat, c.lng], {
-        radius: 6,
-        color: "#0f172a",
-        weight: 1.8,
+        radius: c.isNestLoot ? 8 : 6,
+        color: c.isNestLoot ? "#ef4444" : "#0f172a",
+        weight: c.isNestLoot ? 2.4 : 1.8,
         fillColor: cCol,
         fillOpacity: 0.96,
       }).addTo(entityGroup);
-      bindClickTip(mk, c.lat, c.lng, `📦 T${c.tier || 1} 寶箱 · ${d}m`);
+      bindClickTip(mk, c.lat, c.lng, c.isNestLoot ? `👑 母巢高階戰利品箱（可 PvP 爭奪）· ${d}m` : `📦 T${c.tier || 1} 寶箱 · ${d}m`);
     });
 
     (v9.npcs || []).forEach((npc) => {
@@ -819,11 +919,24 @@ export function updateTacMap(state, force = false) {
     gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · ${regionTag}${allyStr}${dropStr}${extractHudTxt}`;
   }
 
-  // 4) 副本敵人
+  // 4) 副本敵人與喪屍母巢實體
   if (state.dungeonEnemies && typeof state.dungeonEnemies.forEach === "function") {
     state.dungeonEnemies.forEach((mob) => {
       if ((mob.hp ?? 1) <= 0) return;
       const d = Math.round(deps.distMeters(state.lat, state.lng, mob.lat, mob.lng));
+      if (mob.isNest) {
+        const pCol = NEST_PHASE_COLORS[mob.nestPhase] || "#a855f7";
+        const pLbl = NEST_PHASE_LABELS[mob.nestPhase] || "🥚 休眠孵化期";
+        const mk = L.circleMarker([mob.lat, mob.lng], {
+          radius: 11,
+          color: "#fde047",
+          weight: 3,
+          fillColor: pCol,
+          fillOpacity: 0.98,
+        }).addTo(entityGroup);
+        bindClickTip(mk, mob.lat, mob.lng, `🧬 喪屍母巢 [${pLbl}] · HP ${Math.round(mob.hp)}/${Math.round(mob.maxHp || 1)} · ${d}m`);
+        return;
+      }
       const mk = L.circleMarker([mob.lat, mob.lng], {
         radius: mob.isBoss ? 9 : 6.5,
         color: "#ffffff",
