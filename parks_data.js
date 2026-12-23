@@ -1,13 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 全台 32 大公園座標校正、任意邊界 3m、2km Photon 範圍反查與道路貼邊系統 (parks_data.js)
+// GLOBAL AR HUNT V11 - 全台 32 大公園座標校正、美崙山保底防漂移、排除固定喪屍據點與道路貼邊系統 (parks_data.js)
 // 更新：
-// 1. 全面校正全台大型公園突圍座標與安全範圍（修正旗津落海、高雄都會公園蓋交流道、大安／宜蘭／屏東／花蓮等偏移）
-// 2. 新增旋轉角度多邊形，狹長海岸型公園沿陸地貼合不落海，並更新快取鍵立即清除舊座標
-// 3. OSM 真實多邊形覆蓋時同步更新中心點，保留 2km 掃描、Photon 反查與 OSRM 道路貼邊
+// 1. 排除德興運動場、文化局廣場、東大門夜市等固定喪屍據點，避免被 OSM 誤判成大型突圍公園
+// 2. 收緊保底大型公園比對半徑（450m）與多邊形偏移檢核（<=350m），徹底修復美崙山生態公園偶發消失或飄移問題
+// 3. 更新快取鍵（v11_parks_fixed3）立即清除舊快取，保留 2km 掃描、Photon 反查與 OSRM 道路貼邊
 // ==========================================================
 import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
 
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v10_parks_fixed2";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v11_parks_fixed3";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
 const FAIL_COOLDOWN_MS = 60 * 1000;
@@ -35,6 +35,20 @@ const MILITARY_RE = /營區|軍營|軍事|基地|部隊|指揮部|憲兵|空軍|
 const COMMUNITY_HALL_RE = /活動中心|聚會所|集會所|里民|社區中心|文化館|體育館/i;
 const PHOTON_NOISE_RE = /停車場|停車|公車|客運|車站|轉運站|站$|路$|街$|巷$|弄$|號$|診所|藥局|超商|飯店|旅館|民宿|餐廳|咖啡|銀行|郵局|國小|國中|高中|大學|幼稚園|幼兒園/i;
 
+// 固定喪屍清剿據點排除清單（避免 OSM 將德興運動場等場域誤判為大型公園突圍）
+const FIXED_ZOMBIE_SITE_RE = /德興運動場|德興體育場|花蓮縣立體育場|文化局廣場|東大門夜市/i;
+const FIXED_ZOMBIE_EXCLUSION_ZONES = [
+  { lat: 23.9974, lng: 121.5945, radiusM: 320 }, // 花蓮德興運動場
+  { lat: 23.9888, lng: 121.6226, radiusM: 200 }, // 花蓮縣文化局廣場
+  { lat: 23.9737, lng: 121.6114, radiusM: 200 }, // 花蓮東大門夜市廣場
+];
+
+function isFixedZombieExclusion(lat, lng, rawName = "") {
+  if (rawName && FIXED_ZOMBIE_SITE_RE.test(rawName)) return true;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return FIXED_ZOMBIE_EXCLUSION_ZONES.some((z) => distMeters(lat, lng, z.lat, z.lng) <= z.radiusM);
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function hashStr(str) {
@@ -47,7 +61,6 @@ function hashStr(str) {
   return h >>> 0;
 }
 
-// 將 Photon 的 osm_type (N/W/R) 轉成與 Overpass 一致的 node/way/relation
 function normalizePhotonOsmType(t) {
   const s = String(t || "").trim().toUpperCase();
   if (s === "N" || s === "NODE") return "node";
@@ -56,7 +69,6 @@ function normalizePhotonOsmType(t) {
   return "";
 }
 
-// Overpass 專用順序：south,west,north,east
 function makeBboxStr(lat, lng, radiusM) {
   const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
   const dLat = radiusM / 111320;
@@ -68,7 +80,6 @@ function makeBboxStr(lat, lng, radiusM) {
   return `${s},${w},${n},${e}`;
 }
 
-// Photon 專用順序：minLon,minLat,maxLon,maxLat (w,s,e,n)
 function makePhotonBboxStr(lat, lng, radiusM) {
   const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
   const dLat = radiusM / 111320;
@@ -242,6 +253,7 @@ function mkLargePark(id, name, cLat, cLng, areaHa, rxM, ryM, rotDeg = 0) {
     centerLat: cLat,
     centerLng: cLng,
     isLargePark: true,
+    pinnedFallback: true,
     hasExactPoly: false,
     areaHa,
     polygon: poly,
@@ -249,7 +261,7 @@ function mkLargePark(id, name, cLat, cLng, areaHa, rxM, ryM, rotDeg = 0) {
   };
 }
 
-// ── 全台 32 處 >=15 公頃免費大型公園內建清單（已全面校正座標與邊界，避開馬路／交流道／水域） ──
+// ── 全台 32 處 >=15 公頃免費大型公園內建清單（含美崙山生態公園保底座標與邊界） ──
 export const FALLBACK_PARKS = [
   mkLargePark("fb_tp_daan",      "大安森林公園",         25.0301, 121.5357, 26,   205, 310),
   mkLargePark("fb_tp_youth",     "青年公園",             25.0228, 121.5055, 25,   220, 240),
@@ -317,13 +329,15 @@ export function loadOsmCache() {
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (!parsed || Date.now() - parsed.ts > OSM_CACHE_TTL_MS || !Array.isArray(parsed.sites)) return;
-    osmSites = parsed.sites;
+    const cachedSmalls = parsed.sites.filter((s) => s && !s.isLargePark && !isFixedZombieExclusion(s.lat, s.lng, s.name));
+    const cachedLarges = parsed.sites.filter((s) => s && s.isLargePark && !isFixedZombieExclusion(s.centerLat ?? s.lat, s.centerLng ?? s.lng, s.name));
+    const mergedLarges = mergeLargeWithFallbacks(cachedLarges);
+    osmSites = [...mergedLarges, ...cachedSmalls];
     militaryZones = Array.isArray(parsed.militaryZones) ? parsed.militaryZones : [];
     lastOsmFetchMs = parsed.ts;
     lastOsmLat = parsed.lat;
     lastOsmLng = parsed.lng;
-    const lgCnt = osmSites.filter((s) => s.isLargePark).length;
-    osmStatus = `已快取 ${lgCnt} 大型突圍 / ${osmSites.length - lgCnt} 中小型據點`;
+    osmStatus = `已快取 ${mergedLarges.length} 大型突圍 / ${cachedSmalls.length} 中小型據點`;
   } catch (_) {}
 }
 
@@ -400,6 +414,7 @@ async function fetchPhotonFallbackSites(lat, lng, initialLarge) {
 
     const rawName = String(props.name || "").trim();
     if (rawName && (MOUNTAIN_PARK_RE.test(rawName) || MILITARY_RE.test(rawName))) return;
+    if (isFixedZombieExclusion(cLat, cLng, rawName)) return;
     if (!fromTagReverse && (!rawName || PHOTON_NOISE_RE.test(rawName))) return;
     if (fromTagReverse && rawName && PHOTON_NOISE_RE.test(rawName)) return;
 
@@ -543,7 +558,6 @@ export async function refreshNearbyRoads(lat, lng, force = false) {
   }
 }
 
-// 挑選「貼道路左／右側 2.5m」的真實可抵達位置（NPC 與路上寶箱專用）
 export function pickRoadsidePoint(lat, lng, minM = 20, maxM = 65, preferredHeading = null) {
   if (roadPoints.length < 4 || (lastRoadLat != null && distMeters(lat, lng, lastRoadLat, lastRoadLng) > ROAD_RESCAN_MOVE_M)) {
     refreshNearbyRoads(lat, lng, false);
@@ -632,6 +646,9 @@ async function hydrateLargeParkPolygons(largeSites) {
       const exactM2 = calcPolygonAreaM2(poly);
       const exactHa = exactM2 > 0 ? Number((exactM2 / 10000).toFixed(1)) : site.areaHa;
       const rc = calcRingCenter(poly);
+      // 若多邊形還原後面積過小或偏移過大，捨棄該不完整多邊形
+      if (exactHa < 10) continue;
+      if (rc && distMeters(site.centerLat ?? site.lat, site.centerLng ?? site.lng, rc.lat, rc.lng) > 450) continue;
       site.polygon = poly;
       site.hasExactPoly = true;
       site.areaHa = Math.max(15, exactHa);
@@ -646,22 +663,29 @@ async function hydrateLargeParkPolygons(largeSites) {
   }
 }
 
+// ── 合併保底 32 大公園與 OSM 大型公園（確保美崙山永遠存在且不被鄰近場域或德興運動場劫持） ──
 function mergeLargeWithFallbacks(osmLargeList) {
   const out = FALLBACK_PARKS.map((p) => ({ ...p, polygon: p.polygon.slice() }));
   for (const lg of (osmLargeList || [])) {
+    if (!lg) continue;
+    const cLat = lg.centerLat ?? lg.lat;
+    const cLng = lg.centerLng ?? lg.lng;
+    if (isFixedZombieExclusion(cLat, cLng, lg.name)) continue;
+
     const matchIdx = out.findIndex((base) =>
-      distMeters(base.centerLat ?? base.lat, base.centerLng ?? base.lng, lg.centerLat ?? lg.lat, lg.centerLng ?? lg.lng) < 850
+      distMeters(base.centerLat ?? base.lat, base.centerLng ?? base.lng, cLat, cLng) < 450
     );
     if (matchIdx >= 0) {
-      if (lg.hasExactPoly && Array.isArray(lg.polygon) && lg.polygon.length >= 3) {
-        const cLat = lg.centerLat ?? lg.lat;
-        const cLng = lg.centerLng ?? lg.lng;
+      const base = out[matchIdx];
+      const driftM = distMeters(base.centerLat ?? base.lat, base.centerLng ?? base.lng, cLat, cLng);
+      // 僅在多邊形完整、偏移 <= 350m 且面積合理時採用真實邊界，否則保留校正後的保底邊界
+      if (lg.hasExactPoly && Array.isArray(lg.polygon) && lg.polygon.length >= 3 && driftM <= 350 && (lg.areaHa || 0) >= 12) {
         out[matchIdx] = {
-          ...out[matchIdx],
+          ...base,
           lat: cLat, lng: cLng, centerLat: cLat, centerLng: cLng,
           osmType: lg.osmType, osmId: lg.osmId,
           polygon: lg.polygon, hasExactPoly: true, areaHa: lg.areaHa,
-          radiusM: lg.radiusM || out[matchIdx].radiusM,
+          radiusM: lg.radiusM || base.radiusM,
           category: lg.category,
         };
       }
@@ -672,7 +696,7 @@ function mergeLargeWithFallbacks(osmLargeList) {
   return out;
 }
 
-// ── V10.0 雙源掃描：Overpass 優先 + Photon 2km 範圍反查自動備援 + 背景更新道路快取 ──
+// ── V11 雙源掃描：Overpass 優先 + Photon 2km 範圍反查自動備援 + 背景更新道路快取 ──
 export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated = null) {
   if (typeof lat !== "number" || typeof lng !== "number") return osmSites;
   if (osmFetching) return osmSites;
@@ -748,6 +772,9 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
         continue;
       }
       if (tags.boundary === "national_park" || tags.protect_class === "2" || MOUNTAIN_PARK_RE.test(rawName)) {
+        continue;
+      }
+      if (isFixedZombieExclusion(cLat, cLng, rawName)) {
         continue;
       }
 
@@ -853,6 +880,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
           const cLat = center.lat, cLng = center.lng;
           const rawName = (tags.name || tags["name:zh"] || "").trim();
           if (tags.boundary === "national_park" || MOUNTAIN_PARK_RE.test(rawName) || MILITARY_RE.test(rawName)) continue;
+          if (isFixedZombieExclusion(cLat, cLng, rawName)) continue;
 
           const hM = distMeters(el.bounds.minlat, cLng, el.bounds.maxlat, cLng);
           const wM = distMeters(cLat, el.bounds.minlon, cLat, el.bounds.maxlon);
