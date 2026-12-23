@@ -1,13 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 全域常數、武器目錄、地理分區狀態與裝備工具模組 (state.js)
-// 1. 串接 i18n.js?v=11.0 12 國語言與 geo_region.js 地理分區欄位 (geoCell/countryCode/continent)
-// 2. 修復全槍種快照還原彈藥上限裁切 (clampAllSlotAmmo)，徹底解決換槍後彈藥超出彈匣容量問題
-// 3. 補齊樓層上下限、上下樓轉場、手動校正冷卻、PvP/PvE 樓層防呆、室外遮蔽偏好與換彈變體狀態欄位
+// GLOBAL AR HUNT V11 - 全域常數、武器目錄、地理分區、貓 Meme 嘲諷與勳章／冷卻狀態模組 (state.js)
+// 1. KILL_TAUNT_STICKERS 升級為 8 款網路梗貓 Meme GIF（內建 emoji 備援防斷圖）
+// 2. 補齊 missions、ownedMedals、equippedMedal、medalPerks、personalDungeonCd 與 dungeonDownOrigin 狀態欄位
+// 3. getComputedWeaponStats 自動套用勳章換彈加速被動 (reloadSpeedBonus)，並升級 shop.js 匯入至 v11.0
 // ==========================================================
 import { clamp, generateSessionId } from "./utils.js?v=9.0";
 import {
   RIOT_BROKEN_RESET_MS, createDefaultInv, createDefaultQuickSupplies, createDefaultCd,
-} from "./shop.js?v=9.0";
+} from "./shop.js?v=11.0";
 import { DEFAULT_APPEARANCE } from "./sprites.js?v=10.0";
 import { ensureQuickSupplies } from "./bag_ui.js?v=10.5";
 import { I18N_DICT, detectBrowserLang, normalizeLang } from "./i18n.js?v=11.0";
@@ -73,17 +73,16 @@ export const GP_VIB_KEY = "ar_gp_vib_v1";
 export const INDOOR_MATCH_KEY = "ar_indoor_match_v1";
 export const KILL_TAUNT_KEY = "ar_kill_taunt_v1";
 
+// ── 網路梗貓 Meme GIF 死亡嘲諷貼圖清單（附 emoji 備援） ──
 export const KILL_TAUNT_STICKERS = [
-  { id: "cool",    icon: "😎", label: "太輕鬆了" },
-  { id: "skull",   icon: "💀", label: "晚安瑪卡巴卡" },
-  { id: "target",  icon: "🎯", label: "眉心正中" },
-  { id: "clown",   icon: "🤡", label: "小丑竟是你" },
-  { id: "salute",  icon: "🫡", label: "感謝送頭" },
-  { id: "fire",    icon: "🔥", label: "火力碾壓" },
-  { id: "ghost",   icon: "👻", label: "背後有人" },
-  { id: "bomb",    icon: "💣", label: "藝術即爆炸" },
-  { id: "chicken", icon: "🐔", label: "大吉大利" },
-  { id: "tea",     icon: "☕", label: "喝杯茶冷靜" },
+  { id: "cat_vibe",  icon: "😼", name: "搖頭貓", label: "太輕鬆了",     gif: "https://media.giphy.com/media/GeimqsH0TLDt4tScGw/giphy.gif" },
+  { id: "cat_smug",  icon: "😎", name: "得意貓", label: "晚安瑪卡巴卡", gif: "https://media.giphy.com/media/mlvseq9yvZhba/giphy.gif" },
+  { id: "cat_stare", icon: "👁️", name: "凝視貓", label: "就這實力？",   gif: "https://media.giphy.com/media/VbnUQpnihPSIgIXuZv/giphy.gif" },
+  { id: "cat_type",  icon: "⌨️", name: "鍵盤貓", label: "手速太慢囉",   gif: "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif" },
+  { id: "cat_kiss",  icon: "😽", name: "飛吻貓", label: "感謝送頭",     gif: "https://media.giphy.com/media/MDJ9IbxxvDUQM/giphy.gif" },
+  { id: "cat_shock", icon: "🙀", name: "震驚貓", label: "眉心正中",     gif: "https://media.giphy.com/media/ICOgUNjpvO0PC/giphy.gif" },
+  { id: "cat_dance", icon: "😹", name: "快樂貓", label: "大吉大利",     gif: "https://media.giphy.com/media/C9x8gX02SnMIoAClXa/giphy.gif" },
+  { id: "cat_wave",  icon: "🐾", name: "掰掰貓", label: "下去領便當",   gif: "https://media.giphy.com/media/3oriO0OEd9QIDdllqo/giphy.gif" },
 ];
 
 export const HELMET_TIERS = {
@@ -158,14 +157,15 @@ export function loadSavedKillTaunt() {
     if (raw) {
       const p = JSON.parse(raw);
       if (p && p.stickerId) {
+        const meta = getTauntStickerMeta(p.stickerId);
         return {
-          stickerId: String(p.stickerId),
-          text: String(p.text || "").trim().slice(0, 16) || "太輕鬆了",
+          stickerId: meta.id,
+          text: String(p.text || "").trim().slice(0, 16) || meta.label,
         };
       }
     }
   } catch (_) {}
-  return { stickerId: "cool", text: "太輕鬆了" };
+  return { stickerId: KILL_TAUNT_STICKERS[0].id, text: KILL_TAUNT_STICKERS[0].label };
 }
 
 export function getTauntStickerMeta(id) {
@@ -257,9 +257,15 @@ export const state = {
   countryPlayers: new Map(),
   countryDungeonSlots: [],
 
-  // V11 階段一：積分造型商店狀態（外觀覆蓋、原有防甲與負重數值 100% 保留）
+  // V11 積分造型、任務／成就、勳章與個人 30 分鐘冷卻狀態
   ownedSkins: [],
   equippedSkin: "",
+  missions: null,
+  ownedMedals: [],
+  equippedMedal: "",
+  medalPerks: {},
+  personalDungeonCd: {},
+  dungeonDownOrigin: null,
 
   vrMode: false,
   vrIpdMm: clamp(Number(localStorage.getItem(VR_IPD_KEY) || 64) || 64, 52, 76),
@@ -369,13 +375,14 @@ export function getComputedWeaponStats(weaponId) {
     if (att.mods.zoom && att.mods.zoom > extraZoom) extraZoom = att.mods.zoom;
   });
 
+  const medalReloadMult = Math.max(0.75, 1 - Number(state.medalPerks?.reloadSpeedBonus || 0));
   const maxZoomAllowed = base.cat === "pistol" || base.cat === "shotgun" ? 1 : (base.cat === "lmg" ? 2 : 8);
   const clampedZoom = Math.min(extraZoom, maxZoomAllowed);
   const scopes = clampedZoom > 1 ? Array.from(new Set([1, clampedZoom, ...base.scopes])).sort((a, b) => a - b) : base.scopes.slice();
   return {
     ...base,
     dmg: Math.round(base.dmg * dmgMult), mag: Math.max(1, Math.round(base.mag * magMult)),
-    reloadMs: clamp(Math.round(base.reloadMs * reloadMult), 650, 5600),
+    reloadMs: clamp(Math.round(base.reloadMs * reloadMult * medalReloadMult), 650, 5600),
     spread: Number((base.spread * spreadMult).toFixed(2)), recoil: Number((base.recoil * recoilMult).toFixed(2)),
     range: Math.round(base.range * rangeMult), weight: Number(Math.max(0.5, base.weight + extraWeight).toFixed(2)), scopes,
   };
@@ -428,7 +435,6 @@ export function applyVitalsSnapshot(snap) {
   state.helmetTier = snap.helmetTier; state.helmetHp = snap.helmetHp; state.helmetMaxHp = snap.helmetMaxHp;
   state.riotHp = snap.riotHp; state.riotBrokenUntil = snap.riotBrokenUntil;
 
-  // 逐槽位比對目前裝備槍枝，確保還原彈藥絕對不超過目前槍枝彈匣上限（修復換槍後 RG-6 彈藥爆衝）
   const nextAmmo = [0, 0, 0];
   for (let i = 0; i < 3; i++) {
     const curW = getSlotWeapon(i);
