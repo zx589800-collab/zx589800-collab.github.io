@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - AR 渲染、喪屍母巢 3 型態視覺化、12H 3km 主動投入分流與 VR 雙眼引擎 (renderer.js)
+// GLOBAL AR HUNT V11 - AR 渲染、PvP 頭頂勳章、喪屍母巢 3 型態視覺化、12H 1.5km 分流與 VR 雙眼引擎 (renderer.js)
 // 1. DPR 降溫上限（非 VR 1.5 / VR 1.35）、複用 #vr-cam-canvas 去黑框，VR 互動提示與 2D 動作動畫左右眼同步
 // 2. 獨立 #ar-compass-canvas 圖層置於 3D 槍枝下方，半透明敵人方位圈放大至超出彈藥讀數外緣
-// 3. 階段四、五：新增「喪屍母巢」3 型態 AR 視覺（休眠紫護膜／覺醒綠毒巢／狂暴紅核心）與母巢戰利品箱標記
-// 4. 3km 12H 隨機喪屍據點獨立控制 #btn-join-random-zombie，不覆蓋公園副本入口並支援合作 PvE 位面隔離
+// 3. 玩家名字上方即時顯示配戴勳章標籤（串接 missions.js），保留喪屍母巢 3 型態 AR 視覺與母巢戰利品箱標記
+// 4. 固定喪屍據點支援 OSM 多邊形邊界 5m 觸發，12H 1.5km 隨機喪屍據點獨立控制 #btn-join-random-zombie
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -15,6 +15,7 @@ import {
   getDistanceToLargeParkBoundary, getActiveExtractionPoint,
   isPlayerInRandomZombieRange,
 } from "./dungeon.js?v=11.0";
+import { getMedalMeta } from "./missions.js?v=11.0";
 import {
   drawPixelMob, drawArmoredVehicle, drawFieldNPC, drawLootCrate,
   drawPlayerAvatar, resolveViewDir8,
@@ -1119,7 +1120,7 @@ export function renderArFrame({
 
   if (nearExtract) vrInteractLabels.push(`🚪 撤離 (${nearExtract.dist.toFixed(0)}m)`);
 
-  // 12H 半徑 3km 隨機喪屍據點（主動投入合作 PvE 位面，與一般公園副本按鈕獨立分流）
+  // 12H 半徑 1.5km 隨機喪屍據點（主動投入合作 PvE 位面，與一般公園副本按鈕獨立分流）
   const rzBtn = $("btn-join-random-zombie");
   if (rzBtn) {
     if (!state.inDungeon && !isSpectating && now >= state.deadUntil) {
@@ -1127,7 +1128,7 @@ export function renderArFrame({
       if (rzInfo.inRange && rzInfo.zone && rzInfo.zone.status !== "cleared") {
         rzBtn.classList.remove("hidden");
         rzBtn.classList.toggle("locked", acLock.locked);
-        rzBtn.textContent = `☣️ 投入區域喪屍清剿 (${rzInfo.zone.progressText} · 禁PvP)`;
+        rzBtn.textContent = `☣️ 投入區域喪屍清剿 (${rzInfo.zone.progressText} · 1.5km 禁PvP)`;
         vrInteractLabels.push(`☣️ 區域喪屍清剿`);
       } else {
         rzBtn.classList.add("hidden");
@@ -1158,12 +1159,19 @@ export function renderArFrame({
       let nearest = null;
       const nearbySites = [];
       for (const s of sitesList) {
-        if (s.isRandomZombieZone) continue; // 3km 隨機據點由 #btn-join-random-zombie 獨立顯示，不覆蓋公園副本
-        const d = s.isLargePark ? getDistanceToLargeParkBoundary(state.lat, state.lng, s) : distMeters(state.lat, state.lng, s.lat, s.lng);
-        const openMaxD = s.isTest ? 999 : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : (s.isZombieClearSite ? (s.radiusM || 120) : SITE_OPEN_M));
+        if (s.isRandomZombieZone) continue; // 1.5km 隨機據點由 #btn-join-random-zombie 獨立顯示，不覆蓋公園副本
+        const hasPoly = Boolean(Array.isArray(s.polygon) && s.polygon.length >= 3);
+        const d = (s.isLargePark || (s.isZombieClearSite && hasPoly))
+          ? getDistanceToLargeParkBoundary(state.lat, state.lng, s)
+          : distMeters(state.lat, state.lng, s.lat, s.lng);
+        const openMaxD = s.isTest
+          ? 999
+          : (s.isLargePark
+            ? EXTRACTION_ENTRANCE_OPEN_M
+            : (s.isZombieClearSite ? (hasPoly ? 5 : (s.radiusM || 120)) : SITE_OPEN_M));
         if (d <= openMaxD) {
-          nearbySites.push({ site: s, dist: d });
-          if (!nearest || d < nearest.dist) nearest = { site: s, dist: d };
+          nearbySites.push({ site: s, dist: d, hasPoly });
+          if (!nearest || d < nearest.dist) nearest = { site: s, dist: d, hasPoly };
         }
       }
       nearbySites.forEach(({ site: ns }) => {
@@ -1182,13 +1190,18 @@ export function renderArFrame({
         } else {
           const cls = ns.isAirdrop ? (ns.difficulty === "hard" ? "airdrop-hard" : "airdrop") : `v-${v.id}`;
           nearBtn.className = `dungeon-near-btn ${cls}` + (acLock.locked ? " locked" : "");
+          const zDistTxt = nearest.hasPoly
+            ? (nearest.dist <= 0.5 ? "場域內" : `邊界 ${nearest.dist.toFixed(1)}m`)
+            : `${nearest.dist.toFixed(1)}m`;
           nearBtn.textContent = ns.isAirdrop
             ? `${icon} ${ns.name} (${nearest.dist.toFixed(1)}m) · 點擊開啟`
             : (ns.isTest
               ? `🧪 ${ns.name} [${v.shortTag}] · 無獎勵測試`
               : (ns.isLargePark
                 ? `🌲 ${ns.name} [${v.shortTag}] (${nearest.dist <= 0.5 ? "園區內" : `邊界 ${nearest.dist.toFixed(1)}m`}) · 開啟`
-                : `${v.icon} ${ns.name} [${v.shortTag}] (${nearest.dist.toFixed(1)}m) · 開啟`));
+                : (ns.isZombieClearSite
+                  ? `${v.icon} ${ns.name} [${v.shortTag}] (${zDistTxt}) · 開啟`
+                  : `${v.icon} ${ns.name} [${v.shortTag}] (${nearest.dist.toFixed(1)}m) · 開啟`)));
         }
         nearBtn.dataset.siteId = ns.id;
       } else {
@@ -1469,7 +1482,7 @@ export function renderArFrame({
       ctx.restore();
     });
 
-    // E) 敵軍、喪屍母巢、載具與真人玩家標籤與血甲條
+    // E) 敵軍、喪屍母巢、載具與真人玩家標籤（含 PvP 頭頂配戴勳章）與血甲條
     projectedTargets.forEach((t) => {
       if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
       if (t.cqbCloseRange) return;
@@ -1743,6 +1756,35 @@ export function renderArFrame({
         let topBarY = y - 11;
         if (hasArmor) { ctx.fillStyle = "#38bdf8"; ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp((t.raw.armorHp || 0) / 200, 0, 1), 3); topBarY -= 4; }
         if (t.raw.riotActive && (t.raw.riotHp || 0) > 0) { ctx.fillStyle = PARTY_COLORS.shield; ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 3); topBarY -= 4; }
+
+        // ── 名字上方顯示玩家配戴的成就勳章（PvP / 隊友皆可見，牆後目標不顯示） ──
+        const eqMedal = !t.isTest && t.raw.equippedMedal ? getMedalMeta(t.raw.equippedMedal) : null;
+        if (eqMedal) {
+          const mTxt = `${eqMedal.icon} ${eqMedal.name}`;
+          ctx.save();
+          ctx.globalAlpha = t.isAlly ? 0.96 : pTheme.alpha;
+          ctx.font = "bold 9.5px sans-serif";
+          const mW = ctx.measureText(mTxt).width + 10;
+          const mX = t.sx - mW / 2;
+          const mY = topBarY - 28;
+          ctx.fillStyle = "rgba(10, 15, 28, 0.80)";
+          ctx.strokeStyle = eqMedal.color || "#fde047";
+          ctx.lineWidth = 1;
+          if (typeof ctx.roundRect === "function") {
+            ctx.beginPath();
+            ctx.roundRect(mX, mY, mW, 13, 4);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            ctx.fillRect(mX, mY, mW, 13);
+            ctx.strokeRect(mX, mY, mW, 13);
+          }
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = eqMedal.color || "#fde047";
+          ctx.fillText(mTxt, t.sx, mY + 6.5);
+          ctx.restore();
+        }
 
         ctx.font = "bold 10px sans-serif";
         ctx.textAlign = "center";
