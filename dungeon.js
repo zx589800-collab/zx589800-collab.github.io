@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 副本輪替、全台 25 處校正喪屍據點、道路／門口±1樓出怪與個人冷卻 (dungeon.js) [Part 1/2]
-// 1. 校正全台 12 處跑偏固定喪屍據點座標，並新增 refreshViewportPolygons 支援跨縣市拖曳自動貼邊
-// 2. 12H 1.5km 隨機喪屍據點改採 0.06° 鄉鎮市區固定網格快取，不再以玩家為中心漂移
+// GLOBAL AR HUNT V11 - 副本輪替、全台 26 處校正喪屍據點（含恆春）、道路／門口±1樓出怪與個人冷卻 (dungeon.js) [Part 1/2]
+// 1. 同步校正板橋／苗栗／南投／斗六膨鼠森林公園／宜蘭中興文創 5 處固定喪屍座標，並新增恆春古城東門廣場（共 26 處）
+// 2. 12H 1.5km 隨機喪屍據點採 0.06° 鄉鎮市區固定網格快取，不再以玩家為中心漂移
 // 3. 隨機喪屍室外強制於道路生成；隨機與固定喪屍副本掃描到門口／樓梯通道且有上下樓層時，啟用 ±1 樓出怪
 // 4. 完整保留個人 30 分鐘冷卻、初高階鑰匙組隊檢核、全副本復活針與 30 秒倒地常數
 // ==========================================================
@@ -83,29 +83,30 @@ function mkFixedZombieSite(id, name, lat, lng, radiusM = 140) {
   };
 }
 
-// ── 全台 25 處固定喪屍清剿據點（已全面校正 12 處外縣市＋3 處花蓮座標） ──
+// ── 全台 26 處固定喪屍清剿據點（已同步校正 5 處座標＋新增恆春古城東門廣場） ──
 export const OPEN_ZOMBIE_CLEAR_SITES = [
   mkFixedZombieSite("open_zombie_kl_culture",       "基隆市文化／海洋廣場",       25.1306, 121.7443, 110),
   mkFixedZombieSite("open_zombie_tp_liberty",       "中正紀念堂自由廣場",         25.0344, 121.5217, 160),
   mkFixedZombieSite("open_zombie_tp_tmc",           "台北流行音樂中心戶外廣場",   25.0525, 121.5987, 130),
-  mkFixedZombieSite("open_zombie_nt_civic",         "新北市市民廣場（板橋）",     25.0123, 121.4654, 130),
+  mkFixedZombieSite("open_zombie_nt_civic",         "新北市市民廣場（板橋）",     25.0135, 121.4648, 130),
   mkFixedZombieSite("open_zombie_nt_xinzhuang",     "新莊體育園區陽光草坪",       25.0410, 121.4480, 150),
   mkFixedZombieSite("open_zombie_ty_arts",          "桃園藝文廣場",               25.0165, 121.3005, 140),
   mkFixedZombieSite("open_zombie_ty_stadium",       "桃園市立田徑場／巨蛋廣場",   24.9935, 121.3248, 150),
   mkFixedZombieSite("open_zombie_hc_stadium",       "新竹市立體育場廣場",         24.8010, 120.9818, 120),
   mkFixedZombieSite("open_zombie_hcc_stadium",      "新竹縣體育場廣場（竹北）",   24.8211, 121.0185, 150),
-  mkFixedZombieSite("open_zombie_ml_stadium",       "苗栗縣立體育場",             24.5596, 120.8323, 140),
+  mkFixedZombieSite("open_zombie_ml_stadium",       "苗栗縣立體育場",             24.5706, 120.8294, 140),
   mkFixedZombieSite("open_zombie_tc_civic",         "台中市民廣場（草悟道）",     24.1501, 120.6636, 130),
   mkFixedZombieSite("open_zombie_tc_wenxin",        "台中文心森林公園圓滿劇場",   24.1458, 120.6443, 140),
   mkFixedZombieSite("open_zombie_ch_stadium",       "彰化縣立體育場",             24.0694, 120.5567, 150),
-  mkFixedZombieSite("open_zombie_ntou_stadium",     "南投縣立體育場",             23.9116, 120.6815, 140),
-  mkFixedZombieSite("open_zombie_yl_stadium",       "雲林縣立斗六體育場",         23.6952, 120.5292, 140),
+  mkFixedZombieSite("open_zombie_ntou_stadium",     "南投縣立體育場",             23.9038, 120.6813, 140),
+  mkFixedZombieSite("open_zombie_yl_stadium",       "斗六膨鼠森林公園",           23.6982, 120.5300, 140),
   mkFixedZombieSite("open_zombie_cy_stadium",       "嘉義市立體育場",             23.4735, 120.4619, 140),
   mkFixedZombieSite("open_zombie_tn_stadium",       "台南市立體育場廣場",         22.9781, 120.2066, 150),
   mkFixedZombieSite("open_zombie_kh_culture",       "高雄市文化中心圓形廣場",     22.6270, 120.3175, 140),
   mkFixedZombieSite("open_zombie_kh_national",      "高雄國家體育場（世運廣場）", 22.7029, 120.2949, 160),
   mkFixedZombieSite("open_zombie_pt_stadium",       "屏東縣立體育場／屏東公園",   22.6752, 120.4932, 140),
-  mkFixedZombieSite("open_zombie_il_zhongxing",     "宜蘭中興文化創意園區廣場",   24.6889, 121.7736, 140),
+  mkFixedZombieSite("open_zombie_pt_hengchun",      "恆春古城東門廣場",           22.0055, 120.7476, 130),
+  mkFixedZombieSite("open_zombie_il_zhongxing",     "宜蘭中興文化創意園區廣場",   24.6915, 121.7695, 140),
   mkFixedZombieSite("open_zombie_tt_tiehua",        "台東鐵花村／鐵道藝術村草坪", 22.7517, 121.1466, 130),
   mkFixedZombieSite("open_zombie_hualien_culture",  "花蓮縣文化局廣場",           23.9888, 121.6296, 120),
   mkFixedZombieSite("open_zombie_hualien_dexing",   "花蓮德興運動場",             24.0033, 121.5835, 150),
@@ -595,7 +596,6 @@ function buildZombieSpawnOptions(playerState, centerLat, centerLng, isRandomZomb
   return {
     isZombieHordeMob: false,
     pickSpawnPos: (_kind, idx) => {
-      // 有掃描到門口／樓梯通道且建築有上下樓層：部分喪屍從通道 ±1 樓生成再上下樓追擊
       if (canUsePortalFloors && (idx % 3 === 1 || idx % 3 === 2)) {
         const portal = portals[idx % portals.length];
         const dir = (idx % 3 === 1 && canDown) ? -1 : (canUp ? 1 : -1);
@@ -606,7 +606,6 @@ function buildZombieSpawnOptions(playerState, centerLat, centerLng, isRandomZomb
         const pos = offsetLatLng(centerLat, centerLng, 10 + Math.random() * 8, bear);
         return { lat: pos.lat, lng: pos.lng, floor: targetF };
       }
-      // 隨機喪屍副本在室外時，強制只在道路上生成
       if (isRandomZombie && !isIndoor) {
         const rp = pickRoadsidePoint(centerLat, centerLng, 16, 38);
         return { lat: rp.lat, lng: rp.lng, floor: 1 };
@@ -1285,7 +1284,6 @@ export async function refreshNearbyParkSites(lat, lng, force = false) {
   return res;
 }
 
-// 供 map.js 於地圖拖曳／縮放停止時呼叫，自動補抓外縣市大型公園與固定喪屍真實多邊形
 export async function refreshViewportPolygons(centerLat, centerLng) {
   return refreshPolygonsForViewport(centerLat, centerLng, OPEN_ZOMBIE_CLEAR_SITES, () => ctx.onSitesUpdated?.());
 }
@@ -1575,7 +1573,7 @@ export function canJoinActiveSlot(site, playerState, now = ctx.now()) {
   return { ok: true, hasTeamSlot: true, slot };
 }
 // ==========================================================
-// GLOBAL AR HUNT V11 - 副本輪替、全台 25 處校正喪屍據點、道路／門口±1樓出怪與個人冷卻 (dungeon.js) [Part 2/2]
+// GLOBAL AR HUNT V11 - 副本輪替、全台 26 處校正喪屍據點（含恆春）、道路／門口±1樓出怪與個人冷卻 (dungeon.js) [Part 2/2]
 // 1. 固定喪屍與 12H 隨機喪屍後續補波皆套用 buildZombieSpawnOptions（室外鎖道路／掃到門口通道啟用 ±1 樓出怪）
 // 2. 巡邏載具攻擊補上室內嚴格同樓層檢核，杜絕跨樓層砲擊傷害
 // 3. 完整保留雲端進度同步、個人 30 分鐘冷卻、初高階鑰匙組隊檢核、快速戰鬥 3 輪與 NPC 委託
