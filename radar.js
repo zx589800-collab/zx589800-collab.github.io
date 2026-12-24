@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 戰術圓形雷達、異層灰黑／灰紅顯示、OSM 圖磚快取與物理拋射計算 (radar.js)
-// 1. 室內模式異層目標統一顯示為灰黑（敵方生物／載具／投擲物）與灰紅（敵對 PvP 玩家），同層永遠置頂繪製
-// 2. 匯入版本統一對齊 dungeon.js?v=11.0 與 buildings.js?v=11.0，避免模組實例分裂
-// 3. 補齊 12H 隨機喪屍位面隔離與母巢戰利品箱顯示，並保留所有既有匯出函式與物理拋射演算法
+// GLOBAL AR HUNT V11 - 戰術圓形雷達、自訂房位面隔離與邊界圈、異層灰黑／灰紅顯示、OSM 圖磚快取與物理拋射計算 (radar.js)
+// 1. 新增自訂對戰房 (customRoomId) 完全位面隔離：房內自動隱藏大世界玩家、副本據點、野外怪、載具、NPC、寶箱與醫療包
+// 2. 小雷達即時繪製自訂對戰房圓形作戰範圍圈（出界自動轉紅警示），並支援 FFA / TDM 敵我箭頭與點位切換
+// 3. 保留室內異層灰黑／灰紅顯示、同層置頂、OSM 圖磚快取與完整物理拋射演算法
 // ==========================================================
 import { $, clamp, toRad, normDeg, distMeters, bearingDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -60,6 +60,23 @@ function isOffFloorEntity(state, ent) {
   const selfFloor = Math.round(Number(state?.floor ?? 1));
   const targetFloor = Math.round(Number(ent?.floor ?? 1));
   return targetFloor !== selfFloor;
+}
+
+export function isSameCustomRoomPlane(state, other) {
+  const myRoom = String(state?.customRoomId || "");
+  const otherRoom = String(other?.customRoomId || "");
+  return myRoom === otherRoom;
+}
+
+function isCustomRoomAlly(state, other) {
+  if (!state?.customRoomId) return isAllyPlayer(other, state);
+  const mode = state.customRoom?.mode || "ffa";
+  if (mode === "tdm") {
+    const myTeam = String(state.customRoomTeam || "");
+    const otherTeam = String(other?.customRoomTeam || "");
+    return Boolean(myTeam && otherTeam && myTeam === otherTeam);
+  }
+  return false;
 }
 
 export function isSameExtractionPlane(state, other) {
@@ -336,6 +353,8 @@ function drawRadarBuildings(ctx, lat, lng, heading, cx, cy, R, compact) {
 
 // ── 共用圓形雷達繪製器（一般左上角雷達與 VR 雙眼圓形雷達共用） ──
 export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, dungeonSites = null, weapon = null, compact = false) {
+  const inCustomRoom = Boolean(state?.customRoomId);
+
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
@@ -380,7 +399,31 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.fillStyle = "#0f172a";
   ctx.fillText("N", nx, ny);
 
-  if (state.inDungeon && state.dungeon?.site) {
+  // 自訂對戰房圓形作戰範圍邊界圈（出界自動轉紅）
+  if (inCustomRoom && state.customRoom && Number.isFinite(state.customRoom.centerLat) && Number.isFinite(state.customRoom.centerLng)) {
+    const rm = state.customRoom;
+    const maxR = Number(rm.radiusM || 80);
+    const d = distMeters(state.lat, state.lng, rm.centerLat, rm.centerLng);
+    const a = toRad(bearingDeg(state.lat, state.lng, rm.centerLat, rm.centerLng) - state.heading - 90);
+    const rr = (d / RADAR_RANGE_M) * R;
+    const sx = cx + Math.cos(a) * rr;
+    const sy = cy + Math.sin(a) * rr;
+    const zoneR = (maxR / RADAR_RANGE_M) * R;
+    const isOob = Boolean(state.customRoomOobUntil && now < state.customRoomOobUntil);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = isOob ? "rgba(239, 68, 68, 0.12)" : "rgba(56, 189, 248, 0.10)";
+    ctx.strokeStyle = isOob ? "rgba(239, 68, 68, 0.95)" : "rgba(56, 189, 248, 0.92)";
+    ctx.lineWidth = isOob ? 2.2 : 1.6;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(sx, sy, zoneR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  } else if (state.inDungeon && state.dungeon?.site) {
     const s = state.dungeon.site;
     const refLat = s.centerLat ?? s.lat;
     const refLng = s.centerLng ?? s.lng;
@@ -495,122 +538,127 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
     ctx.restore();
   };
 
-  if (state.inDungeon && state.dungeon?.modeId === "extraction") {
-    const ex = getActiveExtractionPoint();
-    if (ex) {
-      const d = distMeters(state.lat, state.lng, ex.lat, ex.lng);
-      const a = toRad(bearingDeg(state.lat, state.lng, ex.lat, ex.lng) - state.heading - 90);
-      const inside = d <= RADAR_RANGE_M;
-      const r = inside ? (d / RADAR_RANGE_M) * R : (R - 3.5);
-      const px = cx + Math.cos(a) * r;
-      const py = cy + Math.sin(a) * r;
-      const pulse = (Math.sin(now * 0.008) + 1) * 0.5;
+  if (!inCustomRoom) {
+    if (state.inDungeon && state.dungeon?.modeId === "extraction") {
+      const ex = getActiveExtractionPoint();
+      if (ex) {
+        const d = distMeters(state.lat, state.lng, ex.lat, ex.lng);
+        const a = toRad(bearingDeg(state.lat, state.lng, ex.lat, ex.lng) - state.heading - 90);
+        const inside = d <= RADAR_RANGE_M;
+        const r = inside ? (d / RADAR_RANGE_M) * R : (R - 3.5);
+        const px = cx + Math.cos(a) * r;
+        const py = cy + Math.sin(a) * r;
+        const pulse = (Math.sin(now * 0.008) + 1) * 0.5;
 
-      ctx.save();
-      ctx.translate(px, py);
-      if (inside) {
-        ctx.strokeStyle = `rgba(34, 197, 94, ${0.45 + pulse * 0.5})`;
-        ctx.lineWidth = 1.4 * dotScale;
-        ctx.beginPath();
-        ctx.arc(0, 0, (5.5 + pulse * 4.5) * dotScale, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.save();
+        ctx.translate(px, py);
+        if (inside) {
+          ctx.strokeStyle = `rgba(34, 197, 94, ${0.45 + pulse * 0.5})`;
+          ctx.lineWidth = 1.4 * dotScale;
+          ctx.beginPath();
+          ctx.arc(0, 0, (5.5 + pulse * 4.5) * dotScale, 0, Math.PI * 2);
+          ctx.stroke();
 
-        ctx.rotate(Math.PI * 0.25);
-        const sq = 4 * dotScale;
-        ctx.fillStyle = "#22c55e";
-        ctx.fillRect(-sq, -sq, sq * 2, sq * 2);
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.4 * dotScale;
-        ctx.strokeRect(-sq, -sq, sq * 2, sq * 2);
-      } else {
-        ctx.rotate(a);
-        ctx.fillStyle = "#22c55e";
-        ctx.beginPath();
-        ctx.moveTo(6.2 * dotScale, 0);
-        ctx.lineTo(-4.2 * dotScale, -4.2 * dotScale);
-        ctx.lineTo(-2.0 * dotScale, 0);
-        ctx.lineTo(-4.2 * dotScale, 4.2 * dotScale);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.3 * dotScale;
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-  }
-
-  const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
-  sites.forEach((s) => {
-    if (s.isAirdrop) {
-      plotDot(s.lat, s.lng, s.difficulty === "hard" ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal, 3.4, "#ffffff", 1.3, RADAR_PLAYER_RANGE_M);
-      return;
-    }
-    const v = getSiteVariant(s, now);
-    const vc = resolveVariantColors(v);
-    const st = getSiteStatus(s, state, now);
-    const pLat = s.isLargePark ? (s.centerLat ?? s.lat) : s.lat;
-    const pLng = s.isLargePark ? (s.centerLng ?? s.lng) : s.lng;
-    if (st.status === "cooldown" || (s.isRandomZombieZone && st.status === "cleared")) {
-      plotDot(pLat, pLng, SITE_COLORS.cooldown, 3.0, "#ffffff", 1.1, RADAR_PLAYER_RANGE_M);
-    } else if (st.status === "active") {
-      plotDot(pLat, pLng, vc.color, 3.6, st.isMine ? SITE_COLORS.activeSelf : SITE_COLORS.active, 1.6, RADAR_PLAYER_RANGE_M);
-    } else {
-      const isHell = v.difficulty === "hell";
-      plotDot(pLat, pLng, vc.color, isHell ? 3.8 : 3.2, "#ffffff", isHell ? 1.5 : 1.2, RADAR_PLAYER_RANGE_M);
-    }
-  });
-
-  const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
-  const v9 = getV9SceneEntities?.();
-  if (v9) {
-    if (!isTestDg) {
-      (v9.crates || []).forEach((c) => {
-        if (!c || c.opened) return;
-        if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
-        if (c.isRoadQuestItem) {
-          plotDot(c.lat, c.lng, "#f59e0b", Math.floor(now / 300) % 2 === 0 ? 4.4 : 3.2, "#ffffff", 1.6, RADAR_PLAYER_RANGE_M);
-        } else if (c.isNestLoot) {
-          plotDot(c.lat, c.lng, "#fbbf24", 3.8, "#ef4444", 1.5, RADAR_RANGE_M);
+          ctx.rotate(Math.PI * 0.25);
+          const sq = 4 * dotScale;
+          ctx.fillStyle = "#22c55e";
+          ctx.fillRect(-sq, -sq, sq * 2, sq * 2);
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.4 * dotScale;
+          ctx.strokeRect(-sq, -sq, sq * 2, sq * 2);
         } else {
-          plotDot(c.lat, c.lng, CRATE_RADAR_COLORS[c.tier] || "#f59e0b", 3.0, "#0f172a", 1.1, RADAR_RANGE_M);
+          ctx.rotate(a);
+          ctx.fillStyle = "#22c55e";
+          ctx.beginPath();
+          ctx.moveTo(6.2 * dotScale, 0);
+          ctx.lineTo(-4.2 * dotScale, -4.2 * dotScale);
+          ctx.lineTo(-2.0 * dotScale, 0);
+          ctx.lineTo(-4.2 * dotScale, 4.2 * dotScale);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.3 * dotScale;
+          ctx.stroke();
         }
-      });
+        ctx.restore();
+      }
     }
-    (v9.npcs || []).forEach((n) => {
-      if (!n) return;
-      if (state.inDungeon && isHiddenByDungeon(state, n.lat, n.lng)) return;
-      plotDot(n.lat, n.lng, PARTY_COLORS.npc || "#a855f7", 3.6, "#ffffff", 1.3, RADAR_RANGE_M);
+
+    const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
+    sites.forEach((s) => {
+      if (s.isAirdrop) {
+        plotDot(s.lat, s.lng, s.difficulty === "hard" ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal, 3.4, "#ffffff", 1.3, RADAR_PLAYER_RANGE_M);
+        return;
+      }
+      const v = getSiteVariant(s, now);
+      const vc = resolveVariantColors(v);
+      const st = getSiteStatus(s, state, now);
+      const pLat = s.isLargePark ? (s.centerLat ?? s.lat) : s.lat;
+      const pLng = s.isLargePark ? (s.centerLng ?? s.lng) : s.lng;
+      if (st.status === "cooldown" || (s.isRandomZombieZone && st.status === "cleared")) {
+        plotDot(pLat, pLng, SITE_COLORS.cooldown, 3.0, "#ffffff", 1.1, RADAR_PLAYER_RANGE_M);
+      } else if (st.status === "active") {
+        plotDot(pLat, pLng, vc.color, 3.6, st.isMine ? SITE_COLORS.activeSelf : SITE_COLORS.active, 1.6, RADAR_PLAYER_RANGE_M);
+      } else {
+        const isHell = v.difficulty === "hell";
+        plotDot(pLat, pLng, vc.color, isHell ? 3.8 : 3.2, "#ffffff", isHell ? 1.5 : 1.2, RADAR_PLAYER_RANGE_M);
+      }
     });
-    if (Array.isArray(v9.vehicles)) {
-      const offVehs = [];
-      const sameVehs = [];
-      v9.vehicles.forEach((v) => {
-        if (!v || (v.hp ?? 0) <= 0) return;
-        if (isOffFloorEntity(state, v)) offVehs.push(v);
-        else sameVehs.push(v);
+
+    const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
+    const v9 = getV9SceneEntities?.();
+    if (v9) {
+      if (!isTestDg) {
+        (v9.crates || []).forEach((c) => {
+          if (!c || c.opened) return;
+          if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
+          if (c.isRoadQuestItem) {
+            plotDot(c.lat, c.lng, "#f59e0b", Math.floor(now / 300) % 2 === 0 ? 4.4 : 3.2, "#ffffff", 1.6, RADAR_PLAYER_RANGE_M);
+          } else if (c.isNestLoot) {
+            plotDot(c.lat, c.lng, "#fbbf24", 3.8, "#ef4444", 1.5, RADAR_RANGE_M);
+          } else {
+            plotDot(c.lat, c.lng, CRATE_RADAR_COLORS[c.tier] || "#f59e0b", 3.0, "#0f172a", 1.1, RADAR_RANGE_M);
+          }
+        });
+      }
+      (v9.npcs || []).forEach((n) => {
+        if (!n) return;
+        if (state.inDungeon && isHiddenByDungeon(state, n.lat, n.lng)) return;
+        plotDot(n.lat, n.lng, PARTY_COLORS.npc || "#a855f7", 3.6, "#ffffff", 1.3, RADAR_RANGE_M);
       });
-      offVehs.forEach((v) => {
-        plotDot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, OFF_FLOOR_COLORS.mob, 4.0, OFF_FLOOR_COLORS.mobStroke, 1.2, RADAR_PLAYER_RANGE_M, OFF_FLOOR_COLORS.alpha);
-      });
-      sameVehs.forEach((v) => {
-        const vCol = (v.isHeli || v.kind === "heli") ? "#38bdf8" : ((v.isHumvee || v.kind === "humvee" || v.kind === "pickup") ? "#eab308" : (PARTY_COLORS.vehicle || "#f97316"));
-        plotDot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, vCol, 4.4, "#ffffff", 1.4, RADAR_PLAYER_RANGE_M);
-      });
+      if (Array.isArray(v9.vehicles)) {
+        const offVehs = [];
+        const sameVehs = [];
+        v9.vehicles.forEach((v) => {
+          if (!v || (v.hp ?? 0) <= 0) return;
+          if (isOffFloorEntity(state, v)) offVehs.push(v);
+          else sameVehs.push(v);
+        });
+        offVehs.forEach((v) => {
+          plotDot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, OFF_FLOOR_COLORS.mob, 4.0, OFF_FLOOR_COLORS.mobStroke, 1.2, RADAR_PLAYER_RANGE_M, OFF_FLOOR_COLORS.alpha);
+        });
+        sameVehs.forEach((v) => {
+          const vCol = (v.isHeli || v.kind === "heli") ? "#38bdf8" : ((v.isHumvee || v.kind === "humvee" || v.kind === "pickup") ? "#eab308" : (PARTY_COLORS.vehicle || "#f97316"));
+          plotDot(v.dispLat ?? v.lat, v.dispLng ?? v.lng, vCol, 4.4, "#ffffff", 1.4, RADAR_PLAYER_RANGE_M);
+        });
+      }
     }
+
+    state.medkits.forEach((m) => plotDot(m.lat, m.lng, "#10b981", 2.6, "#ffffff", 1.1, RADAR_RANGE_M));
   }
 
-  state.medkits.forEach((m) => plotDot(m.lat, m.lng, "#10b981", 2.6, "#ffffff", 1.1, RADAR_RANGE_M));
-
-  // 真人玩家：先畫異層（敵對統一灰紅），再畫同層置頂
+  // 真人玩家：套用自訂對戰房位面隔離＋FFA/TDM 敵我判定，先畫異層（灰紅），再畫同層置頂
   const selfInRz = Boolean(state?.inDungeon && state.dungeon?.modeId === "random_zombie");
   const offPlayers = [];
   const samePlayers = [];
   state.enemies.forEach((e) => {
     if ((e.deadUntil || 0) > now) return;
-    const ally = isAllyPlayer(e, state);
-    if (!ally && Boolean(e.inRandomZombie) !== selfInRz) return;
-    if (!ally && !isSameExtractionPlane(state, e)) return;
+    if (!isSameCustomRoomPlane(state, e)) return;
+    const ally = isCustomRoomAlly(state, e);
+    if (!inCustomRoom) {
+      if (!ally && Boolean(e.inRandomZombie) !== selfInRz) return;
+      if (!ally && !isSameExtractionPlane(state, e)) return;
+    }
     if (!ally && !isSameIndoorCqbPlane(state, e)) return;
     if (!ally && state.aiMode !== "indoor" && e.inCover && !e.peeking) return;
     const item = { e, ally, offFloor: isOffFloorEntity(state, e) };
@@ -657,8 +705,8 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   offPlayers.forEach(drawPlayerItem);
   samePlayers.forEach(drawPlayerItem);
 
-  // 副本與野外敵方生物：先畫異層（統一灰黑），再畫同層置頂
-  if (Array.isArray(state.dungeonEnemies)) {
+  // 副本與野外敵方生物（自訂對戰房內隱藏）
+  if (!inCustomRoom && Array.isArray(state.dungeonEnemies)) {
     const offMobs = [];
     const sameMobs = [];
     state.dungeonEnemies.forEach((mob) => {
@@ -694,7 +742,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
     });
   }
 
-  if (state.targetsEnabled) {
+  if (!inCustomRoom && state.targetsEnabled) {
     state.targets.forEach((t) => {
       const offFloor = isOffFloorEntity(state, t);
       const sh = Boolean(t.riotActive && (t.riotHp || 0) > 0);
