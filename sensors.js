@@ -1,8 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - GPS 追蹤、DEM 背景高程、相機、陀螺儀與方向感測模組 (sensors.js)
-// 1. 方案一 DEM 隱藏等高線查詢與 100m 網格快取 (refreshGroundElevation)
-// 2. GPS 反假造檢測、精度加權濾波／毛刺抑制、載具 40~180 km/h 自動保護與精準跳點防作弊偵測
-// 3. 降溫解析度鎖定、曝光／對焦容錯、VR 廣角切鏡與退回主鏡頭防呆、iOS/Android 3D 羅盤融合
+// GLOBAL AR HUNT V11 - GPS 追蹤、DEM 背景高程、前後鏡頭切換、陀螺儀與方向感測模組 (sensors.js)
+// 1. 新增前／後鏡頭切換 (switchCameraFacing) 與戰場鏡頭還原 (restoreBattleCamera)，供自拍建檔與即時預覽使用
+// 2. 方案一 DEM 隱藏等高線查詢與 100m 網格快取 (refreshGroundElevation)
+// 3. GPS 反假造檢測、精度加權濾波／毛刺抑制、載具 40~180 km/h 自動保護與精準跳點防作弊偵測
+// 4. 降溫解析度鎖定、曝光／對焦容錯、VR 廣角切鏡與退回主鏡頭防呆、iOS/Android 3D 羅盤融合
 // ==========================================================
 import { $, clamp, normDeg, diffDeg, distMeters } from "./utils.js?v=9.0";
 import { refreshNearbyParkSites } from "./dungeon.js?v=10.0";
@@ -19,7 +20,8 @@ let deps = {
 };
 
 let cameraStream = null;
-let cameraLensType = "main"; // "wide" | "main"
+let cameraLensType = "main"; // "wide" | "main" | "front"
+let cameraFacing = "environment"; // "environment" | "user"
 let cameraVrProfile = false;
 let cameraSwitchingPromise = null;
 let lastSiteRefreshMs = 0;
@@ -52,6 +54,8 @@ export function getCameraMeta() {
   return {
     active: Boolean(cameraStream),
     lensType: cameraLensType,
+    facingMode: cameraFacing,
+    isFront: cameraFacing === "user",
     vrProfile: cameraVrProfile,
     width: settings.width || 0,
     height: settings.height || 0,
@@ -213,7 +217,6 @@ export function startGpsWatch() {
         const gpsSpdKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0 ? pos.coords.speed * 3.6 : null;
         const isPhysMoving = now < state.accelMoveUntil || now < state.accelRunUntil || (gpsSpdKmh != null && gpsSpdKmh >= 2.2);
 
-        // 靜止狀態下若精度突降且出現室內反射毛刺，直接過濾不汙染座標
         if (!isPhysMoving && acc > Math.max(26, (state.accuracy || 15) * 1.65) && rawMovedM > 14 && rawMovedM < 60) {
           state.gpsDropped += 1;
           return;
@@ -336,12 +339,18 @@ export async function startCamera(options = {}) {
   const video = $("cam-video");
   if (!video || !navigator.mediaDevices?.getUserMedia) return false;
 
-  const vrProfile = Boolean(options.vrMode ?? state.vrMode);
-  const preferWide = Boolean(options.preferWide ?? (vrProfile && state.vrPreferWideCam !== false));
+  const facingMode = options.facingMode === "user" ? "user" : "environment";
+  const isFront = facingMode === "user";
+  const vrProfile = isFront ? false : Boolean(options.vrMode ?? state.vrMode);
+  const preferWide = isFront ? false : Boolean(options.preferWide ?? (vrProfile && state.vrPreferWideCam !== false));
 
-  // 降溫與畫質平衡：VR 鎖 960x540@30fps，一般模式鎖 1280x720@30fps
-  const targetWidth = vrProfile ? { ideal: 960, max: 1280 } : { ideal: 1280, max: 1280 };
-  const targetHeight = vrProfile ? { ideal: 540, max: 720 } : { ideal: 720, max: 720 };
+  // 降溫與畫質平衡：VR 鎖 960x540@30fps，一般模式鎖 1280x720@30fps，前鏡自拍鎖 720p
+  const targetWidth = isFront
+    ? { ideal: 720, max: 1280 }
+    : (vrProfile ? { ideal: 960, max: 1280 } : { ideal: 1280, max: 1280 });
+  const targetHeight = isFront
+    ? { ideal: 960, max: 1280 }
+    : (vrProfile ? { ideal: 540, max: 720 } : { ideal: 720, max: 720 });
   const targetFps = { ideal: 30, max: 30 };
 
   state.cameraSwitching = true;
@@ -353,33 +362,54 @@ export async function startCamera(options = {}) {
   let usedWide = false;
 
   try {
-    if (preferWide) {
-      const wideId = await findRearWideDeviceId();
-      if (wideId) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: wideId }, width: targetWidth, height: targetHeight, frameRate: targetFps },
-            audio: false,
-          });
-          usedWide = true;
-        } catch (_) {
-          stream = null;
-        }
-      }
-    }
-
-    if (!stream) {
+    if (isFront) {
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: targetWidth, height: targetHeight, frameRate: targetFps },
+          video: { facingMode: { ideal: "user" }, width: targetWidth, height: targetHeight, frameRate: targetFps },
           audio: false,
         });
       } catch (_) {
-        // 舊機約束兜底：退回最簡後置主鏡頭
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
-          audio: false,
-        });
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: "user" },
+            audio: false,
+          });
+        } catch (_) {
+          // 裝置無前鏡頭時自動退回預設鏡頭
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" } },
+            audio: false,
+          });
+        }
+      }
+    } else {
+      if (preferWide) {
+        const wideId = await findRearWideDeviceId();
+        if (wideId) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: wideId }, width: targetWidth, height: targetHeight, frameRate: targetFps },
+              audio: false,
+            });
+            usedWide = true;
+          } catch (_) {
+            stream = null;
+          }
+        }
+      }
+
+      if (!stream) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" }, width: targetWidth, height: targetHeight, frameRate: targetFps },
+            audio: false,
+          });
+        } catch (_) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" } },
+            audio: false,
+          });
+        }
       }
     }
 
@@ -389,37 +419,83 @@ export async function startCamera(options = {}) {
     await video.play().catch(() => {});
 
     const track = cameraStream.getVideoTracks?.()?.[0] || null;
-    const zoomWide = await applyCameraStabilityConstraints(track, preferWide && !usedWide);
-    cameraLensType = (usedWide || zoomWide) ? "wide" : "main";
+    const actualFacing = track?.getSettings?.()?.facingMode;
+    cameraFacing = actualFacing === "user" ? "user" : (isFront && actualFacing !== "environment" ? "user" : "environment");
+    state.cameraFacing = cameraFacing;
+
+    const zoomWide = cameraFacing === "environment"
+      ? await applyCameraStabilityConstraints(track, preferWide && !usedWide)
+      : false;
+    cameraLensType = cameraFacing === "user" ? "front" : ((usedWide || zoomWide) ? "wide" : "main");
     state.cameraLensType = cameraLensType;
 
     if (options.notifySwitch) {
-      if (preferWide && cameraLensType === "wide") {
+      if (cameraFacing === "user") {
+        deps.showToast("🤳 已切換前鏡頭（自拍建檔預覽）", 1500);
+      } else if (preferWide && cameraLensType === "wide") {
         deps.showToast("📷 VR 已切換廣角鏡頭（降溫 30fps）", 1800);
       } else if (preferWide && cameraLensType === "main") {
         deps.showToast("📷 裝置無獨立廣角鏡頭，已自動使用一般主鏡頭", 2000);
+      } else {
+        deps.showToast("📷 已切回後置戰場鏡頭", 1500);
       }
     }
     return true;
   } catch (_) {
+    cameraFacing = "environment";
     cameraLensType = "main";
+    state.cameraFacing = "environment";
     state.cameraLensType = "main";
     deps.showToast("📷 未開啟相機權限，已切換暗黑戰術背景", 2200);
     return false;
   } finally {
     state.cameraSwitching = false;
-    state.cameraSwitchCoolUntil = nowMs() + 1600;
+    state.cameraSwitchCoolUntil = nowMs() + 1200;
   }
+}
+
+export async function switchCameraFacing(targetFacing = "user", opts = {}) {
+  const wantFacing = targetFacing === "user" ? "user" : "environment";
+  if (cameraSwitchingPromise) {
+    await cameraSwitchingPromise.catch(() => {});
+  }
+  if (!opts.force && cameraStream && cameraFacing === wantFacing) {
+    return true;
+  }
+  const wantVr = wantFacing === "environment" && Boolean(state.vrMode);
+  const wantWide = wantVr && state.vrPreferWideCam !== false;
+  cameraSwitchingPromise = startCamera({
+    facingMode: wantFacing,
+    vrMode: wantVr,
+    preferWide: wantWide,
+    notifySwitch: Boolean(opts.notifySwitch),
+  }).finally(() => {
+    cameraSwitchingPromise = null;
+  });
+  return cameraSwitchingPromise;
+}
+
+export async function restoreBattleCamera() {
+  if (cameraStream && cameraFacing === "environment") return true;
+  return switchCameraFacing("environment", { notifySwitch: false });
 }
 
 export async function switchCameraForVr(enableVr, preferWide = true) {
   const wantWide = Boolean(enableVr && preferWide);
   const wantVrProfile = Boolean(enableVr);
-  if (cameraStream && cameraVrProfile === wantVrProfile && (wantWide ? cameraLensType === "wide" : cameraLensType === "main")) {
+  if (cameraSwitchingPromise) {
+    await cameraSwitchingPromise.catch(() => {});
+  }
+  if (
+    cameraStream
+    && cameraFacing === "environment"
+    && cameraVrProfile === wantVrProfile
+    && (wantWide ? cameraLensType === "wide" : cameraLensType === "main")
+  ) {
     return true;
   }
-  if (cameraSwitchingPromise) return cameraSwitchingPromise;
   cameraSwitchingPromise = startCamera({
+    facingMode: "environment",
     vrMode: wantVrProfile,
     preferWide: wantWide,
     notifySwitch: Boolean(enableVr),
@@ -432,8 +508,10 @@ export async function switchCameraForVr(enableVr, preferWide = true) {
 export function stopCamera() {
   releaseCameraTracksOnly();
   cameraLensType = "main";
+  cameraFacing = "environment";
   cameraVrProfile = false;
   state.cameraSwitching = false;
+  state.cameraFacing = "environment";
   const video = $("cam-video");
   if (video) video.srcObject = null;
 }
