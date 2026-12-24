@@ -3,6 +3,7 @@
 // 1. 支援 4 碼開房／加房、選填密碼、- [數字] + 自訂時間與擊殺數、8 項多選禁用按鈕與內聯錯誤提示
 // 2. 等候大廳（準備／未準備）與勝利結算共用個人頭像卡（含角色頭像、預留工會圖案／名稱、勳章與自動置中）
 // 3. 紅藍對抗直向上藍下紅／橫向左藍右紅；開戰自動從玩家已擁有武器庫補配合法槍械，退房 100% 還原狀態
+// 4. 修正手機點輸入框彈出鍵盤觸發 resize 導致彈窗重繪、焦點遺失無法打字的問題
 // ==========================================================
 import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import { playTone } from "./audio.js?v=10.0";
@@ -64,6 +65,7 @@ let inlineStatusMsg = "";
 let inlineStatusIsErr = false;
 let busyRequest = false;
 let resizeBound = false;
+let lastRenderedLandscape = null;
 
 // 建房與加房表單記憶值
 const formCfg = {
@@ -108,7 +110,15 @@ export function initCustomRoom(options = {}) {
     resizeBound = true;
     const onResize = () => {
       const m = $("modal-custom-room");
-      if (m && !m.classList.contains("hidden")) renderCustomRoomModal();
+      if (!m || m.classList.contains("hidden")) return;
+      // 鍵盤彈出或正在輸入框打字時不重繪，避免搶走焦點與關閉鍵盤
+      const act = document.activeElement;
+      if (act && m.contains(act) && /^(INPUT|TEXTAREA|SELECT)$/i.test(act.tagName)) return;
+      // 僅在進房後且直／橫向真的切換時才重排（藍紅上／下、左／右）
+      const isLand = window.innerWidth > window.innerHeight;
+      if (!state.customRoomId || isLand === lastRenderedLandscape) return;
+      lastRenderedLandscape = isLand;
+      renderCustomRoomModal();
     };
     window.addEventListener("resize", onResize);
     window.addEventListener("orientationchange", onResize);
@@ -1001,6 +1011,7 @@ export function renderCustomRoomModal() {
   const body = $("custom-room-body");
   if (!body) return;
   ensureRoomStateFields();
+  lastRenderedLandscape = window.innerWidth > window.innerHeight;
 
   const inlineBannerHtml = `<div id="cr-inline-msg" class="stats-box ${inlineStatusMsg ? "" : "hidden"}" style="margin:0 0 8px 0;padding:6px 8px;font-size:11.5px;font-weight:700;color:${inlineStatusIsErr ? "#fca5a5" : "#86efac"};border-color:${inlineStatusIsErr ? "rgba(239,68,68,0.65)" : "rgba(74,222,128,0.55)"};">${escHtml(inlineStatusMsg)}</div>`;
 
