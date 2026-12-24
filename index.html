@@ -133,7 +133,7 @@
           </div>
 
           <h3>二、全副本、快速戰鬥與 AI 道路隨機 NPC</h3>
-          <p>涵蓋<strong>快速戰鬥（遭遇戰 3 輪／喪屍圍城 3 輪）</strong>、<strong>全台 25 處固定喪屍母巢清剿（PvPvE · OSM 場地貼合）</strong>、<strong>12H 區域喪屍清剿（1.5km 合作 PvE）</strong>、<strong>訊號塔守護</strong>、<strong>攻堅陣地 Boss 戰</strong>、<strong>高價值空投</strong>、<strong>大型公園 24H 無限突圍（4h 普通 T1~T4 / 2h 困難 T5~T7，每 10 分鐘動態撤出口）</strong>，以及沿道路兩側行走 500～800m 的 <strong>AI 道路隨機 NPC 委託</strong>。</p>
+          <p>涵蓋<strong>快速戰鬥（遭遇戰 3 輪／喪屍圍城 3 輪）</strong>、<strong>全台 26 處固定喪屍母巢清剿（PvPvE · OSM 場地貼合）</strong>、<strong>12H 區域喪屍清剿（1.5km 合作 PvE）</strong>、<strong>訊號塔守護</strong>、<strong>攻堅陣地 Boss 戰</strong>、<strong>高價值空投</strong>、<strong>大型公園 24H 無限突圍（4h 普通 T1~T4 / 2h 困難 T5~T7，每 10 分鐘動態撤出口）</strong>，以及沿道路兩側行走 500～800m 的 <strong>AI 道路隨機 NPC 委託</strong>。</p>
         </article>
       </details>
 
@@ -761,24 +761,45 @@
       <div id="rank-list" class="modal-body"></div>
     </div>
 
-    <!-- 室內穿著特徵本機建檔彈窗（僅抽 1KB HSV 色彩直方圖，絕不上傳照片） -->
+    <!-- 室內／對戰衣物與配件特徵本機建檔彈窗（前鏡頭即時預覽＋3秒倒數自拍，絕不上傳照片） -->
     <div id="modal-clothing-scan" class="modal hidden">
       <div class="modal-head">
-        <h3>👕 本人穿著特徵建檔（純本機）</h3>
+        <h3>👕 本人衣物／配件特徵建檔（純本機）</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div class="modal-body">
         <div class="muted small-note" style="margin-bottom:8px;">
-          請對準<b>自己本人</b>（或由隊友協助拍攝全身／半身）。按下快門時將強制進行 AI 人形驗證，僅提取約 1KB 的上衣／褲子 HSV 色彩直方圖同步，<b>絕不上傳任何照片</b>。
+          開啟後將自動切換<b>前鏡頭即時預覽</b>（可切換後鏡頭由隊友協助拍全身）。僅提取約 1KB 純數字 HSV 色彩特徵同步，<b>絕不上傳任何照片</b>；關閉視窗自動切回戰場後鏡頭。
         </div>
         <div class="cloth-scan-preview">
           <canvas id="cloth-scan-canvas" width="240" height="300"></canvas>
           <div id="cloth-scan-swatches" class="cloth-scan-swatches">尚未擷取特徵</div>
         </div>
-        <div id="cloth-scan-status" class="muted center-note" style="margin:6px 0;">請對準人形後點擊下方快門</div>
-        <div class="dg-tool-row">
-          <button id="btn-cloth-capture" type="button" class="btn-primary">📸 AI 驗證並擷取特徵</button>
-          <button id="btn-cloth-clear" type="button" class="btn-secondary">🗑️ 清除</button>
+        <div id="cloth-scan-status" class="muted center-note" style="margin:6px 0;">正在開啟鏡頭預覽…</div>
+        <div class="dg-tool-row" style="margin-bottom:8px;">
+          <button id="btn-cloth-flip-cam" type="button" class="btn-mini ally">🔄 切換後鏡頭</button>
+          <button id="btn-cloth-capture" type="button" class="btn-primary">🤳 3秒自拍衣物特徵</button>
+          <button id="btn-cloth-clear" type="button" class="btn-secondary">🗑️ 清除全部</button>
+        </div>
+
+        <!-- 選配：配件色塊識別（臂章／頭飾／胸章，供個人戰／團體戰／工會戰自由選擇） -->
+        <div class="stats-box" style="margin-top:4px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <b>🎗️ 配件色塊識別（選配）</b>
+            <select id="sel-acc-zone" class="mini-select">
+              <option value="arm">臂章／袖帶</option>
+              <option value="head">帽子／頭帶</option>
+              <option value="chest">胸章／背心</option>
+              <option value="none">不使用配件識別</option>
+            </select>
+          </div>
+          <div class="muted small-note" style="margin-bottom:6px;">
+            將配戴的臂章、頭帶或胸章對準畫面中央綠框後按下掃描，可有效降低撞衫與誤鎖路人機率。
+          </div>
+          <div class="dg-tool-row">
+            <button id="btn-cloth-acc-capture" type="button" class="btn-mini gold" style="flex:1;">🎗️ 掃描配件色塊</button>
+            <button id="btn-cloth-acc-clear" type="button" class="btn-mini">清除配件</button>
+          </div>
         </div>
       </div>
     </div>
@@ -911,11 +932,13 @@
                 <span>🔍 室內辨人模式</span>
                 <select id="sel-indoor-match-mode" class="mini-select">
                   <option value="generic">通用人形模式（免拍照 · 陌生人局）</option>
-                  <option value="clothing">穿著特徵模式（自拍建檔 · 過濾旁人）</option>
+                  <option value="clothing">衣物特徵模式（前鏡自拍 · 過濾旁人）</option>
+                  <option value="accessory">配件識別模式（臂章／頭飾／胸章）</option>
+                  <option value="clothing_accessory">衣物＋配件雙重模式（高精準防撞衫）</option>
                 </select>
               </div>
               <div id="clothing-scan-row" class="dg-tool-row hidden" style="margin-top:6px;">
-                <button id="btn-open-clothing-scan" type="button" class="btn-mini ally">📸 拍攝本人穿著特徵</button>
+                <button id="btn-open-clothing-scan" type="button" class="btn-mini ally">🤳 自拍衣物／配件建檔</button>
                 <span id="clothing-self-summary" class="muted" style="font-size:11px;">尚未建檔</span>
               </div>
             </div>
