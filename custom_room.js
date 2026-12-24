@@ -1,21 +1,33 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 玩家自訂對戰房與獨立位面隔離模組 (custom_room.js)
-// 1. 4 碼開房／加房／邀請連結，支援範圍(30/80/150m)、時間(5/10/15分)、擊殺數(5/10/20)、FFA/TDM、禁爆裂物與衣物/配件辨人選配
-// 2. 與外界大世界完全隔離 (customRoomId)，房內僅與同房玩家互動；出界 8 秒自動判陣亡
-// 3. 進房自動備份血甲、彈藥、消耗品與原辨人設定，退房 100% 還原不損耗大世界物資
+// 1. 支援 4 碼開房／加房、選填密碼、- [數字] + 自訂時間與擊殺數、8 項多選禁用按鈕與內聯錯誤提示
+// 2. 等候大廳（準備／未準備）與勝利結算共用個人頭像卡（含角色頭像、預留工會圖案／名稱、勳章與自動置中）
+// 3. 紅藍對抗直向上藍下紅／橫向左藍右紅；開戰自動從玩家已擁有武器庫補配合法槍械，退房 100% 還原狀態
 // ==========================================================
 import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import { playTone } from "./audio.js?v=10.0";
+import { getMedalMeta } from "./missions.js?v=11.0";
+import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE } from "./sprites.js?v=10.0";
 import {
   state, nowMs, MAX_HP, MAX_ARMOR_HP, INDOOR_MATCH_KEY,
-  createVitalsSnapshot, applyVitalsSnapshot,
+  WEAPON_MAP, isHeavyWeapon, isLauncherWeapon, getComputedWeaponStats,
+  clampAllSlotAmmo, createVitalsSnapshot, applyVitalsSnapshot,
 } from "./state.js?v=10.5.3";
 
 export const ROOM_RADIUS_OPTIONS = [30, 80, 150];
-export const ROOM_DURATION_OPTIONS = [5, 10, 15];
-export const ROOM_KILL_OPTIONS = [5, 10, 20];
 export const ROOM_OOB_LIMIT_MS = 8000;
 export const ROOM_MAX_PLAYERS = 12;
+
+export const ROOM_BAN_ITEMS = [
+  { key: "frag",     label: "💣 破片手榴彈" },
+  { key: "flash",    label: "⚡ 閃光彈" },
+  { key: "smoke",    label: "💨 煙霧彈" },
+  { key: "launcher", label: "🚀 爆裂重武/榴彈" },
+  { key: "sniper",   label: "🎯 狙擊槍" },
+  { key: "shotgun",  label: "💥 霰彈槍" },
+  { key: "lmg",      label: "🔫 輕機槍" },
+  { key: "riot",     label: "🛡️ 防爆盾" },
+];
 
 const MATCH_MODE_LABELS = {
   generic: "通用人形（免拍照）",
@@ -34,6 +46,7 @@ let deps = {
   syncSelf: () => {},
   syncDungeonMapPins: () => {},
   syncAiModeUi: () => {},
+  renderWeaponStrip: () => {},
   openClothingScan: () => {},
   isBusyInPve: () => false,
   onOobEliminated: () => {},
@@ -42,17 +55,26 @@ let deps = {
 
 let roomUnsub = null;
 let preRoomSnapshot = null;
+let preRoomLoadoutIds = null;
+let preRoomWeaponIdx = 0;
 let preRoomMatchMode = null;
 let lastOobWarnSec = -1;
 let lastBannerSyncMs = 0;
+let inlineStatusMsg = "";
+let inlineStatusIsErr = false;
+let busyRequest = false;
+let resizeBound = false;
 
-// 建房表單記憶值
+// 建房與加房表單記憶值
 const formCfg = {
   mode: "ffa",          // "ffa" | "tdm"
   radiusM: 80,          // 30 | 80 | 150
-  durationMin: 10,      // 5 | 10 | 15
-  killGoal: 10,         // 5 | 10 | 20
-  noExplosives: true,   // 禁止爆裂重武與手榴彈
+  durationMin: 10,      // 1 ~ 60
+  killGoal: 10,         // 1 ~ 200
+  password: "",         // 選填密碼（留空＝公開房）
+  joinCode: "",
+  joinPass: "",
+  bannedItems: ["frag", "launcher"], // 預設禁用破片手榴彈與爆裂重武（可自由複選）
   matchMode: "generic", // "generic" | "clothing" | "accessory" | "clothing_accessory"
 };
 
@@ -63,9 +85,34 @@ function ensureRoomStateFields() {
   if (typeof state.customRoomOobUntil !== "number") state.customRoomOobUntil = 0;
 }
 
+function setInlineMsg(msg = "", isErr = false) {
+  inlineStatusMsg = String(msg || "");
+  inlineStatusIsErr = Boolean(isErr);
+  const el = $("cr-inline-msg");
+  if (!el) return;
+  if (!inlineStatusMsg) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.style.color = inlineStatusIsErr ? "#fca5a5" : "#86efac";
+  el.style.borderColor = inlineStatusIsErr ? "rgba(239,68,68,0.65)" : "rgba(74,222,128,0.55)";
+  el.textContent = inlineStatusMsg;
+}
+
 export function initCustomRoom(options = {}) {
   deps = { ...deps, ...options };
   ensureRoomStateFields();
+  if (!resizeBound && typeof window !== "undefined") {
+    resizeBound = true;
+    const onResize = () => {
+      const m = $("modal-custom-room");
+      if (m && !m.classList.contains("hidden")) renderCustomRoomModal();
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+  }
 }
 
 export function isCustomRoomActive(st = state) {
@@ -76,8 +123,36 @@ export function isCustomRoomPlaying(st = state) {
   return Boolean(st?.customRoomId && st?.customRoom?.status === "playing");
 }
 
+export function isCustomRoomLoadoutLocked(st = state) {
+  return Boolean(st?.customRoomId);
+}
+
+export function getCustomRoomBannedList(st = state) {
+  if (!st?.customRoomId || !st.customRoom) return [];
+  if (Array.isArray(st.customRoom.bannedItems)) return st.customRoom.bannedItems;
+  if (st.customRoom.noExplosives) return ["frag", "launcher"];
+  return [];
+}
+
+export function isCustomRoomItemBanned(st = state, itemKey = "") {
+  if (!st?.customRoomId || !itemKey) return false;
+  return getCustomRoomBannedList(st).includes(itemKey);
+}
+
+export function isCustomRoomWeaponBanned(st = state, weapon = null) {
+  if (!st?.customRoomId || !weapon) return false;
+  const banned = getCustomRoomBannedList(st);
+  if (banned.length === 0) return false;
+  if (banned.includes("launcher") && isLauncherWeapon(weapon)) return true;
+  const cat = String(weapon.cat || "").toLowerCase();
+  if (banned.includes("sniper") && cat === "sniper") return true;
+  if (banned.includes("shotgun") && cat === "shotgun") return true;
+  if (banned.includes("lmg") && cat === "lmg") return true;
+  return false;
+}
+
 export function isCustomRoomNoExplosives(st = state) {
-  return Boolean(st?.customRoomId && st?.customRoom?.noExplosives);
+  return isCustomRoomItemBanned(st, "launcher") || isCustomRoomItemBanned(st, "frag");
 }
 
 export function isSameCustomRoomPlane(st = state, other = null) {
@@ -98,6 +173,8 @@ export function parseCustomRoomInviteFromUrl() {
   try {
     const qs = new URLSearchParams(window.location.search);
     const raw = (qs.get("room") || qs.get("croom") || "").trim().replace(/\D/g, "").slice(0, 4);
+    const pw = (qs.get("pw") || "").trim().slice(0, 16);
+    if (pw) formCfg.joinPass = pw;
     return raw.length === 4 ? raw : "";
   } catch (_) {
     return "";
@@ -130,12 +207,100 @@ function restorePreRoomState() {
     applyVitalsSnapshot(preRoomSnapshot);
     preRoomSnapshot = null;
   }
+  if (Array.isArray(preRoomLoadoutIds) && preRoomLoadoutIds.length === 3) {
+    state.loadoutIds = preRoomLoadoutIds.slice();
+    state.weaponIdx = clamp(preRoomWeaponIdx || 0, 0, 2);
+    state.ammo = state.loadoutIds.map((id) => (id ? (getComputedWeaponStats(id)?.mag || 30) : 0));
+    clampAllSlotAmmo();
+    preRoomLoadoutIds = null;
+    deps.renderWeaponStrip?.();
+  }
   if (preRoomMatchMode !== null) {
     state.indoorMatchMode = preRoomMatchMode;
     try { localStorage.setItem(INDOOR_MATCH_KEY, preRoomMatchMode); } catch (_) {}
     preRoomMatchMode = null;
     deps.syncAiModeUi?.();
   }
+}
+
+// ── 開戰自動檢查武器合法性：若身上武器全數（或部分）為禁用武器，自動從玩家已擁有武器庫補配 ──
+export function enforceCustomRoomLegalLoadout() {
+  if (!state.customRoomId || !state.customRoom) return false;
+  const banned = getCustomRoomBannedList(state);
+  if (banned.length === 0) return false;
+
+  if (banned.includes("riot") && state.riotActive) {
+    state.riotActive = false;
+  }
+  if (state.heldThrowable && banned.includes(state.heldThrowable)) {
+    state.heldThrowable = null;
+    state.fragEquipped = false;
+  }
+
+  const ownedIds = Array.isArray(state.ownedWeapons) ? state.ownedWeapons : [];
+  const legalOwned = ownedIds
+    .map((id) => WEAPON_MAP.get(id))
+    .filter((w) => w && !isCustomRoomWeaponBanned(state, w));
+
+  const legalPrimaries = legalOwned.filter((w) => w.cat !== "pistol");
+  const legalPistols = legalOwned.filter((w) => w.cat === "pistol");
+
+  const nextLoadout = (Array.isArray(state.loadoutIds) ? state.loadoutIds : [null, null, null]).slice(0, 3);
+  let changed = false;
+
+  for (let i = 0; i < 3; i++) {
+    const id = nextLoadout[i];
+    if (!id) continue;
+    const w = WEAPON_MAP.get(id);
+    if (w && isCustomRoomWeaponBanned(state, w)) {
+      changed = true;
+      const pool = i === 2 ? (legalPistols.length ? legalPistols : legalOwned) : (legalPrimaries.length ? legalPrimaries : legalOwned);
+      const pick = pool.find((cand) => !nextLoadout.includes(cand.id)) || pool[0] || null;
+      nextLoadout[i] = pick ? pick.id : null;
+    }
+  }
+
+  // 若重武占格規則導致第 2 格衝突，清理第 2 格
+  if (nextLoadout[0] && isHeavyWeapon(WEAPON_MAP.get(nextLoadout[0]))) {
+    nextLoadout[1] = null;
+  }
+
+  // 保底：確保至少有一把合法武器在身上
+  if (!nextLoadout.some(Boolean) && legalOwned.length > 0) {
+    nextLoadout[0] = legalOwned[0].id;
+    changed = true;
+  }
+
+  if (changed) {
+    state.loadoutIds = nextLoadout;
+    state.ammo = state.loadoutIds.map((id) => (id ? (getComputedWeaponStats(id)?.mag || 30) : 0));
+    clampAllSlotAmmo();
+    const curW = state.loadoutIds[state.weaponIdx] ? WEAPON_MAP.get(state.loadoutIds[state.weaponIdx]) : null;
+    if (!curW || isCustomRoomWeaponBanned(state, curW)) {
+      const validIdx = state.loadoutIds.findIndex((id) => Boolean(id));
+      state.weaponIdx = validIdx >= 0 ? validIdx : 0;
+    }
+    deps.renderWeaponStrip?.();
+    deps.showToast?.("🔧 偵測到禁用武器，系統已自動從你的武器庫補配合法裝備！", 2600);
+  }
+  return changed;
+}
+
+function buildSelfPlayerRecord(team, existing = null) {
+  return {
+    uid: state.uid,
+    codename: state.codename || "特勤",
+    team,
+    ready: Boolean(existing?.ready),
+    kills: Number(existing?.kills || 0),
+    deaths: Number(existing?.deaths || 0),
+    joinedAt: Number(existing?.joinedAt || nowMs()),
+    clothingSummary: state.clothingSig?.summary || "",
+    equippedMedal: state.equippedMedal || "",
+    guildName: state.guildName || "",
+    guildIcon: state.guildIcon || "",
+    appearance: state.appearance ? { ...DEFAULT_APPEARANCE, ...state.appearance } : { ...DEFAULT_APPEARANCE },
+  };
 }
 
 function pickBalancedTeam(playersObj = {}) {
@@ -146,7 +311,7 @@ function pickBalancedTeam(playersObj = {}) {
     if (p.team === "red") redCnt += 1;
     else if (p.team === "blue") blueCnt += 1;
   });
-  return redCnt <= blueCnt ? "red" : "blue";
+  return blueCnt <= redCnt ? "blue" : "red";
 }
 
 function attachRoomListener(code) {
@@ -185,8 +350,9 @@ function attachRoomListener(code) {
       applyRoomMatchMode(data.matchMode);
     }
 
-    // 偵測開戰轉換：關閉保護、滿血滿甲、給予 5 秒開局保護並關閉彈窗
+    // 偵測開戰轉換：檢查並補配合法武器、滿血滿甲、給予 5 秒開局保護並關閉彈窗
     if (prevStatus !== "playing" && data.status === "playing") {
+      enforceCustomRoomLegalLoadout();
       state.shieldOn = false;
       state.hp = MAX_HP;
       state.armorHp = state.maxArmorHp || MAX_ARMOR_HP;
@@ -204,8 +370,8 @@ function attachRoomListener(code) {
       state.customRoomOobUntil = 0;
       state.forcedShieldUntil = nowMs() + 5000;
       playTone("loot");
-      const winText = data.winnerLabel ? `🏆 勝者：${data.winnerLabel}` : "🏁 對戰結束";
-      deps.showToast?.(`${winText}！可於房間面板查看戰績或再戰一場`, 3400);
+      const winText = data.winnerLabel ? `🏆 ${data.winnerLabel}` : "🏁 對戰結束";
+      deps.showToast?.(`${winText}！已開啟戰績結算面板`, 3400);
       renderCustomRoomModal();
       deps.openModal?.("modal-custom-room");
       deps.syncSelf?.(true);
@@ -222,101 +388,113 @@ function attachRoomListener(code) {
 
 export async function createCustomRoom(customOpts = null) {
   ensureRoomStateFields();
+  if (busyRequest) return false;
   if (deps.isBusyInPve?.() || state.inDungeon) {
+    setInlineMsg("🚫 副本或快速戰鬥進行中，無法建立對戰房", true);
     deps.showToast?.("🚫 副本或快速戰鬥進行中，無法建立對戰房", 2000);
     return false;
   }
   if (state.customRoomId) {
-    deps.showToast?.(`⚠️ 你已在對戰房 #${state.customRoomId} 中`, 1800);
+    setInlineMsg(`⚠️ 你已在對戰房 #${state.customRoomId} 中`, true);
     return false;
   }
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.getDoc || !fb?.setDoc) {
-    deps.showToast?.("⚠️ 雲端尚未連線，無法建立線上對戰房", 2200);
+    setInlineMsg("⚠️ 雲端尚未連線，無法建立線上對戰房", true);
     return false;
   }
 
-  const cfg = { ...formCfg, ...(customOpts || {}) };
-  let code = "";
-  for (let i = 0; i < 6; i++) {
-    const cand = genRoomCode();
-    try {
-      const snap = await fb.getDoc(fb.doc(db, "custom_rooms", cand));
-      if (!snap.exists()) { code = cand; break; }
-      const old = snap.data() || {};
-      if (old.updatedAt && (nowMs() - old.updatedAt) > 2 * 60 * 60 * 1000) { code = cand; break; }
-    } catch (_) {}
-  }
-  if (!code) code = genRoomCode();
-
-  const now = nowMs();
-  const myTeam = cfg.mode === "tdm" ? "red" : "ffa";
-  const roomDoc = {
-    code,
-    hostUid: state.uid,
-    hostName: state.codename || "房主",
-    status: "lobby",
-    mode: cfg.mode === "tdm" ? "tdm" : "ffa",
-    radiusM: ROOM_RADIUS_OPTIONS.includes(Number(cfg.radiusM)) ? Number(cfg.radiusM) : 80,
-    durationMin: ROOM_DURATION_OPTIONS.includes(Number(cfg.durationMin)) ? Number(cfg.durationMin) : 10,
-    killGoal: ROOM_KILL_OPTIONS.includes(Number(cfg.killGoal)) ? Number(cfg.killGoal) : 10,
-    noExplosives: Boolean(cfg.noExplosives),
-    matchMode: MATCH_MODE_LABELS[cfg.matchMode] ? cfg.matchMode : "generic",
-    centerLat: Number((state.lat || 0).toFixed(6)),
-    centerLng: Number((state.lng || 0).toFixed(6)),
-    startedAt: 0,
-    endsAt: 0,
-    winnerLabel: "",
-    teamScores: { red: 0, blue: 0 },
-    players: {
-      [state.uid]: {
-        uid: state.uid,
-        codename: state.codename || "特勤",
-        team: myTeam,
-        kills: 0,
-        deaths: 0,
-        joinedAt: now,
-        clothingSummary: state.clothingSig?.summary || "",
-      },
-    },
-    createdAt: now,
-    updatedAt: now,
-  };
-
+  busyRequest = true;
+  setInlineMsg("⏳ 正在建立自訂對戰房…", false);
   try {
+    const cfg = { ...formCfg, ...(customOpts || {}) };
+    const durationMin = clamp(Math.round(Number(cfg.durationMin) || 10), 1, 60);
+    const killGoal = clamp(Math.round(Number(cfg.killGoal) || 10), 1, 200);
+    const password = String(cfg.password || "").trim().slice(0, 16);
+    const bannedItems = Array.isArray(cfg.bannedItems) ? Array.from(new Set(cfg.bannedItems)) : [];
+
+    let code = "";
+    for (let i = 0; i < 6; i++) {
+      const cand = genRoomCode();
+      try {
+        const snap = await fb.getDoc(fb.doc(db, "custom_rooms", cand));
+        if (!snap.exists()) { code = cand; break; }
+        const old = snap.data() || {};
+        if (old.updatedAt && (nowMs() - old.updatedAt) > 2 * 60 * 60 * 1000) { code = cand; break; }
+      } catch (_) {}
+    }
+    if (!code) code = genRoomCode();
+
+    const now = nowMs();
+    const myTeam = cfg.mode === "tdm" ? "blue" : "ffa";
+    const roomDoc = {
+      code,
+      hostUid: state.uid,
+      hostName: state.codename || "房主",
+      password,
+      status: "lobby",
+      mode: cfg.mode === "tdm" ? "tdm" : "ffa",
+      radiusM: ROOM_RADIUS_OPTIONS.includes(Number(cfg.radiusM)) ? Number(cfg.radiusM) : 80,
+      durationMin,
+      killGoal,
+      bannedItems,
+      noExplosives: bannedItems.includes("frag") || bannedItems.includes("launcher"),
+      matchMode: MATCH_MODE_LABELS[cfg.matchMode] ? cfg.matchMode : "generic",
+      centerLat: Number((state.lat || 0).toFixed(6)),
+      centerLng: Number((state.lng || 0).toFixed(6)),
+      startedAt: 0,
+      endsAt: 0,
+      winnerLabel: "",
+      teamScores: { red: 0, blue: 0 },
+      players: {
+        [state.uid]: buildSelfPlayerRecord(myTeam, { ready: true, joinedAt: now }),
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
     await fb.setDoc(fb.doc(db, "custom_rooms", code), roomDoc);
+
+    preRoomSnapshot = createVitalsSnapshot();
+    preRoomLoadoutIds = Array.isArray(state.loadoutIds) ? state.loadoutIds.slice() : null;
+    preRoomWeaponIdx = Number(state.weaponIdx || 0);
+    state.customRoomId = code;
+    state.customRoomTeam = myTeam;
+    state.customRoom = roomDoc;
+    state.customRoomOobUntil = 0;
+    applyRoomMatchMode(roomDoc.matchMode);
+    attachRoomListener(code);
+
+    setInlineMsg("", false);
+    playTone("loot");
+    deps.showToast?.(`⚔️ 已建立對戰房 #${code}${password ? "（已設密碼）" : "（公開房）"}`, 2400);
+    deps.syncDungeonMapPins?.();
+    deps.updateHudDom?.();
+    deps.syncSelf?.(true);
+    renderCustomRoomModal();
+    return true;
   } catch (err) {
-    deps.showToast?.(`⚠️ 建立對戰房失敗（${err?.code || "連線異常"}）`, 2200);
+    const errMsg = `⚠️ 建立失敗（${err?.code || err?.message || "請確認 Firestore 規則已發布 custom_rooms"}）`;
+    setInlineMsg(errMsg, true);
+    deps.showToast?.(errMsg, 3200);
     return false;
+  } finally {
+    busyRequest = false;
   }
-
-  preRoomSnapshot = createVitalsSnapshot();
-  state.customRoomId = code;
-  state.customRoomTeam = myTeam;
-  state.customRoom = roomDoc;
-  state.customRoomOobUntil = 0;
-  applyRoomMatchMode(roomDoc.matchMode);
-  attachRoomListener(code);
-
-  playTone("loot");
-  deps.showToast?.(`⚔️ 已建立對戰房 #${code}（已與外界完全隔離，退房自動還原狀態）`, 2400);
-  deps.syncDungeonMapPins?.();
-  deps.updateHudDom?.();
-  deps.syncSelf?.(true);
-  renderCustomRoomModal();
-  return true;
 }
 
-export async function joinCustomRoom(rawCode) {
+export async function joinCustomRoom(rawCode, rawPass = "") {
   ensureRoomStateFields();
+  if (busyRequest) return false;
   if (deps.isBusyInPve?.() || state.inDungeon) {
-    deps.showToast?.("🚫 副本或快速戰鬥進行中，無法加入對戰房", 2000);
+    setInlineMsg("🚫 副本或快速戰鬥進行中，無法加入對戰房", true);
     return false;
   }
   const code = String(rawCode || "").trim().replace(/\D/g, "").slice(0, 4);
+  const inputPass = String(rawPass || "").trim().slice(0, 16);
   if (code.length !== 4) {
-    deps.showToast?.("⚠️ 請輸入正確的 4 碼房號", 1800);
+    setInlineMsg("⚠️ 請輸入正確的 4 碼房號", true);
     return false;
   }
   if (state.customRoomId === code) {
@@ -324,42 +502,46 @@ export async function joinCustomRoom(rawCode) {
     return true;
   }
   if (state.customRoomId) {
-    deps.showToast?.(`⚠️ 請先退出目前的對戰房 #${state.customRoomId}`, 1800);
+    setInlineMsg(`⚠️ 請先退出目前的對戰房 #${state.customRoomId}`, true);
     return false;
   }
 
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.getDoc || !fb?.setDoc) {
-    deps.showToast?.("⚠️ 雲端尚未連線，無法加入對戰房", 2200);
+    setInlineMsg("⚠️ 雲端尚未連線，無法加入對戰房", true);
     return false;
   }
 
+  busyRequest = true;
+  setInlineMsg(`⏳ 正在搜尋對戰房 #${code}…`, false);
   try {
     const ref = fb.doc(db, "custom_rooms", code);
     const snap = await fb.getDoc(ref);
     if (!snap.exists()) {
-      deps.showToast?.(`❌ 找不到對戰房 #${code}，請確認房號是否正確`, 2200);
+      setInlineMsg(`❌ 找不到對戰房 #${code}，請確認房號是否正確`, true);
       return false;
     }
     const data = snap.data() || {};
+    const roomPass = String(data.password || "").trim();
+    if (roomPass && roomPass !== inputPass) {
+      setInlineMsg("🔒 房間密碼錯誤，請輸入正確密碼後再加入", true);
+      return false;
+    }
+
     const players = data.players || {};
     if (!players[state.uid] && Object.keys(players).length >= ROOM_MAX_PLAYERS) {
-      deps.showToast?.(`🚫 對戰房 #${code} 人數已滿（上限 ${ROOM_MAX_PLAYERS} 人）`, 2000);
+      setInlineMsg(`🚫 對戰房 #${code} 人數已滿（上限 ${ROOM_MAX_PLAYERS} 人）`, true);
       return false;
     }
 
     const myTeam = data.mode === "tdm" ? pickBalancedTeam(players) : "ffa";
     const now = nowMs();
-    const myEntry = {
-      uid: state.uid,
-      codename: state.codename || "特勤",
-      team: myTeam,
-      kills: Number(players[state.uid]?.kills || 0),
-      deaths: Number(players[state.uid]?.deaths || 0),
+    const myEntry = buildSelfPlayerRecord(myTeam, {
+      ...(players[state.uid] || {}),
+      ready: false,
       joinedAt: now,
-      clothingSummary: state.clothingSig?.summary || "",
-    };
+    });
 
     await fb.setDoc(ref, {
       players: { [state.uid]: myEntry },
@@ -367,6 +549,8 @@ export async function joinCustomRoom(rawCode) {
     }, { merge: true });
 
     preRoomSnapshot = createVitalsSnapshot();
+    preRoomLoadoutIds = Array.isArray(state.loadoutIds) ? state.loadoutIds.slice() : null;
+    preRoomWeaponIdx = Number(state.weaponIdx || 0);
     state.customRoomId = code;
     state.customRoomTeam = myTeam;
     state.customRoom = { ...data, players: { ...players, [state.uid]: myEntry } };
@@ -374,6 +558,7 @@ export async function joinCustomRoom(rawCode) {
     applyRoomMatchMode(data.matchMode || "generic");
     attachRoomListener(code);
 
+    setInlineMsg("", false);
     playTone("loot");
     deps.showToast?.(`⚔️ 已加入對戰房 #${code}（獨立位面隔離中）`, 2200);
     deps.syncDungeonMapPins?.();
@@ -382,9 +567,30 @@ export async function joinCustomRoom(rawCode) {
     renderCustomRoomModal();
     return true;
   } catch (err) {
-    deps.showToast?.(`⚠️ 加入對戰房失敗（${err?.code || "連線異常"}）`, 2200);
+    const errMsg = `⚠️ 加入失敗（${err?.code || err?.message || "連線異常"}）`;
+    setInlineMsg(errMsg, true);
+    deps.showToast?.(errMsg, 3200);
     return false;
+  } finally {
+    busyRequest = false;
   }
+}
+
+export async function toggleMyRoomReady() {
+  const rm = state.customRoom;
+  if (!state.customRoomId || !rm || rm.status !== "lobby") return;
+  const db = deps.getDb?.();
+  const fb = deps.getFb?.();
+  if (!db || !fb?.doc || !fb?.setDoc) return;
+  const curReady = Boolean(rm.players?.[state.uid]?.ready);
+  const nextReady = !curReady;
+  try {
+    await fb.setDoc(fb.doc(db, "custom_rooms", state.customRoomId), {
+      players: { [state.uid]: { ready: nextReady } },
+      updatedAt: nowMs(),
+    }, { merge: true });
+    playTone("hit");
+  } catch (_) {}
 }
 
 export async function switchMyRoomTeam(targetTeam) {
@@ -412,7 +618,7 @@ export async function startCustomRoomMatch() {
   const rm = state.customRoom;
   if (!state.customRoomId || !rm) return;
   if (rm.hostUid !== state.uid) {
-    deps.showToast?.("⚠️ 僅房主可點擊開始對戰", 1600);
+    setInlineMsg("⚠️ 僅房主可點擊開始對戰", true);
     return;
   }
   const db = deps.getDb?.();
@@ -438,7 +644,7 @@ export async function startCustomRoomMatch() {
       updatedAt: now,
     }, { merge: true });
   } catch (err) {
-    deps.showToast?.(`⚠️ 開始對戰失敗（${err?.code || "連線異常"}）`, 2000);
+    setInlineMsg(`⚠️ 開始對戰失敗（${err?.code || "連線異常"}）`, true);
   }
 }
 
@@ -448,12 +654,18 @@ export async function restartCustomRoomLobby() {
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.setDoc) return;
+  const resetPlayers = {};
+  Object.entries(rm.players || {}).forEach(([uid, p]) => {
+    if (!p) return;
+    resetPlayers[uid] = { ...p, ready: uid === rm.hostUid };
+  });
   try {
     await fb.setDoc(fb.doc(db, "custom_rooms", state.customRoomId), {
       status: "lobby",
       startedAt: 0,
       endsAt: 0,
       winnerLabel: "",
+      players: resetPlayers,
       updatedAt: nowMs(),
     }, { merge: true });
   } catch (_) {}
@@ -479,6 +691,7 @@ export async function leaveCustomRoom(silentRemote = false) {
           const nextHostUid = (rm?.hostUid === state.uid && remainUids.length > 0) ? remainUids[0] : (rm?.hostUid || "");
           const nextHostName = players[nextHostUid]?.codename || rm?.hostName || "房主";
           await fb.setDoc(fb.doc(db, "custom_rooms", code), {
+            ...rm,
             hostUid: nextHostUid,
             hostName: nextHostName,
             players,
@@ -494,13 +707,14 @@ export async function leaveCustomRoom(silentRemote = false) {
   state.customRoom = null;
   state.customRoomOobUntil = 0;
   lastOobWarnSec = -1;
+  setInlineMsg("", false);
 
   restorePreRoomState();
   state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, nowMs() + 5000);
   $("custom-room-banner")?.classList.add("hidden");
 
   if (!silentRemote && code) {
-    deps.showToast?.(`🚪 已離開對戰房 #${code}（戰前狀態已還原 · 附 5 秒保護）`, 2200);
+    deps.showToast?.(`🚪 已離開對戰房 #${code}（戰前配裝與狀態已還原 · 附 5 秒保護）`, 2200);
   }
   deps.syncDungeonMapPins?.();
   deps.updateHudDom?.();
@@ -514,9 +728,9 @@ function resolveWinnerLabel(rm) {
   if (rm.mode === "tdm") {
     const r = Number(rm.teamScores?.red || 0);
     const b = Number(rm.teamScores?.blue || 0);
-    if (r > b) return `🔴 紅隊勝出 (${r} : ${b})`;
     if (b > r) return `🔵 藍隊勝出 (${b} : ${r})`;
-    return `🤝 紅藍平手 (${r} : ${b})`;
+    if (r > b) return `🔴 紅隊勝出 (${r} : ${b})`;
+    return `🤝 藍紅平手 (${b} : ${r})`;
   }
   const sorted = Object.values(rm.players || {}).sort((a, b) => (b.kills || 0) - (a.kills || 0) || (a.deaths || 0) - (b.deaths || 0));
   if (!sorted.length) return "平手";
@@ -577,7 +791,6 @@ export function stepCustomRoom(now = nowMs()) {
     return;
   }
 
-  // 1) 檢查時間到（由房主結算，若房主斷線 5 秒後由任一房員兜底結算）
   if (rm.status === "playing" && rm.endsAt > 0 && now >= rm.endsAt) {
     const isHost = rm.hostUid === state.uid;
     if (isHost || now >= rm.endsAt + 4000) {
@@ -593,7 +806,6 @@ export function stepCustomRoom(now = nowMs()) {
     }
   }
 
-  // 2) 出界 8 秒自動判陣亡（僅對戰進行中且存活時判定）
   const alive = !state.manualRevivePending && now >= (state.deadUntil || 0) && state.hp > 0;
   if (rm.status === "playing" && alive && Number.isFinite(rm.centerLat) && Number.isFinite(rm.centerLng)) {
     const maxR = Number(rm.radiusM || 80);
@@ -657,13 +869,13 @@ export function updateCustomRoomBanner(now = nowMs()) {
   bar.style.borderColor = "rgba(56, 189, 248, 0.65)";
   if (rm.status === "lobby") {
     const cnt = Object.keys(rm.players || {}).length;
-    txt.textContent = `⚔️ 房 #${rm.code} [${modeTag} · ${rm.radiusM}m · 搶${rm.killGoal}殺] · 等待開戰 (${cnt}人 · 已隔離外界)`;
+    txt.textContent = `⚔️ 房 #${rm.code} [${modeTag} · ${rm.radiusM}m · 搶${rm.killGoal}殺] · 等候中 (${cnt}人 · 已隔離外界)`;
   } else if (rm.status === "playing") {
     const remMs = Math.max(0, Number(rm.endsAt || 0) - now);
     const scoreTxt = rm.mode === "tdm"
-      ? `🔴${rm.teamScores?.red || 0} : ${rm.teamScores?.blue || 0}🔵`
+      ? `🔵${rm.teamScores?.blue || 0} : ${rm.teamScores?.red || 0}🔴`
       : `我 ${myK}/${rm.killGoal}殺`;
-    txt.textContent = `⚔️ 房 #${rm.code} · ${scoreTxt} · 剩 ${fmtMMSS(remMs)} · ${rm.radiusM}m${rm.noExplosives ? " · 禁爆" : ""}`;
+    txt.textContent = `⚔️ 房 #${rm.code} · ${scoreTxt} · 剩 ${fmtMMSS(remMs)} · ${rm.radiusM}m`;
   } else {
     txt.textContent = `🏁 房 #${rm.code} 已結束 · ${rm.winnerLabel || "結算中"}`;
   }
@@ -671,8 +883,10 @@ export function updateCustomRoomBanner(now = nowMs()) {
 
 export function copyCustomRoomInvite() {
   if (!state.customRoomId) return;
-  const url = `${window.location.origin}${window.location.pathname}?room=${state.customRoomId}`;
-  const shareText = `來打 GLOBAL AR HUNT 自訂對戰房！房號：${state.customRoomId}\n${url}`;
+  const pw = String(state.customRoom?.password || "").trim();
+  const pwQuery = pw ? `&pw=${encodeURIComponent(pw)}` : "";
+  const url = `${window.location.origin}${window.location.pathname}?room=${state.customRoomId}${pwQuery}`;
+  const shareText = `來打 GLOBAL AR HUNT 自訂對戰房！房號：${state.customRoomId}${pw ? `（密碼：${pw}）` : ""}\n${url}`;
   if (navigator.clipboard?.writeText) {
     navigator.clipboard.writeText(shareText)
       .then(() => deps.showToast?.(`🔗 已複製房號 #${state.customRoomId} 邀請連結！`, 2000))
@@ -680,6 +894,101 @@ export function copyCustomRoomInvite() {
   } else {
     deps.showToast?.(`房號：${state.customRoomId}`, 2200);
   }
+}
+
+// ── 繪製角色頭像（從玩家 appearance 擷取膚色／髮型／陣營色） ──
+function drawPlayerPortraitCanvas(canvas, appearance = null, team = "ffa") {
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const w = canvas.width || 40;
+  const h = canvas.height || 40;
+  const app = { ...DEFAULT_APPEARANCE, ...(appearance || {}) };
+
+  const skinList = APPEARANCE_OPTIONS?.skin || ["#f1c27d", "#e0ac69", "#c68642", "#8d5524"];
+  const hairList = APPEARANCE_OPTIONS?.hair || ["#1e293b", "#451a03", "#92400e", "#eab308", "#94a3b8"];
+  const pickColor = (arr, idx, fbCol) => {
+    const item = arr[Math.abs(Number(idx) || 0) % arr.length];
+    return typeof item === "string" ? item : (item?.color || item?.hex || fbCol);
+  };
+  const skinCol = pickColor(skinList, app.skin, "#f1c27d");
+  const hairCol = pickColor(hairList, app.hair, "#1e293b");
+  const vestCol = team === "blue" ? "#1d4ed8" : (team === "red" ? "#b91c1c" : "#334155");
+  const bgCol = team === "blue" ? "#0c1e3a" : (team === "red" ? "#341016" : "#0f172a");
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = bgCol;
+  ctx.fillRect(0, 0, w, h);
+
+  // 肩膀與背心
+  ctx.fillStyle = vestCol;
+  ctx.beginPath();
+  ctx.ellipse(w * 0.5, h * 0.96, w * 0.42, h * 0.28, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+
+  // 脖子
+  ctx.fillStyle = skinCol;
+  ctx.fillRect(w * 0.42, h * 0.62, w * 0.16, h * 0.14);
+
+  // 頭部
+  ctx.beginPath();
+  ctx.arc(w * 0.5, h * 0.44, w * 0.24, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 頭髮
+  ctx.fillStyle = hairCol;
+  ctx.beginPath();
+  ctx.arc(w * 0.5, h * 0.39, w * 0.25, Math.PI * 0.95, Math.PI * 2.05);
+  ctx.fill();
+
+  // 戰術護目鏡／雙眼
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(w * 0.34, h * 0.42, w * 0.12, h * 0.07);
+  ctx.fillRect(w * 0.54, h * 0.42, w * 0.12, h * 0.07);
+  ctx.fillStyle = team === "blue" ? "#60a5fa" : (team === "red" ? "#f87171" : "#2ef2b8");
+  ctx.fillRect(w * 0.36, h * 0.44, w * 0.08, h * 0.03);
+  ctx.fillRect(w * 0.56, h * 0.44, w * 0.08, h * 0.03);
+}
+
+// ── 共用個人頭像顯示卡（等候大廳＆勝利結算共用：頭像＋預留工會圖案＋工會名／勳章／名字自動置中） ──
+function buildPlayerCardHtml(p, rm, isLobby) {
+  const isHost = p.uid === rm.hostUid;
+  const isSelf = p.uid === state.uid;
+  const medal = p.equippedMedal ? getMedalMeta(p.equippedMedal) : null;
+  const guildName = String(p.guildName || "").trim();
+  const guildIcon = String(p.guildIcon || "").trim();
+
+  const teamBorder = rm.mode === "tdm"
+    ? (p.team === "blue" ? "rgba(59,130,246,0.55)" : "rgba(239,68,68,0.55)")
+    : "rgba(148,163,184,0.28)";
+
+  const guildLine = guildName
+    ? `<div style="font-size:10px;color:#93c5fd;font-weight:700;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🛡️ ${escHtml(guildName)}</div>`
+    : "";
+  const medalLine = medal
+    ? `<div style="font-size:10px;color:${medal.color || "#fde047"};font-weight:800;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${medal.icon} ${escHtml(medal.name)}</div>`
+    : "";
+  const nameLine = `<div style="font-size:12px;color:#f8fafc;font-weight:800;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(p.codename || "特勤")}${isHost ? " 👑" : ""}${isSelf ? " (你)" : ""}</div>`;
+
+  const rightHtml = isLobby
+    ? (p.ready
+      ? `<span style="padding:3px 7px;border-radius:6px;font-size:10.5px;font-weight:800;background:rgba(34,197,94,0.2);color:#4ade80;border:1px solid rgba(74,222,128,0.5);white-space:nowrap;">✅ 已準備</span>`
+      : `<span style="padding:3px 7px;border-radius:6px;font-size:10.5px;font-weight:700;background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.35);white-space:nowrap;">⏳ 未準備</span>`)
+    : `<div style="text-align:right;white-space:nowrap;"><b style="font-size:12.5px;color:#fde047;">${p.kills || 0}</b><span class="muted" style="font-size:11px;"> / ${p.deaths || 0}</span></div>`;
+
+  return `
+    <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.72);border:1px solid ${teamBorder};margin-bottom:5px;">
+      <div style="position:relative;width:40px;height:40px;flex-shrink:0;">
+        <canvas class="js-cr-avatar" data-uid="${escHtml(p.uid)}" width="40" height="40" style="width:40px;height:40px;border-radius:8px;border:1.5px solid ${teamBorder};display:block;"></canvas>
+        <span title="工會圖案（預留）" style="position:absolute;right:-4px;bottom:-4px;width:16px;height:16px;border-radius:50%;background:rgba(7,11,18,0.9);border:1px solid rgba(148,163,184,0.45);display:flex;align-items:center;justify-content:center;font-size:9px;color:#94a3b8;">${guildIcon ? escHtml(guildIcon) : "🛡️"}</span>
+      </div>
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;min-height:40px;">
+        ${guildLine}
+        ${medalLine}
+        ${nameLine}
+      </div>
+      <div style="flex-shrink:0;">${rightHtml}</div>
+    </div>`;
 }
 
 export function openCustomRoomModal() {
@@ -693,18 +1002,27 @@ export function renderCustomRoomModal() {
   if (!body) return;
   ensureRoomStateFields();
 
-  // 狀態 A：尚未進房 → 顯示「建立對戰房」與「輸入 4 碼加入」
+  const inlineBannerHtml = `<div id="cr-inline-msg" class="stats-box ${inlineStatusMsg ? "" : "hidden"}" style="margin:0 0 8px 0;padding:6px 8px;font-size:11.5px;font-weight:700;color:${inlineStatusIsErr ? "#fca5a5" : "#86efac"};border-color:${inlineStatusIsErr ? "rgba(239,68,68,0.65)" : "rgba(74,222,128,0.55)"};">${escHtml(inlineStatusMsg)}</div>`;
+
+  // ── 狀態 A：尚未進房（輸入 4 碼＋密碼加入 ／ 建立自訂對戰房） ──
   if (!state.customRoomId || !state.customRoom) {
     const pillRow = (key, opts, fmt) => opts.map((val) => {
       const act = formCfg[key] === val ? "active" : "";
       return `<button type="button" class="style-pill ${act} js-cr-opt" data-key="${key}" data-val="${val}">${fmt(val)}</button>`;
     }).join("");
 
+    const banBtnsHtml = ROOM_BAN_ITEMS.map((item) => {
+      const banned = formCfg.bannedItems.includes(item.key);
+      return `<button type="button" class="style-pill ${banned ? "active" : ""} js-cr-ban" data-ban="${item.key}" style="${banned ? "border-color:#ef4444;background:rgba(239,68,68,0.22);color:#fecaca;" : ""}">${item.label}</button>`;
+    }).join("");
+
     body.innerHTML = `
+      ${inlineBannerHtml}
       <div class="stats-box" style="margin-top:0;">
         <div style="font-weight:800;margin-bottom:6px;">🔑 輸入 4 碼房號加入好友對戰</div>
-        <div class="dg-tool-row" style="gap:6px;">
-          <input id="input-cr-join-code" class="text-input compact-input" type="tel" maxlength="4" placeholder="輸入 4 碼房號（例：4829）" style="flex:1;letter-spacing:3px;font-weight:800;text-align:center;" />
+        <div class="dg-tool-row" style="gap:6px;flex-wrap:wrap;">
+          <input id="input-cr-join-code" class="text-input compact-input" type="tel" maxlength="4" value="${escHtml(formCfg.joinCode)}" placeholder="4 碼房號" style="flex:1;min-width:95px;letter-spacing:2px;font-weight:800;text-align:center;" />
+          <input id="input-cr-join-pass" class="text-input compact-input" type="text" maxlength="16" value="${escHtml(formCfg.joinPass)}" placeholder="密碼（公開房留空）" style="flex:1.2;min-width:110px;" />
           <button id="btn-cr-join" type="button" class="btn-mini ally" style="padding:8px 14px;">🚪 加入</button>
         </div>
       </div>
@@ -715,33 +1033,42 @@ export function renderCustomRoomModal() {
         <div style="margin-bottom:8px;">
           <div class="muted" style="font-size:11px;margin-bottom:4px;">對戰模式</div>
           <div class="bag-cat-tabs" style="margin:0;">
-            ${pillRow("mode", ["ffa", "tdm"], (v) => (v === "tdm" ? "🔴🔵 紅藍組隊死鬥" : "🔫 個人大亂鬥 (FFA)"))}
+            ${pillRow("mode", ["ffa", "tdm"], (v) => (v === "tdm" ? "🔵🔴 紅藍組隊死鬥（團隊總殺）" : "🔫 個人大亂鬥（個人擊殺）"))}
           </div>
         </div>
 
         <div style="margin-bottom:8px;">
-          <div class="muted" style="font-size:11px;margin-bottom:4px;">戰場範圍（以你目前位置為圓心 · 出界 8 秒判陣亡）</div>
+          <div class="muted" style="font-size:11px;margin-bottom:4px;">戰場範圍（以目前位置為圓心 · 出界 8 秒判陣亡）</div>
           <div class="bag-cat-tabs" style="margin:0;">
             ${pillRow("radiusM", ROOM_RADIUS_OPTIONS, (v) => (v === 30 ? "30m 室內CQB" : (v === 80 ? "80m 鄰里公園" : "150m 大型場地")))}
           </div>
         </div>
 
-        <div style="margin-bottom:8px;">
-          <div class="muted" style="font-size:11px;margin-bottom:4px;">對戰時間</div>
-          <div class="bag-cat-tabs" style="margin:0;">
-            ${pillRow("durationMin", ROOM_DURATION_OPTIONS, (v) => `${v} 分鐘`)}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <span class="muted" style="font-size:11.5px;">⏱️ 對戰時間（分鐘）</span>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            <button id="btn-cr-dur-dec" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
+            <input id="input-cr-dur" class="text-input compact-input" type="number" min="1" max="60" value="${formCfg.durationMin}" style="width:62px;text-align:center;font-weight:800;padding:5px 4px;" />
+            <button id="btn-cr-dur-inc" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">+</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <span class="muted" style="font-size:11.5px;">🎯 勝利擊殺數（${formCfg.mode === "tdm" ? "團隊總殺" : "個人擊殺"}）</span>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            <button id="btn-cr-kill-dec" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
+            <input id="input-cr-kill" class="text-input compact-input" type="number" min="1" max="200" value="${formCfg.killGoal}" style="width:62px;text-align:center;font-weight:800;padding:5px 4px;" />
+            <button id="btn-cr-kill-inc" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">+</button>
           </div>
         </div>
 
         <div style="margin-bottom:8px;">
-          <div class="muted" style="font-size:11px;margin-bottom:4px;">勝利擊殺數</div>
-          <div class="bag-cat-tabs" style="margin:0;">
-            ${pillRow("killGoal", ROOM_KILL_OPTIONS, (v) => `搶 ${v} 殺`)}
-          </div>
+          <div class="muted" style="font-size:11px;margin-bottom:4px;">🔒 房間密碼（選填 · 留空則任何人憑房號皆可進入）</div>
+          <input id="input-cr-pass" class="text-input compact-input" type="text" maxlength="16" value="${escHtml(formCfg.password)}" placeholder="留空為公開房，輸入則設為密碼房" />
         </div>
 
         <div style="margin-bottom:8px;">
-          <div class="muted" style="font-size:11px;margin-bottom:4px;">辨人模式（房內統一套用）</div>
+          <div class="muted" style="font-size:11px;margin-bottom:4px;">🔍 辨人模式（房內統一套用）</div>
           <select id="sel-cr-match-mode" class="mini-select" style="width:100%;padding:6px 8px;">
             <option value="generic" ${formCfg.matchMode === "generic" ? "selected" : ""}>通用人形模式（熟人免拍照）</option>
             <option value="clothing" ${formCfg.matchMode === "clothing" ? "selected" : ""}>衣物特徵過濾（自拍衣物防路人）</option>
@@ -750,15 +1077,17 @@ export function renderCustomRoomModal() {
           </select>
         </div>
 
-        <label class="toggle-row" style="border-bottom:none;padding:4px 0 8px;">
-          <span>🚫 禁止爆裂重武與手榴彈（室內房推薦）</span>
-          <input id="chk-cr-no-exp" type="checkbox" ${formCfg.noExplosives ? "checked" : ""} />
-        </label>
+        <div style="margin-bottom:10px;">
+          <div class="muted" style="font-size:11px;margin-bottom:4px;">🚫 禁用武器與物品（可複選 · 亮紅為禁用）</div>
+          <div class="bag-cat-tabs" style="margin:0;flex-wrap:wrap;gap:5px;">
+            ${banBtnsHtml}
+          </div>
+        </div>
 
-        <button id="btn-cr-create" type="button" class="btn-primary" style="width:100%;">⚔️ 建立對戰房並產生房號</button>
+        <button id="btn-cr-create" type="button" class="btn-primary" style="width:100%;">⚔️ 建立對戰房並進入等候室</button>
       </div>
       <div class="muted small-note" style="margin-top:6px;">
-        • 進房後與大世界完全隔離（外界玩家、野外怪與副本皆隱藏且互不影響）；離開房間自動 100% 還原進房前血甲、彈藥與消耗品。
+        • 對戰房內不可更換槍械與配件；若開戰時身上全為禁用武器，系統將自動從你已擁有的武器庫補配。退房 100% 還原狀態。
       </div>
     `;
 
@@ -766,42 +1095,75 @@ export function renderCustomRoomModal() {
       btn.addEventListener("click", () => {
         const k = btn.dataset.key;
         const raw = btn.dataset.val;
-        formCfg[k] = (k === "radiusM" || k === "durationMin" || k === "killGoal") ? Number(raw) : raw;
+        formCfg[k] = k === "radiusM" ? Number(raw) : raw;
         renderCustomRoomModal();
       });
     });
+    body.querySelectorAll(".js-cr-ban").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.ban;
+        const idx = formCfg.bannedItems.indexOf(key);
+        if (idx >= 0) formCfg.bannedItems.splice(idx, 1);
+        else formCfg.bannedItems.push(key);
+        renderCustomRoomModal();
+      });
+    });
+
+    const syncDur = (v) => {
+      formCfg.durationMin = clamp(Math.round(Number(v) || 1), 1, 60);
+      if ($("input-cr-dur")) $("input-cr-dur").value = String(formCfg.durationMin);
+    };
+    const syncKill = (v) => {
+      formCfg.killGoal = clamp(Math.round(Number(v) || 1), 1, 200);
+      if ($("input-cr-kill")) $("input-cr-kill").value = String(formCfg.killGoal);
+    };
+    $("btn-cr-dur-dec")?.addEventListener("click", () => syncDur(formCfg.durationMin - 1));
+    $("btn-cr-dur-inc")?.addEventListener("click", () => syncDur(formCfg.durationMin + 1));
+    $("input-cr-dur")?.addEventListener("change", (e) => syncDur(e.target.value));
+    $("btn-cr-kill-dec")?.addEventListener("click", () => syncKill(formCfg.killGoal - 1));
+    $("btn-cr-kill-inc")?.addEventListener("click", () => syncKill(formCfg.killGoal + 1));
+    $("input-cr-kill")?.addEventListener("change", (e) => syncKill(e.target.value));
+    $("input-cr-pass")?.addEventListener("input", (e) => { formCfg.password = e.target.value; });
+    $("input-cr-join-code")?.addEventListener("input", (e) => { formCfg.joinCode = e.target.value; });
+    $("input-cr-join-pass")?.addEventListener("input", (e) => { formCfg.joinPass = e.target.value; });
     $("sel-cr-match-mode")?.addEventListener("change", (e) => { formCfg.matchMode = e.target.value; });
-    $("chk-cr-no-exp")?.addEventListener("change", (e) => { formCfg.noExplosives = Boolean(e.target.checked); });
     $("btn-cr-create")?.addEventListener("click", () => createCustomRoom());
-    $("btn-cr-join")?.addEventListener("click", () => joinCustomRoom($("input-cr-join-code")?.value));
+    $("btn-cr-join")?.addEventListener("click", () => joinCustomRoom($("input-cr-join-code")?.value, $("input-cr-join-pass")?.value));
     return;
   }
 
-  // 狀態 B：已在對戰房內（大廳 / 對戰中 / 結算）
+  // ── 狀態 B：已在對戰房內（等候大廳 / 對戰中 / 勝利結算） ──
   const rm = state.customRoom;
   const isHost = rm.hostUid === state.uid;
   const isTdm = rm.mode === "tdm";
+  const isLobby = rm.status === "lobby";
+  const isLandscape = window.innerWidth > window.innerHeight;
   const players = Object.values(rm.players || {}).sort((a, b) => (b.kills || 0) - (a.kills || 0) || (a.deaths || 0) - (b.deaths || 0));
+  const myRec = rm.players?.[state.uid];
+  const myReady = Boolean(myRec?.ready);
+  const readyCnt = players.filter((p) => p && p.ready).length;
   const needScan = rm.matchMode && rm.matchMode !== "generic";
+  const bannedList = getCustomRoomBannedList(state);
+  const banLabels = bannedList.map((k) => ROOM_BAN_ITEMS.find((it) => it.key === k)?.label || k);
 
   const statusBadge = rm.status === "playing"
     ? `<span style="color:#4ade80;font-weight:800;">🔥 對戰進行中</span>`
     : (rm.status === "ended"
-      ? `<span style="color:#fde047;font-weight:800;">🏁 ${escHtml(rm.winnerLabel || "對戰結束")}</span>`
-      : `<span style="color:#38bdf8;font-weight:800;">⏳ 等待開戰</span>`);
+      ? `<span style="color:#fde047;font-weight:800;">🏆 ${escHtml(rm.winnerLabel || "對戰結束")}</span>`
+      : `<span style="color:#38bdf8;font-weight:800;">⏳ 等候準備 (${readyCnt}/${players.length})</span>`);
 
-  const tdmScoreHtml = isTdm
+  const tdmScoreHtml = (isTdm && !isLobby)
     ? `<div style="display:flex;justify-content:center;gap:16px;font-size:15px;font-weight:900;margin:6px 0;">
-         <span style="color:#f87171;">🔴 紅隊 ${rm.teamScores?.red || 0}</span>
-         <span>:</span>
          <span style="color:#60a5fa;">🔵 藍隊 ${rm.teamScores?.blue || 0}</span>
+         <span>:</span>
+         <span style="color:#f87171;">🔴 紅隊 ${rm.teamScores?.red || 0}</span>
        </div>`
     : "";
 
-  const teamPickHtml = (isTdm && rm.status !== "playing")
+  const teamPickHtml = (isTdm && isLobby)
     ? `<div class="dg-tool-row" style="margin:6px 0;">
-         <button id="btn-cr-team-red" type="button" class="btn-mini ${state.customRoomTeam === "red" ? "danger" : ""}" style="flex:1;">🔴 加入紅隊</button>
          <button id="btn-cr-team-blue" type="button" class="btn-mini ${state.customRoomTeam === "blue" ? "ally" : ""}" style="flex:1;">🔵 加入藍隊</button>
+         <button id="btn-cr-team-red" type="button" class="btn-mini ${state.customRoomTeam === "red" ? "danger" : ""}" style="flex:1;">🔴 加入紅隊</button>
        </div>`
     : "";
 
@@ -809,35 +1171,58 @@ export function renderCustomRoomModal() {
     ? `<button id="btn-cr-open-scan" type="button" class="btn-mini gold" style="width:100%;margin-top:6px;">🤳 拍攝衣物／配件特徵（目前：${escHtml(state.clothingSig?.summary || "尚未建檔")}）</button>`
     : "";
 
-  const rosterHtml = players.map((p, idx) => {
-    const tBadge = isTdm ? (p.team === "blue" ? "🔵" : "🔴") : `#${idx + 1}`;
-    const hostMark = p.uid === rm.hostUid ? " 👑" : "";
-    const selfMark = p.uid === state.uid ? " (你)" : "";
-    return `
-      <div class="party-member-card" style="padding:6px 8px;">
-        <div class="pm-left">
-          <span class="pm-name">${tBadge} ${escHtml(p.codename || "特勤")}${hostMark}${selfMark}</span>
-          <span class="pm-sub">${p.clothingSummary ? escHtml(p.clothingSummary) : "獨立位面同步中"}</span>
+  let rosterLayoutHtml = "";
+  if (isTdm) {
+    const blueList = players.filter((p) => p.team === "blue");
+    const redList = players.filter((p) => p.team !== "blue");
+    const blueHtml = blueList.length
+      ? blueList.map((p) => buildPlayerCardHtml(p, rm, isLobby)).join("")
+      : `<div class="muted center-note" style="padding:10px 0;font-size:11px;">藍隊尚無成員</div>`;
+    const redHtml = redList.length
+      ? redList.map((p) => buildPlayerCardHtml(p, rm, isLobby)).join("")
+      : `<div class="muted center-note" style="padding:10px 0;font-size:11px;">紅隊尚無成員</div>`;
+
+    // 直向：上藍下紅；橫向：左藍右紅
+    const gridStyle = isLandscape
+      ? "display:grid;grid-template-columns:1fr 1fr;gap:8px;max-height:230px;overflow-y:auto;margin-bottom:10px;"
+      : "display:flex;flex-direction:column;gap:8px;max-height:250px;overflow-y:auto;margin-bottom:10px;";
+
+    rosterLayoutHtml = `
+      <div style="${gridStyle}">
+        <div style="padding:6px;border-radius:8px;background:rgba(30,58,138,0.22);border:1px solid rgba(59,130,246,0.4);">
+          <div style="font-size:11px;font-weight:800;color:#93c5fd;margin-bottom:4px;">🔵 藍隊 (${blueList.length})</div>
+          ${blueHtml}
         </div>
-        <b style="font-size:12px;">${p.kills || 0} 殺 / ${p.deaths || 0} 死</b>
+        <div style="padding:6px;border-radius:8px;background:rgba(127,29,29,0.22);border:1px solid rgba(239,68,68,0.4);">
+          <div style="font-size:11px;font-weight:800;color:#fca5a5;margin-bottom:4px;">🔴 紅隊 (${redList.length})</div>
+          ${redHtml}
+        </div>
       </div>`;
-  }).join("");
+  } else {
+    rosterLayoutHtml = `
+      <div style="max-height:240px;overflow-y:auto;margin-bottom:10px;">
+        ${players.map((p) => buildPlayerCardHtml(p, rm, isLobby)).join("")}
+      </div>`;
+  }
 
   let actionBtns = "";
-  if (rm.status === "lobby") {
-    actionBtns = isHost
-      ? `<button id="btn-cr-start" type="button" class="btn-primary" style="flex:2;">🚀 開始對戰</button>`
-      : `<button type="button" class="btn-secondary" style="flex:2;" disabled>⏳ 等待房主開戰…</button>`;
+  if (isLobby) {
+    const readyBtn = `<button id="btn-cr-ready" type="button" class="${myReady ? "btn-secondary" : "btn-gold"}" style="flex:1;">${myReady ? "⏳ 取消準備" : "✅ 我準備好了"}</button>`;
+    const startBtn = isHost
+      ? `<button id="btn-cr-start" type="button" class="btn-primary" style="flex:1.4;">🚀 開始對戰</button>`
+      : "";
+    actionBtns = `${readyBtn}${startBtn}`;
   } else if (rm.status === "ended") {
     actionBtns = isHost
-      ? `<button id="btn-cr-restart" type="button" class="btn-primary" style="flex:2;">🔄 返回大廳再戰</button>`
-      : `<button type="button" class="btn-secondary" style="flex:2;" disabled>等待房主重開…</button>`;
+      ? `<button id="btn-cr-restart" type="button" class="btn-primary" style="flex:1.6;">🔄 返回等候室再戰</button>`
+      : `<button type="button" class="btn-secondary" style="flex:1.6;" disabled>等待房主重開…</button>`;
   }
 
   body.innerHTML = `
+    ${inlineBannerHtml}
     <div class="party-summary-card" style="margin-bottom:8px;">
       <div>
-        <div class="muted">對戰房號（獨立位面隔離中）</div>
+        <div class="muted">對戰房號${rm.password ? " 🔒密碼房" : " 🌐公開房"}（獨立位面）</div>
         <div class="party-code-title"><b>#${escHtml(rm.code)}</b> ${statusBadge}</div>
       </div>
       <button id="btn-cr-copy-invite" type="button" class="btn-mini ally">🔗 複製邀請</button>
@@ -845,27 +1230,33 @@ export function renderCustomRoomModal() {
 
     <div class="stats-box" style="margin:0 0 8px 0;font-size:11.5px;">
       <div>規則：<b>${isTdm ? "紅藍組隊死鬥" : "個人大亂鬥"}</b> · 範圍 <b>${rm.radiusM}m</b> · <b>${rm.durationMin} 分鐘</b> · 搶 <b>${rm.killGoal} 殺</b></div>
-      <div>辨人：<b>${escHtml(MATCH_MODE_LABELS[rm.matchMode] || "通用人形")}</b> · ${rm.noExplosives ? "🚫 禁止爆裂重武與手榴彈" : "💥 開放全武器與投擲物"}</div>
+      <div>辨人：<b>${escHtml(MATCH_MODE_LABELS[rm.matchMode] || "通用人形")}</b> · 🔒 房內禁止更換槍械與配件</div>
+      <div>禁用：<b>${banLabels.length ? escHtml(banLabels.join("、")) : "無禁用（全武器開放）"}</b></div>
       ${tdmScoreHtml}
       ${teamPickHtml}
       ${scanBtnHtml}
     </div>
 
-    <div class="muted" style="font-size:11px;margin-bottom:4px;">👥 房內戰士與戰績 (${players.length}/${ROOM_MAX_PLAYERS})：</div>
-    <div class="party-member-list" style="max-height:210px;overflow-y:auto;margin-bottom:10px;">
-      ${rosterHtml}
-    </div>
+    <div class="muted" style="font-size:11px;margin-bottom:4px;">👥 ${isLobby ? "等候室成員" : "戰績排名（擊殺 / 死亡）"} (${players.length}/${ROOM_MAX_PLAYERS})：</div>
+    ${rosterLayoutHtml}
 
-    <div class="dg-tool-row" style="gap:8px;">
+    <div class="dg-tool-row" style="gap:6px;flex-wrap:wrap;">
       ${actionBtns}
-      <button id="btn-cr-leave" type="button" class="btn-danger" style="flex:1;">🚪 離開房間</button>
+      <button id="btn-cr-leave" type="button" class="btn-danger" style="flex:1;">🚪 退出房間</button>
     </div>
   `;
 
+  // 繪製所有玩家的角色頭像
+  body.querySelectorAll(".js-cr-avatar").forEach((cv) => {
+    const p = rm.players?.[cv.dataset.uid];
+    if (p) drawPlayerPortraitCanvas(cv, p.appearance, p.team || "ffa");
+  });
+
   $("btn-cr-copy-invite")?.addEventListener("click", copyCustomRoomInvite);
-  $("btn-cr-team-red")?.addEventListener("click", () => switchMyRoomTeam("red"));
   $("btn-cr-team-blue")?.addEventListener("click", () => switchMyRoomTeam("blue"));
+  $("btn-cr-team-red")?.addEventListener("click", () => switchMyRoomTeam("red"));
   $("btn-cr-open-scan")?.addEventListener("click", () => deps.openClothingScan?.());
+  $("btn-cr-ready")?.addEventListener("click", toggleMyRoomReady);
   $("btn-cr-start")?.addEventListener("click", startCustomRoomMatch);
   $("btn-cr-restart")?.addEventListener("click", restartCustomRoomLobby);
   $("btn-cr-leave")?.addEventListener("click", () => leaveCustomRoom(false));
