@@ -1,9 +1,9 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 (獨立戰術地圖模組 map.js)
 // 更新：
-// 1. 監聽地圖拖曳／縮放停止 (moveend, zoom >= 14)，自動補抓全台任意縣市大型公園與固定喪屍據點 OSM 真實多邊形貼邊
-// 2. 室內模式戰術地圖同步隱藏不同樓層的敵對玩家與敵方生物，嚴格只顯示同樓層目標
-// 3. 完整保留 1.5km 隨機喪屍底層外圈、固定喪屍母巢 3 型態多邊形、國家視野與建築樓層標記
+// 1. 新增自訂對戰房 (customRoomId) 完全位面隔離：房內自動隱藏外界玩家、副本據點、1.5km 喪屍圈、NPC、寶箱、載具與醫療包
+// 2. 大地圖即時繪製對戰房圓形作戰範圍圈（出界自動轉紅警示），並支援 FFA / TDM 敵我標記切換
+// 3. 保留視窗拖曳自動補抓全台 OSM 多邊形、室內嚴格同層顯示、國家視野與建築樓層標記
 // ==========================================================
 import {
   getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
@@ -45,6 +45,8 @@ const COLORS = {
   npc: "#a855f7",
   extract: "#22c55e",
   randomZombie: "#22c55e",
+  customRoom: "#38bdf8",
+  customRoomOob: "#ef4444",
 };
 
 const NEST_PHASE_COLORS = {
@@ -86,6 +88,7 @@ let lastUpdateMs = 0;
 let alertTimer = null;
 let unsubBuildings = null;
 let viewportPolyTimer = null;
+let lastMapInCustomRoom = false;
 
 // 圖層群組（由下到上：1.5km 隨機感染區底層 → 建築 → 視角錐 → 特效 → 國家據點 → 公園與據點 → 火箭 → 實體）
 let selfMarker = null;
@@ -134,11 +137,13 @@ function fmtDistLabel(distM) {
 
 function scheduleViewportPolygonFetch() {
   if (!mapInst || !isOpen) return;
+  if (deps?.getState?.()?.customRoomId) return;
   if (mapInst.getZoom() < VIEWPORT_POLY_MIN_ZOOM) return;
   if (viewportPolyTimer) clearTimeout(viewportPolyTimer);
   viewportPolyTimer = setTimeout(() => {
     viewportPolyTimer = null;
     if (!mapInst || !isOpen || mapInst.getZoom() < VIEWPORT_POLY_MIN_ZOOM) return;
+    if (deps?.getState?.()?.customRoomId) return;
     const c = mapInst.getCenter();
     if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
       refreshViewportPolygons(c.lat, c.lng).catch(() => {});
@@ -157,8 +162,21 @@ function isHiddenByDungeon(state, lat, lng) {
   return deps.distMeters(s.centerLat ?? s.lat, s.centerLng ?? s.lng, lat, lng) <= r;
 }
 
-// ── 雙位面隔離判定（突圍內外 + 12H 隨機合作 PvE 位面 + 室內 CQB 內外） ──
+function isSameCustomRoomPlane(state, other) {
+  const myRoom = String(state?.customRoomId || "");
+  const otherRoom = String(other?.customRoomId || "");
+  return myRoom === otherRoom;
+}
+
+// ── 多重位面隔離判定（自訂對戰房 + 突圍內外 + 12H 隨機合作 PvE 位面 + 室內 CQB 內外） ──
 function isSameCombatPlane(state, other) {
+  if (!isSameCustomRoomPlane(state, other)) return false;
+
+  const selfInIndoor = state?.aiMode === "indoor";
+  if (selfInIndoor !== Boolean(other?.inIndoorCqb)) return false;
+
+  if (state?.customRoomId) return true;
+
   const selfInExt = Boolean(state?.inDungeon && state.dungeon?.modeId === "extraction");
   const otherInExt = Boolean(other?.inExtraction);
   if (selfInExt !== otherInExt) return false;
@@ -172,8 +190,6 @@ function isSameCombatPlane(state, other) {
   const otherInRz = Boolean(other?.inRandomZombie);
   if (selfInRz !== otherInRz) return false;
 
-  const selfInIndoor = state?.aiMode === "indoor";
-  if (selfInIndoor !== Boolean(other?.inIndoorCqb)) return false;
   return true;
 }
 
@@ -208,6 +224,15 @@ function showTimedMapTip(lat, lng, text, durationMs = EVENT_TIP_DURATION_MS) {
 }
 
 function checkIsAlly(player, state) {
+  if (state?.customRoomId) {
+    const mode = state.customRoom?.mode || "ffa";
+    if (mode === "tdm") {
+      const myTeam = String(state.customRoomTeam || "");
+      const otherTeam = String(player?.customRoomTeam || "");
+      return Boolean(myTeam && otherTeam && myTeam === otherTeam);
+    }
+    return false;
+  }
   if (typeof deps?.isAlly === "function") return Boolean(deps.isAlly(player));
   return Boolean(state?.partyKey && player?.partyKey && player.partyKey === state.partyKey);
 }
@@ -466,6 +491,9 @@ function renderDungeonMarkers() {
   dungeonGroup.clearLayers();
   if (randomZombieGroup) randomZombieGroup.clearLayers();
 
+  // 自訂對戰房位面隔離：房內不顯示任何大世界公園副本與 1.5km 喪屍圈
+  if (deps?.getState?.()?.customRoomId) return;
+
   pendingDungeonItems.forEach((item) => {
     if (item.isAirdrop && item.expiresAt && now >= item.expiresAt) return;
     const isEnemy = Boolean(item.isEnemy || item.type === "enemy");
@@ -660,6 +688,10 @@ export function initTacMap(options) {
   $("btn-map-country")?.addEventListener("click", () => {
     const st = deps.getState();
     if (!st) return;
+    if (st.customRoomId) {
+      deps.showToast?.("⚔️ 自訂對戰房獨立位面中，已隔離大世界國家視野", 1600);
+      return;
+    }
     st.mapCountryView = !st.mapCountryView;
     updateCountryBtn(st);
     if (st.mapCountryView) {
@@ -699,7 +731,7 @@ export function openTacMap() {
   renderBuildingOverlay();
   renderDungeonMarkers();
   refreshNearbyBuildings(st.lat, st.lng, false);
-  if (st.mapCountryView) deps.onRefreshCountryView?.(false);
+  if (!st.customRoomId && st.mapCountryView) deps.onRefreshCountryView?.(false);
 
   mapInst.setView([st.lat, st.lng], 17, { animate: false });
   requestAnimationFrame(() => mapInst?.invalidateSize());
@@ -748,6 +780,12 @@ export function updateTacMap(state, force = false) {
   const pos = [state.lat, state.lng];
   const isIndoor = state.aiMode === "indoor";
   const myFloor = Math.round(Number(state.floor || 1));
+  const inCustomRoom = Boolean(state?.customRoomId);
+
+  if (inCustomRoom !== lastMapInCustomRoom) {
+    lastMapInCustomRoom = inCustomRoom;
+    renderDungeonMarkers();
+  }
 
   selfMarker.setLatLng(pos);
   radarCircle.setLatLng(pos);
@@ -770,9 +808,40 @@ export function updateTacMap(state, force = false) {
     });
   };
 
-  // 0) 突圍模式：每 10 分鐘輪換的公園內動態撤出口標示
+  // -1) 自訂對戰房圓形作戰範圍與中心標記
+  let roomHudTxt = "";
+  if (inCustomRoom && state.customRoom && Number.isFinite(state.customRoom.centerLat) && Number.isFinite(state.customRoom.centerLng)) {
+    const rm = state.customRoom;
+    const maxR = Number(rm.radiusM || 80);
+    const dCenter = Math.round(deps.distMeters(state.lat, state.lng, rm.centerLat, rm.centerLng));
+    const isOob = Boolean(state.customRoomOobUntil && now < state.customRoomOobUntil);
+    const col = isOob ? COLORS.customRoomOob : COLORS.customRoom;
+    roomHudTxt = isOob ? ` · ⚠️出界(${dCenter}/${maxR}m)` : ` · 範圍 ${dCenter}/${maxR}m`;
+
+    L.circle([rm.centerLat, rm.centerLng], {
+      radius: maxR,
+      color: col,
+      weight: isOob ? 3 : 2.4,
+      dashArray: "8 6",
+      fillColor: col,
+      fillOpacity: isOob ? 0.14 : 0.08,
+      interactive: false,
+    }).addTo(entityGroup);
+
+    const centerMk = L.circleMarker([rm.centerLat, rm.centerLng], {
+      radius: 6.5,
+      color: "#ffffff",
+      weight: 2,
+      fillColor: col,
+      fillOpacity: 0.95,
+    }).addTo(entityGroup);
+    const modeLbl = rm.mode === "tdm" ? "紅藍隊死鬥" : "個人大亂鬥";
+    bindClickTip(centerMk, rm.centerLat, rm.centerLng, `⚔️ 對戰房 #${rm.code || state.customRoomId} (${modeLbl}) · 半徑 ${maxR}m · 距中心 ${dCenter}m`);
+  }
+
+  // 0) 突圍模式：每 10 分鐘輪換的公園內動態撤出口標示（對戰房內停用）
   let extractHudTxt = "";
-  if (state.inDungeon && state.dungeon?.modeId === "extraction") {
+  if (!inCustomRoom && state.inDungeon && state.dungeon?.modeId === "extraction") {
     const ex = getActiveExtractionPoint();
     if (ex) {
       const d = Math.round(deps.distMeters(state.lat, state.lng, ex.lat, ex.lng));
@@ -800,8 +869,8 @@ export function updateTacMap(state, force = false) {
     }
   }
 
-  // 0.5) 國家視野：繪製同國其他地區的活躍副本據點（跳過已在本地 pendingDungeonItems 繪製的據點）
-  if (state.mapCountryView && countryGroup && Array.isArray(state.countryDungeonSlots) && state.countryDungeonSlots.length > 0) {
+  // 0.5) 國家視野：繪製同國其他地區的活躍副本據點（對戰房內停用）
+  if (!inCustomRoom && state.mapCountryView && countryGroup && Array.isArray(state.countryDungeonSlots) && state.countryDungeonSlots.length > 0) {
     const localIds = new Set(pendingDungeonItems.map((it) => String(it.id || "")));
     state.countryDungeonSlots.forEach((slot) => {
       if (!slot || !Number.isFinite(slot.lat) || !Number.isFinite(slot.lng)) return;
@@ -823,80 +892,81 @@ export function updateTacMap(state, force = false) {
     });
   }
 
-  // 1) 戰場隨機事件（副本進行中自動隱藏副本範圍內的野外寶箱與路邊 NPC）
-  const v9 = getV9SceneEntities?.();
-  if (v9) {
-    (v9.crates || []).forEach((c) => {
-      if (!c || c.opened) return;
-      if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
-      const d = Math.round(deps.distMeters(state.lat, state.lng, c.lat, c.lng));
-      const cCol = c.isNestLoot ? "#fbbf24" : (CRATE_COLORS[c.tier] || CRATE_COLORS[3]);
-      const mk = L.circleMarker([c.lat, c.lng], {
-        radius: c.isNestLoot ? 8 : 6,
-        color: c.isNestLoot ? "#ef4444" : "#0f172a",
-        weight: c.isNestLoot ? 2.4 : 1.8,
-        fillColor: cCol,
-        fillOpacity: 0.96,
-      }).addTo(entityGroup);
-      bindClickTip(mk, c.lat, c.lng, c.isNestLoot ? `👑 母巢高階戰利品箱（可 PvP 爭奪）· ${d}m` : `📦 T${c.tier || 1} 寶箱 · ${d}m`);
-    });
+  // 1) 戰場隨機事件與 2) 醫療包（對戰房內徹底隱藏外界物件）
+  if (!inCustomRoom) {
+    const v9 = getV9SceneEntities?.();
+    if (v9) {
+      (v9.crates || []).forEach((c) => {
+        if (!c || c.opened) return;
+        if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
+        const d = Math.round(deps.distMeters(state.lat, state.lng, c.lat, c.lng));
+        const cCol = c.isNestLoot ? "#fbbf24" : (CRATE_COLORS[c.tier] || CRATE_COLORS[3]);
+        const mk = L.circleMarker([c.lat, c.lng], {
+          radius: c.isNestLoot ? 8 : 6,
+          color: c.isNestLoot ? "#ef4444" : "#0f172a",
+          weight: c.isNestLoot ? 2.4 : 1.8,
+          fillColor: cCol,
+          fillOpacity: 0.96,
+        }).addTo(entityGroup);
+        bindClickTip(mk, c.lat, c.lng, c.isNestLoot ? `👑 母巢高階戰利品箱（可 PvP 爭奪）· ${d}m` : `📦 T${c.tier || 1} 寶箱 · ${d}m`);
+      });
 
-    (v9.npcs || []).forEach((npc) => {
-      if (!npc) return;
-      if (state.inDungeon && isHiddenByDungeon(state, npc.lat, npc.lng)) return;
-      const d = Math.round(deps.distMeters(state.lat, state.lng, npc.lat, npc.lng));
-      const remTxt = npc.expiresAt ? ` · 剩 ${fmtRemainMMSS(npc.expiresAt - now)}` : "";
-      const mk = L.circleMarker([npc.lat, npc.lng], {
-        radius: 7.5,
-        color: "#ffffff",
-        weight: 2,
-        fillColor: COLORS.npc,
-        fillOpacity: 0.98,
-      }).addTo(entityGroup);
-      bindClickTip(mk, npc.lat, npc.lng, `💬 ${npc.name} · ${d}m${remTxt}`);
-    });
+      (v9.npcs || []).forEach((npc) => {
+        if (!npc) return;
+        if (state.inDungeon && isHiddenByDungeon(state, npc.lat, npc.lng)) return;
+        const d = Math.round(deps.distMeters(state.lat, state.lng, npc.lat, npc.lng));
+        const remTxt = npc.expiresAt ? ` · 剩 ${fmtRemainMMSS(npc.expiresAt - now)}` : "";
+        const mk = L.circleMarker([npc.lat, npc.lng], {
+          radius: 7.5,
+          color: "#ffffff",
+          weight: 2,
+          fillColor: COLORS.npc,
+          fillOpacity: 0.98,
+        }).addTo(entityGroup);
+        bindClickTip(mk, npc.lat, npc.lng, `💬 ${npc.name} · ${d}m${remTxt}`);
+      });
 
-    (v9.vehicles || []).forEach((veh) => {
-      if (!veh || (veh.hp ?? 0) <= 0) return;
-      if (isIndoor && Math.round(Number(veh.floor ?? 1)) !== myFloor) return;
-      const vLat = veh.dispLat ?? veh.lat;
-      const vLng = veh.dispLng ?? veh.lng;
-      const d = Math.round(deps.distMeters(state.lat, state.lng, vLat, vLng));
-      const k = String(veh.kind || "");
-      const iconMap = {
-        pickup: "🛻", ugv: "🤖", humvee: "🚙", apc: "🚜", ifv: "🚜", tank: "🛡️", heli: "🚁",
-      };
-      const vIcon = iconMap[k] || (veh.isHumvee ? "🚙" : (veh.isTank ? "🛡️" : "🚜"));
-      const fillCol = k === "heli" ? COLORS.heli : ((k === "humvee" || k === "pickup") ? COLORS.humvee : COLORS.vehicle);
-      const rad = (veh.isTank || k === "heli") ? 9.5 : ((k === "humvee" || k === "pickup" || k === "ugv") ? 7.5 : 8.5);
-      const mk = L.circleMarker([vLat, vLng], {
-        radius: rad,
-        color: "#fef08a",
-        weight: 2.4,
-        fillColor: fillCol,
-        fillOpacity: 0.98,
+      (v9.vehicles || []).forEach((veh) => {
+        if (!veh || (veh.hp ?? 0) <= 0) return;
+        if (isIndoor && Math.round(Number(veh.floor ?? 1)) !== myFloor) return;
+        const vLat = veh.dispLat ?? veh.lat;
+        const vLng = veh.dispLng ?? veh.lng;
+        const d = Math.round(deps.distMeters(state.lat, state.lng, vLat, vLng));
+        const k = String(veh.kind || "");
+        const iconMap = {
+          pickup: "🛻", ugv: "🤖", humvee: "🚙", apc: "🚜", ifv: "🚜", tank: "🛡️", heli: "🚁",
+        };
+        const vIcon = iconMap[k] || (veh.isHumvee ? "🚙" : (veh.isTank ? "🛡️" : "🚜"));
+        const fillCol = k === "heli" ? COLORS.heli : ((k === "humvee" || k === "pickup") ? COLORS.humvee : COLORS.vehicle);
+        const rad = (veh.isTank || k === "heli") ? 9.5 : ((k === "humvee" || k === "pickup" || k === "ugv") ? 7.5 : 8.5);
+        const mk = L.circleMarker([vLat, vLng], {
+          radius: rad,
+          color: "#fef08a",
+          weight: 2.4,
+          fillColor: fillCol,
+          fillOpacity: 0.98,
+        }).addTo(entityGroup);
+        bindClickTip(mk, vLat, vLng, `${vIcon} [T${veh.tier || 3}] ${veh.name} · ${d}m`);
+      });
+    }
+
+    state.medkits.forEach((m) => {
+      const d = Math.round(deps.distMeters(state.lat, state.lng, m.lat, m.lng));
+      const mk = L.circleMarker([m.lat, m.lng], {
+        radius: 5,
+        color: "#ecfdf5",
+        weight: 1.5,
+        fillColor: COLORS.medkit,
+        fillOpacity: 0.95,
       }).addTo(entityGroup);
-      bindClickTip(mk, vLat, vLng, `${vIcon} [T${veh.tier || 3}] ${veh.name} · ${d}m`);
+      bindClickTip(mk, m.lat, m.lng, `💚 醫療包 · ${d}m`);
     });
   }
 
-  // 2) 醫療包
-  state.medkits.forEach((m) => {
-    const d = Math.round(deps.distMeters(state.lat, state.lng, m.lat, m.lng));
-    const mk = L.circleMarker([m.lat, m.lng], {
-      radius: 5,
-      color: "#ecfdf5",
-      weight: 1.5,
-      fillColor: COLORS.medkit,
-      fillOpacity: 0.95,
-    }).addTo(entityGroup);
-    bindClickTip(mk, m.lat, m.lng, `💚 醫療包 · ${d}m`);
-  });
-
-  // 3) 隊友與真人敵人（合併 11km 即時玩家 ＋ 同國遠距玩家；室內嚴格隱藏異層敵人）
+  // 3) 隊友與真人敵人（自訂對戰房嚴格只顯示同房玩家；室內嚴格隱藏異層敵人）
   const mergedPlayers = new Map();
   state.enemies.forEach((e, uid) => mergedPlayers.set(uid, { ...e, _isLocalCell: true }));
-  if (state.mapCountryView && state.countryPlayers instanceof Map) {
+  if (!inCustomRoom && state.mapCountryView && state.countryPlayers instanceof Map) {
     state.countryPlayers.forEach((cp, uid) => {
       if (uid === state.uid || mergedPlayers.has(uid)) return;
       mergedPlayers.set(uid, { ...cp, _isLocalCell: false });
@@ -906,6 +976,7 @@ export function updateTacMap(state, force = false) {
   let allyCount = 0;
   let visibleOnlineCount = 1;
   mergedPlayers.forEach((e) => {
+    if (!isSameCustomRoomPlane(state, e)) return;
     const isAlly = checkIsAlly(e, state);
     if (isAlly) allyCount += 1;
     if ((e.deadUntil || 0) > now) return;
@@ -923,7 +994,10 @@ export function updateTacMap(state, force = false) {
     const shielded = Boolean(e.shieldOn || (e.riotActive && (e.riotHp || 0) > 0));
     const shieldTag = shielded ? " 🛡️" : "";
     const peekTag = e.peeking ? " 👀" : "";
-    const flagTag = !e._isLocalCell && e.countryCode ? `${getCountryFlag(e.countryCode)} ` : "";
+    const flagTag = !inCustomRoom && !e._isLocalCell && e.countryCode ? `${getCountryFlag(e.countryCode)} ` : "";
+    const roomPrefix = inCustomRoom
+      ? (state.customRoom?.mode === "tdm" ? (e.customRoomTeam === "red" ? "[紅] " : "[藍] ") : "[FFA] ")
+      : (isAlly ? "[隊] " : "");
 
     if (isAlly) {
       const mk = L.circleMarker([lat, lng], {
@@ -933,7 +1007,7 @@ export function updateTacMap(state, force = false) {
         fillColor: COLORS.ally,
         fillOpacity: 0.98,
       }).addTo(entityGroup);
-      bindClickTip(mk, lat, lng, `${flagTag}[隊] ${e.codename || "隊友"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
+      bindClickTip(mk, lat, lng, `${flagTag}${roomPrefix}${e.codename || "隊友"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
     } else {
       const mk = L.circleMarker([lat, lng], {
         radius: e._isLocalCell ? 7 : 6,
@@ -942,7 +1016,7 @@ export function updateTacMap(state, force = false) {
         fillColor: shielded ? COLORS.shield : (e._isLocalCell ? COLORS.enemy : COLORS.countryEnemy),
         fillOpacity: e._isLocalCell ? 0.95 : 0.85,
       }).addTo(entityGroup);
-      bindClickTip(mk, lat, lng, `${flagTag}${e.codename || "敵人"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
+      bindClickTip(mk, lat, lng, `${flagTag}${roomPrefix}${e.codename || "敵人"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
     }
   });
 
@@ -951,58 +1025,63 @@ export function updateTacMap(state, force = false) {
   if (gpsEl) {
     const accStr = state.hasGps ? `±${Math.round(state.accuracy)}m` : "--";
     const allyStr = allyCount > 0 ? ` · 隊友 ${allyCount}` : "";
-    const hasAirdrop = pendingDungeonItems.some((it) => it.isAirdrop && (!it.expiresAt || now < it.expiresAt));
-    const dropStr = hasAirdrop ? " · 📦空投中" : "";
-    const regionTag = state.mapCountryView
-      ? `${getCountryFlag(state.countryCode)} ${state.countryCode || "全國"} ${visibleOnlineCount}人`
-      : `附近 ${state.enemies.size + 1}人`;
-    gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · ${regionTag}${allyStr}${dropStr}${extractHudTxt}`;
+    if (inCustomRoom) {
+      gpsEl.textContent = `GPS ${accStr} · ⚔️ 房 #${state.customRoomId} (${visibleOnlineCount}人)${allyStr}${roomHudTxt}`;
+    } else {
+      const hasAirdrop = pendingDungeonItems.some((it) => it.isAirdrop && (!it.expiresAt || now < it.expiresAt));
+      const dropStr = hasAirdrop ? " · 📦空投中" : "";
+      const regionTag = state.mapCountryView
+        ? `${getCountryFlag(state.countryCode)} ${state.countryCode || "全國"} ${visibleOnlineCount}人`
+        : `附近 ${state.enemies.size + 1}人`;
+      gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · ${regionTag}${allyStr}${dropStr}${extractHudTxt}`;
+    }
   }
 
-  // 4) 副本敵人與喪屍母巢實體（室內嚴格只顯示同樓層）
-  if (state.dungeonEnemies && typeof state.dungeonEnemies.forEach === "function") {
-    state.dungeonEnemies.forEach((mob) => {
-      if ((mob.hp ?? 1) <= 0) return;
-      if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== myFloor) return;
-      const d = Math.round(deps.distMeters(state.lat, state.lng, mob.lat, mob.lng));
-      if (mob.isNest) {
-        const pCol = NEST_PHASE_COLORS[mob.nestPhase] || "#a855f7";
-        const pLbl = NEST_PHASE_LABELS[mob.nestPhase] || "🥚 休眠孵化期";
+  // 4) 副本敵人與喪屍母巢實體、5) 測試標靶（對戰房內徹底隱藏）
+  if (!inCustomRoom) {
+    if (state.dungeonEnemies && typeof state.dungeonEnemies.forEach === "function") {
+      state.dungeonEnemies.forEach((mob) => {
+        if ((mob.hp ?? 1) <= 0) return;
+        if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== myFloor) return;
+        const d = Math.round(deps.distMeters(state.lat, state.lng, mob.lat, mob.lng));
+        if (mob.isNest) {
+          const pCol = NEST_PHASE_COLORS[mob.nestPhase] || "#a855f7";
+          const pLbl = NEST_PHASE_LABELS[mob.nestPhase] || "🥚 休眠孵化期";
+          const mk = L.circleMarker([mob.lat, mob.lng], {
+            radius: 11,
+            color: "#fde047",
+            weight: 3,
+            fillColor: pCol,
+            fillOpacity: 0.98,
+          }).addTo(entityGroup);
+          bindClickTip(mk, mob.lat, mob.lng, `🧬 喪屍母巢 [${pLbl}] · HP ${Math.round(mob.hp)}/${Math.round(mob.maxHp || 1)} · ${d}m`);
+          return;
+        }
         const mk = L.circleMarker([mob.lat, mob.lng], {
-          radius: 11,
-          color: "#fde047",
-          weight: 3,
-          fillColor: pCol,
-          fillOpacity: 0.98,
+          radius: mob.isBoss ? 9 : 6.5,
+          color: "#ffffff",
+          weight: mob.isBoss ? 2.5 : 1.8,
+          fillColor: COLORS.dungeonEnemy,
+          fillOpacity: 0.96,
         }).addTo(entityGroup);
-        bindClickTip(mk, mob.lat, mob.lng, `🧬 喪屍母巢 [${pLbl}] · HP ${Math.round(mob.hp)}/${Math.round(mob.maxHp || 1)} · ${d}m`);
-        return;
-      }
-      const mk = L.circleMarker([mob.lat, mob.lng], {
-        radius: mob.isBoss ? 9 : 6.5,
-        color: "#ffffff",
-        weight: mob.isBoss ? 2.5 : 1.8,
-        fillColor: COLORS.dungeonEnemy,
-        fillOpacity: 0.96,
-      }).addTo(entityGroup);
-      bindClickTip(mk, mob.lat, mob.lng, `[T${mob.tier || 1}] ${mob.name || "副本敵人"} · ${d}m`);
-    });
-  }
+        bindClickTip(mk, mob.lat, mob.lng, `[T${mob.tier || 1}] ${mob.name || "副本敵人"} · ${d}m`);
+      });
+    }
 
-  // 5) 測試標靶
-  if (state.targetsEnabled) {
-    state.targets.forEach((t) => {
-      const d = Math.round(deps.distMeters(state.lat, state.lng, t.lat, t.lng));
-      const shielded = Boolean(t.riotActive && (t.riotHp || 0) > 0);
-      const mk = L.circleMarker([t.lat, t.lng], {
-        radius: 6,
-        color: shielded ? COLORS.shield : "#fffbeb",
-        weight: shielded ? 2.2 : 1.5,
-        fillColor: shielded ? COLORS.shield : COLORS.target,
-        fillOpacity: 0.9,
-      }).addTo(entityGroup);
-      bindClickTip(mk, t.lat, t.lng, `${t.codename}${shielded ? " 🛡️" : ""} · ${d}m`);
-    });
+    if (state.targetsEnabled) {
+      state.targets.forEach((t) => {
+        const d = Math.round(deps.distMeters(state.lat, state.lng, t.lat, t.lng));
+        const shielded = Boolean(t.riotActive && (t.riotHp || 0) > 0);
+        const mk = L.circleMarker([t.lat, t.lng], {
+          radius: 6,
+          color: shielded ? COLORS.shield : "#fffbeb",
+          weight: shielded ? 2.2 : 1.5,
+          fillColor: shielded ? COLORS.shield : COLORS.target,
+          fillOpacity: 0.9,
+        }).addTo(entityGroup);
+        bindClickTip(mk, t.lat, t.lng, `${t.codename}${shielded ? " 🛡️" : ""} · ${d}m`);
+      });
+    }
   }
 
   // 6) 戰術特效（煙霧、手榴彈、火箭）
