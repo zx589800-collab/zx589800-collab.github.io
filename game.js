@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 1/2]
-// 1. 串接自訂對戰房 (custom_room.js)：完全位面隔離、FFA/TDM 敵我判定、禁爆裂物鎖定、房內計分與 5 秒快復活
-// 2. 串接前鏡頭自拍即時預覽、3 秒倒數快門、配件色塊建檔與關窗自動還原後置戰場鏡頭
+// 1. 升級自訂對戰房 (custom_room.js) 串接：8 項多選禁用武器／投擲物／防爆盾攔截、開火自動補配合法武器與密碼房邀請
+// 2. 完整保留完全位面隔離、FFA/TDM 敵我判定、房內計分、5 秒快復活與前鏡頭自拍／配件色塊建檔
 // 3. 保留連發震動 90ms 節流、小雷達降頻、室內跨樓層封堵、任務／勳章／復活針與個人 30 分鐘冷卻
 // ==========================================================
 import {
@@ -48,6 +48,7 @@ import {
   initCustomRoom, openCustomRoomModal, joinCustomRoom, leaveCustomRoom,
   stepCustomRoom, recordCustomRoomKill, parseCustomRoomInviteFromUrl,
   isCustomRoomActive, isCustomRoomPlaying, isCustomRoomNoExplosives,
+  isCustomRoomItemBanned, isCustomRoomWeaponBanned, enforceCustomRoomLegalLoadout,
   isSameCustomRoomPlane, isCustomRoomAlly,
 } from "./custom_room.js?v=11.0";
 import {
@@ -149,11 +150,13 @@ const VR_WIDE_CAM_KEY = "ar_vr_wide_cam_v11";
 const RAPID_HAPTIC_TYPES = new Set(["pistol", "smg", "ar", "lmg", "br", "dmr", "shotgun", "sniper"]);
 void THROW_FUSE_MS;
 void RESPAWN_MS;
+void isCustomRoomNoExplosives;
 
 let acLedger = null;
 let acLoadingCloud = false;
 let pendingCqbInvite = false;
 let pendingCustomRoomCode = "";
+let pendingCustomRoomPass = "";
 
 let db = null, auth = null, fb = null;
 let unsubPlayers = null, unsubSelfSession = null, unsubHitEvents = null;
@@ -1502,18 +1505,20 @@ function renderWeaponStrip() {
     const btn = document.createElement("button");
     btn.type = "button";
     const isLockedSlot = idx === 1 && (heavyLock || !w);
+    const isBannedSlot = Boolean(w && isCustomRoomWeaponBanned(state, w));
     btn.className = "w-chip"
       + (!state.rocketEquipped && !state.heldThrowable && state.weaponIdx === idx && !isLockedSlot ? " active" : "")
-      + (isLockedSlot ? " locked" : "");
+      + ((isLockedSlot || isBannedSlot) ? " locked" : "");
 
     if (isLockedSlot) {
       btn.disabled = true;
       btn.innerHTML = `<span class="wp-name">2 重武占用</span><span class="wp-range">單主武</span>`;
     } else {
       const baseName = `${w.id} ${w.name.split(" ")[0]}`.slice(0, 10);
-      btn.innerHTML = `<span class="wp-name">${slotLabels[idx]} ${escHtml(baseName)}</span><span class="wp-range">${w.range}m</span>`;
+      btn.innerHTML = `<span class="wp-name">${slotLabels[idx]} ${escHtml(baseName)}</span><span class="wp-range">${isBannedSlot ? "🚫禁用" : `${w.range}m`}</span>`;
       btn.addEventListener("pointerdown", (e) => {
         e.preventDefault();
+        if (isBannedSlot) { showToast(`🚫 此對戰房已禁用【${w.name}】`, 1500); return; }
         if (state.riotActive && idx !== 2) { showToast("🛡️ 舉盾狀態下僅能使用副武器（手槍／單手榴彈）", 1400); return; }
         const changed = state.weaponIdx !== idx || Boolean(state.heldThrowable) || Boolean(state.rocketEquipped);
         state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
@@ -1580,11 +1585,11 @@ function startReload() {
 }
 
 function equipThrowable(type) {
-  if (type === "frag" && isCustomRoomNoExplosives(state)) {
-    showToast("🚫 此對戰房已禁止爆裂重武與手榴彈", 1600);
+  const labelMap = { flash: "⚡ 閃光彈", smoke: "💨 煙霧彈", frag: "💣 破片手榴彈" };
+  if (isCustomRoomItemBanned(state, type)) {
+    showToast(`🚫 此對戰房已禁用${labelMap[type] || "此投擲物"}`, 1600);
     return;
   }
-  const labelMap = { flash: "⚡ 閃光彈", smoke: "💨 煙霧彈", frag: "💣 破片手榴彈" };
   const qt = state.quickThrowables || (state.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
   if (!state.devTestMode && (qt[type] || 0) <= 0) {
     showToast(`${labelMap[type] || "道具"} 配額已空！請開包包「🧰 配額」補充`, 1800);
@@ -1666,12 +1671,12 @@ function computeLauncherSolution(weapon, now, applyScatter = false) {
 function throwGrenade(type) {
   const now = nowMs();
   const inCustomRoom = isCustomRoomActive(state);
+  const labelMap = { flash: "⚡ 閃光彈", smoke: "💨 煙霧彈", frag: "💣 破片手榴彈" };
   if (inCustomRoom && !isCustomRoomPlaying(state)) { showToast("⏳ 對戰房尚未開戰，請等待房主點擊開始對戰", 1500); return false; }
-  if (type === "frag" && isCustomRoomNoExplosives(state)) { showToast("🚫 此對戰房已禁止爆裂重武與手榴彈", 1600); return false; }
+  if (isCustomRoomItemBanned(state, type)) { showToast(`🚫 此對戰房已禁用${labelMap[type] || "此投擲物"}`, 1600); return false; }
   if (isProtectionActive(now)) { showToast("🛡️ 自動保護啟動中，無法投擲", 1400); return false; }
   if (state.inCover && !state.peeking) { showToast("🧱 遮蔽物隱蔽中，請伸出手機露頭後再投擲", 1500); return false; }
   const qt = state.quickThrowables || (state.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
-  const labelMap = { flash: "⚡ 閃光彈", smoke: "💨 煙霧彈", frag: "💣 破片手榴彈" };
   if (!state.devTestMode) {
     if ((qt[type] || 0) <= 0) { showToast(`${labelMap[type] || "道具"} 配額已空！請開包包「🧰 配額」補充`, 1800); return false; }
     if (!(type === "flash" && state.tutorial.active)) qt[type] = Math.max(0, (qt[type] || 0) - 1);
@@ -1746,9 +1751,11 @@ function fireOneShot() {
   const myFloor = getSelfFloor();
 
   if (state.rocketEquipped || isLauncherWeapon(w)) {
-    if (isCustomRoomNoExplosives(state)) {
-      showToast("🚫 此對戰房已禁止爆裂重武與手榴彈", 1600);
+    if (isCustomRoomItemBanned(state, "launcher") || isCustomRoomWeaponBanned(state, w)) {
+      showToast("🚫 此對戰房已禁用爆裂重武與榴彈，系統將自動切換合法武器", 1800);
       state.firing = false;
+      state.rocketEquipped = false;
+      enforceCustomRoomLegalLoadout();
       return;
     }
     if (state.pumpReloadActive && state.reloadingUntil > now && (state.ammo[state.weaponIdx] || 0) >= 1) {
@@ -1789,6 +1796,13 @@ function fireOneShot() {
     state.firing = false;
     if (state.ammo[state.weaponIdx] === 0) startReload();
     syncDistanceWheelPanel(); renderWeaponStrip(); requestHudUpdate(); syncSelf(false, true);
+    return;
+  }
+
+  if (isCustomRoomWeaponBanned(state, w)) {
+    showToast(`🚫 此對戰房已禁用【${w.name || "此類武器"}】，系統將自動切換合法武器`, 1800);
+    state.firing = false;
+    enforceCustomRoomLegalLoadout();
     return;
   }
 
@@ -2223,7 +2237,7 @@ function stepProjectiles(now) {
 }
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 2/2]
-// 1. 串接 custom_room.js：同步 customRoomId／customRoomTeam、命中與手榴彈事件嚴格位面隔離、出界 8 秒判陣亡與 ?room= 邀請自動進房
+// 1. 升級自訂對戰房串接：手把退出鍵直接安全離房、防爆盾與禁槍切換攔截、傳入 renderWeaponStrip 支援自動補配、密碼連結自動加房
 // 2. 綁定前鏡頭自拍即時預覽、前後鏡切換、4 種辨人模式切換與配件色塊掃描／清除事件
 // 3. 保留小雷達智慧降頻、敵怪同層攻擊、開火精簡封包、HUD 10Hz 節流與 PvP 跨樓層攔截
 // ==========================================================
@@ -2504,10 +2518,10 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
   captureAcLedger(); renderWeaponStrip(); syncDungeonMapPins(); updateHudDom(); syncSelf(true);
 }
 
-// ── Switch 左手 - 鍵一鍵退出分流（嚴格排除大型公園突圍與固定據點喪屍清剿；允許 12H 隨機合作 PvE） ──
+// ── Switch 左手 - 鍵一鍵退出分流（對戰房中直接安全退房；嚴格排除大型公園突圍與固定據點喪屍清剿） ──
 function handleGamepadExitDungeon() {
   if (isCustomRoomActive(state)) {
-    openCustomRoomModal();
+    leaveCustomRoom(false);
     return true;
   }
   if (isSkirmishActive() || isZombieHordeActive()) {
@@ -3539,7 +3553,7 @@ function updateHudDom() {
   }
 
   const effRiotMax = getEffectiveRiotMaxHp();
-  const hasShieldAccess = state.hasRiotShield || state.devTestMode;
+  const hasShieldAccess = (state.hasRiotShield || state.devTestMode) && !isCustomRoomItemBanned(state, "riot");
   $("ctrl-riot-wrap")?.classList.toggle("empty-slot", !hasShieldAccess);
   const riotPill = $("riot-pill");
   if (riotPill && hasShieldAccess) {
@@ -3571,9 +3585,9 @@ function updateHudDom() {
   if ($("radial-gadget-lbl")) $("radial-gadget-lbl").textContent = state.heldThrowable ? (gLblMap[state.heldThrowable] || "道具") : t("lblGadget");
   if ($("radial-gadget-cnt")) $("radial-gadget-cnt").textContent = fmtQ(qt[activeG]);
   $("btn-radial-gadget")?.classList.toggle("frag-armed", Boolean(state.heldThrowable));
-  if ($("fan-cnt-smoke")) $("fan-cnt-smoke").textContent = fmtQ(qt.smoke);
-  if ($("fan-cnt-frag")) $("fan-cnt-frag").textContent = fmtQ(qt.frag);
-  if ($("fan-cnt-flash")) $("fan-cnt-flash").textContent = fmtQ(qt.flash);
+  if ($("fan-cnt-smoke")) $("fan-cnt-smoke").textContent = isCustomRoomItemBanned(state, "smoke") ? "🚫" : fmtQ(qt.smoke);
+  if ($("fan-cnt-frag")) $("fan-cnt-frag").textContent = isCustomRoomItemBanned(state, "frag") ? "🚫" : fmtQ(qt.frag);
+  if ($("fan-cnt-flash")) $("fan-cnt-flash").textContent = isCustomRoomItemBanned(state, "flash") ? "🚫" : fmtQ(qt.flash);
 
   const shieldActive = isProtectionActive(now), manualUnlock = isManualUnlockableShield(now), npcSafe = isNpcSafeModeActive();
   const btnShieldSet = $("btn-toggle-shield");
@@ -3798,10 +3812,12 @@ async function enterBattlefield(isGoogle = false) {
 
   if (pendingCustomRoomCode) {
     const targetCode = pendingCustomRoomCode;
+    const targetPass = pendingCustomRoomPass;
     pendingCustomRoomCode = "";
+    pendingCustomRoomPass = "";
     setTimeout(() => {
       if (state.inGame && !state.inDungeon) {
-        joinCustomRoom(targetCode).then((ok) => { if (ok) openCustomRoomModal(); });
+        joinCustomRoom(targetCode, targetPass).then((ok) => { if (ok) openCustomRoomModal(); });
       }
     }, 900);
   } else if (pendingCqbInvite) {
@@ -4141,8 +4157,19 @@ function bindRadialOrigins() {
 
 function cycleWeaponSlot() {
   if (state.riotActive) { showToast("🛡️ 舉盾狀態下僅能使用副武器", 1300); return; }
-  const order = isHeavyWeapon(getSlotWeapon(0)) ? [0, 2] : [0, 1, 2];
-  const nextIdx = order[(order.indexOf(state.weaponIdx) + 1) % order.length];
+  const baseOrder = isHeavyWeapon(getSlotWeapon(0)) ? [0, 2] : [0, 1, 2];
+  const order = isCustomRoomActive(state)
+    ? baseOrder.filter((idx) => {
+        const w = getSlotWeapon(idx);
+        return w && !isCustomRoomWeaponBanned(state, w);
+      })
+    : baseOrder;
+  if (order.length === 0) {
+    enforceCustomRoomLegalLoadout();
+    return;
+  }
+  const curPos = order.indexOf(state.weaponIdx);
+  const nextIdx = order[(curPos + 1) % order.length];
   const w = getSlotWeapon(nextIdx);
   if (!w) return;
   state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
@@ -4572,6 +4599,10 @@ function bindUiEvents() {
   const startRiot = (e) => {
     e?.preventDefault?.();
     const now = nowMs();
+    if (isCustomRoomItemBanned(state, "riot")) {
+      showToast("🚫 此對戰房已禁用防爆盾", 1500);
+      return;
+    }
     if (!state.hasRiotShield && !state.devTestMode) return;
     if (now < state.riotBrokenUntil || state.riotHp <= 0) { showToast(`💥 防爆盾已破盾（剩 ${fmtMMSS(Math.max(0, state.riotBrokenUntil - now))} 後才回復）`, 1800); return; }
     if (!state.riotActive) {
@@ -4824,6 +4855,7 @@ async function boot() {
     syncSelf,
     syncDungeonMapPins,
     syncAiModeUi,
+    renderWeaponStrip,
     openClothingScan: () => $("btn-open-clothing-scan")?.click(),
     isBusyInPve: () => Boolean(state.inDungeon || isSkirmishActive() || isZombieHordeActive()),
     onOobEliminated: () => applyPlayerDamage(999, "戰場出界", "torso", { isCustomRoomOob: true }),
@@ -4898,6 +4930,11 @@ async function boot() {
   const roomInviteCode = parseCustomRoomInviteFromUrl();
   if (roomInviteCode) {
     pendingCustomRoomCode = roomInviteCode;
+    try {
+      pendingCustomRoomPass = (new URLSearchParams(window.location.search).get("pw") || "").trim().slice(0, 16);
+    } catch (_) {
+      pendingCustomRoomPass = "";
+    }
     const invBanner = $("lobby-invite-banner");
     if (invBanner) {
       invBanner.classList.remove("hidden");
