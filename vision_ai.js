@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、360° 空間掃描鎖定、即時上下樓判定與室外自動遮蔽 (vision_ai.js)
-// 1. 修復室內白牆／日光燈與室內精準 GPS(±6m) 誤判室外，加入門框／樓梯室內加權與 360° 掃完鎖定多數決
-// 2. 修復射擊與換彈期間掉幀：開火中／射擊後 450ms／換彈中暫停 TF.js 推論搶 GPU，同時保留既有鎖定框
-// 3. 完整保留低頭下樓(-72°)與木梯偵測、開火後座力防誤觸、室外自動遮蔽、30s 戰鬥鎖＋10m 手動校正冷卻
+// GLOBAL AR HUNT V11 - 純本機 AI 人形偵測、前鏡自拍預覽、配件色塊建檔、360° 空間掃描與上下樓判定 (vision_ai.js)
+// 1. 新增前鏡頭自拍即時預覽、前後鏡切換與 3 秒倒數快門，關閉視窗自動還原後置戰場鏡頭
+// 2. 新增選配「配件識別」（臂章／頭飾／胸章）純數字 HSV 建檔，並於即時偵測同步擷取對應部位供配對
+// 3. 保留室內外 AI 修正（防白牆／GPS 誤判＋360° 掃完鎖定）、射擊／換彈暫停推論防掉幀、上下樓與遮蔽偵測
 // ==========================================================
 import { $, clamp, normDeg, diffDeg, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
 import { playTone } from "./audio.js?v=10.0";
@@ -11,6 +11,12 @@ import { state, nowMs, COVER_DETECT_KEY } from "./state.js?v=10.5.3";
 import { isPointInsideAnyBuilding } from "./buildings.js?v=11.0";
 
 const BIN_NAMES_ZH = ["黑", "灰", "白", "紅", "橘", "黃", "綠", "青", "藍", "紫", "粉", "棕"];
+const ACC_ZONE_LABELS = {
+  none: "不使用配件識別",
+  arm: "臂章／袖帶",
+  head: "帽子／頭帶",
+  chest: "胸章／背心",
+};
 const COVER_USER_OFF_KEY = "ar_cover_user_off_v11";
 
 export const FLOOR_COMBAT_LOCK_MS = 30 * 1000;
@@ -25,6 +31,9 @@ let deps = {
   syncSelf: () => {},
   hasCameraStream: () => false,
   isPveBusy: () => false,
+  switchCameraFacing: async () => false,
+  restoreBattleCamera: async () => false,
+  getCameraMeta: () => ({ isFront: false, facingMode: "environment" }),
 };
 
 let aiModel = null;
@@ -35,6 +44,14 @@ let lastAiResultMs = 0;
 
 let clothSampleCanvas = null;
 let clothSampleCtx = null;
+
+// ── V11 自拍建檔即時預覽與倒數快門狀態 ──
+let scanPreviewActive = false;
+let scanPreviewRaf = 0;
+let scanCountdownTimer = null;
+let scanCountdownSec = 0;
+let scanFrozenUntil = 0;
+let scanGuideMode = "person"; // "person" | "accessory"
 
 let coverSampleCanvas = null;
 let coverSampleCtx = null;
@@ -187,6 +204,7 @@ export function initVisionAi(options = {}) {
   if (typeof state.floorTransitionUntil !== "number") state.floorTransitionUntil = 0;
   if (typeof state.lastManualFloorCalibAt !== "number") state.lastManualFloorCalibAt = 0;
   if (typeof state.manualFloorBurstUntil !== "number") state.manualFloorBurstUntil = 0;
+  if (typeof state.accessoryScanZone !== "string") state.accessoryScanZone = "arm";
 
   if (typeof state.coverUserDisabled !== "boolean") {
     try { state.coverUserDisabled = localStorage.getItem(COVER_USER_OFF_KEY) === "1"; }
@@ -344,7 +362,7 @@ export function manualAdjustSpaceFloor(delta = 1, opts = {}) {
 // ── V11 輕量鏡頭特徵取樣：收緊陰天天空門檻，排除室內白牆／日光燈誤判為天空 ──
 function sampleEnvCameraMetrics(force = false) {
   const now = nowMs();
-  if (isCameraInSwitchCooldown(now)) return lastCamEnvMetrics;
+  if (isCameraInSwitchCooldown(now) || scanPreviewActive) return lastCamEnvMetrics;
   const isIndoor = state.aiMode === "indoor";
   const minInterval = isIndoor
     ? (state.vrMode ? 650 : 520)
@@ -386,7 +404,6 @@ function sampleEnvCameraMetrics(force = false) {
         fullSum += lum;
         if (r > b + 12 && lum > 50 && lum < 235) warmPixels += 1;
 
-        // 藍天要求明顯偏藍；陰天天空要求高亮度且略偏冷色（避免室內白牆／米白吸頂燈誤判）
         const isBlueSky = b > r + 18 && b > 125 && lum > 100;
         const isBrightOvercastSky = lum > 224 && b >= r + 3 && Math.abs(r - g) < 12;
 
@@ -478,7 +495,7 @@ function sampleEnvCameraMetrics(force = false) {
 
 // ── V11 即時室內 AI 上下樓偵測 ──
 export function stepFloorTransitionDetection(now = nowMs()) {
-  if (!state.inGame || state.aiMode !== "indoor" || isCameraInSwitchCooldown(now)) {
+  if (!state.inGame || state.aiMode !== "indoor" || isCameraInSwitchCooldown(now) || scanPreviewActive) {
     if (state.floorTransitionDir && now >= (state.floorTransitionUntil || 0)) {
       state.floorTransitionDir = "";
     }
@@ -619,7 +636,6 @@ export function detectEnvironmentSuggestion(forceCamSample = false) {
     indoorScore += !hasGps ? 36 : 26;
     reasons.push(!hasGps ? "無戶外 GPS" : `GPS 誤差 ±${Math.round(acc)}m`);
   } else if (acc <= 10 && !inBuilding) {
-    // 透天厝或靠窗室內也常有 ±6m GPS，僅給輕微室外提示，避免壓過室內鏡頭與門框證據
     outdoorScore += 14;
     reasons.push(`GPS ±${Math.round(acc)}m`);
   }
@@ -908,7 +924,7 @@ export async function applyAutoEnvMode(opts = {}) {
 }
 
 export function stepDynamicEnvCheck(now = nowMs()) {
-  if (!state.inGame) return;
+  if (!state.inGame || scanPreviewActive) return;
 
   stepFloorTransitionDetection(now);
 
@@ -1034,6 +1050,28 @@ function classifyHsvBin(h, s, v) {
   return 10;
 }
 
+function normalizeBins(bins, total) {
+  if (total < 10) return [];
+  return bins.map((c) => Number((c / total).toFixed(3)));
+}
+
+function formatClothingSummary(sig) {
+  if (!sig) return "";
+  const parts = [];
+  if (Array.isArray(sig.u) && sig.u.length > 0) {
+    const topU = sig.u.indexOf(Math.max(...sig.u));
+    const topL = (Array.isArray(sig.l) && sig.l.length > 0) ? sig.l.indexOf(Math.max(...sig.l)) : -1;
+    parts.push(topL >= 0 ? `👕${BIN_NAMES_ZH[topU]} 👖${BIN_NAMES_ZH[topL]}` : `👕${BIN_NAMES_ZH[topU]}`);
+  }
+  if (sig.acc && Array.isArray(sig.acc) && sig.acc.length > 0 && sig.accZone && sig.accZone !== "none") {
+    const topA = sig.acc.indexOf(Math.max(...sig.acc));
+    const zLbl = ACC_ZONE_LABELS[sig.accZone] || "配件";
+    parts.push(`🎗️${zLbl}:${BIN_NAMES_ZH[topA]}`);
+  }
+  return parts.join(" · ");
+}
+
+// ── 同步擷取上衣、下半身與 3 個配件候選區（頭飾／胸章／臂章）的 12 色 HSV 直方圖 ──
 function extractClothingSigFromVideo(video, normBox) {
   if (!video || !normBox || !video.videoWidth || !video.videoHeight) return null;
   if (!clothSampleCanvas) {
@@ -1057,31 +1095,331 @@ function extractClothingSigFromVideo(video, normBox) {
     const data = clothSampleCtx.getImageData(0, 0, 48, 64).data;
     const upperBins = new Array(12).fill(0);
     const lowerBins = new Array(12).fill(0);
-    let uTotal = 0, lTotal = 0;
+    const headBins = new Array(12).fill(0);
+    const chestBins = new Array(12).fill(0);
+    const armBins = new Array(12).fill(0);
+    let uTotal = 0, lTotal = 0, headTotal = 0, chestTotal = 0, armTotal = 0;
 
-    for (let y = 10; y < 60; y++) {
+    for (let y = 1; y < 60; y++) {
+      const isHead = y >= 1 && y <= 11;
       const isUpper = y >= 10 && y <= 34;
       const isLower = y >= 36 && y <= 59;
-      if (!isUpper && !isLower) continue;
-      for (let x = 10; x < 38; x++) {
+      const isChestY = y >= 16 && y <= 28;
+      const isArmY = y >= 15 && y <= 33;
+
+      for (let x = 3; x < 45; x++) {
+        const inUpperX = x >= 10 && x < 38;
+        const inHeadX = x >= 14 && x < 34;
+        const inChestX = x >= 16 && x < 32;
+        const inArmX = (x >= 3 && x <= 11) || (x >= 36 && x <= 44);
+        if (!((isUpper && inUpperX) || (isLower && inUpperX) || (isHead && inHeadX) || (isChestY && inChestX) || (isArmY && inArmX))) {
+          continue;
+        }
         const idx = (y * 48 + x) * 4;
         const { h, s, v } = rgbToHsv(data[idx], data[idx + 1], data[idx + 2]);
         const bin = classifyHsvBin(h, s, v);
-        if (isUpper) { upperBins[bin] += 1; uTotal += 1; }
-        else { lowerBins[bin] += 1; lTotal += 1; }
+        if (isUpper && inUpperX) { upperBins[bin] += 1; uTotal += 1; }
+        if (isLower && inUpperX) { lowerBins[bin] += 1; lTotal += 1; }
+        if (isHead && inHeadX) { headBins[bin] += 1; headTotal += 1; }
+        if (isChestY && inChestX) { chestBins[bin] += 1; chestTotal += 1; }
+        if (isArmY && inArmX) { armBins[bin] += 1; armTotal += 1; }
       }
     }
     if (uTotal < 12) return null;
 
-    const uNorm = upperBins.map((c) => Number((c / uTotal).toFixed(3)));
-    const lNorm = lTotal >= 12 ? lowerBins.map((c) => Number((c / lTotal).toFixed(3))) : [];
-    const topU = uNorm.indexOf(Math.max(...uNorm));
-    const topL = lNorm.length ? lNorm.indexOf(Math.max(...lNorm)) : -1;
-    const summary = topL >= 0 ? `👕${BIN_NAMES_ZH[topU]} 👖${BIN_NAMES_ZH[topL]}` : `👕${BIN_NAMES_ZH[topU]}`;
-    return { u: uNorm, l: lNorm, summary, updatedAt: nowMs() };
+    const uNorm = normalizeBins(upperBins, uTotal);
+    const lNorm = normalizeBins(lowerBins, lTotal);
+    const accZones = {
+      head: normalizeBins(headBins, headTotal),
+      chest: normalizeBins(chestBins, chestTotal),
+      arm: normalizeBins(armBins, armTotal),
+    };
+    const sig = { u: uNorm, l: lNorm, accZones, updatedAt: nowMs() };
+    sig.summary = formatClothingSummary(sig);
+    return sig;
   } catch (_) {
     return null;
   }
+}
+
+function extractCenterSwatchBins(video) {
+  if (!video || !video.videoWidth || !video.videoHeight) return null;
+  if (!clothSampleCanvas) {
+    clothSampleCanvas = document.createElement("canvas");
+    clothSampleCanvas.width = 48;
+    clothSampleCanvas.height = 64;
+    clothSampleCtx = clothSampleCanvas.getContext("2d", { willReadFrequently: true });
+  }
+  if (!clothSampleCtx) return null;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const boxSize = Math.max(16, Math.floor(Math.min(vw, vh) * 0.28));
+  const sx = Math.max(0, Math.floor((vw - boxSize) * 0.5));
+  const sy = Math.max(0, Math.floor((vh - boxSize) * 0.5));
+  try {
+    clothSampleCtx.drawImage(video, sx, sy, boxSize, boxSize, 0, 0, 32, 32);
+    const data = clothSampleCtx.getImageData(0, 0, 32, 32).data;
+    const bins = new Array(12).fill(0);
+    let total = 0;
+    for (let y = 4; y < 28; y++) {
+      for (let x = 4; x < 28; x++) {
+        const idx = (y * 32 + x) * 4;
+        const { h, s, v } = rgbToHsv(data[idx], data[idx + 1], data[idx + 2]);
+        bins[classifyHsvBin(h, s, v)] += 1;
+        total += 1;
+      }
+    }
+    const norm = normalizeBins(bins, total);
+    if (!norm.length) return null;
+    const topBin = norm.indexOf(Math.max(...norm));
+    return { norm, topBin, colorZh: BIN_NAMES_ZH[topBin] };
+  } catch (_) {
+    return null;
+  }
+}
+
+// ── V11 自拍建檔即時預覽（前鏡頭鏡像＋對準框＋3 秒倒數疊加） ──
+function cancelScanCountdown() {
+  if (scanCountdownTimer) {
+    clearInterval(scanCountdownTimer);
+    scanCountdownTimer = null;
+  }
+  scanCountdownSec = 0;
+}
+
+function drawScanPreviewFrame() {
+  if (!scanPreviewActive) return;
+  scanPreviewRaf = requestAnimationFrame(drawScanPreviewFrame);
+
+  const canvas = $("cloth-scan-canvas");
+  const video = $("cam-video");
+  if (!canvas || !video || video.readyState < 2 || !video.videoWidth) return;
+  const now = nowMs();
+  if (now < scanFrozenUntil) return;
+
+  const pCtx = canvas.getContext("2d");
+  if (!pCtx) return;
+
+  const cw = canvas.width || 240;
+  const ch = canvas.height || 300;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+
+  // 等比例置中裁切 (object-fit: cover)
+  const targetAspect = cw / ch;
+  const videoAspect = vw / vh;
+  let sx = 0, sy = 0, sw = vw, sh = vh;
+  if (videoAspect > targetAspect) {
+    sw = Math.floor(vh * targetAspect);
+    sx = Math.floor((vw - sw) * 0.5);
+  } else {
+    sh = Math.floor(vw / targetAspect);
+    sy = Math.floor((vh - sh) * 0.5);
+  }
+
+  const isFront = Boolean(deps.getCameraMeta?.()?.isFront || state.cameraFacing === "user");
+  pCtx.save();
+  pCtx.clearRect(0, 0, cw, ch);
+  if (isFront) {
+    pCtx.translate(cw, 0);
+    pCtx.scale(-1, 1);
+  }
+  pCtx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch);
+  pCtx.restore();
+
+  // 繪製人形／配件對準引導框
+  pCtx.save();
+  if (scanGuideMode === "accessory") {
+    const box = Math.round(Math.min(cw, ch) * 0.42);
+    const bx = Math.round((cw - box) * 0.5);
+    const by = Math.round((ch - box) * 0.5);
+    pCtx.strokeStyle = "#2ef2b8";
+    pCtx.lineWidth = 2.5;
+    pCtx.setLineDash([6, 4]);
+    pCtx.strokeRect(bx, by, box, box);
+    pCtx.setLineDash([]);
+    pCtx.fillStyle = "rgba(7, 15, 28, 0.72)";
+    pCtx.fillRect(bx - 12, by + box + 8, box + 24, 22);
+    pCtx.fillStyle = "#a7f3d0";
+    pCtx.font = "bold 11px sans-serif";
+    pCtx.textAlign = "center";
+    pCtx.textBaseline = "middle";
+    pCtx.fillText("將配件對準綠框內", cw * 0.5, by + box + 19);
+  } else {
+    pCtx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+    pCtx.lineWidth = 2;
+    pCtx.setLineDash([6, 5]);
+    pCtx.strokeRect(cw * 0.14, ch * 0.08, cw * 0.72, ch * 0.84);
+    pCtx.setLineDash([]);
+    pCtx.fillStyle = "rgba(7, 15, 28, 0.65)";
+    pCtx.fillRect(0, ch - 24, cw, 24);
+    pCtx.fillStyle = "#bae6fd";
+    pCtx.font = "bold 11px sans-serif";
+    pCtx.textAlign = "center";
+    pCtx.textBaseline = "middle";
+    pCtx.fillText(isFront ? "🤳 前鏡頭自拍預覽（請讓上半身入框）" : "📷 後鏡頭預覽（由隊友協助拍攝）", cw * 0.5, ch - 12);
+  }
+
+  // 3 秒倒數數字疊加
+  if (scanCountdownSec > 0) {
+    pCtx.fillStyle = "rgba(0, 0, 0, 0.42)";
+    pCtx.fillRect(0, 0, cw, ch);
+    pCtx.fillStyle = "#fde047";
+    pCtx.font = "900 72px ui-monospace, SFMono-Regular, sans-serif";
+    pCtx.textAlign = "center";
+    pCtx.textBaseline = "middle";
+    pCtx.fillText(String(scanCountdownSec), cw * 0.5, ch * 0.48);
+    pCtx.fillStyle = "#ffffff";
+    pCtx.font = "bold 13px sans-serif";
+    pCtx.fillText("請拿穩手機，保持人物在框內…", cw * 0.5, ch * 0.68);
+  }
+  pCtx.restore();
+}
+
+export async function startClothingScanPreview(opts = {}) {
+  cancelScanCountdown();
+  scanGuideMode = opts.guideMode === "accessory" ? "accessory" : "person";
+  scanFrozenUntil = 0;
+  scanPreviewActive = true;
+
+  const wantFacing = opts.facingMode || "user";
+  const statusEl = $("cloth-scan-status");
+  if (statusEl) {
+    statusEl.textContent = wantFacing === "user"
+      ? "⏳ 正在切換前鏡頭自拍預覽…"
+      : "⏳ 正在開啟後鏡頭預覽…";
+  }
+
+  await deps.switchCameraFacing?.(wantFacing, { notifySwitch: false });
+  updateScanCameraBtnLabel();
+
+  if (statusEl) {
+    const isFront = Boolean(deps.getCameraMeta?.()?.isFront || state.cameraFacing === "user");
+    statusEl.textContent = isFront
+      ? "🤳 前鏡頭已就緒：按下快門後將倒數 3 秒自動擷取特徵"
+      : "📷 後鏡頭已就緒：請對準玩家人形後按下快門";
+  }
+
+  if (scanPreviewRaf) cancelAnimationFrame(scanPreviewRaf);
+  scanPreviewRaf = requestAnimationFrame(drawScanPreviewFrame);
+  return true;
+}
+
+export async function stopClothingScanPreview(restoreRear = true) {
+  cancelScanCountdown();
+  scanPreviewActive = false;
+  scanFrozenUntil = 0;
+  if (scanPreviewRaf) {
+    cancelAnimationFrame(scanPreviewRaf);
+    scanPreviewRaf = 0;
+  }
+  if (restoreRear && state.inGame) {
+    await deps.restoreBattleCamera?.();
+  }
+}
+
+export async function toggleClothingScanCamera() {
+  cancelScanCountdown();
+  const isFront = Boolean(deps.getCameraMeta?.()?.isFront || state.cameraFacing === "user");
+  const nextFacing = isFront ? "environment" : "user";
+  const statusEl = $("cloth-scan-status");
+  if (statusEl) statusEl.textContent = nextFacing === "user" ? "⏳ 切換至前鏡頭…" : "⏳ 切換至後鏡頭…";
+  await deps.switchCameraFacing?.(nextFacing, { notifySwitch: true });
+  updateScanCameraBtnLabel();
+  if (statusEl) {
+    statusEl.textContent = nextFacing === "user"
+      ? "🤳 前鏡頭自拍模式：按快門將倒數 3 秒擷取"
+      : "📷 後鏡頭模式：可由隊友協助拍攝全身";
+  }
+}
+
+export function setAccessoryScanZone(zone) {
+  const valid = ["none", "arm", "head", "chest"].includes(zone) ? zone : "arm";
+  state.accessoryScanZone = valid;
+  scanGuideMode = valid === "none" ? "person" : scanGuideMode;
+  if (state.clothingSig && valid === "none") {
+    delete state.clothingSig.acc;
+    delete state.clothingSig.accZone;
+    state.clothingSig.summary = formatClothingSummary(state.clothingSig);
+    syncAiModeUi();
+    deps.syncSelf?.(true);
+  }
+}
+
+function updateScanCameraBtnLabel() {
+  const btn = $("btn-cloth-flip-cam");
+  if (!btn) return;
+  const isFront = Boolean(deps.getCameraMeta?.()?.isFront || state.cameraFacing === "user");
+  btn.textContent = isFront ? "🔄 切換後鏡頭" : "🤳 切換前鏡頭自拍";
+}
+
+function refreshClothingSwatchDom() {
+  const sum = state.clothingSig?.summary || formatClothingSummary(state.clothingSig);
+  if (state.clothingSig) state.clothingSig.summary = sum;
+  if ($("cloth-scan-swatches")) {
+    $("cloth-scan-swatches").innerHTML = sum
+      ? `<span class="cloth-swatch-chip">✅ 已建檔：${escHtml(sum)}</span>`
+      : "尚未擷取特徵";
+  }
+  if ($("clothing-self-summary")) {
+    $("clothing-self-summary").textContent = sum ? `已建檔：${sum}` : "尚未建檔";
+  }
+}
+
+export function clearSelfAccessoryFeature() {
+  if (!state.clothingSig) return;
+  delete state.clothingSig.acc;
+  delete state.clothingSig.accZone;
+  state.clothingSig.summary = formatClothingSummary(state.clothingSig);
+  if (!state.clothingSig.u || state.clothingSig.u.length === 0) {
+    state.clothingSig = null;
+  }
+  refreshClothingSwatchDom();
+  syncAiModeUi();
+  deps.syncSelf?.(true);
+  deps.showToast("🧹 已清除配件色塊特徵", 1500);
+}
+
+export function captureSelfAccessorySwatch(zoneInput) {
+  const now = nowMs();
+  if (state.inDungeon) {
+    deps.showToast("🚫 副本／突圍進行中禁止修改配件特徵", 2000);
+    return;
+  }
+  if (now < (state.shieldLockUntil || 0)) {
+    deps.showToast(`🔒 戰鬥鎖定中（剩 ${fmtMMSS(state.shieldLockUntil - now)}），禁止修改特徵`, 2200);
+    return;
+  }
+  const zone = ["arm", "head", "chest"].includes(zoneInput)
+    ? zoneInput
+    : (["arm", "head", "chest"].includes(state.accessoryScanZone) ? state.accessoryScanZone : "arm");
+  const video = $("cam-video");
+  const statusEl = $("cloth-scan-status");
+  if (!video || video.readyState < 2 || !video.videoWidth || isCameraInSwitchCooldown(now)) {
+    if (statusEl) statusEl.textContent = "⚠️ 相機尚未就緒或正在切換鏡頭，請稍候再試";
+    return;
+  }
+
+  scanGuideMode = "accessory";
+  const sw = extractCenterSwatchBins(video);
+  if (!sw) {
+    if (statusEl) statusEl.textContent = "❌ 配件色塊擷取失敗，請把配件靠近中央綠框再試";
+    return;
+  }
+
+  const prev = (state.clothingSig && typeof state.clothingSig === "object") ? { ...state.clothingSig } : { u: [], l: [] };
+  prev.acc = sw.norm;
+  prev.accZone = zone;
+  prev.updatedAt = now;
+  prev.summary = formatClothingSummary(prev);
+  state.clothingSig = prev;
+
+  refreshClothingSwatchDom();
+  if (statusEl) {
+    statusEl.textContent = `✅ 配件識別已建檔：${ACC_ZONE_LABELS[zone]}（主色：${sw.colorZh}），純數字同步不傳照片`;
+  }
+  playTone("loot");
+  deps.showToast(`🎗️ 已登錄配件特徵：${ACC_ZONE_LABELS[zone]}（${sw.colorZh}）`, 2200);
+  deps.syncSelf?.(true);
 }
 
 export function syncAiModeUi() {
@@ -1094,15 +1432,17 @@ export function syncAiModeUi() {
   const scanRow = $("clothing-scan-row");
   const summaryEl = $("clothing-self-summary");
   const isIndoor = state.aiMode === "indoor";
+  const matchMode = state.indoorMatchMode || "generic";
   const now = nowMs();
 
   if (chkIndoor) chkIndoor.checked = isIndoor;
   if (chkOutdoor) chkOutdoor.checked = state.aiMode === "outdoor";
   indoorPanel?.classList.toggle("hidden", !isIndoor);
-  if (selMatch) selMatch.value = state.indoorMatchMode || "generic";
-  scanRow?.classList.toggle("hidden", !(isIndoor && state.indoorMatchMode === "clothing"));
+  if (selMatch) selMatch.value = matchMode;
+  scanRow?.classList.toggle("hidden", !(isIndoor && matchMode !== "generic"));
   if (summaryEl) {
-    summaryEl.textContent = state.clothingSig?.summary ? `已建檔：${state.clothingSig.summary}` : "尚未建檔";
+    const sum = state.clothingSig?.summary || formatClothingSummary(state.clothingSig);
+    summaryEl.textContent = sum ? `已建檔：${sum}` : "尚未建檔";
   }
 
   $("floor-ctrl-wrap")?.classList.add("hidden");
@@ -1156,9 +1496,14 @@ export function syncAiModeUi() {
       statusEl.textContent = `狀態：正在下載純本機人形辨識模型… · ${sugTxt}`;
     } else if (isIndoor) {
       const portalCnt = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals.length : 0;
-      statusEl.textContent = state.indoorMatchMode === "clothing"
-        ? `狀態：🏠 室內穿著特徵模式（${formatFloorLabel(state.floor || 1)} · 轉換點 ${portalCnt} 處${transTxt}${detectNote}）`
-        : `狀態：🏠 室內空間作戰模式（${formatFloorLabel(state.floor || 1)} · 轉換點 ${portalCnt} 處${transTxt}${detectNote}）`;
+      const modeNameMap = {
+        clothing: "室內穿著特徵模式",
+        accessory: "室內配件識別模式",
+        clothing_accessory: "室內衣物＋配件雙重模式",
+        generic: "室內空間作戰模式",
+      };
+      const mLabel = modeNameMap[matchMode] || modeNameMap.generic;
+      statusEl.textContent = `狀態：🏠 ${mLabel}（${formatFloorLabel(state.floor || 1)} · 轉換點 ${portalCnt} 處${transTxt}${detectNote}）`;
     } else if (state.aiMode === "outdoor") {
       statusEl.textContent = `狀態：🌲 室外模式運行中（遮蔽模式${state.coverSystemEnabled ? "開" : "關"} · ${sugTxt}${detectNote}）`;
     } else {
@@ -1297,7 +1642,7 @@ export async function setAiVisionMode(targetMode, opts = {}) {
 }
 
 export function stepPersonAiDetection(now) {
-  if (!state.aiEnabled || !aiModel || isActivePveCombat() || aiDetectBusy) {
+  if (!state.aiEnabled || !aiModel || isActivePveCombat() || aiDetectBusy || scanPreviewActive) {
     if (!state.aiEnabled) {
       state.aiBoxes = [];
       state.aiCrowdWarn = false;
@@ -1307,7 +1652,6 @@ export function stepPersonAiDetection(now) {
     return;
   }
 
-  // 射擊中、剛開火 450ms 內或換彈期間暫停 TF.js 推論，避免與 Three.js 搶 GPU 導致掉幀（保留既有鎖定框）
   if (isGunAnimBusy(now)) {
     return;
   }
@@ -1318,7 +1662,8 @@ export function stepPersonAiDetection(now) {
   }
 
   const isIndoor = state.aiMode === "indoor";
-  const wantClothingSig = isIndoor && state.indoorMatchMode === "clothing";
+  const matchMode = state.indoorMatchMode || "generic";
+  const wantClothingSig = matchMode === "clothing" || matchMode === "accessory" || matchMode === "clothing_accessory";
   let detectInterval = isIndoor ? 340 : 480;
   if (state.vrMode) detectInterval += 140;
   if (state.aiLowLight) detectInterval += 180;
@@ -1390,16 +1735,8 @@ export function stepPersonAiDetection(now) {
     .finally(() => { aiDetectBusy = false; });
 }
 
-export async function captureSelfClothingFeature() {
+async function runClothingCaptureNow() {
   const now = nowMs();
-  if (state.inDungeon) {
-    deps.showToast("🚫 副本／突圍進行中禁止修改穿著特徵", 2000);
-    return;
-  }
-  if (now < (state.shieldLockUntil || 0)) {
-    deps.showToast(`🔒 戰鬥鎖定中（剩 ${fmtMMSS(state.shieldLockUntil - now)}），禁止重拍穿著特徵`, 2200);
-    return;
-  }
   const video = $("cam-video");
   const statusEl = $("cloth-scan-status");
   if (!video || video.readyState < 2 || !video.videoWidth || isCameraInSwitchCooldown(now)) {
@@ -1409,20 +1746,20 @@ export async function captureSelfClothingFeature() {
 
   if (!aiModel) {
     if (statusEl) statusEl.textContent = "⏳ 正在載入 AI 人形驗證模型…";
-    const ok = await setAiVisionMode("indoor");
+    const ok = await setAiVisionMode("indoor", { silent: true });
     if (!ok || !aiModel) {
       if (statusEl) statusEl.textContent = "⚠️ AI 模型載入失敗，無法進行人形驗證";
       return;
     }
   }
 
-  if (statusEl) statusEl.textContent = "🔍 AI 人形驗證中（低光容錯模式）…";
+  if (statusEl) statusEl.textContent = "🔍 AI 人形驗證與色彩擷取中…";
   try {
     const minScore = state.aiLowLight ? 0.24 : 0.30;
     const preds = await aiModel.detect(video, 6, minScore);
     const persons = (preds || []).filter((p) => p.class === "person");
     if (persons.length === 0) {
-      if (statusEl) statusEl.textContent = "❌ 畫面未偵測到人形（可稍微退後或補光再試；不影響開火射擊）";
+      if (statusEl) statusEl.textContent = "❌ 畫面未偵測到人形（請稍微拿遠手機讓胸口入框，或補光再試）";
       playTone("empty");
       return;
     }
@@ -1440,18 +1777,41 @@ export async function captureSelfClothingFeature() {
     const best = persons[0];
     const normBox = { x: best.bbox[0] / vw, y: best.bbox[1] / vh, w: best.bbox[2] / vw, h: best.bbox[3] / vh };
 
-    const sig = extractClothingSigFromVideo(video, normBox);
-    if (!sig) {
+    const extracted = extractClothingSigFromVideo(video, normBox);
+    if (!extracted) {
       if (statusEl) statusEl.textContent = "❌ 特徵擷取失敗，請微調距離再試";
       return;
     }
 
+    // 保留玩家先前掃描好的配件色塊，避免重拍衣物時把配件洗掉
+    const prevAcc = state.clothingSig?.acc;
+    const prevAccZone = state.clothingSig?.accZone;
+    const sig = {
+      u: extracted.u,
+      l: extracted.l,
+      updatedAt: nowMs(),
+    };
+    if (Array.isArray(prevAcc) && prevAcc.length > 0 && prevAccZone && prevAccZone !== "none") {
+      sig.acc = prevAcc;
+      sig.accZone = prevAccZone;
+    }
+    sig.summary = formatClothingSummary(sig);
+
+    // 定格顯示擷取到的玩家畫面 1.6 秒，確認拍攝成功
     const prevCanvas = $("cloth-scan-canvas");
     if (prevCanvas) {
       const pCtx = prevCanvas.getContext("2d");
       if (pCtx) {
+        const isFront = Boolean(deps.getCameraMeta?.()?.isFront || state.cameraFacing === "user");
+        pCtx.save();
         pCtx.clearRect(0, 0, prevCanvas.width, prevCanvas.height);
+        if (isFront) {
+          pCtx.translate(prevCanvas.width, 0);
+          pCtx.scale(-1, 1);
+        }
         pCtx.drawImage(video, best.bbox[0], best.bbox[1], best.bbox[2], best.bbox[3], 0, 0, prevCanvas.width, prevCanvas.height);
+        pCtx.restore();
+        scanFrozenUntil = nowMs() + 1600;
       }
     }
 
@@ -1465,13 +1825,10 @@ export async function captureSelfClothingFeature() {
     });
 
     state.clothingSig = sig;
-    if ($("cloth-scan-swatches")) {
-      $("cloth-scan-swatches").innerHTML = `<span class="cloth-swatch-chip">✅ 已建檔：${escHtml(sig.summary)}</span>`;
-    }
-    if ($("clothing-self-summary")) $("clothing-self-summary").textContent = `已建檔：${sig.summary}`;
+    refreshClothingSwatchDom();
     if (statusEl) {
       statusEl.textContent = clashName
-        ? `⚠️ 建檔成功 (${sig.summary})，但與「${clashName}」穿著高度相似（撞衫提醒）！`
+        ? `⚠️ 建檔成功 (${sig.summary})，但與「${clashName}」穿著高度相似（建議加拍配件色塊防撞衫）！`
         : `✅ 驗證通過！已儲存本人特徵 (${sig.summary})，純數字同步不傳照片`;
     }
     playTone("loot");
@@ -1482,8 +1839,45 @@ export async function captureSelfClothingFeature() {
   }
 }
 
+export async function captureSelfClothingFeature(opts = {}) {
+  const now = nowMs();
+  if (state.inDungeon) {
+    deps.showToast("🚫 副本／突圍進行中禁止修改穿著特徵", 2000);
+    return;
+  }
+  if (now < (state.shieldLockUntil || 0)) {
+    deps.showToast(`🔒 戰鬥鎖定中（剩 ${fmtMMSS(state.shieldLockUntil - now)}），禁止重拍穿著特徵`, 2200);
+    return;
+  }
+  if (scanCountdownTimer) return;
+
+  scanGuideMode = "person";
+  const isFront = Boolean(deps.getCameraMeta?.()?.isFront || state.cameraFacing === "user");
+  const wantDelay = opts.immediate ? 0 : (opts.countdownSec != null ? Number(opts.countdownSec) : (isFront ? 3 : 0));
+
+  if (wantDelay > 0) {
+    scanCountdownSec = Math.ceil(wantDelay);
+    const statusEl = $("cloth-scan-status");
+    if (statusEl) statusEl.textContent = `⏱️ ${scanCountdownSec} 秒後自動自拍擷取，請拿穩手機…`;
+    playTone("hit");
+    scanCountdownTimer = setInterval(() => {
+      scanCountdownSec -= 1;
+      if (scanCountdownSec > 0) {
+        if (statusEl) statusEl.textContent = `⏱️ ${scanCountdownSec} 秒後自動自拍擷取，請拿穩手機…`;
+        playTone("hit");
+      } else {
+        cancelScanCountdown();
+        runClothingCaptureNow();
+      }
+    }, 1000);
+    return;
+  }
+
+  await runClothingCaptureNow();
+}
+
 export function sampleCoverCamera(now) {
-  if (!state.coverSystemEnabled || state.aiMode === "indoor" || isCameraInSwitchCooldown(now)) {
+  if (!state.coverSystemEnabled || state.aiMode === "indoor" || isCameraInSwitchCooldown(now) || scanPreviewActive) {
     state.inCover = false;
     state.peeking = false;
     coverDarkStreak = 0;
