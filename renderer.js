@@ -1,9 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - AR 渲染、15m 近距 PvP 修正、嚴格同層顯示、敵怪開火視覺與去卡頓優化 (renderer.js)
-// 1. 解除 15m 近距 PvP 的 AI 配對封鎖：隱藏假人模型不擋視線，保留輕量四角瞄準框、血條與頭頂勳章
-// 2. 室內模式嚴格只顯示同樓層 (floorDiff === 0) 的玩家與敵方生物（含 3D、2D 與準心方位圈）
-// 3. 補齊衝鋒突擊手 (rusher)、側翼獵手 (flanker) 與全兵種的瞄準／開火文字、槍口火光與敵方彈道
-// 4. 移除高耗能 shadowBlur 並加入同幀 getProjectedTargets 投影快取，大幅改善射擊、機瞄與 VR 流暢度
+// GLOBAL AR HUNT V11 - AR 渲染、自訂房位面隔離、15m 近距 PvP 修正、嚴格同層顯示與去卡頓優化 (renderer.js)
+// 1. 新增自訂對戰房 (customRoomId) 完全位面隔離：隱藏外界玩家、野外怪、載具、NPC、寶箱、醫療包與副本入口
+// 2. 支援對戰房 FFA（全員互打）與 TDM（紅藍分隊）敵我框色、方位圈與頭頂陣營標記
+// 3. 解除 15m 近距 PvP 的 AI 配對封鎖、支援衣物／配件 4 模式提示、嚴格同樓層顯示與同幀投影快取
 // ==========================================================
 import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg } from "./utils.js?v=9.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
@@ -71,7 +70,26 @@ let compassCanvas = null;
 let compassCtx = null;
 
 // 同幀目標投影快取（避免單幀射擊、投擲解算與渲染重複呼叫 3D 投影與 AI 配對）
-let projCache = { now: -1, cw: 0, ch: 0, zoom: 0, heading: 0, pitch: 0, floor: 1, vr: false, list: null };
+let projCache = { now: -1, cw: 0, ch: 0, zoom: 0, heading: 0, pitch: 0, floor: 1, vr: false, roomId: "", list: null };
+
+// ── 自訂對戰房獨立位面隔離與 FFA / TDM 敵我判定 ──
+function isSameCustomRoomPlane(state, other) {
+  const myRoom = String(state?.customRoomId || "");
+  const otherRoom = String(other?.customRoomId || "");
+  return myRoom === otherRoom;
+}
+
+function isCustomRoomAlly(state, other) {
+  if (!state?.customRoomId) return isAllyPlayer(other, state);
+  const mode = state.customRoom?.mode || "ffa";
+  if (mode === "tdm") {
+    const myTeam = String(state.customRoomTeam || "");
+    const otherTeam = String(other?.customRoomTeam || "");
+    return Boolean(myTeam && otherTeam && myTeam === otherTeam);
+  }
+  // FFA 個人大亂鬥：即使原本同小隊亦視為敵手
+  return false;
+}
 
 // ── 室內模式嚴格同樓層顯示：上下層敵方生物與玩家一律隱藏 ──
 function isMobFloorVisible(state, mob, floorDiff) {
@@ -468,12 +486,14 @@ function projectEntityBox3D(state, lat, lng, floorDiff, entityH, widthRatio, cw,
 export function getProjectedTargets(state, cw, ch, zoom, now) {
   const vrMode = Boolean(state?.vrMode);
   const curFloor = Math.round(Number(state?.floor ?? 1));
+  const curRoomId = String(state?.customRoomId || "");
   if (
     projCache.list
     && Math.abs(now - projCache.now) <= 10
     && projCache.cw === cw && projCache.ch === ch
     && projCache.zoom === zoom && projCache.vr === vrMode
     && projCache.floor === curFloor
+    && projCache.roomId === curRoomId
     && Math.abs(projCache.heading - (state.heading || 0)) < 0.05
     && Math.abs(projCache.pitch - (state.pitch || 0)) < 0.05
   ) {
@@ -484,6 +504,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   const viewW = vrMode ? cw * 0.5 : cw;
   const sizeBoost = getActiveAdrenaline(state, now) === "adrA" ? 1.3 : 1;
   const { fovH, fovV } = getActiveFov(viewW, ch, vrMode);
+  const inCustomRoom = Boolean(curRoomId);
 
   if (isScene3DReady()) {
     setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 2.2, convergenceM: 12 });
@@ -493,8 +514,8 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 1) 副本與隨機事件敵軍（室內模式嚴格只顯示同樓層 floorDiff === 0）
-  if (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.length > 0) {
+  // 1) 副本與隨機事件敵軍（自訂對戰房位面隔離：房內完全隱藏野外與副本怪）
+  if (!inCustomRoom && Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.length > 0) {
     state.dungeonEnemies.forEach((mob) => {
       if (!mob || (mob.hp ?? 0) <= 0) return;
       const mLat = mob.dispLat ?? mob.lat;
@@ -529,9 +550,9 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 2) 全 7 種巡邏載具（室內模式同樣只顯示同樓層）
+  // 2) 全 7 種巡邏載具（自訂對戰房位面隔離：房內完全隱藏野外載具）
   const v9 = getV9SceneEntities?.();
-  if (v9 && Array.isArray(v9.vehicles)) {
+  if (!inCustomRoom && v9 && Array.isArray(v9.vehicles)) {
     v9.vehicles.forEach((veh) => {
       if (!veh || (veh.hp ?? 0) <= 0) return;
       const vLat = veh.dispLat ?? veh.lat;
@@ -560,19 +581,23 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
-  // 3) 真人玩家與測試標靶（室內嚴格同層；解除 15m 近距 AI 視覺配對封鎖）
+  // 3) 真人玩家與測試標靶（獨立位面隔離＋室內嚴格同層＋全距離 AI 貼合）
   const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
   const isIndoor = state.aiMode === "indoor";
   const selfInRandomZombie = Boolean(state.inDungeon && state.dungeon?.modeId === "random_zombie");
-  const indoorMaxRange = (isIndoor && state.indoorMatchMode === "clothing") ? INDOOR_CLOTHING_MAX_M : INDOOR_PRESENCE_MAX_M;
+  const isFeatureMatch = Boolean(state.indoorMatchMode && state.indoorMatchMode !== "generic");
+  const indoorMaxRange = (isIndoor && isFeatureMatch) ? INDOOR_CLOTHING_MAX_M : INDOOR_PRESENCE_MAX_M;
 
   const playerEntries = [];
   const pushPlayerBase = (raw, isTest) => {
     if (!raw) return;
-    const isAlly = !isTest && isAllyPlayer(raw, state);
-    if (!isTest && !isAlly && selfInRandomZombie) return;
-    if (!isTest && !isAlly && Boolean(raw.inRandomZombie) !== selfInRandomZombie) return;
-    if (!isTest && !isAlly && !isSameExtractionPlane(state, raw)) return;
+    if (!isTest && !isSameCustomRoomPlane(state, raw)) return;
+    const isAlly = !isTest && isCustomRoomAlly(state, raw);
+    if (!inCustomRoom) {
+      if (!isTest && !isAlly && selfInRandomZombie) return;
+      if (!isTest && !isAlly && Boolean(raw.inRandomZombie) !== selfInRandomZombie) return;
+      if (!isTest && !isAlly && !isSameExtractionPlane(state, raw)) return;
+    }
     if (!isTest && !isAlly && !isSameIndoorCqbPlane(state, raw)) return;
     if (!isTest && !isAlly && state.aiMode !== "indoor" && raw.inCover && !raw.peeking) return;
 
@@ -615,20 +640,20 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   };
 
   state.enemies.forEach((e) => pushPlayerBase(e, false));
-  if (state.targetsEnabled) state.targets.forEach((t) => pushPlayerBase(t, true));
+  if (!inCustomRoom && state.targetsEnabled) state.targets.forEach((t) => pushPlayerBase(t, true));
 
-  // 4) 室內／室外 AI 視覺配對（全距離含 15m 內近距皆參與貼合，徹底解決近距互射打不到）
+  // 4) 室內／室外 AI 視覺配對（全距離含 15m 內近距皆參與貼合）
   applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, fovV, zoom, now });
 
   playerEntries.forEach((ent) => {
     if (ent.visible || ent.aiSnapped) list.push(ent);
   });
 
-  projCache = { now, cw, ch, zoom, heading: state.heading || 0, pitch: state.pitch || 0, floor: curFloor, vr: vrMode, list };
+  projCache = { now, cw, ch, zoom, heading: state.heading || 0, pitch: state.pitch || 0, floor: curFloor, vr: vrMode, roomId: curRoomId, list };
   return list;
 }
 
-// ── 喪屍母巢 3 階段型態 AR 視覺繪製（移除 shadowBlur 改為多層光暈） ──
+// ── 喪屍母巢 3 階段型態 AR 視覺繪製 ──
 function drawZombieNestAr(ctx, mob, x, y, w, h, now) {
   const phase = mob.nestPhase || "dormant";
   const cx = x + w * 0.5;
@@ -707,15 +732,16 @@ function getCompassRingRadius(viewW, ch, vrMode = false) {
     : clamp(minDim * 0.34, 122, 168);
 }
 
-// ── 放大版準心外圍半透明方位圈（室內嚴格只顯示同樓層目標） ──
+// ── 放大版準心外圍半透明方位圈（套用自訂房位面隔離＋室內嚴格同樓層） ──
 function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
   if (!state || now < (state.deadUntil || 0)) return;
   const vrMode = Boolean(state.vrMode);
   const ringR = getCompassRingRadius(viewW, ch, vrMode);
+  const inCustomRoom = Boolean(state.customRoomId);
   const inDungeon = Boolean(state.inDungeon);
   const isOpenPvpDungeon = Boolean(state.dungeon?.modeId === "extraction" || state.dungeon?.site?.isZombieClearSite);
-  const showHostileMobs = inDungeon || (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.some((m) => m && m.hp > 0));
-  const showHostilePlayers = !inDungeon || isOpenPvpDungeon;
+  const showHostileMobs = !inCustomRoom && (inDungeon || (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.some((m) => m && m.hp > 0)));
+  const showHostilePlayers = inCustomRoom || !inDungeon || isOpenPvpDungeon;
 
   const markers = [];
 
@@ -735,9 +761,13 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
 
   if (showHostilePlayers && state.enemies && typeof state.enemies.forEach === "function") {
     state.enemies.forEach((e) => {
-      if (!e || (e.deadUntil || 0) > now || isAllyPlayer(e, state)) return;
-      if (e.inRandomZombie) return;
-      if (!isSameExtractionPlane(state, e)) return;
+      if (!e || (e.deadUntil || 0) > now) return;
+      if (!isSameCustomRoomPlane(state, e)) return;
+      if (isCustomRoomAlly(state, e)) return;
+      if (!inCustomRoom) {
+        if (e.inRandomZombie) return;
+        if (!isSameExtractionPlane(state, e)) return;
+      }
       if (!isSameIndoorCqbPlane(state, e)) return;
       const floorDiff = state.aiMode === "indoor" ? (Math.round(Number(e.floor ?? 1)) - Math.round(Number(state.floor ?? 1))) : 0;
       if (!isPlayerFloorVisible(state, floorDiff)) return;
@@ -887,7 +917,7 @@ function drawScopeBdcTicks(ctx, cx, cy, weapon, zoom, viewW, ch, vrMode, equippe
   ctx.restore();
 }
 
-// ── 輕量 FPS 機械瞄具（移除高耗能 shadowBlur = 16，徹底修復機瞄與 VR 掉幀） ──
+// ── 輕量 FPS 機械瞄具 ──
 function drawIronSightAperture(ctx, cx, cy, weapon, state, now, viewW, ch) {
   const shotAge = now - (state.lastShotMs || 0);
   const recKick = (shotAge >= 0 && shotAge < 130)
@@ -1001,6 +1031,7 @@ export function renderArFrame({
 
   const viewW = vrMode ? cw * 0.5 : cw;
   const eyeInnerW = Math.max(1, viewW);
+  const inCustomRoom = Boolean(state?.customRoomId);
 
   updateVrCameraPassthrough(vrMode, cw, ch, state?.vrIpdMm || 64);
 
@@ -1018,15 +1049,15 @@ export function renderArFrame({
   const sizeBoost = adrAOn ? 1.3 : 1;
   const safeDt = Number.isFinite(dt) ? clamp(dt, 0.004, 0.1) : 0.016;
   const projectedTargets = getProjectedTargets(state, cw, ch, zoom, now);
-  const visibleVehicles = projectedTargets.filter((t) => !t.dead && t.isVehicle);
+  const visibleVehicles = inCustomRoom ? [] : projectedTargets.filter((t) => !t.dead && t.isVehicle);
   const isTestDg = Boolean(state.inDungeon && state.dungeon?.site?.isTest);
   const v9 = getV9SceneEntities?.();
   const isIndoorMode = state.aiMode === "indoor";
 
-  // 1) 撤離點檢查
+  // 1) 撤離點檢查（對戰房內停用）
   const extractBtn = $("btn-extract-now");
   let nearExtract = null;
-  if (state.inDungeon && state.dungeon?.modeId === "extraction" && !isSpectating && now >= state.deadUntil) {
+  if (!inCustomRoom && state.inDungeon && state.dungeon?.modeId === "extraction" && !isSpectating && now >= state.deadUntil) {
     const ex = getActiveExtractionPoint();
     if (ex) {
       const ed = distMeters(state.lat, state.lng, ex.lat, ex.lng);
@@ -1045,54 +1076,56 @@ export function renderArFrame({
     }
   }
 
-  // 2) 寶箱與 NPC 可見清單
+  // 2) 寶箱與 NPC 可見清單（對戰房內徹底隱藏外界寶箱與 NPC）
   const visibleCrates = [];
   const visibleNpcs = [];
   let nearestNpc = null;
   let nearestCrate = null;
   if (v9) {
-    if (!isTestDg) {
-      (v9.crates || []).forEach((c) => {
-        if (!c || c.opened) return;
-        if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
-        const p = projectGeo(state, c.lat, c.lng, 0, viewW, ch, zoom, 0);
-        const interactR = Math.max(INTERACT_RANGE_CRATE_M, 5);
-        if (p.dist <= interactR && (!nearestCrate || p.dist < nearestCrate.dist)) {
-          nearestCrate = {
-            type: "crate", target: c, dist: p.dist,
-            label: c.isNestLoot
-              ? `👑 搶奪母巢戰利品箱 (${p.dist.toFixed(1)}m)`
-              : (c.isRoadQuestItem ? `🎯 回收任務箱 (${p.dist.toFixed(1)}m)` : `📦 開啟 T${c.tier || 1} 寶箱 (${p.dist.toFixed(1)}m)`),
-          };
+    if (!inCustomRoom) {
+      if (!isTestDg) {
+        (v9.crates || []).forEach((c) => {
+          if (!c || c.opened) return;
+          if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
+          const p = projectGeo(state, c.lat, c.lng, 0, viewW, ch, zoom, 0);
+          const interactR = Math.max(INTERACT_RANGE_CRATE_M, 5);
+          if (p.dist <= interactR && (!nearestCrate || p.dist < nearestCrate.dist)) {
+            nearestCrate = {
+              type: "crate", target: c, dist: p.dist,
+              label: c.isNestLoot
+                ? `👑 搶奪母巢戰利品箱 (${p.dist.toFixed(1)}m)`
+                : (c.isRoadQuestItem ? `🎯 回收任務箱 (${p.dist.toFixed(1)}m)` : `📦 開啟 T${c.tier || 1} 寶箱 (${p.dist.toFixed(1)}m)`),
+            };
+          }
+          const inRange = (c.isRoadQuestItem || c.isNestLoot) ? p.dist <= 60 : checkHysteresisVisible(c.id, p.dist, CRATE_AR_VISIBLE_M, CRATE_AR_HIDE_M);
+          if (!inRange) return;
+          const box3d = projectEntityBox3D(state, c.lat, c.lng, 0, 0.72, 1.35, viewW, ch, 26, 120, 22, 96, 0, 0);
+          if (box3d) {
+            if (box3d.visible) visibleCrates.push({ raw: c, p: { ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true }, interactR, dist: p.dist });
+          } else if (p.visible) {
+            visibleCrates.push({ raw: c, p, interactR, dist: p.dist });
+          }
+        });
+      }
+
+      (v9.npcs || []).forEach((npc) => {
+        if (!npc) return;
+        if (state.inDungeon && isHiddenByDungeon(state, npc.lat, npc.lng)) return;
+        const p = projectGeo(state, npc.lat, npc.lng, 0, viewW, ch, zoom, 0);
+        const interactR = Math.max(INTERACT_RANGE_NPC_M, 5);
+        if (p.dist <= interactR && (!nearestNpc || p.dist < nearestNpc.dist)) {
+          nearestNpc = { type: "npc", target: npc, dist: p.dist, label: `💬 與 ${npc.name} 對話 (${p.dist.toFixed(1)}m)` };
         }
-        const inRange = (c.isRoadQuestItem || c.isNestLoot) ? p.dist <= 60 : checkHysteresisVisible(c.id, p.dist, CRATE_AR_VISIBLE_M, CRATE_AR_HIDE_M);
+        const inRange = checkHysteresisVisible(npc.id, p.dist, NPC_AR_VISIBLE_M, NPC_AR_HIDE_M);
         if (!inRange) return;
-        const box3d = projectEntityBox3D(state, c.lat, c.lng, 0, 0.72, 1.35, viewW, ch, 26, 120, 22, 96, 0, 0);
+        const box3d = projectEntityBox3D(state, npc.lat, npc.lng, 0, 1.84, 0.52, viewW, ch, 26, 140, 36, 220, 0, 0);
         if (box3d) {
-          if (box3d.visible) visibleCrates.push({ raw: c, p: { ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true }, interactR, dist: p.dist });
+          if (box3d.visible) visibleNpcs.push({ raw: npc, p: { ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true }, interactR, dist: p.dist });
         } else if (p.visible) {
-          visibleCrates.push({ raw: c, p, interactR, dist: p.dist });
+          visibleNpcs.push({ raw: npc, p, interactR, dist: p.dist });
         }
       });
     }
-
-    (v9.npcs || []).forEach((npc) => {
-      if (!npc) return;
-      if (state.inDungeon && isHiddenByDungeon(state, npc.lat, npc.lng)) return;
-      const p = projectGeo(state, npc.lat, npc.lng, 0, viewW, ch, zoom, 0);
-      const interactR = Math.max(INTERACT_RANGE_NPC_M, 5);
-      if (p.dist <= interactR && (!nearestNpc || p.dist < nearestNpc.dist)) {
-        nearestNpc = { type: "npc", target: npc, dist: p.dist, label: `💬 與 ${npc.name} 對話 (${p.dist.toFixed(1)}m)` };
-      }
-      const inRange = checkHysteresisVisible(npc.id, p.dist, NPC_AR_VISIBLE_M, NPC_AR_HIDE_M);
-      if (!inRange) return;
-      const box3d = projectEntityBox3D(state, npc.lat, npc.lng, 0, 1.84, 0.52, viewW, ch, 26, 140, 36, 220, 0, 0);
-      if (box3d) {
-        if (box3d.visible) visibleNpcs.push({ raw: npc, p: { ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true }, interactR, dist: p.dist });
-      } else if (p.visible) {
-        visibleNpcs.push({ raw: npc, p, interactR, dist: p.dist });
-      }
-    });
 
     v9.activeNpcTarget = nearestNpc ? nearestNpc.target : null;
     v9.activeCrateTarget = nearestCrate ? nearestCrate.target : null;
@@ -1113,15 +1146,15 @@ export function renderArFrame({
     }
   }
 
-  // 4) 更新互動 DOM 按鈕狀態＋收集 VR 精簡互動提示清單
-  const sitesList = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
+  // 4) 更新互動 DOM 按鈕狀態＋收集 VR 精簡互動提示清單（對戰房內全面隱藏大世界據點與醫療包按鈕）
+  const sitesList = inCustomRoom ? [] : (Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites());
   const vrInteractLabels = [];
 
   if (nearExtract) vrInteractLabels.push(`🚪 撤離 (${nearExtract.dist.toFixed(0)}m)`);
 
   const rzBtn = $("btn-join-random-zombie");
   if (rzBtn) {
-    if (!state.inDungeon && !isSpectating && now >= state.deadUntil) {
+    if (!inCustomRoom && !state.inDungeon && !isSpectating && now >= state.deadUntil) {
       const rzInfo = isPlayerInRandomZombieRange(state, now);
       if (rzInfo.inRange && rzInfo.zone && rzInfo.zone.status !== "cleared") {
         rzBtn.classList.remove("hidden");
@@ -1139,7 +1172,7 @@ export function renderArFrame({
   const lootBtn = $("btn-open-airdrop");
   const nearBtn = $("btn-near-dungeon");
   if (lootBtn) {
-    if (state.inDungeon && !isSpectating && state.dungeon?.site?.isAirdrop && state.dungeon.lootReady) {
+    if (!inCustomRoom && state.inDungeon && !isSpectating && state.dungeon?.site?.isAirdrop && state.dungeon.lootReady) {
       const ld = distMeters(state.lat, state.lng, state.dungeon.site.lat, state.dungeon.site.lng);
       lootBtn.classList.remove("hidden");
       lootBtn.classList.toggle("locked", acLock.locked);
@@ -1153,7 +1186,7 @@ export function renderArFrame({
   }
 
   if (nearBtn) {
-    if (!state.inDungeon && now >= state.deadUntil) {
+    if (!inCustomRoom && !state.inDungeon && now >= state.deadUntil) {
       let nearest = null;
       const nearbySites = [];
       for (const s of sitesList) {
@@ -1214,7 +1247,7 @@ export function renderArFrame({
 
   const ctxBtn = $("btn-context-action");
   const crateBtn = $("btn-context-crate");
-  const canInteract = !isSpectating && now >= state.deadUntil;
+  const canInteract = !inCustomRoom && !isSpectating && now >= state.deadUntil;
   if (nearestNpc && canInteract) vrInteractLabels.push(nearestNpc.label);
   if (nearestCrate && canInteract) vrInteractLabels.push(nearestCrate.label);
 
@@ -1233,14 +1266,16 @@ export function renderArFrame({
 
   const projectedMeds = [];
   let nearMed = null;
-  state.medkits.forEach((m) => {
-    const p = projectGeo(state, m.lat, m.lng, GROUND_FLOOR_OFFSET * 0.6, viewW, ch, zoom, 0);
-    if (p.dist <= medkitPickupM && (!nearMed || p.dist < nearMed.dist)) nearMed = p;
-    if (p.visible && p.dist <= 120) projectedMeds.push(p);
-  });
+  if (!inCustomRoom) {
+    state.medkits.forEach((m) => {
+      const p = projectGeo(state, m.lat, m.lng, GROUND_FLOOR_OFFSET * 0.6, viewW, ch, zoom, 0);
+      if (p.dist <= medkitPickupM && (!nearMed || p.dist < nearMed.dist)) nearMed = p;
+      if (p.visible && p.dist <= 120) projectedMeds.push(p);
+    });
+  }
   const pickBtn = $("btn-pickup-med");
   if (pickBtn) {
-    if (nearMed && !isSpectating) {
+    if (nearMed && !isSpectating && !inCustomRoom) {
       const daily = ensureDailyReset(state);
       const coinTag = daily.medCoinCount < MEDKIT_COIN_DAILY_MAX ? ` · +${MEDKIT_COIN_REWARD}幣` : "";
       pickBtn.classList.remove("hidden");
@@ -1380,14 +1415,19 @@ export function renderArFrame({
       ctx.fillStyle = "#fde047";
       ctx.fillText("⚠️ 現場含路人干擾 · 已收緊 AI 磁吸", viewW * 0.5, 106);
       ctx.restore();
-    } else if (state.aiEnabled && isIndoorMode && state.indoorMatchMode === "clothing" && !vrMode) {
+    } else if (state.aiEnabled && isIndoorMode && state.indoorMatchMode && state.indoorMatchMode !== "generic" && !vrMode) {
+      const mLabelMap = {
+        clothing: "👕 室內衣物特徵辨人 · 自動過濾旁人",
+        accessory: "🎗️ 室內配件色塊辨人 · 自動過濾旁人",
+        clothing_accessory: "🎯 衣物＋配件雙重辨人 · 防撞衫過濾",
+      };
       ctx.save();
       ctx.font = "bold 10px sans-serif";
       ctx.textAlign = "center";
       ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
-      ctx.fillRect(viewW * 0.5 - 104, 92, 208, 19);
+      ctx.fillRect(viewW * 0.5 - 108, 92, 216, 19);
       ctx.fillStyle = "#67e8f9";
-      ctx.fillText("👕 室內穿著特徵辨人 · 自動過濾旁人", viewW * 0.5, 105);
+      ctx.fillText(mLabelMap[state.indoorMatchMode] || mLabelMap.clothing, viewW * 0.5, 105);
       ctx.restore();
     }
 
@@ -1469,7 +1509,7 @@ export function renderArFrame({
       ctx.restore();
     });
 
-    // E) 敵軍、喪屍母巢、載具與真人玩家標籤（含 15m 近距輕量瞄準框與敵怪開火視覺）
+    // E) 敵軍、喪屍母巢、載具與真人玩家標籤（含對戰房 FFA/TDM 陣營標記與 15m 近距輕量瞄準框）
     projectedTargets.forEach((t) => {
       if (t.dead || !Number.isFinite(t.sx) || !Number.isFinite(t.sy)) return;
 
@@ -1564,7 +1604,6 @@ export function renderArFrame({
             finally { ctx.restore(); }
           }
 
-          // ── 敵怪開火槍口火光與射向玩家的曳光彈道（無敵模式下也清楚可見） ──
           if (isFiringNow && !isMeleeMob) {
             const mx = t.sx;
             const my = y + t.h * 0.36;
@@ -1662,7 +1701,6 @@ export function renderArFrame({
         const hasHelmet = (t.raw.helmetHp || 0) > 0;
         const isPlayerFiring = !t.isTest && (now < (t.raw.localFireUntil || 0) || (t.raw.lastFireAt && (now - t.raw.lastFireAt) < 750));
 
-        // 15m 內近距真人不畫假人頭像（避免擋住鏡頭前的真人），但保留瞄準角框、血條與頭頂勳章
         if (t.isTest) {
           if (!chars3DActive) {
             drawPixelMob(ctx, {
@@ -1732,7 +1770,10 @@ export function renderArFrame({
           ctx.restore();
         }
 
-        const col = t.isAlly ? PARTY_COLORS.ally : (hasShield ? PARTY_COLORS.shield : (t.aiSnapped ? "#2ef2b8" : pTheme.main));
+        const isTdmRoom = inCustomRoom && state.customRoom?.mode === "tdm";
+        const col = t.isAlly
+          ? PARTY_COLORS.ally
+          : (hasShield ? PARTY_COLORS.shield : (t.aiSnapped ? "#2ef2b8" : pTheme.main));
         const cLen = Math.max(4, Math.min(14, t.w * 0.28));
         ctx.strokeStyle = col;
         ctx.lineWidth = (t.aiSnapped || (!t.isAlly && adrAOn) || t.isAlly) ? 2.2 : 1.6;
@@ -1761,7 +1802,6 @@ export function renderArFrame({
         if (hasArmor) { ctx.fillStyle = "#38bdf8"; ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp((t.raw.armorHp || 0) / 200, 0, 1), 3); topBarY -= 4; }
         if (t.raw.riotActive && (t.raw.riotHp || 0) > 0) { ctx.fillStyle = PARTY_COLORS.shield; ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 3); topBarY -= 4; }
 
-        // 名字上方顯示玩家配戴的成就勳章
         const eqMedal = !t.isTest && t.raw.equippedMedal ? getMedalMeta(t.raw.equippedMedal) : null;
         if (eqMedal) {
           const mTxt = `${eqMedal.icon} ${eqMedal.name}`;
@@ -1793,7 +1833,14 @@ export function renderArFrame({
         ctx.font = "bold 10px sans-serif";
         ctx.textAlign = "center";
         const nameCol = isPlayerFiring ? "#fde047" : (t.isAlly ? "#e0f2fe" : pTheme.text);
-        const prefix = t.isAlly ? "[隊] " : (t.raw.inExtraction ? "🌲 " : (t.aiSnapped ? (t.clothingMatchPct > 0 ? "👕 " : "🤖 ") : ""));
+        let prefix = "";
+        if (isTdmRoom) {
+          prefix = t.raw.customRoomTeam === "red" ? "[紅] " : (t.raw.customRoomTeam === "blue" ? "[藍] " : "[房] ");
+        } else if (inCustomRoom) {
+          prefix = "[FFA] ";
+        } else {
+          prefix = t.isAlly ? "[隊] " : (t.raw.inExtraction ? "🌲 " : (t.aiSnapped ? (t.clothingMatchPct > 0 ? "👕 " : "🤖 ") : ""));
+        }
         const elevTag = !isIndoorMode && Math.abs(t.elevDiffM || 0) >= 2 ? ` [⛰️${t.elevDiffM > 0 ? "+" : ""}${Math.round(t.elevDiffM)}m]` : "";
         const shMark = t.raw.npcSafe ? " 💬任務保護" : (hasShield ? " 🛡️" : "");
         const helmMark = hasHelmet ? " 🪖" : "";
@@ -1802,7 +1849,7 @@ export function renderArFrame({
         const fireMark = isPlayerFiring ? " 🔥開火" : "";
         drawOutlinedText(ctx, `${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")}${elevTag}${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2, nameCol);
         const distLabel = t.aiSnapped && t.aiDistM
-          ? `${t.aiDistM.toFixed(1)}m · ${t.clothingMatchPct > 0 ? `穿著 ${t.clothingMatchPct}%` : "AI鎖定"}`
+          ? `${t.aiDistM.toFixed(1)}m · ${t.clothingMatchPct > 0 ? `特徵 ${t.clothingMatchPct}%` : "AI鎖定"}`
           : `${Math.round(t.dist)}m${!t.isTest && (t.raw.accuracy || 0) >= 18 ? ` (±${Math.round(t.raw.accuracy)}m)` : ""}`;
         drawOutlinedText(ctx, distLabel, t.sx, y + t.h + 12, col);
       } catch (_) {} finally { ctx.restore(); }
