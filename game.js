@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 1/2]
-// 1. 串接前鏡頭自拍即時預覽、3 秒倒數快門、配件色塊建檔與關窗自動還原後置戰場鏡頭
-// 2. 新增連發震動 90ms 節流與小雷達變動／250ms 降頻狀態，徹底改善射擊與換彈期間掉幀卡頓
-// 3. 嚴格封堵室內跨樓層射擊、手榴彈／閃光彈／火箭穿地板傷害，完整保留任務／勳章／復活針與個人 30 分鐘冷卻
+// 1. 串接自訂對戰房 (custom_room.js)：完全位面隔離、FFA/TDM 敵我判定、禁爆裂物鎖定、房內計分與 5 秒快復活
+// 2. 串接前鏡頭自拍即時預覽、3 秒倒數快門、配件色塊建檔與關窗自動還原後置戰場鏡頭
+// 3. 保留連發震動 90ms 節流、小雷達降頻、室內跨樓層封堵、任務／勳章／復活針與個人 30 分鐘冷卻
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -44,6 +44,12 @@ import {
   isNpcSafeModeActive, hasActiveTestVehicle,
   getActiveMissionTracker, abandonActiveMission,
 } from "./dungeon.js?v=11.0";
+import {
+  initCustomRoom, openCustomRoomModal, joinCustomRoom, leaveCustomRoom,
+  stepCustomRoom, recordCustomRoomKill, parseCustomRoomInviteFromUrl,
+  isCustomRoomActive, isCustomRoomPlaying, isCustomRoomNoExplosives,
+  isSameCustomRoomPlane, isCustomRoomAlly,
+} from "./custom_room.js?v=11.0";
 import {
   initMissionsUi, openMissionsModal, ensureMissionsState,
   recordMissionProgress, updateMissionBadgeDom, getMedalMeta, computeMedalPerks,
@@ -134,6 +140,7 @@ import {
 
 // ── V11 新增常數（不刪減 state.js 既有匯入，就地覆蓋規則值） ──
 const PVP_MANUAL_RESPAWN_MS = 10 * 1000;
+const CUSTOM_ROOM_RESPAWN_MS = 5 * 1000;
 const GRENADE_POST_LAND_FUSE_MS = 2000;
 const BLAST_BASE_SEC = 2.5;
 const GUEST_EXPIRE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -146,6 +153,7 @@ void RESPAWN_MS;
 let acLedger = null;
 let acLoadingCloud = false;
 let pendingCqbInvite = false;
+let pendingCustomRoomCode = "";
 
 let db = null, auth = null, fb = null;
 let unsubPlayers = null, unsubSelfSession = null, unsubHitEvents = null;
@@ -553,7 +561,7 @@ function updateStashCoinBankUi() {
 }
 
 function isStashBankLocked(now = nowMs()) {
-  if (state.inDungeon) { showToast("🚫 副本與突圍進行中禁止存取倉庫遊戲幣", 1800); return true; }
+  if (state.inDungeon || isCustomRoomActive(state)) { showToast("🚫 副本、突圍與對戰房進行中禁止存取倉庫遊戲幣", 1800); return true; }
   if (now < (state.stashCombatLockUntil || 0)) {
     showToast(`🔒 倉庫受擊鎖定中（剩 ${fmtMMSS(state.stashCombatLockUntil - now)}）`, 1800);
     return true;
@@ -592,9 +600,9 @@ function withdrawStashCoins() {
   updateStashCoinBankUi(); updateHudDom(); syncSelf(true);
 }
 
-// ── PvP 死亡機率掉落（10%～30% 身上遊戲幣與包包物品；榮譽幣與榮譽幣購買物免掉落） ──
+// ── PvP 死亡機率掉落（10%～30% 身上遊戲幣與包包物品；對戰房與榮譽幣物免掉落） ──
 function applyPvpDeathDrop() {
-  if (state.devTestMode || state.inDungeon) return { lostCoins: 0, lostItems: 0 };
+  if (state.devTestMode || state.inDungeon || isCustomRoomActive(state)) return { lostCoins: 0, lostItems: 0 };
   const dropRate = 0.10 + Math.random() * 0.20;
   const wallet = Math.max(0, Math.floor(Number(state.coins || 0)));
   const lostCoins = wallet > 0 ? Math.floor(wallet * dropRate) : 0;
@@ -1065,6 +1073,10 @@ function renderSpaceScanUi(scanSt = getSpaceScanState()) {
 
 function openSpaceScanModal(launchConfig) {
   if (!launchConfig) return;
+  if (isCustomRoomActive(state)) {
+    showToast("⚔️ 自訂對戰房進行中，請先離開房間再參與副本或快速戰鬥", 2000);
+    return;
+  }
   if (launchConfig.kind === "quick" || launchConfig.kind === "skirmish" || launchConfig.kind === "zombie") {
     if (state.inDungeon) { showToast("🚫 副本進行中無法啟動快速戰鬥", 1800); return; }
     if (isSkirmishActive()) { showToast("⚡ 遭遇戰進行中", 1600); return; }
@@ -1306,29 +1318,34 @@ const isManualUnlockableShield = (now = nowMs()) => Boolean(state.shieldOn && !s
 function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "torso", opts = {}) {
   const now = nowMs();
   if (!state.inGame || state.manualRevivePending || now < state.deadUntil || (state.inDungeon && state.dungeon?.spectating)) return;
-  if (state.devTestMode && state.devGodMode) {
+  const inCustomRoom = isCustomRoomActive(state);
+  if (opts.isPvp && inCustomRoom && !isCustomRoomPlaying(state)) return;
+
+  if (!opts.isCustomRoomOob && state.devTestMode && state.devGodMode) {
     if (now - lastGodBlockSfxMs >= 420) {
       lastGodBlockSfxMs = now;
       playTone("ricochet");
     }
     return;
   }
-  if (isProtectionActive(now)) return;
-  if (opts.isPvp && (isNpcSafeModeActive() || isSelfInRandomZombie())) return;
-  if (state.inCover && !state.peeking && !opts.isExplosive) return;
+  if (!opts.isCustomRoomOob && isProtectionActive(now)) return;
+  if (opts.isPvp && !inCustomRoom && (isNpcSafeModeActive() || isSelfInRandomZombie())) return;
+  if (!opts.isCustomRoomOob && state.inCover && !state.peeking && !opts.isExplosive) return;
 
   const maxArm = state.maxArmorHp || MAX_ARMOR_HP;
   const wasFullHpAndArmor = state.hp >= MAX_HP && (state.armorHp ?? 0) >= maxArm;
 
-  if (opts.isPvp) {
+  if (opts.isPvp && !inCustomRoom) {
     state.stashCombatLockUntil = Math.max(state.stashCombatLockUntil, now + STASH_COMBAT_LOCK_MS);
     state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
-  } else if (!opts.fromTestVehicle && !state.dungeon?.site?.isTest) {
+  } else if (!inCustomRoom && !opts.fromTestVehicle && !state.dungeon?.site?.isTest) {
     state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
   }
 
   let dmg = Math.max(1, Math.round(rawDmg));
-  if (state.riotActive && state.riotHp > 0 && now >= state.riotBrokenUntil) {
+  if (opts.isCustomRoomOob) {
+    dmg = MAX_HP + 50;
+  } else if (state.riotActive && state.riotHp > 0 && now >= state.riotBrokenUntil) {
     const blocked = Math.min(state.riotHp, Math.round(dmg * 0.85));
     state.riotHp -= blocked; dmg = Math.max(1, dmg - blocked); playTone("ricochet"); triggerHaptic("shield_hit");
     if (state.riotHp <= 0) {
@@ -1370,14 +1387,14 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
 
   if (state.hp <= 0) {
     let endedQuickLabel = "";
-    if (!state.inDungeon && (isSkirmishActive() || isZombieHordeActive())) {
+    if (!state.inDungeon && !inCustomRoom && (isSkirmishActive() || isZombieHordeActive())) {
       endedQuickLabel = isZombieHordeActive() ? "喪屍圍城" : "遭遇戰";
       abandonActiveMission(state);
       state.dungeonEnemies = (state.dungeonEnemies || []).filter((m) => m && !m.isSkirmishMob && !m.isZombieHordeMob);
     }
 
-    if (!state.inDungeon && (opts.fromTestVehicle || hasActiveTestVehicle())) { restoreTestVehicleSession(false); return; }
-    if (!state.dungeon?.site?.isTest) state.deaths += 1;
+    if (!state.inDungeon && !inCustomRoom && (opts.fromTestVehicle || hasActiveTestVehicle())) { restoreTestVehicleSession(false); return; }
+    if (!state.dungeon?.site?.isTest && !inCustomRoom) state.deaths += 1;
     state.firing = false; state.riotActive = false; state.ironSightActive = false;
     state.heldThrowable = null; state.fragEquipped = false; state.rocketEquipped = false;
     clearReloadState();
@@ -1387,6 +1404,30 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
       state.dungeonDownOrigin = { lat: state.lat, lng: state.lng };
       state.dungeon.wipeEndAt = now + DUNGEON_DOWN_WAIT_MS;
       showToast(`💀 你在副本中倒地！等待救援 30 秒（移動超過 ${DUNGEON_DOWN_MOVE_EXIT_M}m 判定退出）`, 3200);
+    } else if (inCustomRoom) {
+      state.deadUntil = now + CUSTOM_ROOM_RESPAWN_MS;
+      state.manualRevivePending = true;
+      if (opts.isCustomRoomOob) {
+        recordCustomRoomKill("", state.uid);
+        state.lastKillerTaunt = null;
+        showDeathTauntCard(null);
+        showToast("🚨 超出對戰房範圍超過 8 秒判定陣亡！5 秒後請返回範圍內點擊復活", 2800);
+      } else {
+        if (opts.isPvp && opts.fromUid) recordCustomRoomKill(opts.fromUid, state.uid);
+        const killerObj = opts.fromUid ? state.enemies.get(opts.fromUid) : null;
+        const kt = killerObj?.killTaunt || { stickerId: KILL_TAUNT_STICKERS[0].id, text: "太輕鬆了" };
+        state.lastKillerTaunt = opts.isPvp
+          ? {
+              killerName: attackerName || killerObj?.codename || "房內對手",
+              weaponName: opts.weaponName || "",
+              stickerId: kt.stickerId || KILL_TAUNT_STICKERS[0].id,
+              text: kt.text || "太輕鬆了",
+              medalId: killerObj?.equippedMedal || "",
+            }
+          : null;
+        showDeathTauntCard(state.lastKillerTaunt);
+        showToast(`⚔️ 對戰房陣亡（遭 ${attackerName} 擊倒）！5 秒後請手動點擊復活`, 2400);
+      }
     } else {
       state.deadUntil = now + PVP_MANUAL_RESPAWN_MS;
       state.manualRevivePending = true;
@@ -1539,6 +1580,10 @@ function startReload() {
 }
 
 function equipThrowable(type) {
+  if (type === "frag" && isCustomRoomNoExplosives(state)) {
+    showToast("🚫 此對戰房已禁止爆裂重武與手榴彈", 1600);
+    return;
+  }
   const labelMap = { flash: "⚡ 閃光彈", smoke: "💨 煙霧彈", frag: "💣 破片手榴彈" };
   const qt = state.quickThrowables || (state.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
   if (!state.devTestMode && (qt[type] || 0) <= 0) {
@@ -1620,6 +1665,9 @@ function computeLauncherSolution(weapon, now, applyScatter = false) {
 
 function throwGrenade(type) {
   const now = nowMs();
+  const inCustomRoom = isCustomRoomActive(state);
+  if (inCustomRoom && !isCustomRoomPlaying(state)) { showToast("⏳ 對戰房尚未開戰，請等待房主點擊開始對戰", 1500); return false; }
+  if (type === "frag" && isCustomRoomNoExplosives(state)) { showToast("🚫 此對戰房已禁止爆裂重武與手榴彈", 1600); return false; }
   if (isProtectionActive(now)) { showToast("🛡️ 自動保護啟動中，無法投擲", 1400); return false; }
   if (state.inCover && !state.peeking) { showToast("🧱 遮蔽物隱蔽中，請伸出手機露頭後再投擲", 1500); return false; }
   const qt = state.quickThrowables || (state.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
@@ -1644,10 +1692,11 @@ function throwGrenade(type) {
   };
   state.flyingGrenades.push(grenObj);
 
-  if (!isNpcSafeModeActive() && !isSelfInRandomZombie()) {
+  if (inCustomRoom || (!isNpcSafeModeActive() && !isSelfInRandomZombie())) {
     state.enemies.forEach((e, uid) => {
-      if (!e || (e.deadUntil || 0) > now || e.npcSafe || e.inRandomZombie) return;
-      if (!isSameExtractionPlane(e.inExtraction, e.extractionSiteId)) return;
+      if (!e || (e.deadUntil || 0) > now) return;
+      if (!isSameCustomRoomPlane(state, e)) return;
+      if (!inCustomRoom && (e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
       if (state.aiMode === "indoor" && Math.round(Number(e.floor ?? 1)) !== myFloor) return;
       if (distMeters(sol.lat, sol.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng) <= 55) {
         sendPvpGrenadeVisualEvent(uid, grenObj);
@@ -1674,7 +1723,9 @@ function getMedalMobDmgMult(mob) {
 function fireOneShot() {
   const now = nowMs();
   const ac = getAcLockState();
+  const inCustomRoom = isCustomRoomActive(state);
   if (ac.locked) { showToast(ac.reason, 1600); state.firing = false; return; }
+  if (inCustomRoom && !isCustomRoomPlaying(state)) { showToast("⏳ 對戰房尚未開戰，請等待房主點擊開始對戰", 1500); state.firing = false; return; }
   if (isProtectionActive(now)) { showToast("🛡️ 自動保護啟動中，無法開火", 1400); state.firing = false; return; }
   if (state.inCover && !state.peeking) { showToast("🧱 遮蔽物隱蔽中，請伸出手機露頭後再開火", 1500); state.firing = false; return; }
   if (state.manualRevivePending || now < state.deadUntil || (state.inDungeon && state.dungeon?.spectating)) { state.firing = false; return; }
@@ -1695,6 +1746,11 @@ function fireOneShot() {
   const myFloor = getSelfFloor();
 
   if (state.rocketEquipped || isLauncherWeapon(w)) {
+    if (isCustomRoomNoExplosives(state)) {
+      showToast("🚫 此對戰房已禁止爆裂重武與手榴彈", 1600);
+      state.firing = false;
+      return;
+    }
     if (state.pumpReloadActive && state.reloadingUntil > now && (state.ammo[state.weaponIdx] || 0) >= 1) {
       clearReloadState();
       if (w.reloadType === "revolver_gl") playReloadStage("gl_close");
@@ -1910,10 +1966,14 @@ function fireOneShot() {
         setTimeout(() => { tgt.hp = 100; if (tgt.id === "tgt_2") tgt.riotHp = 180; tgt._resetting = false; }, 2000);
       }
     } else {
-      if (isSelfInRandomZombie() || bestHit.raw.inRandomZombie) { blockedCoopPvpTip = true; continue; }
-      if (!isSameExtractionPlane(bestHit.raw.inExtraction, bestHit.raw.extractionSiteId)) continue;
+      if (!isSameCustomRoomPlane(state, bestHit.raw)) continue;
+      if (inCustomRoom && isCustomRoomAlly(state, bestHit.raw)) continue;
+      if (!inCustomRoom) {
+        if (isSelfInRandomZombie() || bestHit.raw.inRandomZombie) { blockedCoopPvpTip = true; continue; }
+        if (!isSameExtractionPlane(bestHit.raw.inExtraction, bestHit.raw.extractionSiteId)) continue;
+        if (isNpcSafeModeActive() || bestHit.raw.npcSafe) { blockedNpcSafeTip = true; continue; }
+      }
       if (!isSameIndoorCqbPlane(bestHit.raw.inIndoorCqb)) { blockedWallTip = true; continue; }
-      if (isNpcSafeModeActive() || bestHit.raw.npcSafe) { blockedNpcSafeTip = true; continue; }
       const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT));
       if (!playedHitSound) {
         playTone(zone === "head" ? "headshot" : "hit");
@@ -1956,7 +2016,9 @@ function fireOneShot() {
 
   pvpBatch.forEach((info, targetUid) => {
     state.hitBatched += 1;
-    state.shieldLockUntil = Math.max(state.shieldLockUntil, now + (info.dmg >= info.hpEst ? SHIELD_KILL_LOCK_MS : SHIELD_HIT_LOCK_MS));
+    if (!inCustomRoom) {
+      state.shieldLockUntil = Math.max(state.shieldLockUntil, now + (info.dmg >= info.hpEst ? SHIELD_KILL_LOCK_MS : SHIELD_HIT_LOCK_MS));
+    }
     sendPvpHitEvent(targetUid, info.dmg, info.head, info.zone, { weaponName: w.name });
   });
 
@@ -1991,6 +2053,7 @@ function applyFlashEffectToSelf(srcLat, srcLng, now, attackerLabel = "") {
 function stepProjectiles(now) {
   const selfIndoor = state.aiMode === "indoor";
   const myFloor = getSelfFloor();
+  const inCustomRoom = isCustomRoomActive(state);
   const applyExplosiveToMob = (m, rawDmg) => {
     if (!m || m.hp <= 0 || rawDmg <= 0) return;
     if (m.isNest && m.invulnerable) return;
@@ -2036,28 +2099,34 @@ function stepProjectiles(now) {
       state.smokes.push({ lat: g.lat, lng: g.lng, endAt: now + SMOKE_DURATION_MS }); playTone("smoke");
     } else if (g.type === "frag") {
       state.explosions.push({ lat: g.lat, lng: g.lng, startMs: now, endMs: now + 540 }); playTone("explosion"); triggerHaptic("explosion");
-      const v9 = getV9SceneEntities();
-      (v9.vehicles || []).slice().forEach((veh) => {
-        if (gIndoor && Math.round(Number(veh.floor ?? 1)) !== gFloor) return;
-        const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, veh.lat, veh.lng), FRAG_BLAST_M, 85, 22);
-        if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
-      });
-      state.dungeonEnemies.forEach((m) => {
-        if (m.hp <= 0) return;
-        if (gIndoor && Math.round(Number(m.floor ?? 1)) !== gFloor) return;
-        const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, m.lat, m.lng), FRAG_BLAST_M, 95, 24);
-        applyExplosiveToMob(m, dmg);
-      });
-      if (!isNpcSafeModeActive() && !isSelfInRandomZombie()) {
+      if (!inCustomRoom) {
+        const v9 = getV9SceneEntities();
+        (v9.vehicles || []).slice().forEach((veh) => {
+          if (gIndoor && Math.round(Number(veh.floor ?? 1)) !== gFloor) return;
+          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, veh.lat, veh.lng), FRAG_BLAST_M, 85, 22);
+          if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
+        });
+        state.dungeonEnemies.forEach((m) => {
+          if (m.hp <= 0) return;
+          if (gIndoor && Math.round(Number(m.floor ?? 1)) !== gFloor) return;
+          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, m.lat, m.lng), FRAG_BLAST_M, 95, 24);
+          applyExplosiveToMob(m, dmg);
+        });
+      }
+      if (inCustomRoom || (!isNpcSafeModeActive() && !isSelfInRandomZombie())) {
         state.enemies.forEach((e, uid) => {
-          if (!e || (e.deadUntil || 0) > now || e.npcSafe || e.inRandomZombie || isAllyPlayer(e, state)) return;
-          if (!isSameExtractionPlane(e.inExtraction, e.extractionSiteId) || !isSameIndoorCqbPlane(e.inIndoorCqb)) return;
+          if (!e || (e.deadUntil || 0) > now) return;
+          if (!isSameCustomRoomPlane(state, e)) return;
+          const isAlly = inCustomRoom ? isCustomRoomAlly(state, e) : isAllyPlayer(e, state);
+          if (isAlly) return;
+          if (!inCustomRoom && (e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
+          if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
           const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
           if (isWallBlockedBetweenCoords(g.lat, g.lng, eLat, eLng, gIndoor, Boolean(e.inIndoorCqb), gFloor, e.floor ?? 1)) return;
           const distE = distMeters(g.lat, g.lng, eLat, eLng);
           const dmg = calcShapedBlastDamage(distE, FRAG_BLAST_M, 95, 22);
           if (dmg > 0) {
-            state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+            if (!inCustomRoom) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
             sendPvpHitEvent(uid, dmg, false, "torso", { isExplosive: true, isFragGrenade: true, weaponName: "破片手榴彈", blastLat: g.lat, blastLng: g.lng });
           }
         });
@@ -2073,17 +2142,21 @@ function stepProjectiles(now) {
       }
     } else {
       playTone("flash");
-      state.dungeonEnemies.forEach((m) => {
-        if (gIndoor && Math.round(Number(m.floor ?? 1)) !== gFloor) return;
-        if (m.hp > 0 && !m.isNest && distMeters(g.lat, g.lng, m.lat, m.lng) <= FLASH_RADIUS_M) {
-          m.stunUntil = now + 4500;
-          if (m.chargeEndAt) { m.chargeEndAt = 0; showToast("⚡ 閃光彈成功中斷首領大招蓄力！", 2000); }
-        }
-      });
-      if (!isNpcSafeModeActive() && !isSelfInRandomZombie()) {
+      if (!inCustomRoom) {
+        state.dungeonEnemies.forEach((m) => {
+          if (gIndoor && Math.round(Number(m.floor ?? 1)) !== gFloor) return;
+          if (m.hp > 0 && !m.isNest && distMeters(g.lat, g.lng, m.lat, m.lng) <= FLASH_RADIUS_M) {
+            m.stunUntil = now + 4500;
+            if (m.chargeEndAt) { m.chargeEndAt = 0; showToast("⚡ 閃光彈成功中斷首領大招蓄力！", 2000); }
+          }
+        });
+      }
+      if (inCustomRoom || (!isNpcSafeModeActive() && !isSelfInRandomZombie())) {
         state.enemies.forEach((e, uid) => {
-          if (!e || (e.deadUntil || 0) > now || e.npcSafe || e.inRandomZombie) return;
-          if (!isSameExtractionPlane(e.inExtraction, e.extractionSiteId) || !isSameIndoorCqbPlane(e.inIndoorCqb)) return;
+          if (!e || (e.deadUntil || 0) > now) return;
+          if (!isSameCustomRoomPlane(state, e)) return;
+          if (!inCustomRoom && (e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
+          if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
           const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
           if (isWallBlockedBetweenCoords(g.lat, g.lng, eLat, eLng, gIndoor, Boolean(e.inIndoorCqb), gFloor, e.floor ?? 1)) return;
           if (distMeters(g.lat, g.lng, eLat, eLng) <= FLASH_RADIUS_M) sendPvpFlashEvent(uid, g.lat, g.lng);
@@ -2104,27 +2177,33 @@ function stepProjectiles(now) {
 
     state.explosions.push({ lat: rk.lat, lng: rk.lng, startMs: now, endMs: now + 620 }); playTone("explosion"); triggerHaptic("explosion");
     const blastR = rk.isGl ? 10 : ROCKET_BLAST_M, vehMax = rk.isGl ? 110 : 185, mobMax = rk.isGl ? 105 : 130;
-    const v9 = getV9SceneEntities();
-    (v9.vehicles || []).slice().forEach((veh) => {
-      if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) return;
-      const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, veh.lat, veh.lng), blastR, vehMax, 38);
-      if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
-    });
-    state.dungeonEnemies.forEach((m) => {
-      if (m.hp <= 0) return;
-      if (rkIndoor && Math.round(Number(m.floor ?? 1)) !== rkFloor) return;
-      const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, m.lat, m.lng), blastR, mobMax, 28);
-      applyExplosiveToMob(m, dmg);
-    });
-    if (!isNpcSafeModeActive() && !isSelfInRandomZombie()) {
+    if (!inCustomRoom) {
+      const v9 = getV9SceneEntities();
+      (v9.vehicles || []).slice().forEach((veh) => {
+        if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) return;
+        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, veh.lat, veh.lng), blastR, vehMax, 38);
+        if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
+      });
+      state.dungeonEnemies.forEach((m) => {
+        if (m.hp <= 0) return;
+        if (rkIndoor && Math.round(Number(m.floor ?? 1)) !== rkFloor) return;
+        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, m.lat, m.lng), blastR, mobMax, 28);
+        applyExplosiveToMob(m, dmg);
+      });
+    }
+    if (inCustomRoom || (!isNpcSafeModeActive() && !isSelfInRandomZombie())) {
       state.enemies.forEach((e, uid) => {
-        if (!e || (e.deadUntil || 0) > now || e.npcSafe || e.inRandomZombie || isAllyPlayer(e, state)) return;
-        if (!isSameExtractionPlane(e.inExtraction, e.extractionSiteId) || !isSameIndoorCqbPlane(e.inIndoorCqb)) return;
+        if (!e || (e.deadUntil || 0) > now) return;
+        if (!isSameCustomRoomPlane(state, e)) return;
+        const isAlly = inCustomRoom ? isCustomRoomAlly(state, e) : isAllyPlayer(e, state);
+        if (isAlly) return;
+        if (!inCustomRoom && (e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
+        if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
         const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
         if (isWallBlockedBetweenCoords(rk.lat, rk.lng, eLat, eLng, rkIndoor, Boolean(e.inIndoorCqb), rkFloor, e.floor ?? 1)) return;
         const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, eLat, eLng), blastR, mobMax, 24);
         if (dmg > 0) {
-          state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+          if (!inCustomRoom) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
           sendPvpHitEvent(uid, dmg, false, "torso", { isExplosive: true, blastType: rk.isGl ? "gl" : "rocket", weaponName: rk.isGl ? "40mm 榴彈" : "反裝甲火箭", blastLat: rk.lat, blastLng: rk.lng });
         }
       });
@@ -2144,9 +2223,9 @@ function stepProjectiles(now) {
 }
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 2/2]
-// 1. 綁定前鏡頭自拍即時預覽、前後鏡切換、4 種辨人模式切換與配件色塊掃描／清除事件
-// 2. 小雷達改採變動／250ms 智慧降頻重繪（射擊與換彈中放寬至 320ms），避免重複重繪 9 張 OSM 圖磚造成掉幀
-// 3. 敵怪攻擊嚴格限定同樓層、syncSelf(false, true) 開火精簡封包、HUD 10Hz 節流與 PvP 跨樓層命中攔截
+// 1. 串接 custom_room.js：同步 customRoomId／customRoomTeam、命中與手榴彈事件嚴格位面隔離、出界 8 秒判陣亡與 ?room= 邀請自動進房
+// 2. 綁定前鏡頭自拍即時預覽、前後鏡切換、4 種辨人模式切換與配件色塊掃描／清除事件
+// 3. 保留小雷達智慧降頻、敵怪同層攻擊、開火精簡封包、HUD 10Hz 節流與 PvP 跨樓層攔截
 // ==========================================================
 
 const MELEE_MOB_KIND_SET = new Set(["z_walker", "z_runner", "z_bloater", "z_brute", "wardog", "bomber", "berserker"]);
@@ -2164,6 +2243,10 @@ function playEnemyAttackSfx(mob, now) {
 // ── 副本進出、固定母巢 PvPvE、12H 1.5km 隨機合作 PvE、個人 30 分鐘冷卻與初／高階鑰匙彈窗 ──
 function openDungeonSiteModal(site) {
   if (!site) return;
+  if (isCustomRoomActive(state)) {
+    showToast("⚔️ 自訂對戰房進行中，請先離開房間再參與副本", 1800);
+    return;
+  }
   selectedDungeonSite = site;
   const now = nowMs(), v = getSiteVariant(site, now), st = getSiteStatus(site, state, now);
   const joinInfo = canJoinActiveSlot(site, state, now);
@@ -2269,6 +2352,7 @@ function openDungeonSiteModal(site) {
 
 async function enterDungeon(useKey = false, isJoin = false) {
   if (!selectedDungeonSite) return;
+  if (isCustomRoomActive(state)) { showToast("⚔️ 自訂對戰房進行中無法進入副本", 2000); return; }
   if (isSkirmishActive()) { showToast("⚡ 請先完成或撤出目前的遭遇戰再進入副本", 2000); return; }
   if (isZombieHordeActive()) { showToast("🧟 請先撤離目前的喪屍圍城再進入副本", 2000); return; }
   const site = selectedDungeonSite, now = nowMs(), v = getSiteVariant(site, now);
@@ -2422,6 +2506,10 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
 
 // ── Switch 左手 - 鍵一鍵退出分流（嚴格排除大型公園突圍與固定據點喪屍清剿；允許 12H 隨機合作 PvE） ──
 function handleGamepadExitDungeon() {
+  if (isCustomRoomActive(state)) {
+    openCustomRoomModal();
+    return true;
+  }
   if (isSkirmishActive() || isZombieHordeActive()) {
     abandonActiveMission(state);
     return true;
@@ -2600,6 +2688,7 @@ function stepPvpFloorDesyncCheck(now) {
 
   state.enemies.forEach((e, uid) => {
     if (!e || !e.online || (e.deadUntil || 0) > now || !e.inIndoorCqb) return;
+    if (!isSameCustomRoomPlane(state, e)) return;
     const eFloor = Math.round(Number(e.floor || 1));
     if (Math.abs(eFloor - myFloor) !== 1) return;
     const d = distMeters(state.lat, state.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng);
@@ -2659,6 +2748,7 @@ function revivePlayer(hp = MAX_HP, riotHp = getEffectiveRiotMaxHp()) {
   state.deadUntil = 0;
   state.manualRevivePending = false;
   state.dungeonDownOrigin = null;
+  state.customRoomOobUntil = 0;
   state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, now + FORCE_PROTECT_MS);
   if (state.inDungeon && state.dungeon) { state.dungeon.spectating = false; state.dungeon.wipeEndAt = 0; }
   $("death-overlay")?.classList.add("hidden"); $("dg-wipe-overlay")?.classList.add("hidden"); $("dg-spectate-bar")?.classList.add("hidden");
@@ -2855,10 +2945,12 @@ async function loadAndRenderRankModal(scope = "global") {
   }
 }
 
-// ── 玩家即時同步（開火快傳改為精簡戰鬥封包，不再深拷貝整包背包／倉庫／任務，徹底解決連發卡頓） ──
+// ── 玩家即時同步（含自訂對戰房位面 customRoomId / customRoomTeam） ──
 async function syncSelf(force = false, fastFire = false) {
   if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return;
   const now = nowMs();
+  const customRoomId = String(state.customRoomId || "");
+  const customRoomTeam = String(state.customRoomTeam || "");
 
   if (fastFire && !force) {
     if (now - lastFastSyncMs < 260) { state.syncSkipped += 1; return; }
@@ -2878,6 +2970,8 @@ async function syncSelf(force = false, fastFire = false) {
         riotActive: Boolean(state.riotActive),
         riotHp: Math.round(state.riotHp),
         weaponModel,
+        customRoomId,
+        customRoomTeam,
         lastFireAt: state.lastFireAt,
         fireSeq: state.fireSeq,
         fireToLat: Number.isFinite(state.lastFireToLat) ? state.lastFireToLat : null,
@@ -2936,7 +3030,8 @@ async function syncSelf(force = false, fastFire = false) {
           hp: Math.round(state.hp), armorHp: Math.round(state.armorHp),
           helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), bagTier: state.bagTier,
           riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
-          weaponModel, lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
+          weaponModel, customRoomId, customRoomTeam,
+          lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
           fireToLat, fireToLng, fireToFloor,
           fireSilenced: Boolean(state.lastFireSilenced),
           fireWeaponId: String(state.lastFireWeaponId || ""),
@@ -2981,7 +3076,8 @@ async function syncSelf(force = false, fastFire = false) {
           tierBlueprints: ensureTierBlueprints(), brokenBlueprints: Math.max(0, Number(state.brokenBlueprints || 0)),
           craftParts: ensureCraftPartsObj(), parts: state.parts, craftMats: state.craftMats,
           techStones: Math.max(0, Math.floor(state.techStones)),
-          weaponModel, lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
+          weaponModel, customRoomId, customRoomTeam,
+          lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
           fireToLat, fireToLng, fireToFloor,
           fireSilenced: Boolean(state.lastFireSilenced),
           fireWeaponId: String(state.lastFireWeaponId || ""),
@@ -3009,7 +3105,7 @@ async function syncSelf(force = false, fastFire = false) {
 }
 
 async function sendPvpHitEvent(targetUid, dmg, isHeadshot, hitZone = "torso", extra = {}) {
-  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || isSelfInRandomZombie()) return;
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
   const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
   try {
@@ -3023,13 +3119,14 @@ async function sendPvpHitEvent(targetUid, dmg, isHeadshot, hitZone = "torso", ex
       blastLat: Number.isFinite(extra.blastLat) ? extra.blastLat : null,
       blastLng: Number.isFinite(extra.blastLng) ? extra.blastLng : null,
       fromFloor: getSelfFloor(),
+      fromCustomRoomId: String(state.customRoomId || ""),
       fromInExtraction, fromExtractionSiteId, fromInRandomZombie: false, fromInIndoorCqb: state.aiMode === "indoor", ts: nowMs(),
     });
   } catch (_) {}
 }
 
 async function sendPvpKillCreditEvent(killerUid) {
-  if (!db || !fb?.addDoc || !fb?.collection || !killerUid || killerUid === state.uid) return;
+  if (!db || !fb?.addDoc || !fb?.collection || !killerUid || killerUid === state.uid || isCustomRoomActive(state)) return;
   try {
     await fb.addDoc(fb.collection(db, "hit_events"), {
       eventType: "pvp_kill",
@@ -3044,7 +3141,7 @@ async function sendPvpKillCreditEvent(killerUid) {
 }
 
 async function sendPvpGrenadeVisualEvent(targetUid, g) {
-  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || !g || isSelfInRandomZombie()) return;
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || !g || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
   const now = nowMs();
   const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
@@ -3056,6 +3153,7 @@ async function sendPvpGrenadeVisualEvent(targetUid, g) {
       fromUid: state.uid, fromName: state.codename, toUid: targetUid,
       gType: g.type, fromLat: g.fromLat, fromLng: g.fromLng, lat: g.lat, lng: g.lng,
       fromFloor: Number(g.floor ?? getSelfFloor()),
+      fromCustomRoomId: String(state.customRoomId || ""),
       pitch: g.pitch || 0,
       flightRemainMs, detonateRemainMs,
       startMs: g.startMs, landedAt: g.landedAt, detonateAt: g.detonateAt,
@@ -3065,13 +3163,14 @@ async function sendPvpGrenadeVisualEvent(targetUid, g) {
 }
 
 async function sendPvpFlashEvent(targetUid, lat, lng) {
-  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || isSelfInRandomZombie()) return;
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
   const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
   try {
     await fb.addDoc(fb.collection(db, "hit_events"), {
       eventType: "flash", fromUid: state.uid, fromName: state.codename, toUid: targetUid,
       lat, lng, fromFloor: getSelfFloor(),
+      fromCustomRoomId: String(state.customRoomId || ""),
       fromInExtraction, fromExtractionSiteId, fromInRandomZombie: false, fromInIndoorCqb: state.aiMode === "indoor", ts: nowMs(),
     });
   } catch (_) {}
@@ -3106,9 +3205,10 @@ function attachPlayersListener() {
       let localFireAudioAt = prev?.localFireAudioAt || 0;
 
       if (firedNow && state.inGame && (d.deadUntil || 0) <= now) {
-        const samePlane = isSameExtractionPlane(d.inExtraction, d.extractionSiteId)
+        const sameRoom = isSameCustomRoomPlane(state, d);
+        const samePlane = sameRoom
           && isSameIndoorCqbPlane(d.inIndoorCqb)
-          && (isSelfInRandomZombie() === Boolean(d.inRandomZombie));
+          && (isCustomRoomActive(state) || (isSameExtractionPlane(d.inExtraction, d.extractionSiteId) && (isSelfInRandomZombie() === Boolean(d.inRandomZombie))));
         if (samePlane && (now - localFireAudioAt) >= 220) {
           const dist = distMeters(state.lat, state.lng, d.lat ?? state.lat, d.lng ?? state.lng);
           const audibleR = d.fireSilenced ? 35 : 120;
@@ -3160,6 +3260,7 @@ function attachHitEventsListener() {
         }
 
         if (ev.eventType === "pvp_kill") {
+          if (isCustomRoomActive(state)) return;
           const daily = ensureDailyReset(state);
           const curPvpPts = Math.max(0, Number(daily.pvpKillPoints || 0));
           const addPts = Math.max(0, Math.min(Number(ev.pts || 3), PVP_DAILY_POINTS_CAP - curPvpPts));
@@ -3187,8 +3288,15 @@ function attachHitEventsListener() {
           return;
         }
 
-        if (isNpcSafeModeActive() || isSelfInRandomZombie() || ev.fromInRandomZombie) return;
-        if (!isSameExtractionPlane(ev.fromInExtraction, ev.fromExtractionSiteId)) return;
+        // 嚴格獨立位面隔離：房內與外界完全互不收發傷害、閃光彈與投擲物視覺
+        const myRoom = String(state.customRoomId || "");
+        const evRoom = String(ev.fromCustomRoomId || "");
+        if (myRoom !== evRoom) return;
+
+        if (!myRoom) {
+          if (isNpcSafeModeActive() || isSelfInRandomZombie() || ev.fromInRandomZombie) return;
+          if (!isSameExtractionPlane(ev.fromInExtraction, ev.fromExtractionSiteId)) return;
+        }
 
         const selfIndoor = state.aiMode === "indoor";
         const myFloor = getSelfFloor();
@@ -3262,7 +3370,7 @@ function handleToggleShieldButton() {
   if (state.vehicleShieldOn) { showToast("🚗 載具移動保護中（40~180 km/h），降速後自動解除", 1600); return; }
   if (now < state.forcedShieldUntil) { showToast(`🛡️ 強制保護中（剩 ${Math.ceil((state.forcedShieldUntil - now) / 1000)}s），無法關閉`, 1600); return; }
   if (!state.shieldOn) {
-    if (state.inDungeon) { showToast("🚫 副本進行中禁止開啟自動保護裝置", 1800); return; }
+    if (state.inDungeon || isCustomRoomActive(state)) { showToast("🚫 副本與對戰房進行中禁止開啟自動保護裝置", 1800); return; }
     if (now < state.shieldLockUntil) { showToast(`🔒 戰鬥鎖定中，剩餘 ${fmtMMSS(state.shieldLockUntil - now)} 才可開啟自動保護`, 2000); return; }
     state.shieldOn = true; showToast("🛡️ 已開啟自動保護裝置（點射擊鍵可快捷解除）", 1600);
   } else {
@@ -3289,7 +3397,7 @@ function syncRadialLayout() {
 function updateMissionTrackerDom(now) {
   const box = $("mission-tracker");
   if (!box) return;
-  const mt = (!state.inDungeon && !state.tutorial?.active) ? getActiveMissionTracker(state, now) : null;
+  const mt = (!state.inDungeon && !isCustomRoomActive(state) && !state.tutorial?.active) ? getActiveMissionTracker(state, now) : null;
   if (!mt) { box.classList.add("hidden"); return; }
   box.classList.remove("hidden");
   box.classList.toggle("is-bounty", mt.kind === "bounty");
@@ -3315,6 +3423,7 @@ function updateGamepadStatusDom(status = getGamepadStatus()) {
 
 function updateHudDom() {
   const now = nowMs();
+  const inCustomRoom = isCustomRoomActive(state);
   hudDirty = false;
   lastHudDomMs = now;
 
@@ -3399,16 +3508,27 @@ function updateHudDom() {
   if ($("hud-gps")) $("hud-gps").textContent = state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內";
   if ($("hud-heading")) $("hud-heading").textContent = `${String(Math.round(state.heading)).padStart(3, "0")}° ${cardinal(state.heading)} · ${Math.round(state.pitch)}°`;
   if ($("hud-online")) {
-    const flag = state.countryCode && state.countryCode !== "GLOBAL" ? `${getCountryFlag(state.countryCode)} ` : "";
-    $("hud-online").textContent = `${flag}分區 ${state.enemies.size + 1}`;
+    if (inCustomRoom) {
+      const rmCnt = Object.keys(state.customRoom?.players || {}).length || 1;
+      $("hud-online").textContent = `⚔️ 房 #${state.customRoomId} (${rmCnt}人)`;
+    } else {
+      const flag = state.countryCode && state.countryCode !== "GLOBAL" ? `${getCountryFlag(state.countryCode)} ` : "";
+      $("hud-online").textContent = `${flag}分區 ${state.enemies.size + 1}`;
+    }
+  }
+
+  const crBtn = $("btn-custom-room");
+  if (crBtn) {
+    crBtn.classList.toggle("hidden", Boolean(state.inDungeon));
+    crBtn.textContent = inCustomRoom ? `⚔️ 房 #${state.customRoomId}` : "⚔️ 對戰房";
   }
 
   const skBtn = $("btn-skirmish");
   if (skBtn) {
     const quickActive = isSkirmishActive() || isZombieHordeActive();
-    skBtn.classList.toggle("hidden", Boolean(state.inDungeon));
+    skBtn.classList.toggle("hidden", Boolean(state.inDungeon || inCustomRoom));
     skBtn.classList.remove("exhausted");
-    skBtn.disabled = quickActive || Boolean(state.inDungeon);
+    skBtn.disabled = quickActive || Boolean(state.inDungeon || inCustomRoom);
     skBtn.textContent = quickActive ? "⚡ 快速戰鬥中" : "⚡ 快速戰鬥";
   }
 
@@ -3460,7 +3580,7 @@ function updateHudDom() {
   if (btnShieldSet) {
     if (state.vehicleShieldOn) { btnShieldSet.disabled = true; btnShieldSet.textContent = `🚗 載具自動保護中 (${Math.round(state.speedKmh)} km/h)`; }
     else if (now < state.forcedShieldUntil) { btnShieldSet.disabled = true; btnShieldSet.textContent = `🛡️ 強制保護中（剩 ${Math.ceil((state.forcedShieldUntil - now) / 1000)}s）`; }
-    else if (state.inDungeon) { btnShieldSet.disabled = true; btnShieldSet.textContent = "🔒 自動保護（副本中禁止開啟）"; }
+    else if (state.inDungeon || inCustomRoom) { btnShieldSet.disabled = true; btnShieldSet.textContent = inCustomRoom ? "🔒 自動保護（對戰房中禁止開啟）" : "🔒 自動保護（副本中禁止開啟）"; }
     else if (!state.shieldOn && now < state.shieldLockUntil) { btnShieldSet.disabled = true; btnShieldSet.textContent = `🔒 戰鬥未脫離（剩 ${fmtMMSS(state.shieldLockUntil - now)}）`; }
     else { btnShieldSet.disabled = false; btnShieldSet.textContent = state.shieldOn ? "🛡️ 自動保護：已開啟（點此關閉）" : "🛡️ 自動保護：已關閉（點此開啟）"; }
   }
@@ -3472,7 +3592,7 @@ function updateHudDom() {
       shieldBanner.textContent = manualUnlock
         ? "🛡️ 自動保護啟動中 · 點擊射擊鍵可快捷解除"
         : (forceSec > 0 ? `🛡️ 強制保護啟動中（剩 ${forceSec}s）· 已鎖定開火與投擲` : "🛡️ 載具保護啟動中 · 已鎖定開火與投擲");
-    } else if (npcSafe) {
+    } else if (npcSafe && !inCustomRoom) {
       shieldBanner.classList.remove("hidden");
       shieldBanner.textContent = "💬 NPC 對話／任務進行中 · PvP 免互射保護";
     } else shieldBanner.classList.add("hidden");
@@ -3627,6 +3747,7 @@ async function enterBattlefield(isGoogle = false) {
   state.codename = nameCheck.codename;
   state.isDevChen = state.codename.trim().toLowerCase() === "chen";
   state.devTestMode = false; state.devGodMode = false; state.devBackupSnapshot = null; state.testVehicleSnapshot = null; state.testRoadSnapshot = null;
+  state.customRoomId = ""; state.customRoomTeam = ""; state.customRoom = null; state.customRoomOobUntil = 0;
   state.isGoogle = isGoogle; state.sessionId = generateSessionId(); state.loginTs = nowMs(); state.acViolations = 0;
   state.lastDamagedAt = 0; state.hpRegenActive = false; state.floor = 1; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
   state.manualRevivePending = false; state.deadUntil = 0; state.pvpFloorDesyncCandidate = null; state.dungeonDownOrigin = null;
@@ -3675,7 +3796,15 @@ async function enterBattlefield(isGoogle = false) {
   lastGeoCheckMs = nowMs();
   startTutorial(false);
 
-  if (pendingCqbInvite) {
+  if (pendingCustomRoomCode) {
+    const targetCode = pendingCustomRoomCode;
+    pendingCustomRoomCode = "";
+    setTimeout(() => {
+      if (state.inGame && !state.inDungeon) {
+        joinCustomRoom(targetCode).then((ok) => { if (ok) openCustomRoomModal(); });
+      }
+    }, 900);
+  } else if (pendingCqbInvite) {
     pendingCqbInvite = false;
     setTimeout(() => { if (state.inGame && !state.inDungeon) applyAutoEnvMode({ silent: false }); }, 800);
   }
@@ -3683,6 +3812,7 @@ async function enterBattlefield(isGoogle = false) {
 
 async function logoutToLobby(isKicked = false) {
   await stopClothingScanPreview(false);
+  if (isCustomRoomActive(state)) await leaveCustomRoom(isKicked);
   if (state.vrMode) setVrMode(false, false);
   hideVrRightEyeMirrors();
   resetSplitAim(state);
@@ -3717,6 +3847,7 @@ function mainLoop(ts) {
   if (state.loginTs > 0 && now - state.loginTs >= 180000) trackFunnelStep("stay_3min");
 
   stepGamepad(state, dt, now);
+  stepCustomRoom(now);
 
   if (getSpaceScanState().active) {
     const scanSt = stepSpaceScan360(now);
@@ -3868,15 +3999,19 @@ function mainLoop(ts) {
     e.dispLng = (e.dispLng ?? e.lng) + (e.lng - (e.dispLng ?? e.lng)) * Math.min(1, dt * 8);
   });
 
-  stepProjectiles(now); stepAirdropSpawner(state.lat, state.lng, state.inDungeon, now);
-  stepDungeonAi(now, dt); stepV9Scene(state, now, dt);
+  stepProjectiles(now);
+  if (!isCustomRoomActive(state)) {
+    stepAirdropSpawner(state.lat, state.lng, state.inDungeon, now);
+    stepDungeonAi(now, dt);
+    stepV9Scene(state, now, dt);
+  }
 
   if ($("riot-overlay")) $("riot-overlay").style.opacity = state.riotActive ? "1" : "0";
   if ($("hurt-overlay")) $("hurt-overlay").style.opacity = now < state.hurtUntil ? "1" : "0";
   if ($("flash-overlay")) $("flash-overlay").style.opacity = now < state.flashBlindUntil ? String(clamp((state.flashBlindUntil - now) / (BLAST_BASE_SEC * 1000), 0, 1)) : "0";
   if ($("smoke-fog-overlay")) $("smoke-fog-overlay").style.opacity = state.smokes.some((s) => distMeters(state.lat, state.lng, s.lat, s.lng) <= SMOKE_RADIUS_M) ? "0.94" : "0";
 
-  const sites = getAllDungeonSites();
+  const sites = isCustomRoomActive(state) ? [] : getAllDungeonSites();
   renderArFrame({
     state, now, dt, weapon: w, zoom: getCurrentZoom(), acLock: getAcLockState(),
     isSpectating: Boolean(state.inDungeon && state.dungeon?.spectating),
@@ -4044,29 +4179,31 @@ function triggerPrimaryContextInteract() {
     }
   };
   addBtnAction("btn-pvp-floor-sync", "⚠️ 對齊樓層誤差");
-  addBtnAction("btn-join-random-zombie", "☣️ 投入區域喪屍清剿");
-  addBtnAction("btn-open-revive-syringe", "💉 使用復活針救援");
-  addBtnAction("btn-extract-now", "🚪 安全撤離");
-  addBtnAction("btn-open-airdrop", "📦 開啟空投寶箱");
-  addBtnAction("btn-context-action", "💬 NPC 對話／任務");
-  addBtnAction("btn-context-crate", "📦 開啟戰利品箱");
-  addBtnAction("btn-pickup-med", "💚 拾取醫療包");
+  if (!isCustomRoomActive(state)) {
+    addBtnAction("btn-join-random-zombie", "☣️ 投入區域喪屍清剿");
+    addBtnAction("btn-open-revive-syringe", "💉 使用復活針救援");
+    addBtnAction("btn-extract-now", "🚪 安全撤離");
+    addBtnAction("btn-open-airdrop", "📦 開啟空投寶箱");
+    addBtnAction("btn-context-action", "💬 NPC 對話／任務");
+    addBtnAction("btn-context-crate", "📦 開啟戰利品箱");
+    addBtnAction("btn-pickup-med", "💚 拾取醫療包");
 
-  if (!state.inDungeon && !state.manualRevivePending && now >= state.deadUntil) {
-    getAllDungeonSites().forEach((s) => {
-      if (s.isRandomZombieZone) return;
-      const hasPoly = Boolean(Array.isArray(s.polygon) && s.polygon.length >= 3);
-      const d = (s.isLargePark || (s.isZombieClearSite && hasPoly))
-        ? getDistanceToLargeParkBoundary(state.lat, state.lng, s)
-        : distMeters(state.lat, state.lng, s.lat, s.lng);
-      const openMaxD = s.isTest
-        ? 999
-        : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : (s.isZombieClearSite ? (hasPoly ? 5 : (s.radiusM || 120)) : 5));
-      if (d <= openMaxD) {
-        const v = getSiteVariant(s, now);
-        actions.push({ label: `${s.icon || v.icon || "🌲"} ${s.name} [${v.shortTag}] (${s.isTest ? "測試" : `${d.toFixed(1)}m`})`, run: () => openDungeonSiteModal(s) });
-      }
-    });
+    if (!state.inDungeon && !state.manualRevivePending && now >= state.deadUntil) {
+      getAllDungeonSites().forEach((s) => {
+        if (s.isRandomZombieZone) return;
+        const hasPoly = Boolean(Array.isArray(s.polygon) && s.polygon.length >= 3);
+        const d = (s.isLargePark || (s.isZombieClearSite && hasPoly))
+          ? getDistanceToLargeParkBoundary(state.lat, state.lng, s)
+          : distMeters(state.lat, state.lng, s.lat, s.lng);
+        const openMaxD = s.isTest
+          ? 999
+          : (s.isLargePark ? EXTRACTION_ENTRANCE_OPEN_M : (s.isZombieClearSite ? (hasPoly ? 5 : (s.radiusM || 120)) : 5));
+        if (d <= openMaxD) {
+          const v = getSiteVariant(s, now);
+          actions.push({ label: `${s.icon || v.icon || "🌲"} ${s.name} [${v.shortTag}] (${s.isTest ? "測試" : `${d.toFixed(1)}m`})`, run: () => openDungeonSiteModal(s) });
+        }
+      });
+    }
   }
 
   if (actions.length === 0) return;
@@ -4110,6 +4247,8 @@ function bindUiEvents() {
   on("btn-settings-close", "click", closeAllModals);
   on("modal-backdrop", "click", (e) => { if (e.target.id === "modal-backdrop") closeAllModals(); });
 
+  on("btn-custom-room", "click", () => openCustomRoomModal());
+  on("btn-custom-room-banner-open", "click", () => openCustomRoomModal());
   on("btn-missions", "click", () => openMissionsModal("daily"));
   on("btn-stash-coin-dep", "click", () => depositStashCoins(false));
   on("btn-stash-coin-wd", "click", withdrawStashCoins);
@@ -4350,7 +4489,10 @@ function bindUiEvents() {
     });
   });
 
-  on("btn-shop", "click", () => { if (state.inDungeon) { showToast("🚫 副本與突圍進行中嚴禁購買或販售物品，請先撤離！", 2000); return; } openShopModal("coins"); });
+  on("btn-shop", "click", () => {
+    if (state.inDungeon || isCustomRoomActive(state)) { showToast("🚫 副本、突圍與對戰房進行中嚴禁購買或販售物品！", 2000); return; }
+    openShopModal("coins");
+  });
   on("btn-rank", "click", () => { openModal("modal-rank"); loadAndRenderRankModal(currentRankScope); });
   document.querySelectorAll("#rank-region-tabs [data-rank-scope]").forEach((btn) => {
     btn.addEventListener("click", () => loadAndRenderRankModal(btn.dataset.rankScope || "global"));
@@ -4374,8 +4516,8 @@ function bindUiEvents() {
     const list = $("calib-list");
     if (list) {
       const candidates = [
-        ...Array.from(state.enemies.values()).map((e) => ({ name: e.codename || "玩家", lat: e.lat, lng: e.lng })),
-        ...state.targets.map((t) => ({ name: t.codename, lat: t.lat, lng: t.lng })),
+        ...Array.from(state.enemies.values()).filter((e) => isSameCustomRoomPlane(state, e)).map((e) => ({ name: e.codename || "玩家", lat: e.lat, lng: e.lng })),
+        ...(!isCustomRoomActive(state) ? state.targets.map((t) => ({ name: t.codename, lat: t.lat, lng: t.lng })) : []),
       ];
       list.innerHTML = candidates.length
         ? candidates.map((c, idx) => `<button type="button" class="btn-secondary js-calib-pick" data-idx="${idx}">🧭 對準「${escHtml(c.name)}」</button>`).join("")
@@ -4644,7 +4786,10 @@ function bindUiEvents() {
     },
     onToggleMap: () => { if (isTacMapOpen()) closeTacMap(); else { syncDungeonMapPins(); openTacMap(); } },
     onOpenBag: () => openBagModal("bag"),
-    onOpenShop: () => { if (state.inDungeon) { showToast("🚫 副本與突圍進行中嚴禁購買或販售物品", 1800); return; } openShopModal("coins"); },
+    onOpenShop: () => {
+      if (state.inDungeon || isCustomRoomActive(state)) { showToast("🚫 副本、突圍與對戰房進行中嚴禁購買或販售物品", 1800); return; }
+      openShopModal("coins");
+    },
     onOpenParty: () => $("btn-party")?.click(),
     onOpenMissions: (tab) => openMissionsModal(tab || "daily"),
     onOpenRank: () => $("btn-rank")?.click(),
@@ -4667,6 +4812,22 @@ async function boot() {
   initDevTools({
     getDb: () => db, getFb: () => fb,
     showToast, updateHudDom, syncSelf, syncDistanceWheelPanel, renderWeaponStrip, closeAllModals, captureAcLedger, revivePlayer, sendDevReviveEvent,
+  });
+
+  initCustomRoom({
+    getDb: () => db,
+    getFb: () => fb,
+    showToast,
+    openModal,
+    closeAllModals,
+    updateHudDom,
+    syncSelf,
+    syncDungeonMapPins,
+    syncAiModeUi,
+    openClothingScan: () => $("btn-open-clothing-scan")?.click(),
+    isBusyInPve: () => Boolean(state.inDungeon || isSkirmishActive() || isZombieHordeActive()),
+    onOobEliminated: () => applyPlayerDamage(999, "戰場出界", "torso", { isCustomRoomOob: true }),
+    onRoomStateChanged: () => { if (isTacMapOpen()) updateTacMap(state, true); },
   });
 
   initMissionsUi({
@@ -4734,15 +4895,25 @@ async function boot() {
   initFunnelAnalytics({ getDb: () => db, getFb: () => fb });
   trackFunnelStep("lobby_open");
 
-  const inviteInfo = applyPartyInviteFromUrl();
-  if (inviteInfo.invited) {
-    pendingCqbInvite = Boolean(inviteInfo.isCqb);
+  const roomInviteCode = parseCustomRoomInviteFromUrl();
+  if (roomInviteCode) {
+    pendingCustomRoomCode = roomInviteCode;
     const invBanner = $("lobby-invite-banner");
     if (invBanner) {
       invBanner.classList.remove("hidden");
-      invBanner.textContent = inviteInfo.isCqb
-        ? `🔗 已自動帶入好友的【室內 CQB 小隊】隊號「${inviteInfo.partyCode}」，輸入代號後點擊部署即可開戰！`
-        : `🔗 已自動帶入好友的小隊「${inviteInfo.partyCode}」，輸入代號後點擊部署即可同房！`;
+      invBanner.textContent = `⚔️ 已自動帶入好友的自訂對戰房 #${roomInviteCode}，輸入代號並部署後將自動進房！`;
+    }
+  } else {
+    const inviteInfo = applyPartyInviteFromUrl();
+    if (inviteInfo.invited) {
+      pendingCqbInvite = Boolean(inviteInfo.isCqb);
+      const invBanner = $("lobby-invite-banner");
+      if (invBanner) {
+        invBanner.classList.remove("hidden");
+        invBanner.textContent = inviteInfo.isCqb
+          ? `🔗 已自動帶入好友的【室內 CQB 小隊】隊號「${inviteInfo.partyCode}」，輸入代號後點擊部署即可開戰！`
+          : `🔗 已自動帶入好友的小隊「${inviteInfo.partyCode}」，輸入代號後點擊部署即可同房！`;
+      }
     }
   }
 
