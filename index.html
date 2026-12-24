@@ -213,6 +213,11 @@
       <span id="dg-banner-text">📡 訊號塔守護 · 第 1/2 波 · 剩 4 隻（PvP 保護）</span>
       <button id="btn-dungeon-exit" type="button" class="dg-exit-btn" data-i18n="btnRetreat">撤退</button>
     </div>
+    <!-- 自訂對戰房常駐狀態橫幅（獨立位面隔離） -->
+    <div id="custom-room-banner" class="dungeon-banner hidden" style="border-color:rgba(56,189,248,0.65);">
+      <span id="custom-room-banner-text">⚔️ 房 #0000 · 等待開戰</span>
+      <button id="btn-custom-room-banner-open" type="button" class="dg-exit-btn">房間</button>
+    </div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">⚠️ Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
 
     <!-- 副本倒地觀戰列（等待 30 秒施打復活針；移動超過 15m 判定退出副本） -->
@@ -335,8 +340,9 @@
             </div>
           </div>
 
-          <!-- 快速戰鬥（合併遭遇戰與喪屍圍城，進 360° 選擇並顯示每日上限 3 次／單場 3 輪） -->
+          <!-- 自訂對戰房（獨立位面隔離）＆ 快速戰鬥 -->
           <div class="btn-row util-row" style="gap:4px;">
+            <button id="btn-custom-room" type="button" class="pill-btn" title="建立或加入 4 碼自訂對戰房（與外界完全隔離）">⚔️ 對戰房</button>
             <button id="btn-skirmish" type="button" class="pill-btn skirmish-pill-btn" title="快速戰鬥（單人進場 · 遭遇戰 3 輪／喪屍圍城 3 輪）">⚡ 快速戰鬥</button>
           </div>
         </div>
@@ -500,6 +506,15 @@
   </section>
 
   <div id="modal-backdrop" class="modal-backdrop hidden">
+    <!-- 玩家自訂對戰房彈窗（4 碼開房／加房／範圍／時間／擊殺數／FFA＆TDM／禁爆裂物／衣物與配件辨人） -->
+    <div id="modal-custom-room" class="modal hidden">
+      <div class="modal-head">
+        <h3>⚔️ 自訂對戰房（獨立位面）</h3>
+        <button type="button" class="modal-close" data-close="1">✕</button>
+      </div>
+      <div id="custom-room-body" class="modal-body"></div>
+    </div>
+
     <!-- 戰術任務與成就彈窗（日任務／週任務／成就） -->
     <div id="modal-missions" class="modal hidden">
       <div class="modal-head">
