@@ -1,8 +1,8 @@
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 1/2]
-// 1. 新增連發震動 90ms 節流與小雷達變動／250ms 降頻狀態，徹底改善射擊與換彈期間掉幀卡頓
-// 2. 嚴格封堵室內跨樓層射擊、手榴彈／閃光彈／火箭穿地板傷害，所有投擲物與爆風皆鎖定同樓層判定
-// 3. 完整保留任務／成就／20 枚勳章、貓 Meme GIF 嘲諷、副本 30 秒倒地、全副本復活針與個人 30 分鐘冷卻
+// 1. 串接前鏡頭自拍即時預覽、3 秒倒數快門、配件色塊建檔與關窗自動還原後置戰場鏡頭
+// 2. 新增連發震動 90ms 節流與小雷達變動／250ms 降頻狀態，徹底改善射擊與換彈期間掉幀卡頓
+// 3. 嚴格封堵室內跨樓層射擊、手榴彈／閃光彈／火箭穿地板傷害，完整保留任務／勳章／復活針與個人 30 分鐘冷卻
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -117,10 +117,13 @@ import {
   startSpaceScan360, stepSpaceScan360, stopSpaceScan360, getSpaceScanState,
   applyAutoEnvMode, stepDynamicEnvCheck,
   stepPersonAiDetection, captureSelfClothingFeature, sampleCoverCamera,
+  startClothingScanPreview, stopClothingScanPreview, toggleClothingScanCamera,
+  captureSelfAccessorySwatch, clearSelfAccessoryFeature, setAccessoryScanZone,
 } from "./vision_ai.js?v=11.0";
 import {
-  initSensors, hasCameraStream, refreshGroundElevation, applyOrientationMode,
+  initSensors, hasCameraStream, getCameraMeta, refreshGroundElevation, applyOrientationMode,
   runGpsMockCheck, startGpsWatch, startCamera, stopCamera, switchCameraForVr,
+  switchCameraFacing, restoreBattleCamera,
   requestIosSensorPermissionsSync, startOrientationSensors,
 } from "./sensors.js?v=10.5.3";
 import {
@@ -959,6 +962,10 @@ function showLobbyError(msg) {
 function openModal(id) {
   const bd = $("modal-backdrop");
   if (!bd) return;
+  const clothModal = $("modal-clothing-scan");
+  if (id !== "modal-clothing-scan" && clothModal && !clothModal.classList.contains("hidden")) {
+    stopClothingScanPreview(true);
+  }
   bd.style.zIndex = "1200";
   bd.classList.remove("hidden");
   bd.querySelectorAll(".modal").forEach((m) => m.classList.toggle("hidden", m.id !== id));
@@ -970,6 +977,10 @@ function closeAllModals() {
   if (getSpaceScanState().active) {
     stopSpaceScan360(false);
     pendingScanLaunch = null;
+  }
+  const clothModal = $("modal-clothing-scan");
+  if (clothModal && !clothModal.classList.contains("hidden")) {
+    stopClothingScanPreview(true);
   }
   const bd = $("modal-backdrop");
   if (!bd) return;
@@ -1181,7 +1192,9 @@ async function loadCloudProfile(uid) {
       state.killTaunt = { stickerId: m.id, text: String(d.killTaunt.text || m.label).slice(0, 16) };
       try { localStorage.setItem(KILL_TAUNT_KEY, JSON.stringify(state.killTaunt)); } catch (_) {}
     }
-    if (d.clothingSig && typeof d.clothingSig === "object" && Array.isArray(d.clothingSig.u)) state.clothingSig = d.clothingSig;
+    if (d.clothingSig && typeof d.clothingSig === "object" && (Array.isArray(d.clothingSig.u) || Array.isArray(d.clothingSig.acc))) {
+      state.clothingSig = d.clothingSig;
+    }
     ensureApparelState(state);
     ensureMissionsState(state, nowMs());
     computeMedalPerks(state);
@@ -2131,9 +2144,9 @@ function stepProjectiles(now) {
 }
 // ==========================================================
 // GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 2/2]
-// 1. 小雷達改採變動／250ms 智慧降頻重繪（射擊與換彈中放寬至 320ms），避免重複重繪 9 張 OSM 圖磚造成掉幀
-// 2. 敵怪攻擊嚴格限定同樓層、寫入 mob.lastAttackAt 驅動火光彈道並播放敵方槍聲（無敵模式也清晰可見）
-// 3. syncSelf(false, true) 開火精簡封包、HUD 10Hz 節流與 PvP 跨樓層命中事件攔截
+// 1. 綁定前鏡頭自拍即時預覽、前後鏡切換、4 種辨人模式切換與配件色塊掃描／清除事件
+// 2. 小雷達改採變動／250ms 智慧降頻重繪（射擊與換彈中放寬至 320ms），避免重複重繪 9 張 OSM 圖磚造成掉幀
+// 3. 敵怪攻擊嚴格限定同樓層、syncSelf(false, true) 開火精簡封包、HUD 10Hz 節流與 PvP 跨樓層命中攔截
 // ==========================================================
 
 const MELEE_MOB_KIND_SET = new Set(["z_walker", "z_runner", "z_bloater", "z_brute", "wardog", "bomber", "berserker"]);
@@ -3669,6 +3682,7 @@ async function enterBattlefield(isGoogle = false) {
 }
 
 async function logoutToLobby(isKicked = false) {
+  await stopClothingScanPreview(false);
   if (state.vrMode) setVrMode(false, false);
   hideVrRightEyeMirrors();
   resetSplitAim(state);
@@ -4269,25 +4283,45 @@ function bindUiEvents() {
 
   const selIndoorMatch = $("sel-indoor-match-mode");
   if (selIndoorMatch) {
-    selIndoorMatch.value = state.indoorMatchMode;
+    const validMatchModes = new Set(["generic", "clothing", "accessory", "clothing_accessory"]);
+    selIndoorMatch.value = validMatchModes.has(state.indoorMatchMode) ? state.indoorMatchMode : "generic";
     selIndoorMatch.addEventListener("change", (e) => {
-      state.indoorMatchMode = e.target.value === "clothing" ? "clothing" : "generic";
+      const val = e.target.value;
+      state.indoorMatchMode = validMatchModes.has(val) ? val : "generic";
       try { localStorage.setItem(INDOOR_MATCH_KEY, state.indoorMatchMode); } catch (_) {}
       syncAiModeUi();
-      showToast(state.indoorMatchMode === "clothing" ? "👕 已切換為室內「穿著特徵模式」（請先拍攝本人特徵，自動過濾 <60% 旁人）" : "🤖 已切換為室內「通用人形模式」（免拍照即開即打）", 2200);
+      const tipMap = {
+        clothing: "👕 已切換為「衣物特徵模式」（前鏡自拍建檔 · 自動過濾旁人）",
+        accessory: "🎗️ 已切換為「配件識別模式」（掃描臂章／頭飾／胸章色塊）",
+        clothing_accessory: "🎯 已切換為「衣物＋配件雙重模式」（高精準防撞衫與路人過濾）",
+        generic: "🤖 已切換為「通用人形模式」（免拍照即開即打）",
+      };
+      showToast(tipMap[state.indoorMatchMode] || tipMap.generic, 2200);
     });
   }
   on("btn-open-clothing-scan", "click", () => {
-    if ($("cloth-scan-swatches")) $("cloth-scan-swatches").innerHTML = state.clothingSig?.summary ? `<span class="cloth-swatch-chip">目前建檔：${escHtml(state.clothingSig.summary)}</span>` : "尚未擷取特徵";
-    if ($("cloth-scan-status")) $("cloth-scan-status").textContent = "請對準本人人形後點擊下方快門";
+    if ($("cloth-scan-swatches")) {
+      $("cloth-scan-swatches").innerHTML = state.clothingSig?.summary
+        ? `<span class="cloth-swatch-chip">目前建檔：${escHtml(state.clothingSig.summary)}</span>`
+        : "尚未擷取特徵";
+    }
+    const selAcc = $("sel-acc-zone");
+    if (selAcc) {
+      selAcc.value = state.clothingSig?.accZone || state.accessoryScanZone || "arm";
+    }
     openModal("modal-clothing-scan");
+    startClothingScanPreview({ facingMode: "user", guideMode: state.indoorMatchMode === "accessory" ? "accessory" : "person" });
   });
-  on("btn-cloth-capture", "click", captureSelfClothingFeature);
+  on("btn-cloth-flip-cam", "click", () => toggleClothingScanCamera());
+  on("btn-cloth-capture", "click", () => captureSelfClothingFeature());
+  on("sel-acc-zone", "change", (e) => setAccessoryScanZone(e.target.value));
+  on("btn-cloth-acc-capture", "click", () => captureSelfAccessorySwatch($("sel-acc-zone")?.value));
+  on("btn-cloth-acc-clear", "click", () => clearSelfAccessoryFeature());
   on("btn-cloth-clear", "click", () => {
-    if (nowMs() < (state.shieldLockUntil || 0)) { showToast("🔒 戰鬥鎖定中無法清除穿著特徵", 1800); return; }
+    if (nowMs() < (state.shieldLockUntil || 0)) { showToast("🔒 戰鬥鎖定中無法清除特徵", 1800); return; }
     state.clothingSig = null;
     if ($("cloth-scan-swatches")) $("cloth-scan-swatches").textContent = "尚未擷取特徵";
-    if ($("cloth-scan-status")) $("cloth-scan-status").textContent = "已清除本人穿著特徵";
+    if ($("cloth-scan-status")) $("cloth-scan-status").textContent = "已清除本人衣物與配件特徵";
     syncAiModeUi(); syncSelf(true);
   });
 
@@ -4626,6 +4660,7 @@ function bindUiEvents() {
 async function boot() {
   initVisionAi({
     showToast, syncSelf, hasCameraStream,
+    switchCameraFacing, restoreBattleCamera, getCameraMeta,
     isPveBusy: () => Boolean(state.inDungeon || isSkirmishActive() || isZombieHordeActive()),
   });
   initSensors({ showToast, updateHudDom, recordAntiCheatViolation, syncDungeonMapPins, isAuthReady: () => Boolean(auth) });
