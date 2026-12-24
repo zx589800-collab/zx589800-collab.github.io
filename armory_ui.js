@@ -1,8 +1,8 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.1 - 軍械合成工坊與槍械改裝 UI 模組 (armory_ui.js)
-// 1. 武器列表依 T1~T5 階級分區排序，外層卡片精簡等高（僅顯示名稱、射程與傷害），直／橫向排版齊整
-// 2. 詳細屬性與特性註解統一集中於「改裝介面」頂部，並新增改裝頁即時槍聲試聽
-// 3. 移除手動槍聲風格選擇，試聽與射擊皆自動判定內建消音（S12/A12/D07）與加裝消音器（muz_sup）
+// GLOBAL AR HUNT V11 - 軍械合成工坊與槍械改裝 UI 模組 (armory_ui.js)
+// 1. 新增自訂對戰房 (customRoomId) 配裝鎖定：進房後禁止更換槍械、裝卸配件與合成（仍可檢視屬性與試聽槍聲）
+// 2. 武器列表依 T1~T5 階級分區排序，外層卡片精簡等高（僅顯示名稱、射程與傷害），直／橫向排版齊整
+// 3. 詳細屬性與特性註解統一集中於「改裝介面」頂部，試聽與射擊自動判定內建消音（S12/A12/D07）與消音器
 // ==========================================================
 import { $, clamp, escHtml } from "./utils.js?v=9.0";
 import { isBuiltInSuppressedWeapon } from "./audio.js?v=10.0";
@@ -82,6 +82,10 @@ export function initArmoryUi(options) {
   selectedModWeaponId = ctx.DEFAULT_WEAPONS?.[0]?.id || "A01";
 }
 
+function isCustomRoomLocked(st) {
+  return Boolean(st?.customRoomId);
+}
+
 function isWeaponSilenced(st, w) {
   if (!w) return false;
   if (isBuiltInSuppressedWeapon(w.id)) return true;
@@ -98,6 +102,10 @@ function playPreviewGunshot(st, w) {
 function equipWeaponToSlot(w, targetSlot) {
   const st = ctx.getState();
   if (!st || !w) return;
+  if (isCustomRoomLocked(st)) {
+    ctx.showToast("🔒 自訂對戰房內禁止更換槍械與配件", 1800);
+    return;
+  }
 
   if (w.cat === "pistol") {
     st.loadoutIds[2] = w.id;
@@ -149,6 +157,10 @@ function equipWeaponToSlot(w, targetSlot) {
 function craftWeapon(w) {
   const st = ctx.getState();
   if (!st || !w) return;
+  if (isCustomRoomLocked(st)) {
+    ctx.showToast("🔒 自訂對戰房內禁止合成或更換槍械", 1800);
+    return;
+  }
   const cp = ctx.ensureCraftPartsObj();
   const tb = ctx.ensureTierBlueprints();
   const bpInfo = ctx.findAvailableBlueprint(w);
@@ -212,6 +224,10 @@ function reforgeBlueprint(tier) {
   const st = ctx.getState();
   const cost = REFORGE_COSTS[tier];
   if (!st || !cost) return;
+  if (isCustomRoomLocked(st)) {
+    ctx.showToast("🔒 自訂對戰房內禁止重鑄藍圖", 1600);
+    return;
+  }
   if ((st.brokenBlueprints || 0) < cost) {
     ctx.showToast(`🧩 破碎藍圖不足（重鑄 T${tier} 藍圖需 ${cost} 片，現有 ${st.brokenBlueprints || 0} 片）`, 2000);
     return;
@@ -250,6 +266,10 @@ function ensureWeaponModModal() {
 function craftAttachment(att) {
   const st = ctx.getState();
   if (!st || !att) return false;
+  if (isCustomRoomLocked(st)) {
+    ctx.showToast("🔒 自訂對戰房內禁止合成與更換配件", 1800);
+    return false;
+  }
   const cp = ctx.ensureCraftPartsObj();
   const tier = clamp(Number(att.tier || 1), 1, 5);
   const recipe = ctx.getAttachmentCraftRecipe(tier, att.id);
@@ -289,6 +309,7 @@ function renderWeaponModModal() {
   const titleEl = $("wmod-title");
   if (!st || !body) return;
 
+  const roomLocked = isCustomRoomLocked(st);
   const wId = selectedModWeaponId || ctx.getCurrentWeapon().id;
   const baseW = ctx.WEAPON_MAP.get(wId) || ctx.DEFAULT_WEAPONS[0];
   const compW = ctx.getComputedWeaponStats(wId);
@@ -300,6 +321,14 @@ function renderWeaponModModal() {
 
   if (titleEl) titleEl.textContent = `🛠️ 改裝：${baseW.name}`;
   body.innerHTML = "";
+
+  if (roomLocked) {
+    const lockBanner = document.createElement("div");
+    lockBanner.className = "stats-box";
+    lockBanner.style.cssText = "margin:0 0 8px 0;color:#fca5a5;border-color:rgba(239,68,68,0.65);font-weight:700;";
+    lockBanner.textContent = `🔒 自訂對戰房 #${st.customRoomId} 進行中：禁止更換或合成配件（僅供檢視屬性與試聽槍聲）`;
+    body.appendChild(lockBanner);
+  }
 
   const totalParts = Object.values(cp).reduce((s, v) => s + Number(v || 0), 0);
   const roleTag = ctx.isHeavyWeapon(baseW)
@@ -357,11 +386,12 @@ function renderWeaponModModal() {
       if (att.mods?.dmgMult) modTags.push(`傷害×${att.mods.dmgMult}`);
       if (String(att.id || "").toLowerCase().includes("sup")) modTags.push("🔇 消音槍聲");
 
+      const disAttr = roomLocked ? "disabled" : "";
       const btnHtml = equipped
-        ? `<button type="button" class="btn-mini js-mod-unequip">卸除</button>`
+        ? `<button type="button" class="btn-mini js-mod-unequip" ${disAttr}>${roomLocked ? "🔒 鎖定" : "卸除"}</button>`
         : (owned
-          ? `<button type="button" class="btn-mini accent js-mod-equip">裝上</button>`
-          : `<button type="button" class="btn-mini gold js-mod-craft">🔧 合成</button>`);
+          ? `<button type="button" class="btn-mini accent js-mod-equip" ${disAttr}>${roomLocked ? "🔒 鎖定" : "裝上"}</button>`
+          : `<button type="button" class="btn-mini gold js-mod-craft" ${disAttr}>${roomLocked ? "🔒 鎖定" : "🔧 合成"}</button>`);
 
       row.innerHTML = `
         <div class="armory-info">
@@ -372,6 +402,10 @@ function renderWeaponModModal() {
         <div class="armory-actions">${btnHtml}</div>`;
 
       row.querySelector(".js-mod-unequip")?.addEventListener("click", () => {
+        if (isCustomRoomLocked(st)) {
+          ctx.showToast("🔒 自訂對戰房內禁止更換槍械與配件", 1800);
+          return;
+        }
         const nextMap = { ...(st.equippedMods[wId] || {}) };
         delete nextMap[slotKey];
         st.equippedMods[wId] = nextMap;
@@ -380,6 +414,10 @@ function renderWeaponModModal() {
       });
 
       row.querySelector(".js-mod-equip")?.addEventListener("click", () => {
+        if (isCustomRoomLocked(st)) {
+          ctx.showToast("🔒 自訂對戰房內禁止更換槍械與配件", 1800);
+          return;
+        }
         if (!ctx.isWeaponOwned(wId)) {
           ctx.showToast("⚠️ 需先合成此槍械後才能進行裝配", 1600);
           return;
@@ -412,6 +450,8 @@ export function renderArmoryModal() {
   const st = ctx.getState();
   if (!st) return;
 
+  const roomLocked = isCustomRoomLocked(st);
+
   // 移除手動槍聲風格選單（改由武器內建消音與消音器自動決定）
   const stylesWrap = $("armory-sound-styles");
   if (stylesWrap) {
@@ -422,6 +462,14 @@ export function renderArmoryModal() {
   const list = $("armory-list");
   if (!list) return;
   list.innerHTML = "";
+
+  if (roomLocked) {
+    const lockBar = document.createElement("div");
+    lockBar.className = "stats-box";
+    lockBar.style.cssText = "margin:0 0 8px 0;color:#fca5a5;border-color:rgba(239,68,68,0.65);font-weight:700;";
+    lockBar.textContent = `🔒 自訂對戰房 #${st.customRoomId} 進行中：已鎖定更換槍械與配件（開戰若攜帶禁用武器將由系統自動補配）`;
+    list.appendChild(lockBar);
+  }
 
   const cp = ctx.ensureCraftPartsObj();
   const tb = ctx.ensureTierBlueprints();
@@ -449,10 +497,11 @@ export function renderArmoryModal() {
   const rfRow = resBar.querySelector("#reforge-btn-row");
   [1, 2, 3, 4, 5].forEach((tier) => {
     const cost = REFORGE_COSTS[tier];
-    const canReforge = (st.brokenBlueprints || 0) >= cost;
+    const canReforge = !roomLocked && (st.brokenBlueprints || 0) >= cost;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `btn-mini ${canReforge ? "gold" : ""}`;
+    btn.disabled = roomLocked;
     btn.textContent = `T${tier}藍圖 (${cost}片)`;
     btn.addEventListener("click", () => reforgeBlueprint(tier));
     rfRow?.appendChild(btn);
@@ -510,14 +559,17 @@ export function renderArmoryModal() {
       const liveRate = Math.min(100, (CRAFT_BASE_RATE[w.tier] || 45) + (bpInfo.bonusRate || 0) + stonesUsed * STONE_RATE_BONUS);
       const refundPct = Math.round((STONE_REFUND_RATES[stonesUsed] ?? 0.30) * 100);
       const partsEnough = recipe.every((r) => (cp[r.partId] || 0) >= r.count);
-      const canCraft = bpInfo.ok && partsEnough && st.techStones >= stonesUsed;
+      const canCraft = !roomLocked && bpInfo.ok && partsEnough && st.techStones >= stonesUsed;
       const recipePartsTxt = recipe.map((r) => `${ctx.getCraftPartName(r.partId)}x${r.count}(${cp[r.partId] || 0})`).join(" · ");
 
+      const disAttr = roomLocked ? "disabled" : "";
       let equipHtml = "";
       if (!owned) {
-        equipHtml = `<button type="button" class="btn-mini ${canCraft ? "gold" : ""} js-craft-w">🔧 合成</button>`;
+        equipHtml = `<button type="button" class="btn-mini ${canCraft ? "gold" : ""} js-craft-w" ${disAttr}>${roomLocked ? "🔒 鎖定" : "🔧 合成"}</button>`;
       } else if (inSlot >= 0) {
         equipHtml = `<button type="button" class="btn-mini accent" disabled>✅ ${inSlot === 2 ? "副武" : `主${inSlot + 1}`}</button>`;
+      } else if (roomLocked) {
+        equipHtml = `<button type="button" class="btn-mini" disabled>🔒 鎖定</button>`;
       } else if (w.cat === "pistol") {
         equipHtml = `<button type="button" class="btn-mini accent js-equip-2">裝副武</button>`;
       } else if (ctx.isHeavyWeapon(w)) {
@@ -536,8 +588,8 @@ export function renderArmoryModal() {
           <div class="armory-stone-row">
             <span>💎祕石 <b>${stonesUsed}</b>/${maxUsableStones}（<b>${liveRate}%</b> · 退${refundPct}%）</span>
             <span class="armory-stone-btns">
-              <button type="button" class="btn-mini js-wstone-dec" ${stonesUsed <= 0 ? "disabled" : ""}>−1</button>
-              <button type="button" class="btn-mini gold js-wstone-inc" ${(maxUsableStones <= 0 || stonesUsed >= maxUsableStones) ? "disabled" : ""}>+1</button>
+              <button type="button" class="btn-mini js-wstone-dec" ${(roomLocked || stonesUsed <= 0) ? "disabled" : ""}>−1</button>
+              <button type="button" class="btn-mini gold js-wstone-inc" ${(roomLocked || maxUsableStones <= 0 || stonesUsed >= maxUsableStones) ? "disabled" : ""}>+1</button>
             </span>
           </div>
         </div>` : "";
