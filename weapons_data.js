@@ -1,14 +1,14 @@
 /**
- * GLOBAL AR HUNT V10.0 - Weapons, Ammo & Attachments Database
- * 110 支槍械（9大類、4階級、含副武榴彈手槍與 6 發輪轉榴彈槍）| 7大彈藥 | 7大實體配件 | 寫實換彈類型標記 | 三語支援 (zh/en/ja)
+ * GLOBAL AR HUNT V11 - Weapons, Ammo & Attachments Database
+ * 110 支槍械（9大類、4階級、含副武榴彈手槍與 6 發輪轉榴彈槍）| 7大彈藥 | 7大槽位 47 款實體配件 | 寫實換彈類型標記 | 三語支援 (zh/en/ja)
  */
 (function (global) {
   "use strict";
 
-  const WEAPONS_DATA_VERSION = "10.0";
+  const WEAPONS_DATA_VERSION = "11.0";
 
   // =========================================================================
-  // 1. 槍械分類定義（9 大類：對齊 V10.0 基礎射程與初始倍鏡）
+  // 1. 槍械分類定義（9 大類：對齊 V11 基礎射程與初始倍鏡）
   // =========================================================================
   const WEAPON_CATEGORIES = {
     pistol:   { id: "pistol",   slot: "sidearm", shieldOk: true,  range: 90,   defaultScopes: [1],    name: { zh: "手槍",       en: "Pistol",         ja: "ハンドガン" } },
@@ -92,45 +92,70 @@
   };
 
   // =========================================================================
-  // 3. 七大實體配件資料庫（直接影響紙娃娃外觀與實戰數值）
+  // 3. 七大實體配件資料庫（47 款 · 直接影響 3D 槍械外觀與實戰數值）
   // 類別：optic / muzzle / grip / mag / stock / laser / barrel
   // =========================================================================
   const ATTACHMENTS_DATA = [
-    // --- 瞄準鏡 (optic) ---
-    { id: "opt_rds",   slot: "optic",  tier: 1, name: { zh: "紅點瞄準鏡",     en: "Red Dot Sight",    ja: "レッドドット" },       weight: 0.15, priceCR: 600,  visualTag: "optic_rds",   mods: { zoom: 1.25, spreadMult: 0.92 } },
-    { id: "opt_holo",  slot: "optic",  tier: 2, name: { zh: "全息戰術鏡",     en: "Holographic",      ja: "ホロサイト" },         weight: 0.22, priceCR: 1100, visualTag: "optic_holo",  mods: { zoom: 1.5,  spreadMult: 0.88, recoilMult: 0.96 } },
-    { id: "opt_2x",    slot: "optic",  tier: 2, name: { zh: "2x 戰術倍率鏡",  en: "2x Tactical",      ja: "2倍スコープ" },        weight: 0.28, priceCR: 1500, visualTag: "optic_2x",    mods: { zoom: 2.0,  spreadMult: 0.84 } },
-    { id: "opt_4x",    slot: "optic",  tier: 3, name: { zh: "4x ACOG 光學鏡", en: "4x ACOG Optic",    ja: "4倍ACOG" },            weight: 0.42, priceCR: 2800, visualTag: "optic_4x",    mods: { zoom: 4.0,  spreadMult: 0.76, rangeMult: 1.15 } },
-    { id: "opt_8x",    slot: "optic",  tier: 4, name: { zh: "8x 遠距狙擊鏡",  en: "8x Sniper Scope",  ja: "8倍狙撃スコープ" },    weight: 0.65, priceCR: 5200, visualTag: "optic_8x",    mods: { zoom: 8.0,  spreadMult: 0.65, rangeMult: 1.30 } },
+    // --- 瞄準鏡 (optic · 10 款) ---
+    { id: "opt_rds",     slot: "optic",  tier: 1, name: { zh: "紅點瞄準鏡",         en: "Red Dot Sight",        ja: "レッドドット" },         weight: 0.15, priceCR: 600,  visualTag: "optic_rds",     mods: { zoom: 1.25, spreadMult: 0.92 } },
+    { id: "opt_reflex",  slot: "optic",  tier: 1, name: { zh: "開放式反射鏡",       en: "Open Reflex Sight",    ja: "リフレックスサイト" },   weight: 0.14, priceCR: 650,  visualTag: "optic_reflex",  mods: { zoom: 1.25, spreadMult: 0.94, reloadMult: 0.97 } },
+    { id: "opt_mini",    slot: "optic",  tier: 1, name: { zh: "微型手槍紅點",       en: "Mini RMR Dot",         ja: "ミニドット" },           weight: 0.08, priceCR: 750,  visualTag: "optic_mini",    mods: { zoom: 1.20, spreadMult: 0.91 } },
+    { id: "opt_holo",    slot: "optic",  tier: 2, name: { zh: "全息戰術鏡",         en: "Holographic",          ja: "ホロサイト" },           weight: 0.22, priceCR: 1100, visualTag: "optic_holo",    mods: { zoom: 1.5,  spreadMult: 0.88, recoilMult: 0.96 } },
+    { id: "opt_2x",      slot: "optic",  tier: 2, name: { zh: "2x 戰術倍率鏡",      en: "2x Tactical",          ja: "2倍スコープ" },          weight: 0.28, priceCR: 1500, visualTag: "optic_2x",      mods: { zoom: 2.0,  spreadMult: 0.84 } },
+    { id: "opt_3x",      slot: "optic",  tier: 3, name: { zh: "3x 中距稜鏡鏡",      en: "3x Prism Optic",       ja: "3倍プリズム" },          weight: 0.36, priceCR: 2200, visualTag: "optic_3x",      mods: { zoom: 3.0,  spreadMult: 0.80, rangeMult: 1.08 } },
+    { id: "opt_4x",      slot: "optic",  tier: 3, name: { zh: "4x ACOG 光學鏡",     en: "4x ACOG Optic",        ja: "4倍ACOG" },              weight: 0.42, priceCR: 2800, visualTag: "optic_4x",      mods: { zoom: 4.0,  spreadMult: 0.76, rangeMult: 1.15 } },
+    { id: "opt_canted",  slot: "optic",  tier: 3, name: { zh: "4x 側傾紅點雙鏡",    en: "4x Canted Hybrid",     ja: "4倍ハイブリッド" },      weight: 0.48, priceCR: 3400, visualTag: "optic_canted",  mods: { zoom: 4.0,  spreadMult: 0.78, recoilMult: 0.94, rangeMult: 1.12 } },
+    { id: "opt_6x",      slot: "optic",  tier: 4, name: { zh: "6x 戰術精準鏡",      en: "6x Marksman Scope",    ja: "6倍精密スコープ" },      weight: 0.56, priceCR: 4400, visualTag: "optic_6x",      mods: { zoom: 6.0,  spreadMult: 0.70, rangeMult: 1.22 } },
+    { id: "opt_8x",      slot: "optic",  tier: 4, name: { zh: "8x 遠距狙擊鏡",      en: "8x Sniper Scope",      ja: "8倍狙撃スコープ" },      weight: 0.65, priceCR: 5200, visualTag: "optic_8x",      mods: { zoom: 8.0,  spreadMult: 0.65, rangeMult: 1.30 } },
 
-    // --- 槍口 (muzzle) ---
-    { id: "muz_fh",    slot: "muzzle", tier: 1, name: { zh: "戰術防火帽",     en: "Flash Hider",      ja: "フラッシュハイダー" }, weight: 0.10, priceCR: 500,  visualTag: "muz_fh",      mods: { recoilMult: 0.94, spreadMult: 0.95 } },
-    { id: "muz_comp",  slot: "muzzle", tier: 2, name: { zh: "雙室制退器",     en: "Muzzle Brake",     ja: "マズルブレーキ" },     weight: 0.16, priceCR: 1400, visualTag: "muz_comp",    mods: { recoilMult: 0.84, spreadMult: 0.92 } },
-    { id: "muz_sup",   slot: "muzzle", tier: 3, name: { zh: "特勤消音器",     en: "Tactical Suppressor", ja: "サプレッサー" },    weight: 0.35, priceCR: 3200, visualTag: "muz_sup",     mods: { recoilMult: 0.88, spreadMult: 0.90, silenced: true } },
-    { id: "muz_ap",    slot: "muzzle", tier: 4, name: { zh: "鈦合金重型制退器", en: "Ti Heavy Brake", ja: "チタン制退器" },       weight: 0.24, priceCR: 4800, visualTag: "muz_ap",      mods: { recoilMult: 0.76, armorPenBonus: 0.05 } },
+    // --- 槍口 (muzzle · 8 款) ---
+    { id: "muz_fh",        slot: "muzzle", tier: 1, name: { zh: "戰術防火帽",         en: "Flash Hider",          ja: "フラッシュハイダー" },   weight: 0.10, priceCR: 500,  visualTag: "muz_fh",        mods: { recoilMult: 0.94, spreadMult: 0.95 } },
+    { id: "muz_comp",      slot: "muzzle", tier: 2, name: { zh: "雙室制退器",         en: "Muzzle Brake",         ja: "マズルブレーキ" },       weight: 0.16, priceCR: 1400, visualTag: "muz_comp",      mods: { recoilMult: 0.84, spreadMult: 0.92 } },
+    { id: "muz_tac_brake", slot: "muzzle", tier: 2, name: { zh: "戰術補償器",         en: "Tactical Compensator", ja: "コンペンセイター" },     weight: 0.18, priceCR: 1650, visualTag: "muz_tac_brake", mods: { recoilMult: 0.86, spreadMult: 0.88 } },
+    { id: "muz_sup_cqb",   slot: "muzzle", tier: 2, name: { zh: "短型快拆消音器",     en: "Compact Suppressor",   ja: "ショートサプレッサー" }, weight: 0.24, priceCR: 2100, visualTag: "muz_sup_cqb",   mods: { recoilMult: 0.92, spreadMult: 0.93, silenced: true } },
+    { id: "muz_breach",    slot: "muzzle", tier: 3, name: { zh: "鋸齒破門制退器",     en: "Breacher Brake",       ja: "ブリーチャー制退器" },   weight: 0.22, priceCR: 2900, visualTag: "muz_breach",    mods: { dmgMult: 1.06, recoilMult: 0.88, armorPenBonus: 0.04 } },
+    { id: "muz_sup",       slot: "muzzle", tier: 3, name: { zh: "特勤消音器",         en: "Tactical Suppressor",  ja: "サプレッサー" },         weight: 0.35, priceCR: 3200, visualTag: "muz_sup",       mods: { recoilMult: 0.88, spreadMult: 0.90, silenced: true } },
+    { id: "muz_sup_hvy",   slot: "muzzle", tier: 4, name: { zh: "長型狙擊消音管",     en: "Long Rifle Suppressor",ja: "ロングサプレッサー" },   weight: 0.44, priceCR: 4500, visualTag: "muz_sup_hvy",   mods: { recoilMult: 0.84, spreadMult: 0.85, rangeMult: 1.08, silenced: true } },
+    { id: "muz_ap",        slot: "muzzle", tier: 4, name: { zh: "鈦合金重型制退器",   en: "Ti Heavy Brake",       ja: "チタン制退器" },         weight: 0.24, priceCR: 4800, visualTag: "muz_ap",        mods: { recoilMult: 0.76, armorPenBonus: 0.05 } },
 
-    // --- 握把 (grip) ---
-    { id: "grp_ang",   slot: "grip",   tier: 1, name: { zh: "直角戰術握把",   en: "Angled Foregrip",  ja: "アングルグリップ" },   weight: 0.12, priceCR: 650,  visualTag: "grp_ang",     mods: { spreadMult: 0.90, recoilMult: 0.95 } },
-    { id: "grp_vert",  slot: "grip",   tier: 2, name: { zh: "垂直穩定握把",   en: "Vertical Grip",    ja: "バーティカル" },       weight: 0.18, priceCR: 1500, visualTag: "grp_vert",    mods: { recoilMult: 0.85, spreadMult: 0.93 } },
-    { id: "grp_bipod", slot: "grip",   tier: 3, name: { zh: "快拆戰術腳架",   en: "Tactical Bipod",   ja: "バイポッド" },         weight: 0.45, priceCR: 2900, visualTag: "grp_bipod",   mods: { recoilMult: 0.75, spreadMult: 0.80 } },
+    // --- 握把 (grip · 7 款) ---
+    { id: "grp_ang",       slot: "grip",   tier: 1, name: { zh: "直角戰術握把",       en: "Angled Foregrip",      ja: "アングルグリップ" },     weight: 0.12, priceCR: 650,  visualTag: "grp_ang",       mods: { spreadMult: 0.90, recoilMult: 0.95 } },
+    { id: "grp_stubby",    slot: "grip",   tier: 1, name: { zh: "戰術短握把",         en: "Stubby Grip",          ja: "スタビーグリップ" },     weight: 0.11, priceCR: 750,  visualTag: "grp_stubby",    mods: { spreadMult: 0.91, recoilMult: 0.91, reloadMult: 0.96 } },
+    { id: "grp_vert",      slot: "grip",   tier: 2, name: { zh: "垂直穩定握把",       en: "Vertical Grip",        ja: "バーティカル" },         weight: 0.18, priceCR: 1500, visualTag: "grp_vert",      mods: { recoilMult: 0.85, spreadMult: 0.93 } },
+    { id: "grp_se5",       slot: "grip",   tier: 3, name: { zh: "SE-5 複合快握把",    en: "SE-5 Express Grip",    ja: "SE-5フォアグリップ" },   weight: 0.20, priceCR: 2500, visualTag: "grp_se5",       mods: { recoilMult: 0.81, spreadMult: 0.88 } },
+    { id: "grp_bcm",       slot: "grip",   tier: 3, name: { zh: "BCM 戰術斜拉握把",   en: "BCM Gunfighter Grip",  ja: "BCMタクティカル" },      weight: 0.19, priceCR: 2650, visualTag: "grp_bcm",       mods: { recoilMult: 0.83, spreadMult: 0.85 } },
+    { id: "grp_bipod",     slot: "grip",   tier: 3, name: { zh: "快拆戰術腳架",       en: "Tactical Bipod",       ja: "バイポッド" },           weight: 0.45, priceCR: 2900, visualTag: "grp_bipod",     mods: { recoilMult: 0.75, spreadMult: 0.80 } },
+    { id: "grp_hvy_bipod", slot: "grip",   tier: 4, name: { zh: "重型狙擊碳纖腳架",   en: "Heavy Carbon Bipod",   ja: "カーボンバイポッド" },   weight: 0.52, priceCR: 4300, visualTag: "grp_hvy_bipod", mods: { recoilMult: 0.70, spreadMult: 0.76, rangeMult: 1.05 } },
 
-    // --- 彈匣 (mag) ---
-    { id: "mag_quick", slot: "mag",    tier: 1, name: { zh: "快拔彈匣",       en: "Quickdraw Mag",    ja: "クイックマガジン" },   weight: 0.10, priceCR: 700,  visualTag: "mag_quick",   mods: { reloadMult: 0.82 } },
-    { id: "mag_ext",   slot: "mag",    tier: 2, name: { zh: "擴容戰術彈匣",   en: "Extended Mag",     ja: "拡張マガジン" },       weight: 0.25, priceCR: 1800, visualTag: "mag_ext",     mods: { magMult: 1.35, reloadMult: 1.06 } },
-    { id: "mag_drum",  slot: "mag",    tier: 4, name: { zh: "高容量戰術彈鼓", en: "Tactical Drum Mag", ja: "ドラムマガジン" },    weight: 0.75, priceCR: 4600, visualTag: "mag_drum",    mods: { magMult: 1.75, reloadMult: 1.18 } },
+    // --- 彈匣 (mag · 6 款) ---
+    { id: "mag_quick",  slot: "mag",    tier: 1, name: { zh: "快拔彈匣",           en: "Quickdraw Mag",        ja: "クイックマガジン" },     weight: 0.10, priceCR: 700,  visualTag: "mag_quick",  mods: { reloadMult: 0.82 } },
+    { id: "mag_dual",   slot: "mag",    tier: 2, name: { zh: "雙聯並排彈匣",       en: "Dual Coupled Mag",     ja: "デュアルマガジン" },     weight: 0.28, priceCR: 1650, visualTag: "mag_dual",   mods: { reloadMult: 0.74, magMult: 1.05 } },
+    { id: "mag_ext",    slot: "mag",    tier: 2, name: { zh: "擴容戰術彈匣",       en: "Extended Mag",         ja: "拡張マガジン" },         weight: 0.25, priceCR: 1800, visualTag: "mag_ext",    mods: { magMult: 1.35, reloadMult: 1.06 } },
+    { id: "mag_ap_ext", slot: "mag",    tier: 3, name: { zh: "穿甲強化擴容匣",     en: "AP Reinforced Mag",    ja: "徹甲拡張マガジン" },     weight: 0.34, priceCR: 3100, visualTag: "mag_ap_ext", mods: { magMult: 1.25, armorPenBonus: 0.05, reloadMult: 1.04 } },
+    { id: "mag_casket", slot: "mag",    tier: 3, name: { zh: "四排高容盒匣",       en: "Quad-Stack Casket Mag",ja: "4列大容量マガジン" },    weight: 0.48, priceCR: 3500, visualTag: "mag_casket", mods: { magMult: 1.50, reloadMult: 1.10 } },
+    { id: "mag_drum",   slot: "mag",    tier: 4, name: { zh: "高容量戰術彈鼓",     en: "Tactical Drum Mag",    ja: "ドラムマガジン" },       weight: 0.75, priceCR: 4600, visualTag: "mag_drum",   mods: { magMult: 1.75, reloadMult: 1.18 } },
 
-    // --- 槍托 (stock) ---
-    { id: "stk_fold",  slot: "stock",  tier: 1, name: { zh: "輕量摺疊托",     en: "Folding Stock",    ja: "フォールディング" },   weight: 0.20, priceCR: 750,  visualTag: "stk_fold",    mods: { spreadMult: 0.93, reloadMult: 0.95 } },
-    { id: "stk_tac",   slot: "stock",  tier: 2, name: { zh: "伸縮戰術槍托",   en: "Tactical Stock",   ja: "タクティカルストック" }, weight: 0.32, priceCR: 1650, visualTag: "stk_tac",   mods: { recoilMult: 0.86, spreadMult: 0.90 } },
-    { id: "stk_prs",   slot: "stock",  tier: 4, name: { zh: "精準重型狙擊托", en: "PRS Precision Stock", ja: "PRS精密ストック" }, weight: 0.58, priceCR: 4200, visualTag: "stk_prs",   mods: { recoilMult: 0.78, spreadMult: 0.82 } },
+    // --- 槍托 (stock · 6 款) ---
+    { id: "stk_fold",  slot: "stock",  tier: 1, name: { zh: "輕量摺疊托",         en: "Folding Stock",        ja: "フォールディング" },     weight: 0.20, priceCR: 750,  visualTag: "stk_fold",  mods: { spreadMult: 0.93, reloadMult: 0.95 } },
+    { id: "stk_skel",  slot: "stock",  tier: 2, name: { zh: "鏤空輕量化槍托",     en: "Skeleton Light Stock", ja: "スケルトンストック" },   weight: 0.14, priceCR: 1450, visualTag: "stk_skel",  mods: { spreadMult: 0.92, reloadMult: 0.91, recoilMult: 0.94 } },
+    { id: "stk_tac",   slot: "stock",  tier: 2, name: { zh: "伸縮戰術槍托",       en: "Tactical Stock",       ja: "タクティカルストック" }, weight: 0.32, priceCR: 1650, visualTag: "stk_tac",   mods: { recoilMult: 0.86, spreadMult: 0.90 } },
+    { id: "stk_ergo",  slot: "stock",  tier: 3, name: { zh: "人體工學減震托",     en: "Ergo Recoil Stock",    ja: "エルゴ減震ストック" },   weight: 0.38, priceCR: 2800, visualTag: "stk_ergo",  mods: { recoilMult: 0.82, spreadMult: 0.87 } },
+    { id: "stk_cheek", slot: "stock",  tier: 3, name: { zh: "可調貼腮射手托",     en: "Marksman Cheek Stock", ja: "チークパッドストック" }, weight: 0.46, priceCR: 3200, visualTag: "stk_cheek", mods: { recoilMult: 0.84, spreadMult: 0.83, rangeMult: 1.05 } },
+    { id: "stk_prs",   slot: "stock",  tier: 4, name: { zh: "精準重型狙擊托",     en: "PRS Precision Stock",  ja: "PRS精密ストック" },      weight: 0.58, priceCR: 4200, visualTag: "stk_prs",   mods: { recoilMult: 0.78, spreadMult: 0.82 } },
 
-    // --- 側軌雷射 (laser) ---
-    { id: "las_red",   slot: "laser",  tier: 1, name: { zh: "紅光瞄準雷射",   en: "Red Laser",        ja: "レッドレーザー" },     weight: 0.12, priceCR: 800,  visualTag: "las_red",     mods: { spreadMult: 0.88 } },
-    { id: "las_peq",   slot: "laser",  tier: 3, name: { zh: "AN/PEQ-15 複合模組", en: "AN/PEQ-15 Module", ja: "PEQ-15レーザー" }, weight: 0.22, priceCR: 3100, visualTag: "las_peq",   mods: { spreadMult: 0.78, recoilMult: 0.94 } },
+    // --- 側軌雷射／戰術燈 (laser · 5 款) ---
+    { id: "las_red",   slot: "laser",  tier: 1, name: { zh: "紅光瞄準雷射",       en: "Red Laser",            ja: "レッドレーザー" },       weight: 0.12, priceCR: 800,  visualTag: "las_red",   mods: { spreadMult: 0.88 } },
+    { id: "las_green", slot: "laser",  tier: 2, name: { zh: "高亮綠光戰術雷射",   en: "Green Tactical Laser", ja: "グリーンレーザー" },     weight: 0.14, priceCR: 1550, visualTag: "las_green", mods: { spreadMult: 0.84, recoilMult: 0.97 } },
+    { id: "las_light", slot: "laser",  tier: 2, name: { zh: "強光戰術手電模組",   en: "Tactical Flashlight",  ja: "タクティカルライト" },   weight: 0.16, priceCR: 1450, visualTag: "las_light", mods: { spreadMult: 0.86, reloadMult: 0.95 } },
+    { id: "las_peq",   slot: "laser",  tier: 3, name: { zh: "AN/PEQ-15 複合模組", en: "AN/PEQ-15 Module",     ja: "PEQ-15レーザー" },       weight: 0.22, priceCR: 3100, visualTag: "las_peq",   mods: { spreadMult: 0.78, recoilMult: 0.94 } },
+    { id: "las_range", slot: "laser",  tier: 4, name: { zh: "雷射測距彈道電腦",   en: "Laser Rangefinder",    ja: "レーザー測距計" },       weight: 0.28, priceCR: 4500, visualTag: "las_range", mods: { spreadMult: 0.76, rangeMult: 1.10, recoilMult: 0.93 } },
 
-    // --- 槍管／護木 (barrel) ---
-    { id: "bar_cqb",   slot: "barrel", tier: 2, name: { zh: "CQB 短管護木",   en: "CQB Short Barrel", ja: "CQBショートバレル" },  weight: -0.25, priceCR: 1600, visualTag: "bar_cqb",   mods: { reloadMult: 0.92, spreadMult: 0.94, rangeMult: 0.90 } },
-    { id: "bar_hvy",   slot: "barrel", tier: 3, name: { zh: "浮置重型長槍管", en: "Heavy Long Barrel", ja: "ヘビーバレル" },      weight: 0.55, priceCR: 3600, visualTag: "bar_hvy",    mods: { dmgMult: 1.12, rangeMult: 1.20, recoilMult: 0.90, armorPenBonus: 0.06 } }
+    // --- 槍管／護木 (barrel · 5 款) ---
+    { id: "bar_cqb",    slot: "barrel", tier: 2, name: { zh: "CQB 短管護木",       en: "CQB Short Barrel",     ja: "CQBショートバレル" },    weight: -0.25, priceCR: 1600, visualTag: "bar_cqb",    mods: { reloadMult: 0.92, spreadMult: 0.94, rangeMult: 0.90 } },
+    { id: "bar_carbon", slot: "barrel", tier: 2, name: { zh: "碳纖維輕量護木",     en: "Carbon Handguard",     ja: "カーボンハンドガード" }, weight: -0.35, priceCR: 1950, visualTag: "bar_carbon", mods: { spreadMult: 0.91, reloadMult: 0.94, recoilMult: 0.94 } },
+    { id: "bar_fluted", slot: "barrel", tier: 3, name: { zh: "凹槽散熱精密槍管",   en: "Fluted Match Barrel",  ja: "フルートバレル" },       weight: 0.34,  priceCR: 3100, visualTag: "bar_fluted", mods: { dmgMult: 1.06, rangeMult: 1.12, recoilMult: 0.88, spreadMult: 0.89 } },
+    { id: "bar_hvy",    slot: "barrel", tier: 3, name: { zh: "浮置重型長槍管",     en: "Heavy Long Barrel",    ja: "ヘビーバレル" },         weight: 0.55,  priceCR: 3600, visualTag: "bar_hvy",    mods: { dmgMult: 1.12, rangeMult: 1.20, recoilMult: 0.90, armorPenBonus: 0.06 } },
+    { id: "bar_match",  slot: "barrel", tier: 4, name: { zh: "競賽級冷鍛長槍管",   en: "Match Cold-Forged",    ja: "マッチロングバレル" },   weight: 0.62,  priceCR: 4900, visualTag: "bar_match",  mods: { dmgMult: 1.16, rangeMult: 1.24, spreadMult: 0.84, recoilMult: 0.88, armorPenBonus: 0.08 } }
   ];
 
   // =========================================================================
@@ -324,13 +349,14 @@
   function isAttachmentValidForWeapon(base, slot, att) {
     if (!base || !att || att.slot !== slot) return false;
     const zoom = Number(att.mods?.zoom || 1);
+    const magMult = Number(att.mods?.magMult || 1);
     if (base.cat === "pistol" && base.ammo === "40mm") {
       return slot === "laser" || (slot === "optic" && zoom <= 1.5);
     }
     if (base.cat === "pistol" && slot === "optic" && zoom >= 2) return false;
-    if (base.cat === "shotgun" && ((slot === "optic" && zoom >= 2) || att.id === "mag_drum")) return false;
+    if (base.cat === "shotgun" && ((slot === "optic" && zoom >= 2) || att.id === "mag_drum" || magMult >= 1.5)) return false;
     if (base.cat === "lmg" && slot === "optic" && zoom > 2) return false;
-    if (base.cat === "sniper" && att.id === "mag_drum") return false;
+    if (base.cat === "sniper" && (att.id === "mag_drum" || magMult >= 1.6)) return false;
     if (base.cat === "launcher" && slot === "optic" && zoom > 1.5) return false;
     return true;
   }
@@ -363,8 +389,12 @@
       return ATTACHMENTS_DATA.map((att) => att.id);
     },
 
+    getAttachmentsBySlot(slot) {
+      return ATTACHMENTS_DATA.filter((att) => att.slot === slot);
+    },
+
     /**
-     * 計算裝配實體配件後的最終實戰數據（套用 V10.0 合理化配件限制與初始倍鏡）
+     * 計算裝配實體配件後的最終實戰數據（套用 V11 合理化配件限制與初始倍鏡）
      * @param {string} weaponId 槍枝 ID（如 "A01"）
      * @param {Object} equippedAttachments 例如 { optic: "opt_2x", muzzle: "muz_sup" }
      */
