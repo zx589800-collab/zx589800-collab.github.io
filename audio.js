@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 純 Web Audio API 擬真多層次槍聲、COD 風格命中／BF 風格擊殺回饋、機械換彈與近爆耳鳴模組 (audio.js)
-// 1. 升級多層次程序化槍聲（超短破空瞬態＋口徑火藥主體＋膛壓重擊＋機械槍機循環＋空氣尾韻），細分 BR／DMR／AR／SMG／手槍／霰彈／機槍／狙擊／榴彈／火箭
-// 2. 100% 純數學原創合成（零版權疑慮）：決勝時刻風格乾脆瞬態命中 (hit_enemy / armor_hit / armor_break / headshot) ＋ 戰地風雲風格沉重重擊＋金屬銅鈴 Cha-Ching 擊殺 (kill / headshot_kill)
-// 3. 主輸出匯流排加入輕量動態壓縮器 (DynamicsCompressor)，防止連發射擊＋爆炸＋命中疊加破音，同時維持極低手機功耗
-// 4. 完整保留內建消音 (S12/A12/D07) 與消音器判定、零鳥叫純機械換彈音效，以及閃光／近爆耳鳴控制
+// GLOBAL AR HUNT V11.5 - 純 Web Audio API 擬真多層次槍聲、戰術命中／金屬擊殺回饋、防毒面具與濾毒罐、機械換彈與近爆耳鳴模組 (audio.js)
+// 1. 多層次程序化槍聲（超短破空瞬態＋口徑火藥主體＋膛壓重擊＋機械槍機循環＋空氣尾韻），細分 BR／DMR／AR／SMG／手槍／霰彈／機槍／狙擊／榴彈／火箭
+// 2. 100% 純數學原創合成：極致乾脆瞬態命中 (hit_enemy / armor_hit / armor_break / headshot) ＋ 沉重終結重擊＋金屬銅鈴擊殺 (kill / headshot_kill)
+// 3. 新增 V11.5 喪屍感染區專屬音效：防毒面具穿戴／卸下密封音 (gasmask_on / gasmask_off)、濾毒罐旋卸鎖定 (filter_swap)、濾毒耗盡警示與毒霧嗆咳 (filter_warn / toxic_cough)
+// 4. 主輸出匯流排維持輕量動態壓縮器 (DynamicsCompressor)、內建消音 (S12/A12/D07) 判定、零鳥叫純機械換彈與近爆耳鳴控制
 // ==========================================================
 
 export const SOUND_STYLES = [
@@ -12,13 +12,21 @@ export const SOUND_STYLES = [
 
 const MUTE_KEY = "ar_sound_muted_v1";
 
+function readInitialMuted() {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(MUTE_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
 let audioCtx = null;
 let masterFilter = null;
 let masterComp = null;
 let masterGain = null;
 let noiseBuf = null;
 let shaperCurve = null;
-let muted = localStorage.getItem(MUTE_KEY) === "1";
+let muted = readInitialMuted();
 
 // 追蹤目前播放中的耳鳴節點，避免連環爆炸疊加破音或靜音後殘留
 let activeTinnitusNodes = null;
@@ -29,7 +37,7 @@ const BUILTIN_SUPPRESSED_IDS = new Set(["S12", "A12", "D07"]);
 function getCtx() {
   if (muted) return null;
   if (!audioCtx) {
-    const Ctor = window.AudioContext || window.webkitAudioContext;
+    const Ctor = (typeof window !== "undefined") && (window.AudioContext || window.webkitAudioContext);
     if (!Ctor) return null;
     audioCtx = new Ctor();
   }
@@ -196,7 +204,8 @@ function triggerMechNoise(ctx, startAt, dur, filterType, freq, q, gainPeak, atta
   g.gain.exponentialRampToValueAtTime(0.0008, startAt + dur);
 
   src.connect(flt).connect(g).connect(out);
-  src.start(startAt, Math.random() * 0.7);
+  const maxOffset = Math.max(0, Math.min(0.7, 1.5 - dur));
+  src.start(startAt, Math.random() * maxOffset);
   src.stop(startAt + dur + 0.02);
 }
 
@@ -254,23 +263,25 @@ export function playBlastTinnitus(options = {}) {
   stopBlastTinnitus();
 
   const now = ctx.currentTime;
-  const out = getOutputNode(ctx);
+  getOutputNode(ctx);
 
   // 1) 聽感壓抑（低通濾波壓悶＋音量短暫下壓後平滑恢復）
   const muffleFreq = Math.round(360 + (1 - closeness) * 950);
   const duckGain = Math.max(0.46, 0.84 - closeness * 0.34);
-  try {
-    masterFilter.frequency.cancelScheduledValues(now);
-    masterFilter.frequency.setValueAtTime(Math.max(300, masterFilter.frequency.value || 20000), now);
-    masterFilter.frequency.exponentialRampToValueAtTime(muffleFreq, now + 0.05);
-    masterFilter.frequency.setValueAtTime(muffleFreq, now + durSec * 0.25);
-    masterFilter.frequency.exponentialRampToValueAtTime(20000, now + durSec);
+  if (masterFilter && masterGain) {
+    try {
+      masterFilter.frequency.cancelScheduledValues(now);
+      masterFilter.frequency.setValueAtTime(Math.max(300, masterFilter.frequency.value || 20000), now);
+      masterFilter.frequency.exponentialRampToValueAtTime(muffleFreq, now + 0.05);
+      masterFilter.frequency.setValueAtTime(muffleFreq, now + durSec * 0.25);
+      masterFilter.frequency.exponentialRampToValueAtTime(20000, now + durSec);
 
-    masterGain.gain.cancelScheduledValues(now);
-    masterGain.gain.setValueAtTime(Math.max(0.2, masterGain.gain.value || 1.0), now);
-    masterGain.gain.linearRampToValueAtTime(duckGain, now + 0.05);
-    masterGain.gain.linearRampToValueAtTime(1.0, now + durSec);
-  } catch (_) {}
+      masterGain.gain.cancelScheduledValues(now);
+      masterGain.gain.setValueAtTime(Math.max(0.2, masterGain.gain.value || 1.0), now);
+      masterGain.gain.linearRampToValueAtTime(duckGain, now + 0.05);
+      masterGain.gain.linearRampToValueAtTime(1.0, now + durSec);
+    } catch (_) {}
+  }
 
   // 2) 非閃光彈（手榴彈 / 榴彈 / 火箭彈）補一段近爆耳壓低頻悶震
   if (type !== "flash") {
@@ -312,11 +323,10 @@ export function playBlastTinnitus(options = {}) {
     if (activeTinnitusNodes === handle) activeTinnitusNodes = null;
   };
 
-  void out;
   return Math.round(durSec * 1000);
 }
 
-// ── BattleBit 風格多層次寫實槍聲（支援 10 大口徑曲線、自動判定內建消音或加裝消音器） ──
+// ── 多層次寫實戰術槍聲（支援 10 大口徑曲線、自動判定內建消音或加裝消音器） ──
 export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
   const ctx = getCtx();
   if (!ctx) return;
@@ -415,7 +425,7 @@ export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
   master.gain.setValueAtTime(p.gain * volScale, now);
   shaper.connect(master).connect(out);
 
-  // 1) 超短火藥破空瞬態（BattleBit 標誌性清脆「啪」Crack）
+  // 1) 超短火藥破空瞬態（標誌性清脆「啪」Crack）
   const crackSrc = ctx.createBufferSource();
   crackSrc.buffer = getNoiseBuffer(ctx);
   const crackFlt = ctx.createBiquadFilter();
@@ -477,8 +487,75 @@ export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
   tailSrc.stop(now + p.tailDur + 0.02);
 }
 
+// ── V11.5 防毒面具穿戴／卸下、濾毒罐更換與毒霧警示音效 ──
+export function playGasMaskCue(cue = "gasmask_on") {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const out = getOutputNode(ctx);
+  const now = ctx.currentTime;
+
+  if (cue === "gasmask_on") {
+    // 頭帶拉緊摩擦 → 矽膠面罩密合悶響 → 閥門短促濾氣吸氣
+    triggerMechNoise(ctx, now, 0.14, "bandpass", 780, 1.3, 0.15, 0.02, out);
+    triggerLowThud(ctx, now + 0.18, 145, 52, 0.075, 0.28, out);
+    triggerMechNoise(ctx, now + 0.19, 0.09, "bandpass", 1120, 1.6, 0.18, 0.008, out);
+    triggerMechNoise(ctx, now + 0.34, 0.24, "bandpass", 620, 1.8, 0.16, 0.05, out);
+    return;
+  }
+
+  if (cue === "gasmask_off") {
+    // 面罩邊緣脫開微響 → 頭帶回彈 → 順暢釋氣
+    triggerLowThud(ctx, now, 130, 62, 0.048, 0.20, out);
+    triggerMechNoise(ctx, now + 0.02, 0.065, "bandpass", 1420, 1.5, 0.17, 0.004, out);
+    triggerMechNoise(ctx, now + 0.12, 0.16, "bandpass", 820, 1.3, 0.12, 0.02, out);
+    return;
+  }
+
+  if (cue === "filter_swap") {
+    // 1) 舊濾毒罐逆時針旋開（兩段螺紋棘齒聲）
+    triggerMechNoise(ctx, now, 0.028, "bandpass", 2350, 2.0, 0.18, 0.002, out);
+    triggerMechNoise(ctx, now + 0.075, 0.030, "bandpass", 2680, 2.0, 0.20, 0.002, out);
+    triggerLowThud(ctx, now + 0.145, 160, 70, 0.040, 0.18, out);
+    // 2) 新濾毒罐對位旋緊「喀答」鎖定＋進氣閥清氣嘶聲
+    triggerMechNoise(ctx, now + 0.28, 0.042, "bandpass", 1980, 1.8, 0.20, 0.004, out);
+    triggerLowThud(ctx, now + 0.36, 192, 60, 0.056, 0.30, out);
+    triggerMechNoise(ctx, now + 0.362, 0.020, "bandpass", 2950, 2.1, 0.26, 0.001, out);
+    triggerMechNoise(ctx, now + 0.43, 0.17, "bandpass", 1180, 1.6, 0.15, 0.025, out);
+    return;
+  }
+
+  if (cue === "filter_warn") {
+    // 低濾毒量短促雙響警示（低音量、不刺耳）
+    [0, 0.11].forEach((dt) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(1180, now + dt);
+      g.gain.setValueAtTime(0.0001, now + dt);
+      g.gain.linearRampToValueAtTime(0.12, now + dt + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + dt + 0.065);
+      osc.connect(g).connect(out);
+      osc.start(now + dt);
+      osc.stop(now + dt + 0.075);
+    });
+    return;
+  }
+
+  if (cue === "toxic_cough") {
+    // 濾毒耗盡吸入毒霧之低沉悶咳提示
+    triggerLowThud(ctx, now, 138, 56, 0.095, 0.24, out);
+    triggerMechNoise(ctx, now + 0.015, 0.12, "bandpass", 760, 2.2, 0.20, 0.012, out);
+    triggerLowThud(ctx, now + 0.16, 126, 52, 0.085, 0.18, out);
+    triggerMechNoise(ctx, now + 0.17, 0.10, "bandpass", 690, 2.1, 0.16, 0.010, out);
+  }
+}
+
 // ── 純機械換彈／上膛／機槍開蓋彈鏈／榴彈轉輪／槍枝檢視擬真音效（零鳥叫聲） ──
 export function playReloadStage(stage = "mag_in") {
+  if (stage === "gasmask_on" || stage === "gasmask_off" || stage === "filter_swap") {
+    playGasMaskCue(stage);
+    return;
+  }
   const ctx = getCtx();
   if (!ctx) return;
   const now = ctx.currentTime;
@@ -624,7 +701,7 @@ export function playReloadStage(stage = "mag_in") {
   }
 }
 
-// ── 決勝時刻 (COD) 風格命中 ＋ 戰地風雲 (Battlefield) 風格擊殺回饋（100% 純數學合成 · 零版權疑慮） ──
+// ── 乾脆瞬態命中 ＋ 金屬銅鈴擊殺回饋（100% 純數學原創合成） ──
 
 // 內部輔助：金屬銅鈴／彈殼泛音群（同時激發非整數倍金屬泛音＋微失諧閃爍光澤）
 function triggerMetallicChime(ctx, startAt, baseFreq, partials, durScale, volScale, out) {
@@ -648,7 +725,7 @@ function triggerMetallicChime(ctx, startAt, baseFreq, partials, durScale, volSca
   });
 }
 
-// 1) 決勝時刻 (COD) 風格一般命中（零音調嗶聲：極致乾脆短促「嗒／喀！」高頻拍擊＋肉體低中悶拍）
+// 1) 乾脆瞬態一般命中（零音調嗶聲：極致短促「嗒／喀！」高頻拍擊＋肉體低中悶拍）
 export function playHitmarker(strong = false) {
   const ctx = getCtx();
   if (!ctx) return;
@@ -656,7 +733,7 @@ export function playHitmarker(strong = false) {
   const now = ctx.currentTime;
   const jitter = 0.96 + Math.random() * 0.08;
 
-  // 第一層：COD 標誌性超短高頻乾脆瞬態 Tick（3~12ms，利落穿透全自動槍聲）
+  // 第一層：超短高頻乾脆瞬態 Tick（3~12ms，利落穿透全自動槍聲）
   triggerMechNoise(
     ctx, now,
     strong ? 0.013 : 0.010,
@@ -681,13 +758,13 @@ export function playHitmarker(strong = false) {
   );
 
   if (strong) {
-    // 第三層：COD 雙瞬態極微「tk!」咬合感＋短促胸腔悶震
+    // 第三層：雙瞬態極微「tk!」咬合感＋短促胸腔悶震
     triggerMechNoise(ctx, now + 0.006, 0.009, "highpass", 3350 * jitter, 1.1, 0.26, 0.0005, out);
     triggerLowThud(ctx, now, 195, 68, 0.024, 0.24, out);
   }
 }
 
-// 2) COD / Warzone 風格命中護甲（乾脆命中 Tick ＋ 陶瓷／凱夫拉抗彈板空心悶敲）
+// 2) 命中護甲回饋（乾脆命中 Tick ＋ 陶瓷／凱夫拉抗彈板空心悶敲）
 export function playArmorHit() {
   const ctx = getCtx();
   if (!ctx) return;
@@ -695,7 +772,7 @@ export function playArmorHit() {
   const now = ctx.currentTime;
   const jitter = 0.96 + Math.random() * 0.08;
 
-  // 前置 COD 乾脆命中瞬態
+  // 前置乾脆命中瞬態
   triggerMechNoise(ctx, now, 0.012, "bandpass", 4150 * jitter, 1.6, 0.36, 0.0005, out);
   // 抗彈板空心悶敲（藍甲撞擊辨識）
   triggerLowThud(ctx, now, 255, 105, 0.036, 0.28, out);
@@ -707,7 +784,7 @@ export function playArmorHit() {
   ], 1.0, 1.0, out);
 }
 
-// 3) COD / Warzone 風格碎甲／破盾（抗彈板爆裂重擊＋四段高頻陶瓷碎裂連響）
+// 3) 碎甲／破盾回饋（抗彈板爆裂重擊＋四段高頻陶瓷碎裂連響）
 export function playArmorBreak() {
   const ctx = getCtx();
   if (!ctx) return;
@@ -731,7 +808,7 @@ export function playArmorBreak() {
   ], 1.0, 1.0, out);
 }
 
-// 4) COD 風格爆頭命中（乾脆命中瞬態＋清脆骨頭／鋼盔碎裂「喀叮！」短促不拖尾）
+// 4) 爆頭命中回饋（乾脆命中瞬態＋清脆骨頭／鋼盔碎裂「喀叮！」短促不拖尾）
 export function playHeadshot() {
   const ctx = getCtx();
   if (!ctx) return;
@@ -739,7 +816,7 @@ export function playHeadshot() {
   const now = ctx.currentTime;
   const jitter = 0.97 + Math.random() * 0.06;
 
-  // COD 乾脆爆頭瞬態＋頭盔／顱骨脆響
+  // 乾脆爆頭瞬態＋頭盔／顱骨脆響
   triggerMechNoise(ctx, now, 0.014, "bandpass", 4650 * jitter, 1.6, 0.44, 0.0005, out);
   triggerMechNoise(ctx, now, 0.028, "bandpass", 2350 * jitter, 1.8, 0.38, 0.0008, out);
   triggerLowThud(ctx, now, 210, 74, 0.034, 0.28, out);
@@ -751,7 +828,7 @@ export function playHeadshot() {
   ], 1.0, 1.0, out);
 }
 
-// 5) 戰地風雲 (Battlefield BF1/BFV) 風格擊殺確認音（「Cha-Ching!」沉重低頻收束＋同時激發之金屬銅鈴泛音閃爍）
+// 5) 金屬銅鈴擊殺確認音（「Cha-Ching!」沉重低頻收束＋同時激發之金屬銅鈴泛音閃爍）
 export function playKillConfirm() {
   const ctx = getCtx();
   if (!ctx) return;
@@ -763,20 +840,20 @@ export function playKillConfirm() {
   triggerMechNoise(ctx, now, 0.015, "bandpass", 4150, 2.0, 0.36, 0.0005, out);
   triggerMechNoise(ctx, now, 0.022, "bandpass", 1620, 1.7, 0.28, 0.0008, out);
 
-  // Phase 2 (+17ms "-Ching!")：非整數倍金屬銅鈴／收銀機式清脆泛音同時爆發＋微失諧閃爍尾韻
+  // Phase 2 (+17ms "-Ching!")：非整數倍金屬銅鈴清脆泛音同時爆發＋微失諧閃爍尾韻
   const chimeAt = now + 0.017;
   // 金屬槌敲擊瞬間的高頻亮點，賦予實體敲擊感而非電子嗶音
   triggerMechNoise(ctx, chimeAt, 0.014, "highpass", 5200, 1.1, 0.22, 0.0005, out);
   triggerMetallicChime(ctx, chimeAt, 2160, [
     { ratio: 1.0,   detuneHz: 0,  dur: 0.31, vol: 0.22, type: "sine" },
-    { ratio: 1.0,   detuneHz: 14, dur: 0.28, vol: 0.16, type: "sine" }, // 14Hz 微失諧產生戰地經典閃爍光澤
+    { ratio: 1.0,   detuneHz: 14, dur: 0.28, vol: 0.16, type: "sine" }, // 14Hz 微失諧產生清脆金屬閃爍光澤
     { ratio: 1.495, detuneHz: 0,  dur: 0.22, vol: 0.14, type: "sine" },
     { ratio: 2.37,  detuneHz: 0,  dur: 0.14, vol: 0.085, type: "sine" },
     { ratio: 3.41,  detuneHz: 0,  dur: 0.085, vol: 0.045, type: "sine" },
   ], 1.0, 1.0, out);
 }
 
-// 6) 戰地風雲風格爆頭擊殺（清脆鋼盔「PING!」瞬間銜接明亮版「Cha-Ching!」終結音）
+// 6) 爆頭擊殺終結音（清脆鋼盔「PING!」瞬間銜接明亮版「Cha-Ching!」終結音）
 export function playKillHeadshot() {
   const ctx = getCtx();
   if (!ctx) return;
@@ -792,7 +869,7 @@ export function playKillHeadshot() {
     { ratio: 1.58, detuneHz: 0,  dur: 0.11, vol: 0.12, type: "triangle" },
   ], 1.0, 1.0, out);
 
-  // +32ms：昇華版戰地「Cha-Ching!」銅鈴閃爍終結
+  // +32ms：昇華版雙層金屬銅鈴閃爍終結
   const chimeAt = now + 0.032;
   triggerMechNoise(ctx, chimeAt, 0.014, "highpass", 5500, 1.1, 0.22, 0.0005, out);
   triggerMetallicChime(ctx, chimeAt, 2340, [
@@ -873,6 +950,10 @@ export function playTone(type = "hit") {
   if (type === "ricochet")      { playRicochet(); return; }
   if (type === "cannon")        { playCannon(); return; }
   if (type === "reload")        { playReloadStage("equip"); return; }
+  if (type === "gasmask_on" || type === "gasmask_off" || type === "filter_swap" || type === "filter_warn" || type === "toxic_cough") {
+    playGasMaskCue(type);
+    return;
+  }
 
   const ctx = getCtx();
   if (!ctx) return;
