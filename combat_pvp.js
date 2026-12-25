@@ -1,0 +1,2054 @@
+// ==========================================================
+// GLOBAL AR HUNT V11.5 - 戰鬥射擊、防毒面具感染區、樓道跨層同步、投擲物與 PvP 同步引擎 (combat_pvp.js)
+// 1. 自 game.js 拆出完整戰鬥、傷害、投擲／火箭彈道、AI 行為與 Firestore 玩家／命中事件同步
+// 2. 新增 V11.5 喪屍感染區防毒系統：自動穿脫面具 (gasmask_on/off)、更換濾毒罐 (filter_swap)、重／輕度耗盡扣血、面具瞄準懲罰 (散佈 +20% / 開鏡 -15%)
+// 3. 新增樓道戰鬥與異層同層視覺補償：開火／受擊鎖定樓層 6 秒 (combatFloorLockUntil)，18m 內 AI 鎖定或樓道狀態允許 ±1 樓命中並觸發首槍樓層同步 (visualFloorSync)
+// 4. 全面對齊 V11.5 版本號與無 Emoji、無第三方遊戲字樣規範
+// ==========================================================
+import {
+  $, clamp, diffDeg, distMeters, bearingDeg, offsetLatLng, fmtMMSS,
+} from "./utils.js?v=11.5";
+import {
+  playGunshot, playTone, playReloadStage, playGasMaskCue,
+  isBuiltInSuppressedWeapon, playBlastTinnitus,
+} from "./audio.js?v=11.5";
+import { isAllyPlayer, getOnlineAllies } from "./party.js?v=11.5";
+import { isPointInsideAnyBuilding } from "./buildings.js?v=11.5";
+import {
+  FIXED_NEST_UNLOCK_KILLS, DUNGEON_DOWN_WAIT_MS, DUNGEON_DOWN_MOVE_EXIT_M,
+  isSkirmishActive, isZombieHordeActive, getActiveInfectionSeverity,
+  recordZombieZoneKill, recordFixedNestHit, checkDungeonFailCondition,
+  buildWaveMobs, buildBossSummonMobs, rescaleMobsForTeamCount,
+  recordMobAggro, selectMobTarget, stepMedicHeal, stepMobMovement,
+  grantExtractionMobKillDrop, damageArmoredVehicle, getV9SceneEntities,
+  isNpcSafeModeActive, hasActiveTestVehicle, abandonActiveMission,
+  recordDungeonEarnedValue,
+} from "./dungeon.js?v=11.5";
+import {
+  isCustomRoomActive, isCustomRoomPlaying, isCustomRoomItemBanned,
+  isCustomRoomWeaponBanned, enforceCustomRoomLegalLoadout,
+  isSameCustomRoomPlane, isCustomRoomAlly, recordCustomRoomKill,
+} from "./custom_room.js?v=11.5";
+import { recordMissionProgress } from "./missions.js?v=11.5";
+import {
+  PVP_DAILY_POINTS_CAP, isNoDropHonorItem, ensureDailyReset,
+  getActiveAdrenaline, renderSupplyStrip, useSupplyItem,
+} from "./shop.js?v=11.5";
+import {
+  FOV_H_DEG, FOV_H_LANDSCAPE_DEG, getEffectiveBallisticAim,
+  calcPitchThrowDist, getLauncherRangeMeta, calcPitchLauncherDist,
+  calcImpactScatterRadiusM, getCrosshairCenter, calcEffectiveSpreadDeg,
+  getMinSpreadPx, calcBulletDropPx, getProjectedTargets,
+} from "./renderer.js?v=11.5";
+import { triggerGamepadRumble } from "./gamepad.js?v=11.5";
+import { getWeaponMuzzlePos, triggerWeaponFireFx } from "./weapons_fx.js?v=11.5";
+import { ensureQuickSupplies, ensureApparelState } from "./bag_ui.js?v=11.5";
+import { calcGeoCell, getNeighborGeoCells, guessContinentByCoords } from "./geo_region.js?v=11.5";
+import { trackFunnelStep } from "./analytics.js?v=11.5";
+import { isAdPlaying } from "./ads.js?v=11.5";
+import { CROSS_FLOOR_VISUAL_MAX_M } from "./ai_matcher.js?v=11.5";
+import { setSpaceFloor } from "./vision_ai.js?v=11.5";
+import {
+  ACTIVE_WINDOW_MS, CLOCK_SKEW_GRACE_MS, MAX_HP, PVP_GUN_DMG_MULT,
+  MAX_ARMOR_HP, RIOT_BROKEN_CD_MS, ROCKET_BLAST_M, FRAG_BLAST_M,
+  THROW_MAX_M, FLASH_RADIUS_M, SMOKE_DURATION_MS,
+  PUMP_SHELL_RELOAD_MS, GL_SHELL_RELOAD_MS, STASH_COMBAT_LOCK_MS,
+  SHIELD_HIT_LOCK_MS, SHIELD_KILL_LOCK_MS, STASH_MAX_SLOTS,
+  KILL_TAUNT_STICKERS, HELMET_TIERS,
+  isHeavyWeapon, isLauncherWeapon, isPumpShotgun, isShellByShellWeapon,
+  sanitizeForFirestore, state, nowMs, canUseIronSight, getSlotWeapon,
+  getCurrentWeapon, clampAllSlotAmmo, clearReloadState,
+  ensureCraftPartsObj, ensureTierBlueprints, makeIntegritySig,
+} from "./state.js?v=11.5";
+import {
+  captureAcLedger, verifyAntiTamperIntegrity, getAcLockState, setActiveGeoCell,
+} from "./world_spawner.js?v=11.5";
+
+export const PVP_MANUAL_RESPAWN_MS = 10 * 1000;
+export const CUSTOM_ROOM_RESPAWN_MS = 5 * 1000;
+export const GRENADE_POST_LAND_FUSE_MS = 2000;
+export const BLAST_BASE_SEC = 2.5;
+export const COMBAT_FLOOR_LOCK_MS = 6000;
+
+const GUEST_EXPIRE_MS = 30 * 24 * 60 * 60 * 1000;
+const RAPID_HAPTIC_TYPES = new Set(["pistol", "smg", "ar", "lmg", "br", "dmr", "shotgun", "sniper"]);
+const MELEE_MOB_KIND_SET = new Set(["z_walker", "z_runner", "z_bloater", "z_brute", "wardog", "bomber", "berserker"]);
+
+// 防毒面具感染區參數（重度 ~90s / -6 HP/s；輕度 ~180s / -3 HP/s）
+const FILTER_DRAIN_PER_SEC = { heavy: 100 / 90, light: 100 / 180 };
+const TOXIC_DMG_PER_SEC = { heavy: 6, light: 3 };
+export const GAS_MASK_SPREAD_MULT = 1.20;
+export const GAS_MASK_ADS_SPEED_MULT = 0.85;
+
+let deps = {
+  getDb: () => null,
+  getFb: () => null,
+  showToast: () => {},
+  updateHudDom: () => {},
+  requestHudUpdate: () => {},
+  renderWeaponStrip: () => {},
+  showDeathTauntCard: () => {},
+  revivePlayer: () => {},
+  exitDungeon: () => {},
+  restoreTestVehicleSession: () => {},
+  isTacMapOpen: () => false,
+  showMapAlert: () => {},
+  isProtectionActive: () => false,
+  getEffectiveRiotMaxHp: () => 300,
+  advanceTutorialIf: () => {},
+};
+
+let unsubPlayers = null;
+let unsubHitEvents = null;
+let handledHitIds = new Set();
+
+let lastSyncMs = 0;
+let lastFastSyncMs = 0;
+let lastHapticMs = 0;
+let lastPvpFloorCheckMs = 0;
+let lastNestShieldToastMs = 0;
+let lastGodBlockSfxMs = 0;
+let lastMobGunSfxMs = 0;
+let lastFilterWarnMs = 0;
+let lastToxicCoughMs = 0;
+let toxicDmgAccum = 0;
+
+export function initCombatPvp(options = {}) {
+  deps = { ...deps, ...options };
+}
+
+export function getLastSyncMs() {
+  return lastSyncMs;
+}
+
+export function isSelfInRandomZombie() {
+  return Boolean(state.inDungeon && state.dungeon?.modeId === "random_zombie");
+}
+
+export function getSelfFloor() {
+  return state.aiMode === "indoor" ? Math.round(Number(state.floor || 1)) : 1;
+}
+
+export function getActiveFovHNow() {
+  const canvas = $("ar-canvas");
+  const cw = canvas?.clientWidth || window.innerWidth;
+  const ch = canvas?.clientHeight || window.innerHeight;
+  const viewW = state.vrMode ? cw * 0.5 : cw;
+  return state.vrMode ? 62 : (viewW > ch ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG);
+}
+
+export function isWeaponSilencedNow(w) {
+  if (!w) return false;
+  if (isBuiltInSuppressedWeapon(w.id)) return true;
+  const m = String(state.equippedMods?.[w.id]?.muzzle || "").toLowerCase();
+  return Boolean(m && (m.includes("sup") || m.includes("sil")));
+}
+
+export function getDungeonTeamCount(now = nowMs()) {
+  if (!state.partyKey) return 1;
+  return Math.max(1, getOnlineAllies(state, ACTIVE_WINDOW_MS, now).length + 1);
+}
+
+export function isSameExtractionPlane(otherInExt, otherSiteId = "") {
+  const selfInExt = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
+  const targetInExt = Boolean(otherInExt);
+  if (selfInExt !== targetInExt) return false;
+  if (selfInExt && targetInExt) {
+    const selfId = String(state.dungeon?.site?.id || "");
+    const targetId = String(otherSiteId || "");
+    if (selfId && targetId && selfId !== targetId) return false;
+  }
+  return true;
+}
+
+export function isSameIndoorCqbPlane(otherInIndoor) {
+  return (state.aiMode === "indoor") === Boolean(otherInIndoor);
+}
+
+// ── 樓道／近距視覺跨層開火許可判定 ──
+function canCrossFloorVisualHit(targetEnt, myFloor, now) {
+  if (!targetEnt || !targetEnt.raw) return false;
+  const tgtFloor = Math.round(Number(targetEnt.raw.floor ?? 1));
+  if (tgtFloor === myFloor) return true;
+  if (Math.abs(tgtFloor - myFloor) !== 1) return false;
+  if (state.onStairwell || now < (state.stairwellGraceUntil || 0)) return true;
+  if (targetEnt.aiSnapped && targetEnt.crossFloorVisualLock && targetEnt.dist <= CROSS_FLOOR_VISUAL_MAX_M) return true;
+  return false;
+}
+
+// ── 爆炸核心高傷＋外圈快速衰減傷害公式 ──
+export function calcShapedBlastDamage(distM, blastR, maxDmg, minDmg) {
+  if (distM > blastR) return 0;
+  const coreR = Math.min(2.5, blastR * 0.25);
+  if (distM <= coreR) return Math.round(maxDmg);
+  const t = clamp((distM - coreR) / Math.max(0.1, blastR - coreR), 0, 1);
+  return Math.max(1, Math.round(minDmg + (maxDmg - minDmg) * Math.pow(1 - t, 1.7)));
+}
+
+// ── 雙向隔牆／室內外／跨樓層阻擋檢查 ──
+export function isWallBlockedBetweenCoords(fromLat, fromLng, toLat, toLng, fromIndoor, toIndoor, fromFloor = null, toFloor = null, allowAdjacentFloor = false) {
+  if (Boolean(fromIndoor) !== Boolean(toIndoor)) return true;
+  if (fromIndoor && toIndoor && fromFloor != null && toFloor != null) {
+    const fDiff = Math.abs(Math.round(Number(fromFloor)) - Math.round(Number(toFloor)));
+    if (fDiff > (allowAdjacentFloor ? 1 : 0)) return true;
+  }
+  if (!Number.isFinite(fromLat) || !Number.isFinite(fromLng) || !Number.isFinite(toLat) || !Number.isFinite(toLng)) return false;
+  const d = distMeters(fromLat, fromLng, toLat, toLng);
+  if (d < 2.5) return false;
+  if (!fromIndoor && !toIndoor) {
+    const steps = clamp(Math.ceil(d / 6), 2, 12);
+    for (let i = 1; i < steps; i++) {
+      const u = i / steps;
+      const lat = fromLat + (toLat - fromLat) * u;
+      const lng = fromLng + (toLng - fromLng) * u;
+      if (isPointInsideAnyBuilding(lat, lng)) return true;
+    }
+  }
+  return false;
+}
+
+// ── 連發開火震動 90ms 節流 ──
+export function triggerHaptic(type) {
+  const now = nowMs();
+  if (RAPID_HAPTIC_TYPES.has(type)) {
+    if (now - lastHapticMs < 90) return;
+    lastHapticMs = now;
+  }
+  if (state.gamepadConnected) {
+    const rumbleType = (type === "headshot" || type === "kill")
+      ? "headshot"
+      : (type === "hurt" || type === "shield_hit"
+        ? "hit"
+        : (type === "launcher" || type === "explosion"
+          ? "explosion"
+          : (type === "reload_done" ? "reload" : "fire")));
+    triggerGamepadRumble(rumbleType, state);
+  }
+  if (!state.hapticEnabled || typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
+  const patterns = {
+    pistol: [15], smg: [15], ar: [22], lmg: [22], br: [35], dmr: [35],
+    shotgun: [55, 20, 25], sniper: [55, 20, 25],
+    launcher: [85, 30, 60], explosion: [85, 30, 60],
+    hurt: [40, 25, 40], shield_hit: [35, 20, 35],
+    reload_done: [15, 28, 15], headshot: [15, 28, 15], kill: [20, 25, 20], throw: [18],
+  };
+  try { navigator.vibrate(patterns[type] || [18]); } catch (_) {}
+}
+
+export function getWeaponEquipMs(w, isPostThrow = false) {
+  const cat = w?.cat || "ar";
+  let baseMs = 800;
+  if (cat === "pistol") baseMs = 450;
+  else if (cat === "smg" || cat === "shotgun") baseMs = 650;
+  else if (isHeavyWeapon(w)) baseMs = 1100;
+  return isPostThrow ? Math.round(baseMs * 0.5) : baseMs;
+}
+
+export function startWeaponEquip(w, isPostThrow = false) {
+  const now = nowMs();
+  const dur = getWeaponEquipMs(w, isPostThrow);
+  state.equipMs = dur;
+  state.equipUntil = now + dur;
+  state.inspectUntil = 0;
+  clearReloadState();
+  clampAllSlotAmmo();
+  state.scopeIdx = 0;
+  state.ironSightActive = false;
+  state.firing = false;
+}
+
+export function getCurrentZoom() {
+  if (state.rocketEquipped || state.heldThrowable) return 1;
+  const w = getCurrentWeapon();
+  if (state.ironSightActive) {
+    if (canUseIronSight(w)) return 1.12;
+    state.ironSightActive = false;
+  }
+  return w.cat === "shotgun" ? 1 : (w.scopes[state.scopeIdx % w.scopes.length] || 1);
+}
+
+export function syncDistanceWheelPanel() {
+  const w = getCurrentWeapon();
+  if (!state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(w))) {
+    const meta = getLauncherRangeMeta(w);
+    const maxR = Math.min(meta.maxDist, Number(w?.range) || meta.maxDist);
+    const aim = getEffectiveBallisticAim(state, getActiveFovHNow());
+    state.rocketDist = clamp(calcPitchLauncherDist(aim.effPitch, w), meta.minDist, maxR);
+  }
+}
+
+export function setActiveWheelDist(val) {
+  const w = getCurrentWeapon();
+  const meta = getLauncherRangeMeta(w);
+  const maxD = Math.min(meta.maxDist, Number(w?.range) || meta.maxDist);
+  state.rocketDist = clamp(Math.round(Number(val) || meta.midDist), meta.minDist, maxD);
+  state.launcherPreviewDist = state.rocketDist;
+}
+
+// ── V11.5 喪屍感染區：防毒面具自動穿脫、濾毒罐消耗、更換動作與毒霧扣血 ──
+export function useGasFilterCanister(now = nowMs()) {
+  if (state.actionFx && now < state.actionFx.endAt) return false;
+  const qs = ensureQuickSupplies(state);
+  const hasQuick = Number(qs.gasFilter || 0) > 0;
+  const hasInv = Number(state.inv?.gasFilter || 0) > 0;
+  if (!state.devTestMode && !hasQuick && !hasInv) {
+    deps.showToast("濾毒罐已用盡！請至商店購買（40 遊戲幣）", 2000);
+    return false;
+  }
+  if (!state.devTestMode) {
+    if (hasQuick) qs.gasFilter = Math.max(0, Number(qs.gasFilter || 0) - 1);
+    else state.inv.gasFilter = Math.max(0, Number(state.inv.gasFilter || 0) - 1);
+  }
+  clearReloadState();
+  state.scopeIdx = 0;
+  state.ironSightActive = false;
+  state.firing = false;
+  state.inspectUntil = 0;
+  state.actionFx = { type: "filter_swap", startAt: now, endAt: now + 1100 };
+  state.gasFilterPct = 100;
+  toxicDmgAccum = 0;
+  playGasMaskCue("filter_swap");
+  captureAcLedger();
+  deps.showToast("已更換全新濾毒罐（100%）", 1600);
+  renderSupplyStrip();
+  deps.updateHudDom();
+  syncSelf(false, true);
+  return true;
+}
+
+export function stepInfectionAndGasMask(now, dt) {
+  const inCustomRoom = isCustomRoomActive(state);
+  const sev = inCustomRoom ? null : getActiveInfectionSeverity(state, now);
+  state.infectionSeverity = sev;
+  const alive = !state.manualRevivePending && now >= (state.deadUntil || 0) && !(state.inDungeon && state.dungeon?.spectating);
+
+  // 進入感染區自動戴上防毒面具（觸發第一人稱戴面具動畫）
+  if (sev && !state.gasMaskOn && alive) {
+    state.gasMaskOn = true;
+    state.adsSpeedMult = GAS_MASK_ADS_SPEED_MULT;
+    if (typeof state.gasFilterPct !== "number" || !Number.isFinite(state.gasFilterPct)) state.gasFilterPct = 100;
+    clearReloadState();
+    state.scopeIdx = 0;
+    state.ironSightActive = false;
+    state.firing = false;
+    state.actionFx = { type: "gasmask_on", startAt: now, endAt: now + 850 };
+    playGasMaskCue("gasmask_on");
+    const label = sev === "heavy" ? "重度感染區（毒霧濃密 · 濾毒罐消耗加速）" : "輕度感染區";
+    deps.showToast(`已進入${label}，自動配戴防毒面具（散佈 +20% / 開鏡 -15%）`, 2600);
+    deps.requestHudUpdate();
+    syncSelf(false, true);
+  } else if (!sev && state.gasMaskOn) {
+    // 離開感染區自動脫下面具
+    state.gasMaskOn = false;
+    state.adsSpeedMult = 1.0;
+    toxicDmgAccum = 0;
+    if (alive) {
+      state.actionFx = { type: "gasmask_off", startAt: now, endAt: now + 750 };
+      playGasMaskCue("gasmask_off");
+      deps.showToast("已離開感染區，卸下防毒面具", 1600);
+    }
+    deps.requestHudUpdate();
+    syncSelf(false, true);
+  }
+
+  state.adsSpeedMult = state.gasMaskOn ? GAS_MASK_ADS_SPEED_MULT : 1.0;
+
+  if (!sev || !state.gasMaskOn || !alive) {
+    toxicDmgAccum = 0;
+    return;
+  }
+
+  // 測試模式維持滿罐
+  if (state.devTestMode) {
+    state.gasFilterPct = 100;
+    toxicDmgAccum = 0;
+    return;
+  }
+
+  const drainRate = FILTER_DRAIN_PER_SEC[sev] || FILTER_DRAIN_PER_SEC.light;
+  if ((state.gasFilterPct || 0) > 0) {
+    state.gasFilterPct = Math.max(0, Number(state.gasFilterPct || 0) - drainRate * dt);
+    toxicDmgAccum = 0;
+    if (state.gasFilterPct <= 20 && state.gasFilterPct > 0 && now - lastFilterWarnMs >= 12000) {
+      lastFilterWarnMs = now;
+      playGasMaskCue("filter_warn");
+      deps.showToast(`濾毒罐剩餘 ${Math.ceil(state.gasFilterPct)}%，請儘快更換濾毒罐！`, 2200);
+    }
+    return;
+  }
+
+  // 濾毒罐耗盡：持續吸入毒霧扣血（無視護甲）
+  const dps = TOXIC_DMG_PER_SEC[sev] || TOXIC_DMG_PER_SEC.light;
+  toxicDmgAccum += dps * dt;
+  if (now - lastToxicCoughMs >= 2200) {
+    lastToxicCoughMs = now;
+    playGasMaskCue("toxic_cough");
+    deps.showToast(`濾毒罐已耗盡！毒霧持續侵蝕 (-${dps} HP/秒)，請立即更換濾毒罐`, 2000);
+  }
+  if (toxicDmgAccum >= 1) {
+    const tickDmg = Math.floor(toxicDmgAccum);
+    toxicDmgAccum -= tickDmg;
+    applyPlayerDamage(tickDmg, sev === "heavy" ? "重度毒霧" : "輕度毒霧", "torso", { isToxicGas: true, isPve: true });
+  }
+}
+
+// ── PvP 死亡機率掉落（10%～30% 身上遊戲幣與包包物品；對戰房與榮譽幣物免掉落） ──
+export function applyPvpDeathDrop() {
+  if (state.devTestMode || state.inDungeon || isCustomRoomActive(state)) return { lostCoins: 0, lostItems: 0 };
+  const dropRate = 0.10 + Math.random() * 0.20;
+  const wallet = Math.max(0, Math.floor(Number(state.coins || 0)));
+  const lostCoins = wallet > 0 ? Math.floor(wallet * dropRate) : 0;
+  if (lostCoins > 0) state.coins = Math.max(0, wallet - lostCoins);
+
+  let lostItems = 0;
+  if (Array.isArray(state.lootBag) && state.lootBag.length > 0) {
+    const droppableIdx = [];
+    state.lootBag.forEach((it, idx) => {
+      if (!it || isNoDropHonorItem(it)) return;
+      if (it.kind === "apparel" || it.kind === "bag" || it.kind === "vest") return;
+      droppableIdx.push(idx);
+    });
+    if (droppableIdx.length > 0) {
+      const targetLoss = Math.max(1, Math.round(droppableIdx.length * dropRate));
+      const picked = droppableIdx.sort(() => Math.random() - 0.5).slice(0, targetLoss);
+      picked.sort((a, b) => b - a).forEach((idx) => {
+        const entry = state.lootBag[idx];
+        if (!entry) return;
+        if ((entry.count || 1) > 1) {
+          const dropQty = Math.max(1, Math.round(entry.count * dropRate));
+          entry.count = Math.max(0, entry.count - dropQty);
+          lostItems += dropQty;
+          if (entry.count <= 0) state.lootBag.splice(idx, 1);
+        } else {
+          state.lootBag.splice(idx, 1);
+          lostItems += 1;
+        }
+      });
+    }
+  }
+  captureAcLedger();
+  if (lostCoins > 0 || lostItems > 0) {
+    deps.showToast(`PvP 陣亡掉落：-${lostCoins} 遊戲幣、-${lostItems} 件包包物品（倉庫與榮譽幣物免掉落）`, 3200);
+  }
+  return { lostCoins, lostItems };
+}
+
+// ── 玩家傷害計算（含樓道戰鬥 6 秒鎖樓層與毒霧無視護甲） ──
+export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "torso", opts = {}) {
+  const now = nowMs();
+  if (!state.inGame || state.manualRevivePending || now < state.deadUntil || (state.inDungeon && state.dungeon?.spectating)) return;
+  const inCustomRoom = isCustomRoomActive(state);
+  if (opts.isPvp && inCustomRoom && !isCustomRoomPlaying(state)) return;
+
+  if (!opts.isCustomRoomOob && state.devTestMode && state.devGodMode) {
+    if (now - lastGodBlockSfxMs >= 420) {
+      lastGodBlockSfxMs = now;
+      playTone("ricochet");
+    }
+    return;
+  }
+  if (!opts.isCustomRoomOob && !opts.isToxicGas && deps.isProtectionActive(now)) return;
+  if (opts.isPvp && !inCustomRoom && (isNpcSafeModeActive() || isSelfInRandomZombie())) return;
+  if (!opts.isCustomRoomOob && !opts.isToxicGas && state.inCover && !state.peeking && !opts.isExplosive) return;
+
+  // 任何戰鬥受擊（非毒霧）皆觸發 6 秒樓層鎖定，防止樓道交火時誤判上下樓
+  if (!opts.isToxicGas && !opts.isCustomRoomOob) {
+    state.combatFloorLockUntil = Math.max(state.combatFloorLockUntil || 0, now + COMBAT_FLOOR_LOCK_MS);
+  }
+
+  const maxArm = state.maxArmorHp || MAX_ARMOR_HP;
+  const wasFullHpAndArmor = state.hp >= MAX_HP && (state.armorHp ?? 0) >= maxArm;
+
+  if (opts.isPvp && !inCustomRoom) {
+    state.stashCombatLockUntil = Math.max(state.stashCombatLockUntil, now + STASH_COMBAT_LOCK_MS);
+    state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+  } else if (!inCustomRoom && !opts.fromTestVehicle && !state.dungeon?.site?.isTest && !opts.isToxicGas) {
+    state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+  }
+
+  let dmg = Math.max(1, Math.round(rawDmg));
+  if (opts.isCustomRoomOob) {
+    dmg = MAX_HP + 50;
+  } else if (opts.isToxicGas) {
+    // 毒霧直接穿透防彈衣與防爆盾
+    dmg = Math.max(1, Math.round(rawDmg));
+  } else if (state.riotActive && state.riotHp > 0 && now >= state.riotBrokenUntil) {
+    const blocked = Math.min(state.riotHp, Math.round(dmg * 0.85));
+    state.riotHp -= blocked; dmg = Math.max(1, dmg - blocked); triggerHaptic("shield_hit");
+    if (state.riotHp <= 0) {
+      state.riotHp = 0; state.riotActive = false; state.riotBrokenUntil = now + RIOT_BROKEN_CD_MS;
+      playTone("armor_break");
+      deps.showToast("防爆盾已破盾！須等 5 分鐘後才自動回復", 2600);
+    } else {
+      playTone("ricochet");
+    }
+  } else if (hitZone === "head") {
+    if (state.helmetHp > 0 && state.helmetTier > 0) {
+      const hMeta = HELMET_TIERS[state.helmetTier] || HELMET_TIERS[1];
+      const hAbsorb = Math.min(state.helmetHp, Math.round(dmg * hMeta.reduce));
+      state.helmetHp -= hAbsorb; dmg = Math.max(1, dmg - hAbsorb); triggerHaptic("shield_hit");
+      if (state.helmetHp <= 0) {
+        state.helmetHp = 0; state.helmetTier = 0;
+        playTone("armor_break");
+        deps.showToast("頭盔已破碎！後續爆頭將造成真實傷害", 2200);
+      } else {
+        playTone("armor_hit");
+      }
+    } else {
+      if (!opts.isPvp) dmg = Math.round(dmg * 2.0);
+      playTone("hurt"); triggerHaptic("hurt");
+    }
+  } else if (hitZone === "limb") {
+    if (!opts.isPvp) dmg = Math.max(1, Math.round(dmg * 0.85));
+    state.crippledUntil = Math.max(state.crippledUntil || 0, now + 4000); playTone("hurt"); triggerHaptic("hurt");
+  } else if ((state.armorHp || 0) > 0) {
+    const prevArmor = state.armorHp;
+    const armorNeed = Math.round(dmg * 0.7);
+    const armorLost = Math.min(state.armorHp, armorNeed);
+    state.armorHp -= armorLost;
+    dmg = Math.max(1, Math.round(dmg * 0.3) + (armorNeed - armorLost));
+    playTone(prevArmor > 0 && state.armorHp <= 0 ? "armor_break" : "armor_hit");
+    triggerHaptic("shield_hit");
+  } else {
+    playTone("hurt"); triggerHaptic("hurt");
+  }
+
+  if (opts.isPvp && opts.isFragGrenade && wasFullHpAndArmor && state.hp - dmg <= 0) {
+    dmg = Math.max(1, state.hp - 1);
+  }
+
+  state.hp = Math.max(0, state.hp - dmg);
+  state.lastDamagedAt = now;
+  state.hpRegenActive = false;
+  state.hurtUntil = now + 260;
+  if (deps.isTacMapOpen()) deps.showMapAlert(`遭受 ${attackerName} 攻擊 (-${dmg} HP)！點此返回戰場`);
+
+  if (state.hp <= 0) {
+    let endedQuickLabel = "";
+    if (!state.inDungeon && !inCustomRoom && (isSkirmishActive() || isZombieHordeActive())) {
+      endedQuickLabel = isZombieHordeActive() ? "喪屍圍城" : "遭遇戰";
+      abandonActiveMission(state);
+      state.dungeonEnemies = (state.dungeonEnemies || []).filter((m) => m && !m.isSkirmishMob && !m.isZombieHordeMob);
+    }
+
+    if (!state.inDungeon && !inCustomRoom && (opts.fromTestVehicle || hasActiveTestVehicle())) {
+      deps.restoreTestVehicleSession(false);
+      return;
+    }
+    if (!state.dungeon?.site?.isTest && !inCustomRoom) state.deaths += 1;
+    state.firing = false; state.riotActive = false; state.ironSightActive = false;
+    state.heldThrowable = null; state.fragEquipped = false; state.rocketEquipped = false;
+    clearReloadState();
+
+    if (state.inDungeon && state.dungeon) {
+      state.dungeon.spectating = true;
+      state.dungeonDownOrigin = { lat: state.lat, lng: state.lng };
+      state.dungeon.wipeEndAt = now + DUNGEON_DOWN_WAIT_MS;
+      deps.showToast(`你在副本中倒地！等待救援 30 秒（移動超過 ${DUNGEON_DOWN_MOVE_EXIT_M}m 判定退出）`, 3200);
+    } else if (inCustomRoom) {
+      state.deadUntil = now + CUSTOM_ROOM_RESPAWN_MS;
+      state.manualRevivePending = true;
+      if (opts.isCustomRoomOob) {
+        recordCustomRoomKill("", state.uid);
+        state.lastKillerTaunt = null;
+        deps.showDeathTauntCard(null);
+        deps.showToast("超出對戰房範圍超過 8 秒判定陣亡！5 秒後請返回範圍內點擊復活", 2800);
+      } else {
+        if (opts.isPvp && opts.fromUid) recordCustomRoomKill(opts.fromUid, state.uid);
+        const killerObj = opts.fromUid ? state.enemies.get(opts.fromUid) : null;
+        const kt = killerObj?.killTaunt || { stickerId: KILL_TAUNT_STICKERS[0].id, text: "太輕鬆了" };
+        state.lastKillerTaunt = opts.isPvp
+          ? {
+              killerName: attackerName || killerObj?.codename || "房內對手",
+              weaponName: opts.weaponName || "",
+              stickerId: kt.stickerId || KILL_TAUNT_STICKERS[0].id,
+              text: kt.text || "太輕鬆了",
+              medalId: killerObj?.equippedMedal || "",
+            }
+          : null;
+        deps.showDeathTauntCard(state.lastKillerTaunt);
+        deps.showToast(`對戰房陣亡（遭 ${attackerName} 擊倒）！5 秒後請手動點擊復活`, 2400);
+      }
+    } else {
+      state.deadUntil = now + PVP_MANUAL_RESPAWN_MS;
+      state.manualRevivePending = true;
+      if (opts.isPvp) {
+        applyPvpDeathDrop();
+        if (opts.fromUid) sendPvpKillCreditEvent(opts.fromUid);
+        const killerObj = opts.fromUid ? state.enemies.get(opts.fromUid) : null;
+        const kt = killerObj?.killTaunt || { stickerId: KILL_TAUNT_STICKERS[0].id, text: "太輕鬆了" };
+        state.lastKillerTaunt = {
+          killerName: attackerName || killerObj?.codename || "敵方特勤",
+          weaponName: opts.weaponName || "",
+          stickerId: kt.stickerId || KILL_TAUNT_STICKERS[0].id,
+          text: kt.text || "太輕鬆了",
+          medalId: killerObj?.equippedMedal || "",
+        };
+        deps.showDeathTauntCard(state.lastKillerTaunt);
+      } else {
+        state.lastKillerTaunt = null;
+        deps.showDeathTauntCard(null);
+      }
+      deps.showToast(
+        endedQuickLabel
+          ? `${endedQuickLabel}挑戰失敗（遭 ${attackerName} 擊倒）！10 秒後請手動點擊復活`
+          : `遭 ${attackerName} 擊倒！10 秒後請手動點擊復活`,
+        2600
+      );
+    }
+    deps.updateHudDom(); syncSelf(true);
+    return;
+  }
+  deps.requestHudUpdate();
+  syncSelf(false, true);
+}
+
+// ── 戰術補給動作（整合濾毒罐更換動畫） ──
+export function triggerSupplyAction(itemId) {
+  const now = nowMs();
+  if (itemId === "reviveSyringe") {
+    useSupplyItem("reviveSyringe");
+    return;
+  }
+  if (itemId === "gasFilter") {
+    useGasFilterCanister(now);
+    return;
+  }
+  if (state.actionFx && now < state.actionFx.endAt) return;
+  const qs = ensureQuickSupplies(state);
+  const prevHp = state.hp, prevArm = state.armorHp;
+  const prevCnt = Number(qs[itemId] || 0);
+  const prevSed = state.sedativeUntil || 0;
+  const prevBuff = state.activeBuff?.endAt || 0;
+
+  useSupplyItem(itemId);
+
+  const used = state.devTestMode || Number(qs[itemId] || 0) < prevCnt
+    || state.hp > prevHp || state.armorHp > prevArm
+    || (state.sedativeUntil || 0) > prevSed || (state.activeBuff?.endAt || 0) > prevBuff;
+
+  if (!used) return;
+  const animIds = new Set(["plate", "med", "sedative", "adrA", "adrB", "adrC"]);
+  if (animIds.has(itemId)) {
+    const dur = itemId === "plate" ? 1200 : 1000;
+    clearReloadState();
+    state.scopeIdx = 0;
+    state.ironSightActive = false;
+    state.firing = false;
+    state.actionFx = { type: itemId, startAt: now, endAt: now + dur };
+    deps.updateHudDom();
+  }
+}
+
+export function startReload() {
+  const now = nowMs();
+  if (state.heldThrowable || state.reloadingUntil > now) return;
+  if (now < (state.equipUntil || 0) || now < (state.actionFx?.endAt || 0)) return;
+  const w = getCurrentWeapon();
+  clampAllSlotAmmo();
+  const curAmmo = state.ammo[state.weaponIdx] || 0;
+  const need = w.mag - curAmmo;
+  if (need <= 0) return;
+  const reserve = state.devTestMode
+    ? 9999
+    : (w.ammo === "rocket" ? Number(state.rockets || 0) : Number(state.ammoReserve?.[w.ammo] || 0));
+  if (reserve <= 0) { deps.showToast(`${w.ammo.toUpperCase()} 備彈已耗盡，請至商店購買彈藥`, 1600); return; }
+
+  if (state.scopeIdx !== 0 || state.ironSightActive) {
+    state.scopeIdx = 0; state.ironSightActive = false; playReloadStage("scope_out");
+  }
+  state.firing = false;
+  state.inspectUntil = 0;
+
+  const adrB = getActiveAdrenaline(state, now) === "adrB";
+  state.reloadStartAt = now;
+
+  if (isShellByShellWeapon(w)) {
+    const isGlShell = w.reloadType === "revolver_gl" || w.reloadType === "pump_gl";
+    const shellMs = Math.round((isGlShell ? GL_SHELL_RELOAD_MS : PUMP_SHELL_RELOAD_MS) * (adrB ? 0.7 : 1));
+    const canQuad = !isGlShell && need >= 4 && reserve >= 4 && Math.random() < 0.38;
+    state.quadLoadActive = canQuad;
+    state.reloadVariant = canQuad ? 2 : 1;
+    state.pumpBaseShellMs = shellMs;
+    const quadDurMs = Math.round(shellMs * 1.45);
+    const remainAfterQuad = Math.max(0, Math.min(need, reserve) - 4);
+    const totalMs = canQuad
+      ? quadDurMs + remainAfterQuad * shellMs
+      : shellMs * Math.min(need, reserve);
+    state.pumpReloadActive = true;
+    state.pumpShellIntervalMs = canQuad ? quadDurMs : shellMs;
+    state.pumpNextShellAt = now + state.pumpShellIntervalMs;
+    state.reloadTotalMs = totalMs;
+    state.reloadingUntil = now + totalMs;
+    playReloadStage(canQuad ? "shell_quad_in" : (w.reloadType === "revolver_gl" ? "gl_open" : "pump_start"));
+  } else {
+    state.quadLoadActive = false;
+    const r = Math.random();
+    state.reloadVariant = r < 0.40 ? 1 : (r < 0.70 ? 2 : 3);
+    const totalMs = Math.round(w.reloadMs * (adrB ? 0.7 : 1));
+    state.pumpReloadActive = false; state.pumpNextShellAt = 0;
+    state.reloadTotalMs = totalMs; state.reloadingUntil = now + totalMs;
+  }
+  deps.advanceTutorialIf(1);
+  deps.requestHudUpdate();
+}
+
+export function equipThrowable(type) {
+  const labelMap = { flash: "閃光彈", smoke: "煙霧彈", frag: "破片手榴彈" };
+  if (isCustomRoomItemBanned(state, type)) {
+    deps.showToast(`此對戰房已禁用${labelMap[type] || "此投擲物"}`, 1600);
+    return;
+  }
+  const qt = state.quickThrowables || (state.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
+  if (!state.devTestMode && (qt[type] || 0) <= 0) {
+    deps.showToast(`${labelMap[type] || "道具"}配額已空！請開包包「配額」補充`, 1800);
+    return;
+  }
+  state.heldThrowable = type; state.lastThrowableType = type; state.fragEquipped = type === "frag";
+  state.rocketEquipped = false; clearReloadState(); state.scopeIdx = 0; state.ironSightActive = false; state.firing = false;
+  state.inspectUntil = 0;
+  state.equipMs = 260; state.equipUntil = nowMs() + 260;
+  syncDistanceWheelPanel(); deps.renderWeaponStrip(); deps.updateHudDom();
+  const hintCtrl = (state.aimSplitEnabled && state.gamepadConnected) ? "推搖桿或調整仰角控距" : "調整鏡頭仰角控距";
+  deps.showToast(`${labelMap[type]}已手持：${hintCtrl} (2~30m)，落彈 2 秒引爆`, 1600);
+}
+
+export function computeThrowSolution(type, now, applyScatter = false) {
+  void type;
+  const canvas = $("ar-canvas");
+  const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
+  const activeFovH = getActiveFovHNow();
+  const aim = getEffectiveBallisticAim(state, activeFovH);
+  const distM = clamp(calcPitchThrowDist(aim.effPitch), 2, THROW_MAX_M);
+  const errM = calcImpactScatterRadiusM(distM, true, null, state);
+
+  let dest = offsetLatLng(state.lat, state.lng, distM, aim.effHeading);
+  if (applyScatter && errM > 0.05) {
+    dest = offsetLatLng(dest.lat, dest.lng, Math.sqrt(Math.random()) * errM, Math.random() * 360);
+  }
+
+  const chPos = getCrosshairCenter(state, cw, ch, now);
+  const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
+  let best = null, bestErr = 95;
+  for (const t of projected) {
+    if (t.dead || t.isAlly || t.wallBlocked || t.dist > THROW_MAX_M + 10) continue;
+    const err = Math.hypot(t.sx - chPos.x, t.sy - chPos.y);
+    if (err < bestErr) { bestErr = err; best = t; }
+  }
+  const targetName = best ? (best.raw.name || best.raw.codename || "目標") : "";
+  const targetDist = best ? Math.round(best.dist) : 0;
+
+  return { distM, errM, lat: dest.lat, lng: dest.lng, effPitch: aim.effPitch, targetName, targetDist };
+}
+
+export function computeLauncherSolution(weapon, now, applyScatter = false) {
+  const meta = getLauncherRangeMeta(weapon);
+  const effMaxDist = Math.min(meta.maxDist, Number(weapon?.range) || meta.maxDist);
+  const canvas = $("ar-canvas");
+  const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
+  const activeFovH = getActiveFovHNow();
+  const aim = getEffectiveBallisticAim(state, activeFovH);
+  const chPos = getCrosshairCenter(state, cw, ch, now);
+  const projected = getProjectedTargets(state, cw, ch, getCurrentZoom(), now);
+
+  let best = null, bestErr = 98;
+  for (const t of projected) {
+    if (t.dead || t.isAlly || t.wallBlocked || t.dist > effMaxDist + 20) continue;
+    const err = Math.hypot(t.sx - chPos.x, t.sy - chPos.y);
+    if (err < bestErr) { bestErr = err; best = t; }
+  }
+  const targetName = best ? (best.raw.name || best.raw.codename || "目標") : "";
+  const targetDist = best ? Math.round(best.dist) : 0;
+
+  const isAirTarget = Boolean(best && best.isVehicle && best.raw?.isFlying && best.dist > 0);
+  const distM = isAirTarget
+    ? clamp(Math.round(best.dist), meta.minDist, effMaxDist)
+    : clamp(calcPitchLauncherDist(aim.effPitch, weapon), meta.minDist, effMaxDist);
+  const errM = isAirTarget
+    ? Math.max(2, Math.round(calcImpactScatterRadiusM(distM, false, weapon, state) * 0.5))
+    : calcImpactScatterRadiusM(distM, false, weapon, state);
+
+  let dest = (isAirTarget && Number.isFinite(best.raw.lat) && Number.isFinite(best.raw.lng))
+    ? { lat: best.raw.lat, lng: best.raw.lng }
+    : offsetLatLng(state.lat, state.lng, distM, aim.effHeading);
+  if (applyScatter && errM > 0.05) {
+    dest = offsetLatLng(dest.lat, dest.lng, Math.sqrt(Math.random()) * errM, Math.random() * 360);
+  }
+
+  return { distM, errM, lat: dest.lat, lng: dest.lng, effPitch: aim.effPitch, targetName, targetDist, meta, isAirTarget };
+}
+
+export function throwGrenade(type) {
+  const now = nowMs();
+  const inCustomRoom = isCustomRoomActive(state);
+  const labelMap = { flash: "閃光彈", smoke: "煙霧彈", frag: "破片手榴彈" };
+  if (inCustomRoom && !isCustomRoomPlaying(state)) { deps.showToast("對戰房尚未開戰，請等待房主點擊開始對戰", 1500); return false; }
+  if (isCustomRoomItemBanned(state, type)) { deps.showToast(`此對戰房已禁用${labelMap[type] || "此投擲物"}`, 1600); return false; }
+  if (deps.isProtectionActive(now)) { deps.showToast("自動保護啟動中，無法投擲", 1400); return false; }
+  if (state.inCover && !state.peeking) { deps.showToast("遮蔽物隱蔽中，請伸出手機露頭後再投擲", 1500); return false; }
+  const qt = state.quickThrowables || (state.quickThrowables = { flash: 0, smoke: 0, frag: 0 });
+  if (!state.devTestMode) {
+    if ((qt[type] || 0) <= 0) { deps.showToast(`${labelMap[type] || "道具"}配額已空！請開包包「配額」補充`, 1800); return false; }
+    if (!(type === "flash" && state.tutorial.active)) qt[type] = Math.max(0, (qt[type] || 0) - 1);
+  }
+  if (type === "flash") deps.advanceTutorialIf(3);
+  state.combatFloorLockUntil = Math.max(state.combatFloorLockUntil || 0, now + COMBAT_FLOOR_LOCK_MS);
+  const sol = computeThrowSolution(type, now, true);
+  const flightMs = clamp(Math.round(360 + sol.distM * 18), 420, 920);
+  const landedAt = now + flightMs;
+  const detonateAt = landedAt + GRENADE_POST_LAND_FUSE_MS;
+  const myFloor = getSelfFloor();
+  const grenObj = {
+    id: `gr_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    type, ownerUid: state.uid, isRemoteVisual: false,
+    fromLat: state.lat, fromLng: state.lng, lat: sol.lat, lng: sol.lng,
+    fromIndoor: state.aiMode === "indoor",
+    floor: myFloor,
+    pitch: sol.effPitch, startMs: now, landedAt, detonateAt,
+  };
+  state.flyingGrenades.push(grenObj);
+
+  if (inCustomRoom || (!isNpcSafeModeActive() && !isSelfInRandomZombie())) {
+    state.enemies.forEach((e, uid) => {
+      if (!e || (e.deadUntil || 0) > now) return;
+      if (!isSameCustomRoomPlane(state, e)) return;
+      if (!inCustomRoom && (e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
+      if (state.aiMode === "indoor" && Math.abs(Math.round(Number(e.floor ?? 1)) - myFloor) > 1) return;
+      if (distMeters(sol.lat, sol.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng) <= 55) {
+        sendPvpGrenadeVisualEvent(uid, grenObj);
+      }
+    });
+  }
+
+  playTone("hit"); triggerHaptic("throw");
+  deps.showToast(`${labelMap[type]}投出 (${sol.distM}m ±${sol.errM}m · 落彈 2s 引爆)`, 1200);
+  deps.requestHudUpdate(); syncSelf(false, true);
+  return true;
+}
+
+function getMedalMobDmgMult(mob) {
+  if (!mob) return 1;
+  const mp = state.medalPerks || {};
+  let mult = 1;
+  if (mob.isZombie) mult += Math.max(0, Number(mp.zombieDmgBonus || 0));
+  else mult += Math.max(0, Number(mp.mobDmgBonus || 0));
+  if (mob.isBoss) mult += Math.max(0, Number(mp.bossDmgBonus || 0));
+  return mult;
+}
+
+export function fireOneShot() {
+  const now = nowMs();
+  const ac = getAcLockState();
+  const inCustomRoom = isCustomRoomActive(state);
+  if (ac.locked) { deps.showToast(ac.reason, 1600); state.firing = false; return; }
+  if (inCustomRoom && !isCustomRoomPlaying(state)) { deps.showToast("對戰房尚未開戰，請等待房主點擊開始對戰", 1500); state.firing = false; return; }
+  if (deps.isProtectionActive(now)) { deps.showToast("自動保護啟動中，無法開火", 1400); state.firing = false; return; }
+  if (state.inCover && !state.peeking) { deps.showToast("遮蔽物隱蔽中，請伸出手機露頭後再開火", 1500); state.firing = false; return; }
+  if (state.manualRevivePending || now < state.deadUntil || (state.inDungeon && state.dungeon?.spectating)) { state.firing = false; return; }
+  if (now < (state.actionFx?.endAt || 0) || now < (state.equipUntil || 0)) return;
+  state.inspectUntil = 0;
+
+  if (state.heldThrowable) {
+    const gType = state.heldThrowable;
+    if (throwGrenade(gType)) triggerWeaponFireFx(gType, "tactical");
+    state.heldThrowable = null; state.fragEquipped = false; state.firing = false;
+    startWeaponEquip(getCurrentWeapon(), true);
+    syncDistanceWheelPanel(); deps.renderWeaponStrip(); deps.updateHudDom();
+    return;
+  }
+
+  const w = getCurrentWeapon();
+  const selfIndoor = state.aiMode === "indoor";
+  const myFloor = getSelfFloor();
+  const db = deps.getDb();
+  const fb = deps.getFb();
+
+  if (state.rocketEquipped || isLauncherWeapon(w)) {
+    if (isCustomRoomItemBanned(state, "launcher") || isCustomRoomWeaponBanned(state, w)) {
+      deps.showToast("此對戰房已禁用爆裂重武與榴彈，系統將自動切換合法武器", 1800);
+      state.firing = false;
+      state.rocketEquipped = false;
+      enforceCustomRoomLegalLoadout();
+      return;
+    }
+    if (state.pumpReloadActive && state.reloadingUntil > now && (state.ammo[state.weaponIdx] || 0) >= 1) {
+      clearReloadState();
+      if (w.reloadType === "revolver_gl") playReloadStage("gl_close");
+    }
+    if (now - state.lastShotMs < 60000 / Math.max(16, w.rpm) || state.reloadingUntil > now) return;
+    if ((state.ammo[state.weaponIdx] || 0) <= 0) { playTone("empty"); startReload(); state.firing = false; return; }
+    state.ammo[state.weaponIdx] -= 1;
+    state.lastShotMs = now; state.lastFireAt = now; state.fireSeq = (state.fireSeq || 0) + 1;
+    state.combatFloorLockUntil = Math.max(state.combatFloorLockUntil || 0, now + COMBAT_FLOOR_LOCK_MS);
+    trackFunnelStep("first_shot");
+
+    const lSol = computeLauncherSolution(w, now, true);
+    state.rocketDist = lSol.distM; state.launcherPreviewDist = lSol.distM;
+    state.launcherLockedName = lSol.targetName; state.launcherTargetDist = lSol.targetDist;
+    state.lastFireToLat = Number(lSol.lat.toFixed(6));
+    state.lastFireToLng = Number(lSol.lng.toFixed(6));
+    state.lastFireToFloor = myFloor;
+    state.lastFireSilenced = false;
+    state.lastFireWeaponId = String(w.id || "");
+    state.lastFireAuto = false;
+
+    const speedMps = lSol.meta.flightSpeedMps || (lSol.meta.isGrenadeLauncher ? 40 : 72);
+    const flightMs = clamp(Math.round((lSol.distM / speedMps) * 1000), 300, 3200);
+    state.flyingRockets.push({
+      fromLat: state.lat, fromLng: state.lng, lat: lSol.lat, lng: lSol.lng,
+      fromIndoor: selfIndoor, floor: myFloor,
+      startMs: now, detonateAt: now + flightMs, isGl: lSol.meta.isGrenadeLauncher,
+    });
+    playGunshot(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", { rawWeaponId: w.id, silenced: false });
+    triggerHaptic("launcher");
+    const fxRes = triggerWeaponFireFx(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", "tactical", {
+      rawWeaponId: w.id, reloadType: w.reloadType || "", isPump: w.reloadType === "pump_gl",
+      equippedMods: w?.id ? (state.equippedMods?.[w.id] || null) : null,
+    });
+    if (fxRes?.pumped) setTimeout(() => { if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack"); }, 120);
+    const launchLbl = lSol.meta.isGrenadeLauncher ? "40mm 榴彈" : "反裝甲火箭";
+    deps.showToast(`${launchLbl}落點 ${lSol.distM}m (±${lSol.errM}m · ${(flightMs / 1000).toFixed(1)}s)`, 1100);
+    if (state.rocketEquipped) state.rocketEquipped = false;
+    state.firing = false;
+    if (state.ammo[state.weaponIdx] === 0) startReload();
+    syncDistanceWheelPanel(); deps.renderWeaponStrip(); deps.requestHudUpdate(); syncSelf(false, true);
+    return;
+  }
+
+  if (isCustomRoomWeaponBanned(state, w)) {
+    deps.showToast(`此對戰房已禁用【${w.name || "此類武器"}】，系統將自動切換合法武器`, 1800);
+    state.firing = false;
+    enforceCustomRoomLegalLoadout();
+    return;
+  }
+
+  if (state.pumpReloadActive && state.reloadingUntil > now && (state.ammo[state.weaponIdx] || 0) >= 1) clearReloadState();
+  if (now - state.lastShotMs < 60000 / Math.max(16, w.rpm) || state.reloadingUntil > now) return;
+  if ((state.ammo[state.weaponIdx] || 0) <= 0) { playTone("empty"); startReload(); return; }
+
+  state.lastShotMs = now; state.lastFireAt = now; state.fireSeq = (state.fireSeq || 0) + 1;
+  state.combatFloorLockUntil = Math.max(state.combatFloorLockUntil || 0, now + COMBAT_FLOOR_LOCK_MS);
+  state.peekUntil = Math.max(state.peekUntil, now + 1500);
+  state.ammo[state.weaponIdx] -= 1;
+  trackFunnelStep("first_shot");
+
+  const isPump = isPumpShotgun(w);
+  const silenced = isWeaponSilencedNow(w);
+  playGunshot(w.modelId || w.id, { rawWeaponId: w.id, silenced });
+  triggerHaptic(w.cat || "ar");
+
+  const fxRes = triggerWeaponFireFx(w.modelId || w.id, silenced ? "suppressed" : "tactical", {
+    rawWeaponId: w.id, reloadType: w.reloadType || "", isAuto: Boolean(w.auto), isPump, silenced,
+    equippedMods: w?.id ? (state.equippedMods?.[w.id] || null) : null,
+  });
+  if (fxRes?.pumped) setTimeout(() => { if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack"); }, 115);
+  else if (w.cat === "sniper" && !w.auto) setTimeout(() => { if (state.inGame && state.reloadingUntil <= nowMs()) playReloadStage("bolt_rack"); }, 180);
+  deps.advanceTutorialIf(0);
+
+  const canvas = $("ar-canvas");
+  const cw = canvas?.clientWidth || window.innerWidth, ch = canvas?.clientHeight || window.innerHeight;
+  const viewW = state.vrMode ? cw * 0.5 : cw;
+  const zoom = getCurrentZoom();
+  const activeFovH = state.vrMode ? 62 : (viewW > ch ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG);
+  const chPos = getCrosshairCenter(state, cw, ch, now);
+  const curMods = w?.id ? (state.equippedMods?.[w.id] || null) : null;
+  const minSpreadPx = getMinSpreadPx(w, zoom, Boolean(state.ironSightActive));
+  const maskSpreadMult = state.gasMaskOn ? GAS_MASK_SPREAD_MULT : 1.0;
+  const spreadPx = clamp(
+    calcEffectiveSpreadDeg(state, w, zoom, now) * maskSpreadMult * (viewW / (activeFovH / zoom)),
+    minSpreadPx,
+    Math.min(viewW, ch) * 0.44
+  );
+  const mz = getWeaponMuzzlePos(viewW, ch, w.modelId || w.id, zoom, state.riotActive, state.leftHand, Boolean(state.ironSightActive));
+  const projected = getProjectedTargets(state, cw, ch, zoom, now);
+  const apBoost = now < (state.apAmmoUntil || 0) ? 1.5 : 1;
+  const ammoInfo = window.WeaponDB?.getAmmo?.(w.ammo) || { vehicleDmgMult: 0.35 };
+
+  const isShotgun = w.cat === "shotgun";
+  const pelletCount = isShotgun ? 8 : 1;
+  const basePelletDmg = isShotgun ? Math.max(4, Math.round((w.dmg / pelletCount) * 1.25)) : w.dmg;
+  const pvpBatch = new Map();
+  let nestHitMob = null, nestHitDmgTotal = 0;
+  let playedHitSound = false, blockedNpcSafeTip = false, blockedWallTip = false, blockedCoopPvpTip = false;
+  let primaryHitTarget = null;
+
+  for (let pIdx = 0; pIdx < pelletCount; pIdx++) {
+    const ang = isShotgun ? ((pIdx / pelletCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.55) : (Math.random() * Math.PI * 2);
+    const rad = Math.sqrt(Math.random()) * spreadPx;
+    const aimX = chPos.x + Math.cos(ang) * rad, aimY = chPos.y + Math.sin(ang) * rad;
+
+    let bestHit = null, bestHitY = aimY, bestDropPx = 0, hitWallTarget = false, bestIsCrossFloorSync = false;
+    for (const t of projected) {
+      if (t.dead || t.isAlly || t.dist > w.range) continue;
+      if ((t.isMob || t.isVehicle) && (t.raw.hp ?? 0) <= 0) continue;
+
+      let allowAdjacent = false;
+      if (selfIndoor && !t.isTest) {
+        const tgtFloor = Math.round(Number(t.raw.floor ?? 1));
+        if (tgtFloor !== myFloor) {
+          if (canCrossFloorVisualHit(t, myFloor, now)) allowAdjacent = true;
+          else continue;
+        }
+      }
+
+      const tLat = t.raw.dispLat ?? t.raw.lat;
+      const tLng = t.raw.dispLng ?? t.raw.lng;
+      const targetIndoor = (!t.isMob && !t.isVehicle && !t.isTest) ? Boolean(t.raw.inIndoorCqb) : selfIndoor;
+      const wallBlocked = Boolean(t.wallBlocked)
+        || (!t.isMob && !t.isVehicle && !t.isTest && isWallBlockedBetweenCoords(state.lat, state.lng, tLat, tLng, selfIndoor, targetIndoor, myFloor, t.raw.floor ?? 1, allowAdjacent));
+
+      const dropPx = calcBulletDropPx(w, t.dist, viewW, ch, zoom, Boolean(state.vrMode), curMods);
+      const hitYAtDist = aimY + dropPx;
+      const hitPadX = t.cqbCloseRange ? Math.max(14, t.w * 0.25) : 0;
+      const x0 = t.sx - t.w / 2 - hitPadX, y0 = t.sy - t.h / 2;
+      const hitBoxW = t.w + hitPadX * 2;
+      if (aimX >= x0 && aimX <= x0 + hitBoxW && hitYAtDist >= y0 && hitYAtDist <= y0 + t.h) {
+        if (wallBlocked) { hitWallTarget = true; continue; }
+        if (!bestHit || t.dist < bestHit.dist) {
+          bestHit = t;
+          bestHitY = hitYAtDist;
+          bestDropPx = dropPx;
+          bestIsCrossFloorSync = allowAdjacent;
+        }
+      }
+    }
+    if (!bestHit) {
+      if (hitWallTarget) blockedWallTip = true;
+      if (!isShotgun || pIdx % 2 === 0) {
+        const missDropPx = calcBulletDropPx(w, Math.min(w.range || 150, 260), viewW, ch, zoom, Boolean(state.vrMode), curMods);
+        state.tracers.push({
+          x1: mz.x, y1: mz.y, x2: aimX, y2: aimY + missDropPx, dropPx: missDropPx,
+          color: hitWallTarget ? "rgba(148,163,184,0.65)" : "rgba(226,232,240,0.42)",
+          label: hitWallTarget && pIdx === 0 ? "牆體阻擋" : "", endMs: now + 180,
+        });
+      }
+      continue;
+    }
+
+    if (!primaryHitTarget || bestHit.dist < primaryHitTarget.dist) primaryHitTarget = bestHit;
+
+    const hitX = aimX, hitY = bestHitY;
+    const relY = (hitY - (bestHit.sy - bestHit.h / 2)) / Math.max(1, bestHit.h);
+    const zone = (bestHit.isVehicle || bestHit.raw?.isNest) ? "torso" : (relY <= 0.26 ? "head" : (relY >= 0.68 ? "limb" : "torso"));
+    const dmg = Math.max(1, Math.round(basePelletDmg * (zone === "head" ? (w.headMult || 2.0) : (zone === "limb" ? (w.limbMult || 0.75) : 1.0))));
+    const zoneTag = zone === "head" ? "爆頭" : (zone === "limb" ? "四肢" : "命中");
+
+    if (bestHit.isVehicle) {
+      if (!bestHit.raw.isTestEntity) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+      const res = damageArmoredVehicle(bestHit.raw, Math.max(1, Math.round(dmg * (ammoInfo.vehicleDmgMult || 0.35) * apBoost)), apBoost > 1, now);
+      if (res.hit) {
+        state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: res.armored ? "#38bdf8" : "#fb923c", label: (!isShotgun || pIdx === 0) ? (res.armored ? `裝甲-${res.effDmg}` : `-${res.effDmg}`) : "", endMs: now + 240 });
+        if (!playedHitSound) { playTone(res.armored ? "armor_hit" : "hit_enemy"); playedHitSound = true; }
+      }
+    } else if (bestHit.isMob) {
+      const mob = bestHit.raw;
+      if (mob.isNest && mob.invulnerable) {
+        if (!playedHitSound) { playTone("ricochet"); playedHitSound = true; }
+        state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: "#c084fc", label: pIdx === 0 ? "護膜無敵" : "", endMs: now + 240 });
+        if (now - lastNestShieldToastMs > 2400) {
+          lastNestShieldToastMs = now;
+          const need = mob.unlockKills || FIXED_NEST_UNLOCK_KILLS;
+          deps.showToast(`母巢休眠護膜無敵！請先清剿喪屍 (${Math.min(need, Number(state.dungeon?.sharedKills || 0))}/${need}) 破除護膜`, 2200);
+        }
+        continue;
+      }
+
+      if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+      recordMobAggro(mob, state.uid, now);
+      const nestMult = mob.isNest ? (Number(mob.dmgTakenMult) || 1) : 1;
+      const medalMult = getMedalMobDmgMult(mob);
+      const scaledDmg = Math.max(1, Math.round(dmg * nestMult * medalMult));
+      let eff = scaledDmg;
+      let brokeArmor = false;
+      let hitArmor = false;
+      if (zone !== "limb" && (mob.armor || 0) > 0) {
+        const prevMobArmor = mob.armor || 0;
+        const armorDmg = Math.round(scaledDmg * apBoost), absorb = Math.min(mob.armor, Math.round(armorDmg * 0.7));
+        mob.armor -= absorb; eff = Math.max(1, armorDmg - absorb);
+        hitArmor = true;
+        brokeArmor = prevMobArmor > 0 && mob.armor <= 0;
+      }
+      mob.hp = Math.max(0, mob.hp - eff);
+      if (mob.hp <= 0) {
+        playTone(zone === "head" ? "headshot_kill" : "kill");
+        triggerHaptic(zone === "head" ? "headshot" : "kill");
+        playedHitSound = true;
+      } else if (!playedHitSound) {
+        if (brokeArmor) playTone("armor_break");
+        else if (hitArmor) playTone("armor_hit");
+        else if (zone === "head") { playTone("headshot"); triggerHaptic("headshot"); }
+        else playTone("hit_enemy");
+        playedHitSound = true;
+      }
+      if (mob.isNest) {
+        nestHitMob = mob;
+        nestHitDmgTotal += eff;
+      }
+      const lbl = mob.isNest && mob.nestPhase === "enraged"
+        ? `核心 -${eff}`
+        : (isShotgun ? `-${eff}` : `${zoneTag} -${eff}`);
+      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: mob.isNest && mob.nestPhase === "enraged" ? "#fde047" : (zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8")), label: lbl, endMs: now + 240 });
+      if (mob.hp <= 0) {
+        if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) {
+          state.kills += 1;
+          recordMissionProgress(state, mob.isZombie ? "kill_zombie" : "kill_mob", 1);
+          if (state.inDungeon) recordDungeonEarnedValue(state, mob.isBoss ? 80 : 12);
+          if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, mob);
+          else if (!mob.isNest && (state.dungeon?.modeId === "zombie" || state.dungeon?.modeId === "random_zombie")) {
+            recordZombieZoneKill(db, fb, state, mob);
+          }
+        }
+      }
+    } else if (bestHit.isTest) {
+      const tgt = bestHit.raw;
+      let eff = dmg;
+      let hitShield = false;
+      let brokeShield = false;
+      if (zone !== "limb" && tgt.riotActive && tgt.riotHp > 0 && zone !== "head") {
+        const prevRiot = tgt.riotHp || 0;
+        const absorb = Math.min(tgt.riotHp, Math.round(dmg * apBoost));
+        tgt.riotHp -= absorb; eff = Math.max(1, dmg - absorb);
+        hitShield = true;
+        brokeShield = prevRiot > 0 && tgt.riotHp <= 0;
+      }
+      tgt.hp = Math.max(0, tgt.hp - eff);
+      if (tgt.hp <= 0 && !tgt._resetting) {
+        tgt._resetting = true;
+        playTone(zone === "head" ? "headshot_kill" : "kill");
+        triggerHaptic(zone === "head" ? "headshot" : "kill");
+        playedHitSound = true;
+        deps.showToast(`擊倒 ${tgt.codename}！2 秒後重置標靶`, 1400);
+        setTimeout(() => { tgt.hp = 100; if (tgt.id === "tgt_2") tgt.riotHp = 180; tgt._resetting = false; }, 2000);
+      } else if (!playedHitSound) {
+        if (brokeShield) playTone("armor_break");
+        else if (hitShield) playTone("armor_hit");
+        else if (zone === "head") { playTone("headshot"); triggerHaptic("headshot"); }
+        else playTone("hit_enemy");
+        playedHitSound = true;
+      }
+      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
+    } else {
+      if (!isSameCustomRoomPlane(state, bestHit.raw)) continue;
+      if (inCustomRoom && isCustomRoomAlly(state, bestHit.raw)) continue;
+      if (!inCustomRoom) {
+        if (isSelfInRandomZombie() || bestHit.raw.inRandomZombie) { blockedCoopPvpTip = true; continue; }
+        if (!isSameExtractionPlane(bestHit.raw.inExtraction, bestHit.raw.extractionSiteId)) continue;
+        if (isNpcSafeModeActive() || bestHit.raw.npcSafe) { blockedNpcSafeTip = true; continue; }
+      }
+      if (!isSameIndoorCqbPlane(bestHit.raw.inIndoorCqb)) { blockedWallTip = true; continue; }
+      const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT));
+      if (!playedHitSound) {
+        const tgtHasRiot = Boolean(bestHit.raw.riotActive && (bestHit.raw.riotHp || 0) > 0);
+        const tgtHasHelmet = zone === "head" && (bestHit.raw.helmetHp || 0) > 0;
+        const tgtHasArmor = zone === "torso" && (bestHit.raw.armorHp || 0) > 0;
+        if (tgtHasRiot) {
+          playTone("armor_hit");
+        } else if (zone === "head") {
+          playTone(tgtHasHelmet ? "armor_hit" : "headshot");
+          triggerHaptic("headshot");
+        } else {
+          playTone(tgtHasArmor ? "armor_hit" : "hit_enemy");
+        }
+        playedHitSound = true;
+      }
+      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : "#ff4d5e", label: isShotgun ? `-${pvpDmg}` : `${zoneTag} -${pvpDmg}`, endMs: now + 240 });
+      const prev = pvpBatch.get(bestHit.raw.uid) || { dmg: 0, head: false, zone, hpEst: Number(bestHit.raw.hp ?? 100), visualFloorSync: false };
+      prev.dmg += pvpDmg;
+      if (zone === "head") { prev.head = true; prev.zone = "head"; }
+      if (bestIsCrossFloorSync) prev.visualFloorSync = true;
+      pvpBatch.set(bestHit.raw.uid, prev);
+    }
+  }
+
+  if (nestHitMob && nestHitDmgTotal > 0) {
+    recordFixedNestHit(db, fb, state, nestHitMob, nestHitDmgTotal);
+  }
+
+  const effAim = getEffectiveBallisticAim(state, activeFovH);
+  if (primaryHitTarget && primaryHitTarget.raw) {
+    const tLat = primaryHitTarget.raw.dispLat ?? primaryHitTarget.raw.lat;
+    const tLng = primaryHitTarget.raw.dispLng ?? primaryHitTarget.raw.lng;
+    state.lastFireToLat = Number.isFinite(tLat) ? Number(tLat.toFixed(6)) : null;
+    state.lastFireToLng = Number.isFinite(tLng) ? Number(tLng.toFixed(6)) : null;
+    state.lastFireToFloor = selfIndoor ? Number(primaryHitTarget.raw.floor ?? myFloor) : 1;
+  } else {
+    const missDist = clamp(Math.min(Number(w.range) || 120, 120), 25, 120);
+    const missPt = offsetLatLng(state.lat, state.lng, missDist, effAim.effHeading);
+    state.lastFireToLat = Number(missPt.lat.toFixed(6));
+    state.lastFireToLng = Number(missPt.lng.toFixed(6));
+    state.lastFireToFloor = myFloor;
+  }
+  state.lastFireSilenced = Boolean(silenced);
+  state.lastFireWeaponId = String(w.id || "");
+  state.lastFireAuto = Boolean(w.auto);
+  syncSelf(false, true);
+
+  if (blockedCoopPvpTip) deps.showToast("12H 區域喪屍清剿為合作 PvE 位面，禁止 PvP 互射", 1800);
+  else if (blockedNpcSafeTip) deps.showToast("雙方其中一方正處於 NPC 對話或任務保護中，不可互射", 1800);
+  else if (blockedWallTip) deps.showToast("牆體／室內外隔阻，無法隔牆射擊目標", 1600);
+
+  pvpBatch.forEach((info, targetUid) => {
+    state.hitBatched += 1;
+    if (!inCustomRoom) {
+      state.shieldLockUntil = Math.max(state.shieldLockUntil, now + (info.dmg >= info.hpEst ? SHIELD_KILL_LOCK_MS : SHIELD_HIT_LOCK_MS));
+    }
+    sendPvpHitEvent(targetUid, info.dmg, info.head, info.zone, {
+      weaponName: w.name,
+      visualFloorSync: Boolean(info.visualFloorSync),
+    });
+  });
+
+  state.spreadDeg = clamp(state.spreadDeg + w.spread * (w.recoil || 1) * 0.65, w.spread, w.spread * 4.2);
+  if (!w.auto) state.firing = false;
+  if (state.ammo[state.weaponIdx] === 0) startReload();
+  deps.requestHudUpdate();
+}
+
+// ── 閃光彈致盲與耳鳴 ──
+export function applyFlashEffectToSelf(srcLat, srcLng, now, attackerLabel = "") {
+  const d = distMeters(state.lat, state.lng, srcLat, srcLng);
+  if (d > FLASH_RADIUS_M) return;
+  const relDeg = Math.abs(diffDeg(bearingDeg(state.lat, state.lng, srcLat, srcLng), state.heading));
+  const closeness = clamp(1 - (d / FLASH_RADIUS_M) * 0.55, 0.35, 1);
+
+  if (relDeg < 65) {
+    const durMs = Math.round(BLAST_BASE_SEC * 1000 * closeness * 1.45);
+    state.flashBlindUntil = Math.max(state.flashBlindUntil, now + durMs);
+    playBlastTinnitus({ type: "flash", distM: d, maxRadiusM: FLASH_RADIUS_M, baseSec: BLAST_BASE_SEC, directLook: true });
+    deps.showToast(attackerLabel ? `直視 ${attackerLabel} 的閃光彈，視聽嚴重受阻！` : "直視閃光彈，視聽嚴重受阻！", 2000);
+  } else if (relDeg < 105) {
+    const durMs = Math.round(BLAST_BASE_SEC * 1000 * closeness);
+    state.flashBlindUntil = Math.max(state.flashBlindUntil, now + durMs);
+    playBlastTinnitus({ type: "flash", distM: d, maxRadiusM: FLASH_RADIUS_M, baseSec: BLAST_BASE_SEC, directLook: false });
+    deps.showToast(attackerLabel ? `遭 ${attackerLabel} 的閃光彈致盲！` : "遭閃光彈致盲！", 1600);
+  } else {
+    deps.showToast("已背對閃光彈，成功閃避致盲！", 1400);
+  }
+}
+
+export function stepProjectiles(now) {
+  const selfIndoor = state.aiMode === "indoor";
+  const myFloor = getSelfFloor();
+  const inCustomRoom = isCustomRoomActive(state);
+  const db = deps.getDb();
+  const fb = deps.getFb();
+
+  const applyExplosiveToMob = (m, rawDmg) => {
+    if (!m || m.hp <= 0 || rawDmg <= 0) return;
+    if (m.isNest && m.invulnerable) return;
+    const nestMult = m.isNest ? (Number(m.dmgTakenMult) || 1) : 1;
+    const eff = Math.max(1, Math.round(rawDmg * nestMult * getMedalMobDmgMult(m)));
+    m.hp = Math.max(0, m.hp - eff);
+    if (m.isNest) {
+      recordFixedNestHit(db, fb, state, m, eff);
+    } else if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob && !m.isZombieHordeMob) {
+      state.kills += 1;
+      recordMissionProgress(state, m.isZombie ? "kill_zombie" : "kill_mob", 1);
+      if (state.inDungeon) recordDungeonEarnedValue(state, m.isBoss ? 80 : 12);
+      if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, m);
+      else if (state.dungeon?.modeId === "zombie" || state.dungeon?.modeId === "random_zombie") {
+        recordZombieZoneKill(db, fb, state, m);
+      }
+    }
+  };
+
+  for (let i = state.flyingGrenades.length - 1; i >= 0; i--) {
+    const g = state.flyingGrenades[i];
+    if (now < g.detonateAt) continue;
+    state.flyingGrenades.splice(i, 1);
+
+    const gFloor = Math.round(Number(g.floor ?? myFloor));
+    const gIndoor = Boolean(g.fromIndoor);
+
+    if (g.isRemoteVisual) {
+      if (g.type === "smoke") {
+        state.smokes.push({ lat: g.lat, lng: g.lng, endAt: now + SMOKE_DURATION_MS });
+        playTone("smoke");
+      } else if (g.type === "frag") {
+        state.explosions.push({ lat: g.lat, lng: g.lng, startMs: now, endMs: now + 540 });
+        playTone("explosion");
+        const dSelf = distMeters(g.lat, g.lng, state.lat, state.lng);
+        if (dSelf <= FRAG_BLAST_M * 1.45 && !isWallBlockedBetweenCoords(g.lat, g.lng, state.lat, state.lng, gIndoor, selfIndoor, gFloor, myFloor)) {
+          playBlastTinnitus({ type: "frag", distM: dSelf, maxRadiusM: FRAG_BLAST_M * 1.45, baseSec: BLAST_BASE_SEC });
+        }
+      }
+      continue;
+    }
+
+    if (g.type === "smoke") {
+      state.smokes.push({ lat: g.lat, lng: g.lng, endAt: now + SMOKE_DURATION_MS }); playTone("smoke");
+    } else if (g.type === "frag") {
+      state.explosions.push({ lat: g.lat, lng: g.lng, startMs: now, endMs: now + 540 }); playTone("explosion"); triggerHaptic("explosion");
+      if (!inCustomRoom) {
+        const v9 = getV9SceneEntities();
+        (v9.vehicles || []).slice().forEach((veh) => {
+          if (gIndoor && Math.round(Number(veh.floor ?? 1)) !== gFloor) return;
+          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, veh.lat, veh.lng), FRAG_BLAST_M, 85, 22);
+          if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
+        });
+        state.dungeonEnemies.forEach((m) => {
+          if (m.hp <= 0) return;
+          if (gIndoor && Math.round(Number(m.floor ?? 1)) !== gFloor) return;
+          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, m.lat, m.lng), FRAG_BLAST_M, 95, 24);
+          applyExplosiveToMob(m, dmg);
+        });
+      }
+      if (inCustomRoom || (!isNpcSafeModeActive() && !isSelfInRandomZombie())) {
+        state.enemies.forEach((e, uid) => {
+          if (!e || (e.deadUntil || 0) > now) return;
+          if (!isSameCustomRoomPlane(state, e)) return;
+          const isAlly = inCustomRoom ? isCustomRoomAlly(state, e) : isAllyPlayer(e, state);
+          if (isAlly) return;
+          if (!inCustomRoom && (e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
+          if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
+          const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
+          if (isWallBlockedBetweenCoords(g.lat, g.lng, eLat, eLng, gIndoor, Boolean(e.inIndoorCqb), gFloor, e.floor ?? 1)) return;
+          const distE = distMeters(g.lat, g.lng, eLat, eLng);
+          const dmg = calcShapedBlastDamage(distE, FRAG_BLAST_M, 95, 22);
+          if (dmg > 0) {
+            if (!inCustomRoom) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+            sendPvpHitEvent(uid, dmg, false, "torso", { isExplosive: true, isFragGrenade: true, weaponName: "破片手榴彈", blastLat: g.lat, blastLng: g.lng });
+          }
+        });
+      }
+      const selfD = distMeters(g.lat, g.lng, state.lat, state.lng);
+      const selfWallBlocked = isWallBlockedBetweenCoords(g.lat, g.lng, state.lat, state.lng, gIndoor, selfIndoor, gFloor, myFloor);
+      if (!selfWallBlocked) {
+        if (selfD <= FRAG_BLAST_M * 1.45) {
+          playBlastTinnitus({ type: "frag", distM: selfD, maxRadiusM: FRAG_BLAST_M * 1.45, baseSec: BLAST_BASE_SEC });
+        }
+        const selfDmg = calcShapedBlastDamage(selfD, FRAG_BLAST_M, 95, 22);
+        if (selfDmg > 0) applyPlayerDamage(selfDmg, "手榴彈爆風", "torso", { isExplosive: true, isFragGrenade: true });
+      }
+    } else {
+      playTone("flash");
+      if (!inCustomRoom) {
+        state.dungeonEnemies.forEach((m) => {
+          if (gIndoor && Math.round(Number(m.floor ?? 1)) !== gFloor) return;
+          if (m.hp > 0 && !m.isNest && distMeters(g.lat, g.lng, m.lat, m.lng) <= FLASH_RADIUS_M) {
+            m.stunUntil = now + 4500;
+            if (m.chargeEndAt) { m.chargeEndAt = 0; deps.showToast("閃光彈成功中斷首領大招蓄力！", 2000); }
+          }
+        });
+      }
+      if (inCustomRoom || (!isNpcSafeModeActive() && !isSelfInRandomZombie())) {
+        state.enemies.forEach((e, uid) => {
+          if (!e || (e.deadUntil || 0) > now) return;
+          if (!isSameCustomRoomPlane(state, e)) return;
+          if (!inCustomRoom && (e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
+          if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
+          const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
+          if (isWallBlockedBetweenCoords(g.lat, g.lng, eLat, eLng, gIndoor, Boolean(e.inIndoorCqb), gFloor, e.floor ?? 1)) return;
+          if (distMeters(g.lat, g.lng, eLat, eLng) <= FLASH_RADIUS_M) sendPvpFlashEvent(uid, g.lat, g.lng);
+        });
+      }
+      if (!isWallBlockedBetweenCoords(g.lat, g.lng, state.lat, state.lng, gIndoor, selfIndoor, gFloor, myFloor)) {
+        applyFlashEffectToSelf(g.lat, g.lng, now, "");
+      }
+    }
+  }
+
+  for (let i = state.flyingRockets.length - 1; i >= 0; i--) {
+    const rk = state.flyingRockets[i];
+    if (now < rk.detonateAt) continue;
+    state.flyingRockets.splice(i, 1);
+    const rkFloor = Math.round(Number(rk.floor ?? myFloor));
+    const rkIndoor = Boolean(rk.fromIndoor);
+
+    state.explosions.push({ lat: rk.lat, lng: rk.lng, startMs: now, endMs: now + 620 }); playTone("explosion"); triggerHaptic("explosion");
+    const blastR = rk.isGl ? 10 : ROCKET_BLAST_M, vehMax = rk.isGl ? 110 : 185, mobMax = rk.isGl ? 105 : 130;
+    if (!inCustomRoom) {
+      const v9 = getV9SceneEntities();
+      (v9.vehicles || []).slice().forEach((veh) => {
+        if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) return;
+        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, veh.lat, veh.lng), blastR, vehMax, 38);
+        if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
+      });
+      state.dungeonEnemies.forEach((m) => {
+        if (m.hp <= 0) return;
+        if (rkIndoor && Math.round(Number(m.floor ?? 1)) !== rkFloor) return;
+        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, m.lat, m.lng), blastR, mobMax, 28);
+        applyExplosiveToMob(m, dmg);
+      });
+    }
+    if (inCustomRoom || (!isNpcSafeModeActive() && !isSelfInRandomZombie())) {
+      state.enemies.forEach((e, uid) => {
+        if (!e || (e.deadUntil || 0) > now) return;
+        if (!isSameCustomRoomPlane(state, e)) return;
+        const isAlly = inCustomRoom ? isCustomRoomAlly(state, e) : isAllyPlayer(e, state);
+        if (isAlly) return;
+        if (!inCustomRoom && (e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
+        if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
+        const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
+        if (isWallBlockedBetweenCoords(rk.lat, rk.lng, eLat, eLng, rkIndoor, Boolean(e.inIndoorCqb), rkFloor, e.floor ?? 1)) return;
+        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, eLat, eLng), blastR, mobMax, 24);
+        if (dmg > 0) {
+          if (!inCustomRoom) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
+          sendPvpHitEvent(uid, dmg, false, "torso", { isExplosive: true, blastType: rk.isGl ? "gl" : "rocket", weaponName: rk.isGl ? "40mm 榴彈" : "反裝甲火箭", blastLat: rk.lat, blastLng: rk.lng });
+        }
+      });
+    }
+    const selfD = distMeters(rk.lat, rk.lng, state.lat, state.lng);
+    if (!isWallBlockedBetweenCoords(rk.lat, rk.lng, state.lat, state.lng, rkIndoor, selfIndoor, rkFloor, myFloor)) {
+      if (selfD <= blastR * 1.45) {
+        playBlastTinnitus({ type: rk.isGl ? "gl" : "rocket", distM: selfD, maxRadiusM: blastR * 1.45, baseSec: BLAST_BASE_SEC });
+      }
+      const selfDmg = calcShapedBlastDamage(selfD, blastR, 90, 22);
+      if (selfDmg > 0) applyPlayerDamage(selfDmg, rk.isGl ? "40mm 榴彈爆風" : "火箭爆風", "torso", { isExplosive: true });
+    }
+  }
+  state.smokes = state.smokes.filter((s) => now < s.endAt);
+  state.explosions = state.explosions.filter((ex) => now < ex.endMs);
+  state.tracers = state.tracers.filter((tr) => now < tr.endMs);
+}
+
+// ── AI 敵怪命中率與行為 ──
+function playEnemyAttackSfx(mob, now) {
+  if (!mob || MELEE_MOB_KIND_SET.has(mob.kind)) return;
+  if (now - lastMobGunSfxMs < 180) return;
+  lastMobGunSfxMs = now;
+  const model = mob.kind === "sniper"
+    ? "sniper"
+    : (mob.kind === "rusher" || mob.kind === "flanker" ? "smg" : (mob.kind === "heavy_mg" || mob.kind === "juggernaut" ? "lmg" : "rifle"));
+  playGunshot(model, { silenced: mob.kind === "stealth" });
+}
+
+function calcMobHitChance(mob, distM) {
+  const kind = mob?.kind || "grunt";
+  let base = mob?.isSkirmishMob ? 0.58 : 0.65;
+  if (mob?.isBoss || kind === "sniper") base = 0.78;
+  else if (kind === "heavy_mg" || kind === "juggernaut" || kind === "flamer") base = 0.72;
+  const distDrop = kind === "sniper"
+    ? clamp((distM - 25) / 100, 0, 0.12)
+    : clamp((distM - 12) / 55, 0, 0.22);
+  const moveEvasion = state.moveState === "run" ? 0.16 : (state.moveState === "walk" ? 0.08 : 0);
+  return clamp(base - distDrop - moveEvasion, 0.28, 0.85);
+}
+
+function resolveMobHitZone(mob) {
+  const kind = mob?.kind || "grunt";
+  if (kind === "sniper") return Math.random() < 0.28 ? "head" : "torso";
+  if (mob?.isBoss || kind === "juggernaut" || kind === "heavy_mg" || kind === "wardog") {
+    return Math.random() < 0.12 ? "limb" : "torso";
+  }
+  return "torso";
+}
+
+export function stepFieldMobsAi(now, dt) {
+  if (state.inDungeon || !Array.isArray(state.dungeonEnemies) || state.dungeonEnemies.length === 0) return;
+  if (state.manualRevivePending || now < (state.deadUntil || 0)) return;
+  const isIndoor = state.aiMode === "indoor";
+  const myFloor = getSelfFloor();
+  const aliveTargets = [{ uid: state.uid, lat: state.lat, lng: state.lng, floor: myFloor }];
+
+  for (const mob of state.dungeonEnemies) {
+    if (!mob || mob.hp <= 0 || mob.isNest || now < (mob.stunUntil || 0)) continue;
+    const picked = selectMobTarget(mob, aliveTargets, now);
+    if (!picked) continue;
+    stepMobMovement(mob, picked.target, picked.dist, null, now, dt, { isIndoor });
+    if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== myFloor) continue;
+    if (now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
+      mob.nextAttackAt = now + (mob.attackMs || 1500);
+      mob.lastAttackAt = now;
+      playEnemyAttackSfx(mob, now);
+      if (Math.random() <= calcMobHitChance(mob, picked.dist)) {
+        applyPlayerDamage(mob.dmg || 9, mob.name || "遭遇戰敵軍", resolveMobHitZone(mob), { isPve: true });
+      }
+    }
+  }
+}
+
+export function stepDungeonAi(now, dt) {
+  if (!state.inDungeon || !state.dungeon) { stepFieldMobsAi(now, dt); return; }
+  const dg = state.dungeon;
+  if (dg.spectating) {
+    if (state.dungeonDownOrigin && Number.isFinite(state.dungeonDownOrigin.lat) && Number.isFinite(state.dungeonDownOrigin.lng)) {
+      const movedM = distMeters(state.dungeonDownOrigin.lat, state.dungeonDownOrigin.lng, state.lat, state.lng);
+      if (movedM > DUNGEON_DOWN_MOVE_EXIT_M) {
+        deps.showToast(`倒地期間移動超過 ${DUNGEON_DOWN_MOVE_EXIT_M}m（${Math.round(movedM)}m），已判定退出副本！`, 2800);
+        deps.exitDungeon(false, true);
+        return;
+      }
+    }
+    if (!dg.wipeEndAt) dg.wipeEndAt = now + DUNGEON_DOWN_WAIT_MS;
+    const failCheck = checkDungeonFailCondition(state, now);
+    const remSec = Math.max(0, Math.ceil((dg.wipeEndAt - now) / 1000));
+    $("dg-spectate-bar")?.classList.add("hidden");
+    $("dg-wipe-overlay")?.classList.remove("hidden");
+    if ($("dg-wipe-title")) {
+      $("dg-wipe-title").textContent = failCheck.isSolo ? "副本倒地等待救援" : "倒地等待隊友／玩家救援";
+    }
+    if ($("dg-wipe-timer")) $("dg-wipe-timer").textContent = String(remSec);
+    if (now >= dg.wipeEndAt && !isAdPlaying()) {
+      deps.showToast("30 秒救援時間結束，已撤出副本並進入整備狀態", 2400);
+      deps.exitDungeon(false, true);
+    }
+    return;
+  }
+
+  const curTeamCount = getDungeonTeamCount(now);
+  if (curTeamCount > (dg.teamCount || 1)) {
+    rescaleMobsForTeamCount(state.dungeonEnemies, dg.teamCount || 1, curTeamCount);
+    dg.teamCount = curTeamCount;
+    deps.showToast(`隊伍增至 ${curTeamCount} 人，敵軍強度已動態提升！`, 2000);
+  }
+
+  const isIndoor = state.aiMode === "indoor";
+  const activeFloor = getSelfFloor();
+  const aliveMobs = state.dungeonEnemies.filter((m) => m.hp > 0);
+  if (aliveMobs.length === 0) {
+    if (dg.modeId === "extraction" || dg.modeId === "zombie" || dg.modeId === "random_zombie") return;
+    if (dg.wave < dg.maxWaves) {
+      dg.wave += 1;
+      state.dungeonEnemies = buildWaveMobs(dg.modeId, dg.difficulty, dg.wave, dg.site.lat, dg.site.lng, dg.teamCount || 1, activeFloor, now);
+      deps.showToast(`第 ${dg.wave}/${dg.maxWaves} 波敵軍來襲！`, 2200);
+      return;
+    }
+    if (dg.site?.isAirdrop && !dg.lootReady) { dg.lootReady = true; deps.showToast("守衛已肅清！請走近空投箱 5m 內開啟寶箱", 2600); return; }
+    if (!dg.site?.isAirdrop) deps.exitDungeon(true, false);
+    return;
+  }
+
+  const aliveTargets = [{ uid: state.uid, lat: state.lat, lng: state.lng, floor: activeFloor }];
+  let bossCharging = false;
+  for (const mob of aliveMobs) {
+    if (mob.isNest || now < (mob.stunUntil || 0)) continue;
+    if (mob.kind === "medic") {
+      const healRes = stepMedicHeal(mob, aliveMobs, now);
+      if (healRes?.healed) deps.showToast(`醫護兵為 ${healRes.targetName} 回復 +${healRes.amount} HP`, 1500);
+    }
+    const picked = selectMobTarget(mob, aliveTargets, now);
+    if (!picked) continue;
+    stepMobMovement(mob, picked.target, picked.dist, dg.site, now, dt, { isIndoor });
+
+    if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== activeFloor) continue;
+
+    if (mob.isBoss) {
+      if (mob.hp / Math.max(1, mob.maxHp) <= 0.35 && !mob.enraged) { mob.enraged = true; deps.showToast("首領進入狂暴狀態！移速與攻速提升！", 2200); }
+      if (Array.isArray(mob.summonMarks) && mob.summonMarks.length > 0 && mob.hp / Math.max(1, mob.maxHp) <= mob.summonMarks[0]) {
+        mob.summonMarks.shift();
+        state.dungeonEnemies.push(...buildBossSummonMobs(dg.difficulty, mob.lat, mob.lng, dg.teamCount || 1, activeFloor, now));
+        deps.showToast("首領召喚了增援部隊！", 2000);
+      }
+      if (mob.chargeEndAt && now >= mob.chargeEndAt) {
+        mob.chargeEndAt = 0; mob.nextUltAt = now + 11000; mob.lastAttackAt = now;
+        playTone("explosion");
+        applyPlayerDamage(mob.ultDmg || 55, `${mob.name}大招`, "torso", { isExplosive: true });
+      } else if (mob.chargeEndAt && now < mob.chargeEndAt) bossCharging = true;
+      else if (now >= (mob.nextUltAt || 0) && picked.dist <= (mob.range || 55)) { mob.chargeEndAt = now + 2200; bossCharging = true; }
+    }
+    if (!mob.chargeEndAt && now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
+      mob.nextAttackAt = now + (mob.attackMs || 1500);
+      mob.lastAttackAt = now;
+      playEnemyAttackSfx(mob, now);
+      if (mob.kind === "jammer") state.spreadDeg = Math.min(12, state.spreadDeg + 2.4);
+      if (Math.random() <= calcMobHitChance(mob, picked.dist)) {
+        applyPlayerDamage(
+          mob.dmg || 10, mob.name,
+          resolveMobHitZone(mob),
+          { isExplosive: mob.kind === "flamer" || mob.kind === "grenadier" }
+        );
+      }
+    }
+  }
+  $("boss-warn-banner")?.classList.toggle("hidden", !bossCharging);
+}
+
+// ── PvP 面對面 18m 內差 1 層自動防呆偵測 ──
+export function stepPvpFloorDesyncCheck(now) {
+  if (now - lastPvpFloorCheckMs < 900) return;
+  lastPvpFloorCheckMs = now;
+
+  if (!state.inGame || state.inDungeon || state.aiMode !== "indoor" || state.manualRevivePending || now < (state.deadUntil || 0)) {
+    state.pvpFloorDesyncCandidate = null;
+    return;
+  }
+
+  const myFloor = getSelfFloor();
+  const hasPersonVisual = Array.isArray(state.aiBoxes) && state.aiBoxes.some((b) => b && !b._filteredBystander);
+  let best = null;
+  let bestDist = Infinity;
+
+  state.enemies.forEach((e, uid) => {
+    if (!e || !e.online || (e.deadUntil || 0) > now || !e.inIndoorCqb) return;
+    if (!isSameCustomRoomPlane(state, e)) return;
+    const eFloor = Math.round(Number(e.floor || 1));
+    if (Math.abs(eFloor - myFloor) !== 1) return;
+    const d = distMeters(state.lat, state.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng);
+    if (d > CROSS_FLOOR_VISUAL_MAX_M) return;
+    const rel = Math.abs(diffDeg(bearingDeg(state.lat, state.lng, e.dispLat ?? e.lat, e.dispLng ?? e.lng), state.heading || 0));
+    if (rel <= 35 && (hasPersonVisual || d <= 6.5) && d < bestDist) {
+      bestDist = d;
+      best = { uid, codename: e.codename || "對手", floor: eFloor, dist: d };
+    }
+  });
+
+  state.pvpFloorDesyncCandidate = best;
+}
+
+// ── 玩家即時同步與 PvP 封包收發 ──
+export async function syncSelf(force = false, fastFire = false) {
+  const db = deps.getDb();
+  const fb = deps.getFb();
+  if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return;
+  const now = nowMs();
+  const customRoomId = String(state.customRoomId || "");
+  const customRoomTeam = String(state.customRoomTeam || "");
+
+  if (fastFire && !force) {
+    if (now - lastFastSyncMs < 260) { state.syncSkipped += 1; return; }
+    lastFastSyncMs = now;
+    const inIndoorCqb = state.aiMode === "indoor";
+    const effectiveFloor = inIndoorCqb ? Math.round(Number(state.floor || 1)) : 1;
+    const curW = getCurrentWeapon();
+    const weaponModel = state.riotActive ? (getSlotWeapon(2)?.modelId || "pistol") : (curW?.modelId || "rifle");
+    try {
+      await fb.setDoc(fb.doc(db, "players", state.uid), {
+        lat: Number(state.lat.toFixed(6)),
+        lng: Number(state.lng.toFixed(6)),
+        heading: Math.round(state.heading),
+        floor: effectiveFloor,
+        hp: Math.round(state.hp),
+        armorHp: Math.round(state.armorHp),
+        riotActive: Boolean(state.riotActive),
+        riotHp: Math.round(state.riotHp),
+        gasMaskOn: Boolean(state.gasMaskOn),
+        gasFilterPct: Math.round(clamp(Number(state.gasFilterPct ?? 100), 0, 100)),
+        onStairwell: Boolean(state.onStairwell),
+        weaponModel,
+        customRoomId,
+        customRoomTeam,
+        lastFireAt: state.lastFireAt,
+        fireSeq: state.fireSeq,
+        fireToLat: Number.isFinite(state.lastFireToLat) ? state.lastFireToLat : null,
+        fireToLng: Number.isFinite(state.lastFireToLng) ? state.lastFireToLng : null,
+        fireToFloor: Number.isFinite(state.lastFireToFloor) ? state.lastFireToFloor : effectiveFloor,
+        fireSilenced: Boolean(state.lastFireSilenced),
+        fireWeaponId: String(state.lastFireWeaponId || ""),
+        fireAuto: Boolean(state.lastFireAuto),
+        lastSeenMs: now,
+      }, { merge: true });
+      state.lastSyncErr = "";
+    } catch (err) {
+      state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 40);
+    }
+    return;
+  }
+
+  verifyAntiTamperIntegrity();
+  if (!force && now - lastSyncMs < 2400) { state.syncSkipped += 1; return; }
+  lastSyncMs = now;
+  lastFastSyncMs = now;
+  ensureApparelState(state);
+  const npcSafe = isNpcSafeModeActive();
+  const inExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
+  const extractionSiteId = inExtraction ? String(state.dungeon?.site?.id || "") : "";
+  const inRandomZombie = isSelfInRandomZombie();
+  const inIndoorCqb = state.aiMode === "indoor";
+  const effectiveFloor = inIndoorCqb ? Math.round(Number(state.floor || 1)) : 1;
+  const curW = getCurrentWeapon();
+  const weaponModel = state.riotActive ? (getSlotWeapon(2)?.modelId || "pistol") : (curW?.modelId || "rifle");
+  const groundElevVal = Number.isFinite(state.groundElev) ? Number(state.groundElev) : null;
+  const fireToLat = Number.isFinite(state.lastFireToLat) ? state.lastFireToLat : null;
+  const fireToLng = Number.isFinite(state.lastFireToLng) ? state.lastFireToLng : null;
+  const fireToFloor = Number.isFinite(state.lastFireToFloor) ? state.lastFireToFloor : effectiveFloor;
+  const geoCell = state.geoCell || calcGeoCell(state.lat, state.lng);
+  const countryCode = state.countryCode || "GLOBAL";
+  const countryName = state.countryName || "Global";
+  const continent = state.continent || guessContinentByCoords(state.lat, state.lng);
+  const spectating = Boolean(state.inDungeon && state.dungeon?.spectating);
+  const keyCounts = {
+    dungeonKey: Math.max(0, Number(state.inv?.dungeonKey || 0)),
+    hellKey: Math.max(0, Number(state.inv?.hellKey || 0)),
+  };
+
+  try {
+    const rawPayload = state.devTestMode
+      ? {
+          uid: state.uid, sessionId: state.sessionId, codename: state.codename,
+          isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
+          online: state.inGame, spectating,
+          lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)), accuracy: Math.round(state.accuracy),
+          geoCell, countryCode, countryName, continent,
+          groundElev: groundElevVal, heading: Math.round(state.heading), floor: effectiveFloor,
+          moveState: state.moveState, speedKmh: Math.round(state.speedKmh),
+          hp: Math.round(state.hp), armorHp: Math.round(state.armorHp),
+          helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), bagTier: state.bagTier,
+          riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
+          gasMaskOn: Boolean(state.gasMaskOn),
+          gasFilterPct: Math.round(clamp(Number(state.gasFilterPct ?? 100), 0, 100)),
+          onStairwell: Boolean(state.onStairwell),
+          weaponModel, customRoomId, customRoomTeam,
+          lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
+          fireToLat, fireToLng, fireToFloor,
+          fireSilenced: Boolean(state.lastFireSilenced),
+          fireWeaponId: String(state.lastFireWeaponId || ""),
+          fireAuto: Boolean(state.lastFireAuto),
+          shieldOn: deps.isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId, inRandomZombie, inIndoorCqb,
+          inCover: Boolean(state.inCover), peeking: Boolean(state.peeking),
+          clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
+          appearance: state.appearance, equippedSkin: state.equippedSkin || "",
+          equippedMedal: state.equippedMedal || "",
+          personalDungeonCd: state.personalDungeonCd || {},
+          keyCounts,
+          lastSeenMs: now,
+        }
+      : {
+          uid: state.uid, sessionId: state.sessionId, codename: state.codename,
+          isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
+          online: state.inGame, spectating, lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)),
+          accuracy: Math.round(state.accuracy), geoCell, countryCode, countryName, continent,
+          groundElev: groundElevVal, heading: Math.round(state.heading),
+          floor: effectiveFloor, moveState: state.moveState, speedKmh: Math.round(state.speedKmh),
+          hp: Math.round(state.hp), armorHp: Math.round(state.armorHp), maxArmorHp: Math.round(state.maxArmorHp || MAX_ARMOR_HP),
+          helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), helmetMaxHp: Math.round(state.helmetMaxHp),
+          hasRiotShield: Boolean(state.hasRiotShield),
+          kills: state.kills, deaths: state.deaths, points: Math.max(0, Math.floor(state.points)),
+          coins: Math.max(0, Math.floor(state.coins)),
+          stashCoins: Math.max(0, Math.floor(state.stashCoins || 0)),
+          starterClaimed: state.starterClaimed, starterMigratedV92: true, rockets: state.rockets, revives: 0,
+          lotteryTicketMonth: state.lotteryTicketMonth || "", inv: state.inv, keyCounts,
+          quickThrowables: state.quickThrowables, quickSupplies: ensureQuickSupplies(state),
+          gasMaskOn: Boolean(state.gasMaskOn),
+          gasFilterPct: Math.round(clamp(Number(state.gasFilterPct ?? 100), 0, 100)),
+          onStairwell: Boolean(state.onStairwell),
+          daily: state.daily || null, bagTier: state.bagTier, maxBagWeight: state.maxBagWeight,
+          lootBag: state.lootBag.slice(0, 60), stash: state.stash.slice(0, STASH_MAX_SLOTS),
+          appearance: state.appearance, ownedApparel: state.ownedApparel, equippedApparel: state.equippedApparel,
+          ownedSkins: Array.isArray(state.ownedSkins) ? state.ownedSkins : [],
+          equippedSkin: state.equippedSkin || "",
+          missions: state.missions || null,
+          ownedMedals: Array.isArray(state.ownedMedals) ? state.ownedMedals : [],
+          equippedMedal: state.equippedMedal || "",
+          personalDungeonCd: state.personalDungeonCd || {},
+          clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
+          ownedWeapons: state.ownedWeapons, loadoutIds: state.loadoutIds, equippedMods: state.equippedMods, ownedMods: state.ownedMods,
+          ammoReserve: state.ammoReserve, blueprints: state.blueprints, uniBlueprints: state.uniBlueprints,
+          tierBlueprints: ensureTierBlueprints(), brokenBlueprints: Math.max(0, Number(state.brokenBlueprints || 0)),
+          craftParts: ensureCraftPartsObj(), parts: state.parts, craftMats: state.craftMats,
+          techStones: Math.max(0, Math.floor(state.techStones)),
+          weaponModel, customRoomId, customRoomTeam,
+          lastFireAt: state.lastFireAt, fireSeq: state.fireSeq,
+          fireToLat, fireToLng, fireToFloor,
+          fireSilenced: Boolean(state.lastFireSilenced),
+          fireWeaponId: String(state.lastFireWeaponId || ""),
+          fireAuto: Boolean(state.lastFireAuto),
+          shieldOn: deps.isProtectionActive(now) || npcSafe, npcSafe, inExtraction, extractionSiteId, inRandomZombie, inIndoorCqb,
+          riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
+          inCover: Boolean(state.inCover), peeking: Boolean(state.peeking), deadUntil: state.deadUntil,
+          partyCode: state.partyCode, partyKey: state.partyKey, partyJoinedAt: state.partyJoinedAt,
+          partyLeaderUid: state.partyLeaderUid, partyLeaderUpdatedAt: state.partyLeaderUpdatedAt,
+          integritySig: makeIntegritySig(), lastSeenMs: now,
+        };
+    const finalPayload = sanitizeForFirestore(rawPayload);
+    if (!state.isGoogle && !state.boundCodename) {
+      finalPayload.guestExpireAt = fb?.Timestamp?.fromMillis
+        ? fb.Timestamp.fromMillis(now + GUEST_EXPIRE_MS)
+        : new Date(now + GUEST_EXPIRE_MS);
+    } else {
+      finalPayload.guestExpireAt = null;
+    }
+    await fb.setDoc(fb.doc(db, "players", state.uid), finalPayload, { merge: true });
+    state.lastSyncErr = "";
+  } catch (err) {
+    state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 40);
+  }
+}
+
+export async function sendPvpHitEvent(targetUid, dmg, isHeadshot, hitZone = "torso", extra = {}) {
+  const db = deps.getDb();
+  const fb = deps.getFb();
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
+  const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
+  try {
+    await fb.addDoc(fb.collection(db, "hit_events"), {
+      eventType: "damage", fromUid: state.uid, fromName: state.codename, toUid: targetUid,
+      dmg, headshot: Boolean(isHeadshot), hitZone,
+      weaponName: String(extra.weaponName || "").slice(0, 24),
+      isExplosive: Boolean(extra.isExplosive),
+      isFragGrenade: Boolean(extra.isFragGrenade),
+      blastType: String(extra.blastType || (extra.isFragGrenade ? "frag" : "")),
+      blastLat: Number.isFinite(extra.blastLat) ? extra.blastLat : null,
+      blastLng: Number.isFinite(extra.blastLng) ? extra.blastLng : null,
+      fromFloor: getSelfFloor(),
+      visualFloorSync: Boolean(extra.visualFloorSync),
+      fromCustomRoomId: String(state.customRoomId || ""),
+      fromInExtraction, fromExtractionSiteId, fromInRandomZombie: false, fromInIndoorCqb: state.aiMode === "indoor", ts: nowMs(),
+    });
+  } catch (_) {}
+}
+
+export async function sendPvpKillCreditEvent(killerUid) {
+  const db = deps.getDb();
+  const fb = deps.getFb();
+  if (!db || !fb?.addDoc || !fb?.collection || !killerUid || killerUid === state.uid || isCustomRoomActive(state)) return;
+  try {
+    await fb.addDoc(fb.collection(db, "hit_events"), {
+      eventType: "pvp_kill",
+      fromUid: state.uid,
+      fromName: state.codename,
+      toUid: killerUid,
+      pts: 3,
+      coins: 30,
+      ts: nowMs(),
+    });
+  } catch (_) {}
+}
+
+export async function sendPvpGrenadeVisualEvent(targetUid, g) {
+  const db = deps.getDb();
+  const fb = deps.getFb();
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || !g || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  const now = nowMs();
+  const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
+  const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
+  const flightRemainMs = Math.max(0, Math.round((g.landedAt || now) - now));
+  const detonateRemainMs = Math.max(200, Math.round((g.detonateAt || (now + 2000)) - now));
+  try {
+    await fb.addDoc(fb.collection(db, "hit_events"), {
+      eventType: "grenade_throw",
+      fromUid: state.uid, fromName: state.codename, toUid: targetUid,
+      gType: g.type, fromLat: g.fromLat, fromLng: g.fromLng, lat: g.lat, lng: g.lng,
+      fromFloor: Number(g.floor ?? getSelfFloor()),
+      fromCustomRoomId: String(state.customRoomId || ""),
+      pitch: g.pitch || 0,
+      flightRemainMs, detonateRemainMs,
+      startMs: g.startMs, landedAt: g.landedAt, detonateAt: g.detonateAt,
+      fromInExtraction, fromExtractionSiteId, fromInRandomZombie: false, fromInIndoorCqb: state.aiMode === "indoor", ts: now,
+    });
+  } catch (_) {}
+}
+
+export async function sendPvpFlashEvent(targetUid, lat, lng) {
+  const db = deps.getDb();
+  const fb = deps.getFb();
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
+  const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
+  try {
+    await fb.addDoc(fb.collection(db, "hit_events"), {
+      eventType: "flash", fromUid: state.uid, fromName: state.codename, toUid: targetUid,
+      lat, lng, fromFloor: getSelfFloor(),
+      fromCustomRoomId: String(state.customRoomId || ""),
+      fromInExtraction, fromExtractionSiteId, fromInRandomZombie: false, fromInIndoorCqb: state.aiMode === "indoor", ts: nowMs(),
+    });
+  } catch (_) {}
+}
+
+export function detachPlayersListener() {
+  if (unsubPlayers) { try { unsubPlayers(); } catch (_) {} unsubPlayers = null; }
+}
+
+export function detachHitEventsListener() {
+  if (unsubHitEvents) { try { unsubHitEvents(); } catch (_) {} unsubHitEvents = null; }
+}
+
+export function attachPlayersListener() {
+  const db = deps.getDb();
+  const fb = deps.getFb();
+  if (!db || !fb?.collection || !fb?.onSnapshot) return;
+  detachPlayersListener();
+
+  const myCell = state.geoCell || calcGeoCell(state.lat, state.lng);
+  const cells = getNeighborGeoCells(state.lat, state.lng);
+  setActiveGeoCell(myCell);
+  state.geoCell = myCell;
+  state.geoNeighborCells = cells;
+
+  const q = (fb.query && fb.where && cells.length > 0 && cells.length <= 10)
+    ? fb.query(fb.collection(db, "players"), fb.where("geoCell", "in", cells))
+    : fb.collection(db, "players");
+
+  unsubPlayers = fb.onSnapshot(q, (snap) => {
+    const now = nowMs();
+    snap.docChanges().forEach((chg) => {
+      const d = chg.doc.data();
+      if (!d || d.uid === state.uid) return;
+      if (chg.type === "removed" || !d.online || Math.abs(now - (d.lastSeenMs || 0)) > CLOCK_SKEW_GRACE_MS) {
+        state.enemies.delete(d.uid); return;
+      }
+      const prev = state.enemies.get(d.uid);
+      const firedNow = Boolean(prev && d.fireSeq && d.fireSeq !== prev.fireSeq);
+      const fireDur = d.fireAuto ? 900 : 480;
+      let localFireAudioAt = prev?.localFireAudioAt || 0;
+
+      if (firedNow && state.inGame && (d.deadUntil || 0) <= now) {
+        const sameRoom = isSameCustomRoomPlane(state, d);
+        const samePlane = sameRoom
+          && isSameIndoorCqbPlane(d.inIndoorCqb)
+          && (isCustomRoomActive(state) || (isSameExtractionPlane(d.inExtraction, d.extractionSiteId) && (isSelfInRandomZombie() === Boolean(d.inRandomZombie))));
+        if (samePlane && (now - localFireAudioAt) >= 220) {
+          const dist = distMeters(state.lat, state.lng, d.lat ?? state.lat, d.lng ?? state.lng);
+          const audibleR = d.fireSilenced ? 35 : 120;
+          if (dist <= audibleR) {
+            localFireAudioAt = now;
+            playGunshot(d.weaponModel || "rifle", {
+              rawWeaponId: d.fireWeaponId || "",
+              silenced: Boolean(d.fireSilenced),
+            });
+          }
+        }
+      }
+
+      state.enemies.set(d.uid, {
+        ...d, dispLat: prev?.dispLat ?? d.lat, dispLng: prev?.dispLng ?? d.lng,
+        localReceivedAt: now,
+        localFireUntil: firedNow ? (now + fireDur) : (prev?.localFireUntil || 0),
+        localFireTracerAt: firedNow ? now : (prev?.localFireTracerAt || 0),
+        localFireAudioAt,
+      });
+    });
+  }, () => {});
+}
+
+export function attachHitEventsListener() {
+  detachHitEventsListener();
+  const db = deps.getDb();
+  const fb = deps.getFb();
+  if (!db || !fb?.collection || !fb?.query || !fb?.where || !fb?.onSnapshot || !state.uid) return;
+  handledHitIds.clear();
+  try {
+    unsubHitEvents = fb.onSnapshot(fb.query(fb.collection(db, "hit_events"), fb.where("toUid", "==", state.uid)), (snap) => {
+      snap.docChanges().forEach((chg) => {
+        if (chg.type !== "added" || handledHitIds.has(chg.doc.id)) return;
+        handledHitIds.add(chg.doc.id);
+        const ev = chg.doc.data() || {};
+        if ((ev.ts || 0) < (state.loginTs - CLOCK_SKEW_GRACE_MS)) return;
+
+        if (ev.eventType === "revive") {
+          deps.revivePlayer(MAX_HP, deps.getEffectiveRiotMaxHp());
+          deps.showToast(`${ev.fromName || "測試管理員"} 已協助你立即滿血復活！`, 2600);
+          return;
+        }
+
+        if (ev.eventType === "syringe_revive") {
+          if (state.inDungeon && state.dungeon?.spectating) {
+            deps.revivePlayer(50, deps.getEffectiveRiotMaxHp());
+            deps.showToast(`${ev.fromName || "玩家"} 對你施打了復活針，已重返副本！`, 2600);
+          }
+          return;
+        }
+
+        if (ev.eventType === "pvp_kill") {
+          if (isCustomRoomActive(state)) return;
+          const daily = ensureDailyReset(state);
+          const curPvpPts = Math.max(0, Number(daily.pvpKillPoints || 0));
+          const addPts = Math.max(0, Math.min(Number(ev.pts || 3), PVP_DAILY_POINTS_CAP - curPvpPts));
+          if (!state.devTestMode) {
+            state.kills += 1;
+            recordMissionProgress(state, "kill_pvp", 1);
+            if (addPts > 0) {
+              daily.pvpKillPoints = curPvpPts + addPts;
+              state.points = (state.points || 0) + addPts;
+            }
+            const allies = state.partyKey ? (getOnlineAllies(state, ACTIVE_WINDOW_MS, nowMs()).length + 1) : 1;
+            const medalPvpMult = 1 + Math.max(0, Number(state.medalPerks?.pvpCoinBonus || 0));
+            const shareCoins = Math.max(1, Math.round((Number(ev.coins || 30) * medalPvpMult) / allies));
+            state.coins = (state.coins || 0) + shareCoins;
+            captureAcLedger();
+            playTone("kill");
+            deps.showToast(
+              addPts > 0
+                ? `擊倒 ${ev.fromName || "敵人"}！+${addPts} PvP 分（今日 ${daily.pvpKillPoints}/${PVP_DAILY_POINTS_CAP}）· +${shareCoins} 幣`
+                : `擊倒 ${ev.fromName || "敵人"}！今日 PvP 積分已達上限 (${PVP_DAILY_POINTS_CAP}) · +${shareCoins} 幣`,
+              2600
+            );
+            deps.updateHudDom(); syncSelf(true);
+          }
+          return;
+        }
+
+        // 嚴格獨立位面隔離：房內與外界完全互不收發傷害、閃光彈與投擲物視覺
+        const myRoom = String(state.customRoomId || "");
+        const evRoom = String(ev.fromCustomRoomId || "");
+        if (myRoom !== evRoom) return;
+
+        if (!myRoom) {
+          if (isNpcSafeModeActive() || isSelfInRandomZombie() || ev.fromInRandomZombie) return;
+          if (!isSameExtractionPlane(ev.fromInExtraction, ev.fromExtractionSiteId)) return;
+        }
+
+        const selfIndoor = state.aiMode === "indoor";
+        const myFloor = getSelfFloor();
+        if (!isSameIndoorCqbPlane(ev.fromInIndoorCqb)) return;
+
+        let syncedFromVisualHit = false;
+        if (selfIndoor && ev.fromFloor != null) {
+          const evFloor = Math.round(Number(ev.fromFloor));
+          const diff = Math.abs(evFloor - myFloor);
+          if (diff > 1) return;
+          if (diff === 1) {
+            const allowSync = Boolean(ev.visualFloorSync) || state.onStairwell || nowMs() < (state.stairwellGraceUntil || 0);
+            if (!allowSync) return;
+            // 率先開火命中者同步樓層至同層並鎖定 6 秒防震盪
+            setSpaceFloor(evFloor, false);
+            state.combatFloorLockUntil = Math.max(state.combatFloorLockUntil || 0, nowMs() + COMBAT_FLOOR_LOCK_MS);
+            syncedFromVisualHit = true;
+          }
+        }
+
+        if (ev.eventType === "grenade_throw") {
+          const now = nowMs();
+          const hasRel = Number.isFinite(ev.detonateRemainMs) && ev.detonateRemainMs > 0;
+          const detMs = hasRel
+            ? now + clamp(Number(ev.detonateRemainMs), 250, 4000)
+            : Number(ev.detonateAt || 0);
+          const landMs = hasRel
+            ? now + clamp(Number(ev.flightRemainMs || 450), 80, 1200)
+            : Number(ev.landedAt || now + 500);
+          if (detMs > now) {
+            state.flyingGrenades.push({
+              id: `rem_${chg.doc.id}`,
+              type: ev.gType || "frag",
+              ownerUid: ev.fromUid || "",
+              isRemoteVisual: true,
+              fromLat: Number(ev.fromLat ?? state.lat),
+              fromLng: Number(ev.fromLng ?? state.lng),
+              lat: Number(ev.lat ?? state.lat),
+              lng: Number(ev.lng ?? state.lng),
+              fromIndoor: Boolean(ev.fromInIndoorCqb),
+              floor: Number(ev.fromFloor ?? myFloor),
+              pitch: Number(ev.pitch || 0),
+              startMs: now,
+              landedAt: Math.min(landMs, detMs),
+              detonateAt: detMs,
+            });
+          }
+          return;
+        }
+
+        if (ev.eventType === "flash") {
+          const now = nowMs();
+          if (deps.isProtectionActive(now)) return;
+          const fLat = ev.lat ?? state.lat, fLng = ev.lng ?? state.lng;
+          if (isWallBlockedBetweenCoords(fLat, fLng, state.lat, state.lng, Boolean(ev.fromInIndoorCqb), selfIndoor, ev.fromFloor ?? myFloor, getSelfFloor())) return;
+          applyFlashEffectToSelf(fLat, fLng, now, ev.fromName || "特勤");
+          return;
+        }
+
+        if (ev.isExplosive && Number.isFinite(ev.blastLat) && Number.isFinite(ev.blastLng)) {
+          if (isWallBlockedBetweenCoords(ev.blastLat, ev.blastLng, state.lat, state.lng, Boolean(ev.fromInIndoorCqb), selfIndoor, ev.fromFloor ?? myFloor, getSelfFloor())) return;
+          const dBlast = distMeters(ev.blastLat, ev.blastLng, state.lat, state.lng);
+          const bType = ev.blastType || (ev.isFragGrenade ? "frag" : "rocket");
+          const maxR = (bType === "frag" ? FRAG_BLAST_M : (bType === "gl" ? 10 : ROCKET_BLAST_M)) * 1.45;
+          if (dBlast <= maxR) {
+            playBlastTinnitus({ type: bType, distM: dBlast, maxRadiusM: maxR, baseSec: BLAST_BASE_SEC });
+          }
+        }
+
+        if (syncedFromVisualHit) {
+          deps.showToast("已依現場接戰視覺自動對齊同樓層", 1600);
+        }
+
+        applyPlayerDamage(ev.dmg || 15, ev.fromName || "敵方特勤", ev.hitZone || (ev.headshot ? "head" : "torso"), {
+          isPvp: true,
+          isExplosive: Boolean(ev.isExplosive),
+          isFragGrenade: Boolean(ev.isFragGrenade),
+          fromUid: ev.fromUid || "",
+          weaponName: ev.weaponName || "",
+        });
+      });
+    }, () => {});
+  } catch (_) {}
+}
