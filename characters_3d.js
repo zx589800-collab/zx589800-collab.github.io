@@ -1,17 +1,19 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - BattleBit 風格低多邊形精細 3D 關節人物建模、積分造型覆蓋、5 大喪屍與雙骨 IK (characters_3d.js)
-// 1. 升級 BattleBit 風格俐落啞光低模戰術人物：強化頭盔（ARC 導軌／ComTac 耳機／NVG 支架／護目鏡）、JPC／防彈背心（胸前彈匣袋／對講機／陣營臂章）、戰術背包、護膝與軍靴層次
-// 2. 髮型索引同步呈現多款低模髮型輪廓（平頭／側分／莫西干／短捲／女角馬尾與鮑伯頭），無頭盔或戴帽時更具辨識度
-// 3. 第三人稱持槍同步反映主武器瞄具／消音器／彈鼓／雷射配件，並保留 100% 既有功能（5 大喪屍、無人機、機械犬、積分造型、43 款服飾、雙骨 IK、DEM 高程與隱形材質回收）
+// GLOBAL AR HUNT V11.5 - 低多邊形精細 3D 關節人物建模、防毒面具外觀、積分造型覆蓋、5 大喪屍與雙骨 IK (characters_3d.js)
+// 1. 俐落啞光低多邊形戰術人物：頭盔（ARC 導軌／ComTac 耳機／NVG 支架／護目鏡）、JPC／防彈背心（胸前彈匣袋／對講機／陣營臂章）、戰術背包、護膝與軍靴層次
+// 2. 新增 V11.5 喪屍感染區第三人稱防毒面具與雙側濾毒罐 3D 外觀 (gasMaskOn)，並讓內建消音槍 (S12/A12/D07) 於第三人稱自動呈現消音管
+// 3. 髮型索引同步呈現多款低模髮型輪廓（平頭／側分／莫西干／短捲／女角馬尾、鮑伯與丸子頭），無頭盔或戴帽時更具辨識度
+// 4. 保留 100% 既有功能（5 大喪屍、無人機、機械犬、積分造型、44 款服飾、雙骨 IK、DEM 高程與隱形材質回收）
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
   getVoxelMaterial, geoToWorldPos,
-} from "./scene3d.js?v=10.0";
-import { getSkinById } from "./skins_data.js?v=11.0";
+} from "./scene3d.js?v=11.5";
+import { getSkinById } from "./skins_data.js?v=11.5";
 
 const DEG2RAD = Math.PI / 180;
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+const BUILTIN_SUPPRESSED_IDS = new Set(["S12", "A12", "D07"]);
 
 const SKIN_PALETTE  = [0xf3c6a5, 0xe8b08a, 0xd4946a, 0xa86b43, 0x6f4428];
 const HAIR_PALETTE  = [0x1e293b, 0x451a03, 0x92400e, 0xd97706, 0x94a3b8, 0xdc2626, 0x2563eb];
@@ -40,7 +42,7 @@ const MOB_STYLE_MAP = {
   stealth:    { body: 0x1e293b, vest: 0x0f172a, visor: 0x38bdf8, helmet: 2, gun: "smg", isStealth: true },
   bomber:     { body: 0x7f1d1d, vest: 0x450a0a, visor: 0xfacc15, helmet: 1, gun: "pistol", isBomber: true },
   boss:       { body: 0x18181b, vest: 0x991b1b, visor: 0xfde047, helmet: 3, gun: "lmg", isBoss: true },
-  // V11 5 大喪屍
+  // 5 大喪屍
   z_walker:   { skin: 0x6b8e5e, body: 0x3f3f46, vest: 0x27272a, visor: 0xef4444, helmet: 0, gun: "pistol", isZombie: true },
   z_runner:   { skin: 0x7c9070, body: 0x7f1d1d, vest: 0x450a0a, visor: 0xfacc15, helmet: 0, gun: "pistol", isZombie: true, isZombieRunner: true },
   z_spitter:  { skin: 0x4d7c0f, body: 0x1a2e05, vest: 0x365314, visor: 0x4ade80, helmet: 0, gun: "pistol", isZombie: true, isSpitter: true },
@@ -187,7 +189,7 @@ function addPart(parent, w, h, d, color, pos = null, opts = null, rot = null) {
   return mesh;
 }
 
-// ── BattleBit 風格低多邊形第三人稱持槍（支援主武配件外觀同步：消音／瞄具／彈鼓／雷射／握把） ──
+// ── 低多邊形第三人稱持槍（支援主武配件外觀同步：消音／瞄具／彈鼓／雷射／握把） ──
 function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8, weaponMods = null) {
   const g = new THREE.Group();
   let muzzleZ = -0.60;
@@ -300,7 +302,7 @@ function buildHeldWeapon3D(gunType, accentCol = 0x38bdf8, weaponMods = null) {
     }
     muzzleY = 0.022;
   } else {
-    // 突擊步槍 / 戰步：BattleBit 低多邊形精細化輪廓（托墊、上導軌、護木槽、斜彈匣與配件）
+    // 突擊步槍 / 戰步：低多邊形精細化輪廓（托墊、上導軌、護木槽、斜彈匣與配件）
     addPart(g, 0.050, 0.092, 0.20, 0x1e293b, [0, 0.01, 0.14], { roughness: 0.78 });
     addPart(g, 0.054, 0.098, 0.024, 0x0f172a, [0, 0.01, 0.245], { roughness: 0.90 }); // 橡膠托墊
     addPart(g, 0.058, 0.076, 0.44, 0x334155, [0, 0.02, -0.16], { metalness: 0.52, roughness: 0.46 });
@@ -372,6 +374,19 @@ function buildRiotShield3D() {
   addPart(g, 0.46, 0.06, 0.054, 0x334155, [0, 0.08, 0], { metalness: 0.7 });
   addPart(g, 0.38, 0.022, 0.056, 0x38bdf8, [0, -0.02, 0], { emissive: 0x38bdf8, emissiveIntensity: 0.9 });
   return g;
+}
+
+// ── V11.5 第三人稱防毒面具與雙側濾毒罐（進駐喪屍感染區時穿戴顯示） ──
+function buildGasMask3D(head) {
+  // 橡膠呼吸器主罩體
+  addPart(head, 0.260, 0.118, 0.085, 0x18181b, [0, 0.108, -0.125], { roughness: 0.85, metalness: 0.12 });
+  // 中央排氣閥外蓋
+  addPart(head, 0.088, 0.072, 0.042, 0x334155, [0, 0.098, -0.172], { metalness: 0.55, roughness: 0.48 });
+  // 雙側旋入式濾毒罐＋綠色識別環
+  [-1, 1].forEach((side) => {
+    addPart(head, 0.078, 0.078, 0.088, 0x1f2937, [side * 0.142, 0.095, -0.142], { metalness: 0.42, roughness: 0.55 }, [0, side * -0.32, 0]);
+    addPart(head, 0.082, 0.018, 0.092, 0x22c55e, [side * 0.145, 0.095, -0.148], { emissive: 0x16a34a, emissiveIntensity: 0.65 }, [0, side * -0.32, 0]);
+  });
 }
 
 // ── 四軸無人機（偵察無人機 / FPV 自殺無人機） ──
@@ -538,7 +553,7 @@ function buildHair3D(head, hairCol, hairIdx = 0, isFemale = false, underHat = fa
   }
 }
 
-// ── BattleBit 風格精細頭部穿戴裝備（帽子 / 貝雷帽 / 奔尼帽 / 鋼盔 / FAST / Altyn / 奈米光學盔） ──
+// ── 精細頭部穿戴裝備（帽子 / 貝雷帽 / 奔尼帽 / 鋼盔 / FAST / Altyn / 奈米光學盔） ──
 function buildHeadgear3D(head, profile) {
   const {
     hairCol, hairIdx, isFemale, visorCol, helmetTier, headStyle, headCol, headAcc,
@@ -586,7 +601,7 @@ function buildHeadgear3D(head, profile) {
     return;
   }
 
-  // 防彈頭盔基礎穹頂（BattleBit 風格切角階梯低模）
+  // 防彈頭盔基礎穹頂（切角階梯低模）
   addPart(head, 0.316, 0.135, 0.316, hCol, [0, 0.268, 0.005], { metalness: 0.28, roughness: 0.62 });
   addPart(head, 0.270, 0.042, 0.270, hCol, [0, 0.346, 0.005], { metalness: 0.28, roughness: 0.62 }); // 盔頂切面
   addPart(head, 0.306, 0.095, 0.19, hCol, [0, 0.184, 0.072], { metalness: 0.28, roughness: 0.62 });
@@ -624,7 +639,7 @@ function buildHeadgear3D(head, profile) {
   }
 }
 
-// ── BattleBit 風格精細外衣／JPC／防彈背心建模（胸前彈匣袋、露頭彈匣、無線電 PTT 與陣營辨識章） ──
+// ── 精細外衣／JPC／防彈背心建模（胸前彈匣袋、露頭彈匣、無線電 PTT 與陣營辨識章） ──
 function buildVest3D(torso, profile, torsoW) {
   const {
     hasVest, vestCol, vestAcc, vestStyle, isMedic, isBoss, isHeavyMg, isJuggernaut, isAlly,
@@ -677,14 +692,14 @@ function buildVest3D(torso, profile, torsoW) {
     roughness: style === "exo" ? 0.38 : 0.78, metalness: style === "exo" ? 0.65 : 0.18,
   });
   addPart(torso, torsoW * 0.78, 0.28, 0.028, aCol, [0, 0.28, -0.148], { roughness: 0.75, metalness: 0.22 });
-  // 三聯胸前彈匣袋＋微露彈匣頂部（BattleBit 經典輪廓細節）
+  // 三聯胸前彈匣袋＋微露彈匣頂部（立體輪廓細節）
   for (let i = -1; i <= 1; i++) {
     addPart(torso, 0.092, 0.125, 0.052, aCol, [i * 0.112, 0.18, -0.165], { roughness: 0.80 });
     addPart(torso, 0.056, 0.042, 0.032, 0x334155, [i * 0.112, 0.255, -0.163], { metalness: 0.38 });
   }
   addPart(torso, 0.16, 0.068, 0.032, aCol, [0, 0.36, -0.158], { roughness: 0.72 });
   if (!isMedic && !isBoss && style !== "exo") {
-    // 胸口低調識別條（友軍冷藍／敵軍暖暗紅）
+    // 胸口低調識別條（友軍冷藍／敵軍中性灰）
     const patchCol = isAlly ? 0x38bdf8 : 0x64748b;
     addPart(torso, 0.10, 0.026, 0.014, patchCol, [0, 0.365, -0.175], { roughness: 0.65 });
   }
@@ -718,7 +733,7 @@ function buildVest3D(torso, profile, torsoW) {
   }
 }
 
-// ── BattleBit 風格精細五階戰術背包建模（提把、束帶、水袋與頂部捲墊） ──
+// ── 精細五階戰術背包建模（提把、束帶、水袋與頂部捲墊） ──
 function buildBackpack3D(torso, profile) {
   const { bagTier, bagStyle, bagCol, bagAcc, isNpc, isMedic } = profile;
   const style = bagStyle || (bagTier >= 5 ? "exo" : (bagTier >= 4 ? "large" : (bagTier === 3 ? "medium" : (bagTier === 2 ? "small" : "waist"))));
@@ -765,7 +780,7 @@ function buildBackpack3D(torso, profile) {
   }
 }
 
-// ── 建立高辨識度 BattleBit 風格低多邊形雙關節 3D 人物模型（腳底 y=0，身高 ~1.78m，正面朝 -Z） ──
+// ── 建立高辨識度低多邊形雙關節 3D 人物模型（腳底 y=0，身高 ~1.78m，正面朝 -Z） ──
 export function createCharacterRig(profile) {
   if (profile.isDrone) return createDroneRig(profile);
   if (profile.isWardog) return createWardogRig(profile);
@@ -782,6 +797,7 @@ export function createCharacterRig(profile) {
     isNpc, isQuest, isBoss, isAlly,
     isFlamer, isJammer, isDualWield, isStealth, isBomber,
     isZombie, isBloater, isSpitter, isZombieRunner,
+    hasGasMask,
   } = profile;
 
   const torsoW = isBloater ? 0.54 : (isFemale ? 0.38 : 0.42);
@@ -887,7 +903,7 @@ export function createCharacterRig(profile) {
     buildBackpack3D(torso, profile);
   }
 
-  // 頭部＋護目鏡／半面面罩／喪屍發光雙眼＋帽子／頭盔
+  // 頭部＋護目鏡／防毒面具／半面面罩／喪屍發光雙眼＋帽子／頭盔
   const head = new THREE.Group();
   head.position.set(0, 0.54, 0);
   torso.add(head);
@@ -904,12 +920,14 @@ export function createCharacterRig(profile) {
       emissiveIntensity: (isSpitter || isBloater) ? 1.5 : 0,
     });
   } else {
-    // BattleBit 風格：戰術護目鏡框＋半臉透氣面罩（重裝／特勤角色）
+    // 戰術護目鏡框＋半臉透氣面罩或感染區防毒面具
     addPart(head, 0.282, 0.082, 0.05, 0x0f172a, [0, 0.195, -0.125], { metalness: 0.45, roughness: 0.48 });
     addPart(head, 0.228, 0.054, 0.056, visorCol, [0, 0.195, -0.132], {
       emissive: visorCol, emissiveIntensity: isNpc || isQuest || isBoss || isAlly || isJammer || isFlamer || isStealth || profile.hasSkin ? 0.95 : 0.6, roughness: 0.2,
     });
-    if (!isNpc && (profile.helmetTier >= 2 || profile.headStyle === "fast" || profile.headStyle === "altyn")) {
+    if (hasGasMask) {
+      buildGasMask3D(head);
+    } else if (!isNpc && (profile.helmetTier >= 2 || profile.headStyle === "fast" || profile.headStyle === "altyn")) {
       addPart(head, 0.272, 0.095, 0.155, 0x18181b, [0, 0.095, -0.062], { roughness: 0.90 }); // 下半臉戰術面罩
     }
   }
@@ -1232,7 +1250,7 @@ export function buildProfileForPlayer(p, isAlly = false) {
 
   let visorCol = isAlly ? 0x38bdf8 : 0xef4444;
 
-  // V11 積分造型外觀覆蓋（僅覆蓋 3D 外觀，保留原有防甲／頭盔／負重數值）
+  // 積分造型外觀覆蓋（僅覆蓋 3D 外觀，保留原有防甲／頭盔／負重數值）
   const skinId = String(p?.equippedSkin || "");
   const skinObj = skinId ? getSkinById(skinId) : null;
   const sv = skinObj?.visual || null;
@@ -1259,12 +1277,15 @@ export function buildProfileForPlayer(p, isAlly = false) {
   }
 
   const hasShield = Boolean(p?.riotActive && (p?.riotHp || 0) > 0);
+  const hasGasMask = Boolean(p?.gasMaskOn);
   const gunType = hasShield ? "pistol" : (p?.weaponModel || "rifle");
   const curWeaponId = p?.weaponId || (Array.isArray(p?.loadoutIds) ? (p.loadoutIds[p.weaponIdx ?? 0] || p.loadoutIds[0] || "") : "");
-  const weaponMods = p?.weaponMods || (curWeaponId && p?.equippedMods?.[curWeaponId]) || null;
+  const rawMods = p?.weaponMods || (curWeaponId && p?.equippedMods?.[curWeaponId]) || null;
+  const builtInSup = BUILTIN_SUPPRESSED_IDS.has(String(curWeaponId || "").toUpperCase());
+  const weaponMods = builtInSup ? { ...(rawMods || {}), muzzle: rawMods?.muzzle || "muz_sup" } : rawMods;
   const modSig = weaponMods ? `${weaponMods.muzzle || ""}_${weaponMods.optic || ""}_${weaponMods.mag || ""}_${weaponMods.grip || ""}_${weaponMods.laser || ""}` : "";
   const appSig = `${eq.head || ""}_${eq.shirt || ""}_${eq.vest || ""}_${eq.pants || ""}_${eq.shoes || ""}_${eq.bag || ""}`;
-  const sig = `pl6_${skinId}_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${hairIdx}_${appSig}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}_${gunType}_${modSig}`;
+  const sig = `pl7_${skinId}_${isFemale ? 1 : 0}_${skinCol}_${hairCol}_${hairIdx}_${appSig}_${hasArmor ? 1 : 0}_${helmetTier}_${bagTier}_${isAlly ? 1 : 0}_${hasGasMask ? 1 : 0}_${gunType}_${modSig}`;
 
   return {
     sig, isFemale, skinCol, hairCol, hairIdx,
@@ -1274,7 +1295,7 @@ export function buildProfileForPlayer(p, isAlly = false) {
     vestCol, vestAcc, vestStyle, hasVest: hasArmor,
     headStyle, headCol, headAcc, helmetTier,
     bagTier, bagStyle, bagCol, bagAcc,
-    visorCol, gunType, weaponMods, hasSkin: Boolean(sv),
+    visorCol, gunType, weaponMods, hasSkin: Boolean(sv), hasGasMask,
     isBoss: false, isMedic: false, isNpc: false, isQuest: false, isAlly, hasShield,
     isDrone: false, isFpv: false, isWardog: false, isFlamer: false, isHeavyMg: false,
     isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
@@ -1327,7 +1348,7 @@ function buildProfileForEntity(item) {
       bagCol: bg ? parseHexColor(bg.color, 0x6b21a8) : 0x6b21a8,
       bagAcc: bg ? parseHexColor(bg.accent, 0x3b0764) : 0x3b0764,
       visorCol: 0xd8b4fe,
-      gunType: "pistol", weaponMods: null,
+      gunType: "pistol", weaponMods: null, hasGasMask: false,
       isBoss: false, isMedic: false, isNpc: true, isQuest: false, isAlly: false, hasShield: false,
       isDrone: false, isFpv: false, isWardog: false, isFlamer: false, isHeavyMg: false,
       isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
@@ -1335,7 +1356,7 @@ function buildProfileForEntity(item) {
     };
   }
 
-  // ── 2) 敵對生物與測試標靶（含 V11 5 大喪屍） ──
+  // ── 2) 敵對生物與測試標靶（含 5 大喪屍） ──
   if (item.category === "mob" || item.category === "test") {
     const mob = item.raw;
     const rawKind = String(mob.kind || "grunt");
@@ -1346,7 +1367,7 @@ function buildProfileForEntity(item) {
       : (isBoss ? "boss" : (MOB_STYLE_MAP[rawKind] ? rawKind : "grunt"));
     const st = MOB_STYLE_MAP[kindKey];
 
-    // V11 喪屍專屬外觀（不套用特勤服飾，保留純粹喪屍辨識度）
+    // 喪屍專屬外觀（不套用特勤服飾，保留純粹喪屍辨識度）
     if (isZombie) {
       const isBrute = Boolean(st.isZombieBrute);
       const sig = `zmb_${kindKey}_${mob.tier || 1}`;
@@ -1373,7 +1394,7 @@ function buildProfileForEntity(item) {
         helmetTier: isBrute ? 2 : 0,
         bagTier: 0, bagStyle: "", bagCol: null, bagAcc: null,
         visorCol: st.visor || 0xef4444,
-        gunType: "pistol", weaponMods: null,
+        gunType: "pistol", weaponMods: null, hasGasMask: false,
         isBoss: Boolean(st.isBoss || isBoss),
         isMedic: false, isNpc: false, isQuest: false, isAlly: false, hasShield: false,
         isDrone: false, isFpv: false, isWardog: false, isFlamer: false, isHeavyMg: false,
@@ -1400,7 +1421,7 @@ function buildProfileForEntity(item) {
         vestCol: st.vest, vestAcc: 0x0f172a, vestStyle: "plate", hasVest: false,
         headStyle: "none", headCol: null, headAcc: null, helmetTier: 0,
         bagTier: 0, bagStyle: "", bagCol: null, bagAcc: null,
-        visorCol, gunType: st.gun, weaponMods: null,
+        visorCol, gunType: st.gun, weaponMods: null, hasGasMask: false,
         isBoss: false, isMedic: false, isNpc: false, isQuest, isAlly: false, hasShield: false,
         isDrone: Boolean(st.isDrone), isFpv: Boolean(st.isFpv), isWardog: Boolean(st.isWardog),
         isFlamer: false, isHeavyMg: false, isJammer: false, isDualWield: false, isJuggernaut: false, isStealth: false, isBomber: false,
@@ -1475,7 +1496,7 @@ function buildProfileForEntity(item) {
       bagStyle: bg?.style || "",
       bagCol: bg ? parseHexColor(bg.color, 0x334155) : null,
       bagAcc: bg ? parseHexColor(bg.accent, 0x1e293b) : null,
-      visorCol, gunType: st.gun, weaponMods: st.isStealth ? { muzzle: "muz_sup" } : null,
+      visorCol, gunType: st.gun, weaponMods: st.isStealth ? { muzzle: "muz_sup" } : null, hasGasMask: false,
       isBoss,
       isMedic: Boolean(st.isMedic), isNpc: false, isQuest, isAlly: false, hasShield,
       isDrone: false, isFpv: false, isWardog: false,
@@ -1538,7 +1559,7 @@ function animateCharacterRig(rig, item, now) {
     return;
   }
 
-  // ── V11 喪屍專屬動作（前伸撲抓、蹣跚搖擺、狂奔前傾、毒囊脈動） ──
+  // ── 喪屍專屬動作（前伸撲抓、蹣跚搖擺、狂奔前傾、毒囊脈動） ──
   if (rig.isZombie) {
     rig.stunGroup.visible = isStunned;
     if (rig.bloaterGlow) {
@@ -1809,7 +1830,7 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     }
     rig.root.position.copy(rig.curPos);
 
-    const bossMult = item.category === "mob" && item.raw.isBoss
+    const bossMult = item.category === "mob" && (item.raw.isBoss || item.raw.kind === "z_brute")
       ? 1.35
       : (item.category === "mob" && item.raw.kind === "juggernaut"
         ? 1.25
