@@ -1,9 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 純 Web Audio API 真實槍聲、機械換彈與近爆耳鳴模組 (audio.js)
-// 1. 移除高頻掃頻振盪器，全面改以濾波噪音脈衝＋低頻物理撞擊合成純粹機械換彈／拉槍機聲（零鳥叫聲）
-// 2. 自動判定內建消音槍（S12/A12/D07）與加裝消音器（muz_sup）之寫實消音槍聲
-// 3. 支援退匣／插匣／拉柄／霰彈逐發與四發快裝／槍枝檢視／彈鏈機槍／40mm 榴彈換彈音效
-// 4. 修復閃光彈耳鳴過長與背對誤播：playTone("flash") 僅播爆閃音，耳鳴最高壓在 2.5 秒內並平滑收尾
+// GLOBAL AR HUNT V11 - 純 Web Audio API 擬真多層次槍聲、戰地風格命中／擊殺回饋、機械換彈與近爆耳鳴模組 (audio.js)
+// 1. 升級多層次程序化槍聲（超短破空瞬態＋口徑火藥主體＋膛壓重擊＋機械槍機循環＋空氣尾韻），細分 BR／DMR／AR／SMG／手槍／霰彈／機槍／狙擊／榴彈／火箭
+// 2. 新增 100% 原創純數學合成之戰地風格回饋音效：命中 (hit / hit_enemy)、護甲撞擊 (armor_hit)、破甲 (armor_break)、爆頭金屬脆響 (headshot)、擊殺確認音 (kill) 與爆頭擊殺 (headshot_kill)
+// 3. 主輸出匯流排加入輕量動態壓縮器 (DynamicsCompressor)，防止連發射擊＋爆炸＋命中疊加破音，同時維持極低手機功耗
+// 4. 完整保留內建消音 (S12/A12/D07) 與消音器判定、零鳥叫純機械換彈音效，以及閃光／近爆耳鳴控制
 // ==========================================================
 
 export const SOUND_STYLES = [
@@ -14,6 +14,7 @@ const MUTE_KEY = "ar_sound_muted_v1";
 
 let audioCtx = null;
 let masterFilter = null;
+let masterComp = null;
 let masterGain = null;
 let noiseBuf = null;
 let shaperCurve = null;
@@ -38,7 +39,7 @@ function getCtx() {
   return audioCtx;
 }
 
-// 共用主輸出匯流排：平時全頻直通，近爆耳鳴時可平滑壓低低通濾波與音量（聽感壓抑）
+// 共用主輸出匯流排：低通濾波（耳鳴壓抑用）→ 輕量壓縮器（防連發破音）→ 主音量 → destination
 function getOutputNode(ctx) {
   if (!masterFilter || !masterGain || masterFilter.context !== ctx) {
     masterFilter = ctx.createBiquadFilter();
@@ -49,7 +50,18 @@ function getOutputNode(ctx) {
     masterGain = ctx.createGain();
     masterGain.gain.setValueAtTime(1.0, ctx.currentTime);
 
-    masterFilter.connect(masterGain).connect(ctx.destination);
+    if (typeof ctx.createDynamicsCompressor === "function") {
+      masterComp = ctx.createDynamicsCompressor();
+      masterComp.threshold.setValueAtTime(-10, ctx.currentTime);
+      masterComp.knee.setValueAtTime(12, ctx.currentTime);
+      masterComp.ratio.setValueAtTime(5, ctx.currentTime);
+      masterComp.attack.setValueAtTime(0.003, ctx.currentTime);
+      masterComp.release.setValueAtTime(0.12, ctx.currentTime);
+      masterFilter.connect(masterComp).connect(masterGain).connect(ctx.destination);
+    } else {
+      masterComp = null;
+      masterFilter.connect(masterGain).connect(ctx.destination);
+    }
   }
   return masterFilter;
 }
@@ -66,14 +78,14 @@ function getNoiseBuffer(ctx) {
   return buf;
 }
 
-// 軟飽和失真曲線：賦予槍聲火藥爆裂的真實厚度且不破音
+// 軟飽和失真曲線：賦予槍聲火藥爆裂的真實厚度與衝擊力且不破音
 function getSoftClipCurve() {
   if (shaperCurve) return shaperCurve;
   const n = 512;
   const curve = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const x = (i * 2) / n - 1;
-    curve[i] = Math.tanh(x * 2.6);
+    curve[i] = Math.tanh(x * 2.8);
   }
   shaperCurve = curve;
   return curve;
@@ -143,9 +155,9 @@ function resolveAudioWeaponId(weaponId) {
   if (!weaponId) return "rifle";
   const raw = String(weaponId).trim();
   const low = raw.toLowerCase();
-  if (["pistol", "smg", "shotgun", "rifle", "lmg", "sniper", "rocket", "gl"].includes(low)) return low;
-  if (low === "ar" || low === "br" || low === "assault") return "rifle";
-  if (low === "dmr" || low === "sr") return "sniper";
+  if (["pistol", "smg", "shotgun", "rifle", "br", "dmr", "lmg", "sniper", "rocket", "gl"].includes(low)) return low;
+  if (low === "ar" || low === "assault") return "rifle";
+  if (low === "sr") return "sniper";
   if (low === "sg" || low === "shg") return "shotgun";
   if (low === "hg" || low === "sidearm") return "pistol";
   if (low === "mg") return "lmg";
@@ -159,16 +171,18 @@ function resolveAudioWeaponId(weaponId) {
   if (ch === "P") return "pistol";
   if (ch === "S") return "smg";
   if (ch === "G") return "shotgun";
-  if (ch === "A" || ch === "B") return "rifle";
+  if (ch === "A") return "rifle";
+  if (ch === "B") return "br";
   if (ch === "L" || ch === "M") return "lmg";
-  if (ch === "D" || ch === "N") return "sniper";
+  if (ch === "D") return "dmr";
+  if (ch === "N") return "sniper";
   if (ch === "R") return "rocket";
   return "rifle";
 }
 
-// ── 純噪音濾波脈衝（無音高、無鳥叫感：用於滑軌摩擦、卡榫清脆撞擊、彈鏈金屬聲） ──
-function triggerMechNoise(ctx, startAt, dur, filterType, freq, q, gainPeak, attackSec = 0.003) {
-  const out = getOutputNode(ctx);
+// ── 純噪音濾波脈衝（無音高、無鳥叫感：用於滑軌摩擦、卡榫清脆撞擊、彈鏈金屬聲、破空瞬態） ──
+function triggerMechNoise(ctx, startAt, dur, filterType, freq, q, gainPeak, attackSec = 0.003, dest = null) {
+  const out = dest || getOutputNode(ctx);
   const src = ctx.createBufferSource();
   src.buffer = getNoiseBuffer(ctx);
   const flt = ctx.createBiquadFilter();
@@ -186,14 +200,14 @@ function triggerMechNoise(ctx, startAt, dur, filterType, freq, q, gainPeak, atta
   src.stop(startAt + dur + 0.02);
 }
 
-// ── 低頻物理撞擊悶響（僅限 240Hz 以下，呈現金屬／槍身厚實撞擊感） ──
-function triggerLowThud(ctx, startAt, freqStart, freqEnd, dur, gainPeak) {
-  const out = getOutputNode(ctx);
+// ── 低頻物理撞擊悶響（僅限 260Hz 以下，呈現金屬／槍身厚實撞擊感） ──
+function triggerLowThud(ctx, startAt, freqStart, freqEnd, dur, gainPeak, dest = null) {
+  const out = dest || getOutputNode(ctx);
   const osc = ctx.createOscillator();
   const g = ctx.createGain();
   osc.type = "sine";
   osc.frequency.setValueAtTime(Math.min(260, freqStart), startAt);
-  osc.frequency.exponentialRampToValueAtTime(Math.max(28, freqEnd), startAt + dur);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(24, freqEnd), startAt + dur);
   g.gain.setValueAtTime(0.0001, startAt);
   g.gain.linearRampToValueAtTime(gainPeak, startAt + 0.004);
   g.gain.exponentialRampToValueAtTime(0.0008, startAt + dur);
@@ -302,7 +316,7 @@ export function playBlastTinnitus(options = {}) {
   return Math.round(durSec * 1000);
 }
 
-// ── 寫實槍聲（支援自動判定內建消音或加裝消音器） ──
+// ── BattleBit 風格多層次寫實槍聲（支援 10 大口徑曲線、自動判定內建消音或加裝消音器） ──
 export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
   const ctx = getCtx();
   if (!ctx) return;
@@ -310,8 +324,11 @@ export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
   const out = getOutputNode(ctx);
   const opts = (silencedOrOpts && typeof silencedOrOpts === "object") ? silencedOrOpts : null;
   const rawId = opts?.rawWeaponId || weaponId;
-  const id = resolveAudioWeaponId(weaponId);
+  // 優先使用 rawId 判斷細分口徑（例如 B01 戰步 / D01 射手），失敗再退回 modelId
+  const id = (rawId && rawId !== weaponId) ? resolveAudioWeaponId(rawId) : resolveAudioWeaponId(weaponId);
   const now = ctx.currentTime;
+
+  const volScale = typeof opts?.volume === "number" ? Math.max(0.15, Math.min(1.2, opts.volume)) : 1.0;
 
   const forcedSilenced = silencedOrOpts === true
     || silencedOrOpts === "suppressed"
@@ -319,123 +336,141 @@ export function playGunshot(weaponId = "rifle", silencedOrOpts = false) {
     || isBuiltInSuppressedWeapon(rawId);
   const isSup = forcedSilenced && id !== "rocket" && id !== "gl";
 
-  // 40mm 榴彈槍專屬「咚！」低沉發射悶響
+  // 40mm 榴彈槍專屬「咚！」厚實膛口低沉發射悶響＋金屬撞針
   if (id === "gl") {
-    triggerLowThud(ctx, now, 138, 36, 0.22, 0.60);
-    triggerMechNoise(ctx, now, 0.20, "lowpass", 620, 1.1, 0.44);
-    triggerMechNoise(ctx, now + 0.02, 0.032, "bandpass", 1900, 1.6, 0.14);
+    triggerLowThud(ctx, now, 146, 34, 0.24, 0.62 * volScale);
+    triggerMechNoise(ctx, now, 0.22, "lowpass", 660, 1.15, 0.46 * volScale, 0.002);
+    triggerMechNoise(ctx, now + 0.018, 0.032, "bandpass", 2050, 1.8, 0.16 * volScale, 0.001);
     return;
   }
 
-  // 反裝甲火箭筒：點火噴焰＋尾流呼嘯
+  // 反裝甲火箭筒：點火高壓噴焰＋長尾流呼嘯
   if (id === "rocket") {
-    triggerLowThud(ctx, now, 118, 28, 0.42, 0.58);
-    triggerMechNoise(ctx, now, 0.56, "bandpass", 520, 0.85, 0.54, 0.02);
-    triggerMechNoise(ctx, now + 0.03, 0.44, "highpass", 1350, 0.7, 0.22, 0.025);
+    triggerLowThud(ctx, now, 122, 26, 0.44, 0.60 * volScale);
+    triggerMechNoise(ctx, now, 0.58, "bandpass", 540, 0.85, 0.56 * volScale, 0.018);
+    triggerMechNoise(ctx, now + 0.025, 0.46, "highpass", 1420, 0.72, 0.24 * volScale, 0.022);
     return;
   }
 
+  // 各口徑分層參數（超短破空瞬態 + 中頻火藥主體 + 低頻膛壓 + 槍機循環 + 室外空氣尾韻）
   const presets = {
-    pistol:  { dur: 0.16, punchF: 210, punchEnd: 56, crackF: 2900, tailDur: 0.22, tailCut: 1600, gain: 0.38, mechDelay: 0.026 },
-    smg:     { dur: 0.13, punchF: 230, punchEnd: 64, crackF: 3150, tailDur: 0.18, tailCut: 1850, gain: 0.34, mechDelay: 0.020 },
-    shotgun: { dur: 0.30, punchF: 122, punchEnd: 30, crackF: 1950, tailDur: 0.46, tailCut: 1150, gain: 0.56, mechDelay: 0.042 },
-    rifle:   { dur: 0.19, punchF: 175, punchEnd: 46, crackF: 2700, tailDur: 0.32, tailCut: 1550, gain: 0.44, mechDelay: 0.030 },
-    lmg:     { dur: 0.22, punchF: 148, punchEnd: 38, crackF: 2350, tailDur: 0.36, tailCut: 1350, gain: 0.48, mechDelay: 0.034 },
-    sniper:  { dur: 0.36, punchF: 112, punchEnd: 26, crackF: 3100, tailDur: 0.62, tailCut: 1450, gain: 0.58, mechDelay: 0.046 },
+    pistol:  { dur: 0.15, punchF: 215, punchEnd: 56, bodyF: 1220, bodyDur: 0.048, crackF: 3250, crackDur: 0.026, tailDur: 0.20, tailCut: 1650, gain: 0.39, mechDelay: 0.024, mechF: 2850 },
+    smg:     { dur: 0.12, punchF: 235, punchEnd: 64, bodyF: 1380, bodyDur: 0.038, crackF: 3500, crackDur: 0.022, tailDur: 0.16, tailCut: 1900, gain: 0.36, mechDelay: 0.018, mechF: 3150 },
+    shotgun: { dur: 0.31, punchF: 118, punchEnd: 28, bodyF: 680,  bodyDur: 0.105, crackF: 2200, crackDur: 0.056, tailDur: 0.48, tailCut: 1150, gain: 0.58, mechDelay: 0.044, mechF: 2100 },
+    rifle:   { dur: 0.18, punchF: 178, punchEnd: 46, bodyF: 980,  bodyDur: 0.062, crackF: 2950, crackDur: 0.034, tailDur: 0.30, tailCut: 1580, gain: 0.45, mechDelay: 0.028, mechF: 2650 },
+    br:      { dur: 0.22, punchF: 152, punchEnd: 38, bodyF: 840,  bodyDur: 0.076, crackF: 2750, crackDur: 0.040, tailDur: 0.36, tailCut: 1460, gain: 0.50, mechDelay: 0.032, mechF: 2450 },
+    lmg:     { dur: 0.23, punchF: 146, punchEnd: 36, bodyF: 810,  bodyDur: 0.080, crackF: 2550, crackDur: 0.042, tailDur: 0.37, tailCut: 1380, gain: 0.50, mechDelay: 0.034, mechF: 2350 },
+    dmr:     { dur: 0.25, punchF: 142, punchEnd: 34, bodyF: 880,  bodyDur: 0.082, crackF: 3180, crackDur: 0.044, tailDur: 0.42, tailCut: 1520, gain: 0.52, mechDelay: 0.036, mechF: 2700 },
+    sniper:  { dur: 0.36, punchF: 110, punchEnd: 24, bodyF: 720,  bodyDur: 0.115, crackF: 3350, crackDur: 0.058, tailDur: 0.64, tailCut: 1480, gain: 0.60, mechDelay: 0.048, mechF: 2550 },
   };
   const p = presets[id] || presets.rifle;
   const pitchJitter = 0.96 + Math.random() * 0.08;
 
-  // 消音槍聲專屬分層：低沉氣體壓縮悶響＋清脆槍機復位機械聲（無尖銳爆音）
+  // ── 消音槍聲專屬分層（低沉消音管氣流「噗咻」＋清脆金屬槍機循環「喀」） ──
   if (isSup) {
-    const supGain = p.gain * (id === "sniper" ? 0.66 : (id === "shotgun" ? 0.68 : 0.56));
+    const supGain = p.gain * volScale * (id === "sniper" ? 0.66 : (id === "shotgun" ? 0.68 : 0.58));
     const supMaster = ctx.createGain();
     supMaster.gain.setValueAtTime(supGain, now);
     supMaster.connect(out);
 
-    // 1) 消音管內部氣體膨脹悶響（Puff）
+    // 1) 消音管內部氣體膨脹悶響（Baffle Puff）
     const puffSrc = ctx.createBufferSource();
     puffSrc.buffer = getNoiseBuffer(ctx);
     const puffFlt = ctx.createBiquadFilter();
     puffFlt.type = "lowpass";
-    puffFlt.frequency.setValueAtTime((id === "sniper" || id === "shotgun" ? 720 : 880) * pitchJitter, now);
-    puffFlt.frequency.exponentialRampToValueAtTime(180, now + 0.075);
+    puffFlt.frequency.setValueAtTime((id === "sniper" || id === "shotgun" ? 720 : 920) * pitchJitter, now);
+    puffFlt.frequency.exponentialRampToValueAtTime(170, now + 0.072);
     const puffG = ctx.createGain();
-    puffG.gain.setValueAtTime(0.85, now);
-    puffG.gain.exponentialRampToValueAtTime(0.001, now + (id === "sniper" ? 0.11 : 0.075));
+    puffG.gain.setValueAtTime(0.88, now);
+    puffG.gain.exponentialRampToValueAtTime(0.001, now + (id === "sniper" ? 0.115 : 0.074));
     puffSrc.connect(puffFlt).connect(puffG).connect(supMaster);
     puffSrc.start(now, Math.random() * 0.5);
     puffSrc.stop(now + 0.13);
 
-    // 2) 短促高壓氣流洩出（Tss）
+    // 2) 短促高壓氣流洩出（Subsonic Thwip）
     const hissSrc = ctx.createBufferSource();
     hissSrc.buffer = getNoiseBuffer(ctx);
     const hissFlt = ctx.createBiquadFilter();
     hissFlt.type = "bandpass";
-    hissFlt.frequency.setValueAtTime(1850 * pitchJitter, now);
-    hissFlt.Q.value = 1.6;
+    hissFlt.frequency.setValueAtTime(1950 * pitchJitter, now);
+    hissFlt.Q.value = 1.8;
     const hissG = ctx.createGain();
-    hissG.gain.setValueAtTime(0.45, now);
-    hissG.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
+    hissG.gain.setValueAtTime(0.46, now);
+    hissG.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
     hissSrc.connect(hissFlt).connect(hissG).connect(supMaster);
     hissSrc.start(now, Math.random() * 0.5);
-    hissSrc.stop(now + 0.06);
+    hissSrc.stop(now + 0.055);
 
-    // 3) 低頻膛壓微震＋明顯的槍機循環金屬「喀」聲
-    triggerLowThud(ctx, now, Math.min(200, p.punchF), 48, 0.065, supGain * 0.65);
-    triggerMechNoise(ctx, now + p.mechDelay, 0.022, "bandpass", 2650 * pitchJitter, 1.9, supGain * 0.55, 0.002);
-    triggerMechNoise(ctx, now + p.mechDelay + 0.018, 0.018, "highpass", 3400, 1.0, supGain * 0.30, 0.002);
+    // 3) 低頻膛壓微震＋明顯的槍機往復金屬「喀答」聲
+    triggerLowThud(ctx, now, Math.min(200, p.punchF), 46, 0.062, supGain * 0.68);
+    triggerMechNoise(ctx, now + p.mechDelay, 0.020, "bandpass", p.mechF * pitchJitter, 2.2, supGain * 0.58, 0.0015);
+    triggerMechNoise(ctx, now + p.mechDelay + 0.017, 0.016, "highpass", 3600, 1.1, supGain * 0.34, 0.0015);
     return;
   }
 
-  // 標準寫實槍聲：軟飽和總線（避免爆音又能榨出火藥扎實度）
+  // ── 標準寫實多層次槍聲：軟飽和總線 ──
   const shaper = ctx.createWaveShaper();
   shaper.curve = getSoftClipCurve();
   const master = ctx.createGain();
-  master.gain.setValueAtTime(p.gain, now);
+  master.gain.setValueAtTime(p.gain * volScale, now);
   shaper.connect(master).connect(out);
 
-  // 1) 超短火藥破空爆裂（Transient Crack）
+  // 1) 超短火藥破空瞬態（BattleBit 標誌性清脆「啪」Crack）
   const crackSrc = ctx.createBufferSource();
   crackSrc.buffer = getNoiseBuffer(ctx);
   const crackFlt = ctx.createBiquadFilter();
   crackFlt.type = "highpass";
   crackFlt.frequency.setValueAtTime(p.crackF * pitchJitter, now);
-  crackFlt.Q.value = 0.8;
+  crackFlt.Q.value = 0.85;
   const crackGain = ctx.createGain();
-  const crackDur = id === "shotgun" || id === "sniper" ? 0.075 : 0.048;
-  crackGain.gain.setValueAtTime(1.15, now);
-  crackGain.gain.exponentialRampToValueAtTime(0.001, now + crackDur);
+  crackGain.gain.setValueAtTime(1.22, now);
+  crackGain.gain.exponentialRampToValueAtTime(0.001, now + p.crackDur);
   crackSrc.connect(crackFlt).connect(crackGain).connect(shaper);
   crackSrc.start(now, Math.random() * 0.5);
-  crackSrc.stop(now + crackDur + 0.01);
+  crackSrc.stop(now + p.crackDur + 0.012);
 
-  // 2) 低頻膛壓衝擊波（Sub Punch）
+  // 2) 中頻口徑火藥主體爆裂（Caliber Bark：讓步槍／戰步／狙擊各具厚實辨識度）
+  const bodySrc = ctx.createBufferSource();
+  bodySrc.buffer = getNoiseBuffer(ctx);
+  const bodyFlt = ctx.createBiquadFilter();
+  bodyFlt.type = "bandpass";
+  bodyFlt.frequency.setValueAtTime(p.bodyF * pitchJitter, now);
+  bodyFlt.frequency.exponentialRampToValueAtTime(Math.max(220, p.bodyF * 0.38), now + p.bodyDur);
+  bodyFlt.Q.value = 1.15;
+  const bodyGain = ctx.createGain();
+  bodyGain.gain.setValueAtTime(0.95, now);
+  bodyGain.gain.exponentialRampToValueAtTime(0.001, now + p.bodyDur);
+  bodySrc.connect(bodyFlt).connect(bodyGain).connect(shaper);
+  bodySrc.start(now, Math.random() * 0.5);
+  bodySrc.stop(now + p.bodyDur + 0.015);
+
+  // 3) 低頻膛壓衝擊波（Sub Punch）
   const punchOsc = ctx.createOscillator();
   const punchGain = ctx.createGain();
   punchOsc.type = "triangle";
   punchOsc.frequency.setValueAtTime(p.punchF * pitchJitter, now);
-  punchOsc.frequency.exponentialRampToValueAtTime(Math.max(22, p.punchEnd), now + p.dur * 0.65);
-  punchGain.gain.setValueAtTime(0.92, now);
-  punchGain.gain.exponentialRampToValueAtTime(0.001, now + p.dur * 0.78);
+  punchOsc.frequency.exponentialRampToValueAtTime(Math.max(22, p.punchEnd), now + p.dur * 0.62);
+  punchGain.gain.setValueAtTime(0.96, now);
+  punchGain.gain.exponentialRampToValueAtTime(0.001, now + p.dur * 0.76);
   punchOsc.connect(punchGain).connect(shaper);
   punchOsc.start(now);
   punchOsc.stop(now + p.dur);
 
-  // 3) 槍機復位純噪音金屬微響（無振盪器，不產生鳥叫感）
+  // 4) 槍機復位＋彈殼拋出純噪音金屬微響（零振盪器，不產生鳥叫感）
   const mechTime = now + p.mechDelay;
-  triggerMechNoise(ctx, mechTime, 0.026, "bandpass", 2500 * pitchJitter, 2.0, 0.12, 0.002);
+  triggerMechNoise(ctx, mechTime, 0.022, "bandpass", p.mechF * pitchJitter, 2.2, 0.16 * volScale, 0.0015);
+  triggerMechNoise(ctx, mechTime + 0.014, 0.014, "highpass", 4100, 1.1, 0.07 * volScale, 0.001);
 
-  // 4) 戶外空氣尾韻回音
+  // 5) 戶外空氣尾韻回音（Open-Air Reflection Tail）
   const tailSrc = ctx.createBufferSource();
   tailSrc.buffer = getNoiseBuffer(ctx);
   const tailFlt = ctx.createBiquadFilter();
   tailFlt.type = "lowpass";
-  tailFlt.frequency.setValueAtTime(p.tailCut, now + 0.015);
-  tailFlt.frequency.exponentialRampToValueAtTime(180, now + p.tailDur);
+  tailFlt.frequency.setValueAtTime(p.tailCut, now + 0.014);
+  tailFlt.frequency.exponentialRampToValueAtTime(165, now + p.tailDur);
   const tailGain = ctx.createGain();
   tailGain.gain.setValueAtTime(0.0001, now);
-  tailGain.gain.linearRampToValueAtTime(0.55, now + 0.018);
+  tailGain.gain.linearRampToValueAtTime(0.56, now + 0.016);
   tailGain.gain.exponentialRampToValueAtTime(0.001, now + p.tailDur);
   tailSrc.connect(tailFlt).connect(tailGain).connect(shaper);
   tailSrc.start(now, Math.random() * 0.5);
@@ -589,24 +624,171 @@ export function playReloadStage(stage = "mag_in") {
   }
 }
 
-// ── 專屬獨立音效函式 ──
+// ── 戰地風格命中回饋音效（100% 純數學合成 · 零外部素材版權疑慮） ──
+
+// 1) 一般命中敵人（清脆短促「嗒！」肉體撞擊＋高頻命中標記，連發極具爽感）
+export function playHitmarker(strong = false) {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const out = getOutputNode(ctx);
+  const now = ctx.currentTime;
+  const jitter = 0.96 + Math.random() * 0.08;
+
+  // 清脆命中瞬態 Tick（穿透槍聲）
+  triggerMechNoise(ctx, now, strong ? 0.024 : 0.018, "bandpass", 2950 * jitter, 2.4, strong ? 0.34 : 0.24, 0.001, out);
+
+  // 紮實的身體命中低中頻彈跳（Tactile Thwack）
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime((strong ? 660 : 780) * jitter, now);
+  osc.frequency.exponentialRampToValueAtTime(strong ? 220 : 340, now + (strong ? 0.048 : 0.036));
+  g.gain.setValueAtTime(0.0001, now);
+  g.gain.linearRampToValueAtTime(strong ? 0.28 : 0.20, now + 0.002);
+  g.gain.exponentialRampToValueAtTime(0.0008, now + (strong ? 0.052 : 0.040));
+  osc.connect(g).connect(out);
+  osc.start(now);
+  osc.stop(now + 0.06);
+
+  if (strong) {
+    triggerLowThud(ctx, now, 175, 68, 0.038, 0.22, out);
+  }
+}
+
+// 2) 命中防彈衣／頭盔護甲（陶瓷抗彈板悶響＋短金屬叮聲，明確區分肉體與護甲）
+export function playArmorHit() {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const out = getOutputNode(ctx);
+  const now = ctx.currentTime;
+  const jitter = 0.95 + Math.random() * 0.1;
+
+  // 抗彈板撞擊悶震
+  triggerLowThud(ctx, now, 240, 88, 0.045, 0.26, out);
+  triggerMechNoise(ctx, now, 0.026, "bandpass", 2250 * jitter, 2.8, 0.30, 0.001, out);
+
+  // 陶瓷／鋼板共振短鳴
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(1620 * jitter, now + 0.003);
+  osc.frequency.exponentialRampToValueAtTime(1240 * jitter, now + 0.085);
+  g.gain.setValueAtTime(0.0001, now + 0.003);
+  g.gain.linearRampToValueAtTime(0.18, now + 0.007);
+  g.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
+  osc.connect(g).connect(out);
+  osc.start(now + 0.003);
+  osc.stop(now + 0.11);
+}
+
+// 3) 擊碎護甲／破盾回饋（清脆碎裂連響＋金屬解體）
+export function playArmorBreak() {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const out = getOutputNode(ctx);
+  const now = ctx.currentTime;
+
+  triggerLowThud(ctx, now, 210, 56, 0.09, 0.34, out);
+  [0, 0.026, 0.058].forEach((dt, i) => {
+    triggerMechNoise(ctx, now + dt, 0.034, "bandpass", 2600 + i * 750, 2.6, 0.30 - i * 0.05, 0.001, out);
+  });
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(2150, now + 0.01);
+  osc.frequency.exponentialRampToValueAtTime(760, now + 0.16);
+  g.gain.setValueAtTime(0.20, now + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
+  osc.connect(g).connect(out);
+  osc.start(now + 0.01);
+  osc.stop(now + 0.19);
+}
+
+// 4) 爆頭專屬音效（戰地風格鋼盔「叮！」清脆金屬響＋短促貫穿衝擊）
 export function playHeadshot() {
   const ctx = getCtx();
   if (!ctx) return;
   const out = getOutputNode(ctx);
   const now = ctx.currentTime;
 
-  [1880, 2760].forEach((freq, idx) => {
+  // 貫穿瞬態脆響
+  triggerMechNoise(ctx, now, 0.026, "bandpass", 3450, 2.5, 0.34, 0.001, out);
+  triggerLowThud(ctx, now, 195, 72, 0.042, 0.24, out);
+
+  // 雙泛音金屬鋼盔「Dink!」清脆高辨識度回響
+  const partials = [
+    { f0: 2380, f1: 2290, dur: 0.18, vol: 0.25, delay: 0.003, type: "sine" },
+    { f0: 3560, f1: 3420, dur: 0.14, vol: 0.16, delay: 0.006, type: "triangle" },
+  ];
+  partials.forEach((p) => {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
-    osc.type = idx === 0 ? "triangle" : "sine";
-    osc.frequency.setValueAtTime(freq, now + idx * 0.022);
-    osc.frequency.exponentialRampToValueAtTime(freq * 0.72, now + 0.14 + idx * 0.022);
-    g.gain.setValueAtTime(0.26, now + idx * 0.022);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16 + idx * 0.022);
+    osc.type = p.type;
+    osc.frequency.setValueAtTime(p.f0, now + p.delay);
+    osc.frequency.exponentialRampToValueAtTime(p.f1, now + p.delay + p.dur);
+    g.gain.setValueAtTime(0.0001, now + p.delay);
+    g.gain.linearRampToValueAtTime(p.vol, now + p.delay + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + p.delay + p.dur);
     osc.connect(g).connect(out);
-    osc.start(now + idx * 0.022);
-    osc.stop(now + 0.18 + idx * 0.022);
+    osc.start(now + p.delay);
+    osc.stop(now + p.delay + p.dur + 0.02);
+  });
+}
+
+// 5) 擊殺確認音（戰地風格爽快「喀叮！」機械擊殺瞬態＋明亮雙音金屬鐘鳴）
+export function playKillConfirm() {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const out = getOutputNode(ctx);
+  const now = ctx.currentTime;
+
+  // 確認擊殺的紮實瞬態與低頻收束
+  triggerLowThud(ctx, now, 170, 52, 0.075, 0.30, out);
+  triggerMechNoise(ctx, now, 0.022, "bandpass", 3750, 2.4, 0.30, 0.001, out);
+
+  // 雙層明亮上升金屬泛音（Cha-Ching 爽快擊殺回饋，純原創和聲比例）
+  const notes = [
+    { f: 1318.5, delay: 0.008, dur: 0.15, vol: 0.22, type: "triangle" },
+    { f: 1975.5, delay: 0.052, dur: 0.24, vol: 0.24, type: "sine" },
+    { f: 2637.0, delay: 0.056, dur: 0.19, vol: 0.12, type: "sine" },
+  ];
+  notes.forEach((n) => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = n.type;
+    osc.frequency.setValueAtTime(n.f, now + n.delay);
+    g.gain.setValueAtTime(0.0001, now + n.delay);
+    g.gain.linearRampToValueAtTime(n.vol, now + n.delay + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + n.delay + n.dur);
+    osc.connect(g).connect(out);
+    osc.start(now + n.delay);
+    osc.stop(now + n.delay + n.dur + 0.02);
+  });
+}
+
+// 6) 爆頭擊殺終結音（鋼盔「叮！」＋擊殺確認鐘鳴連擊）
+export function playKillHeadshot() {
+  playHeadshot();
+  const ctx = getCtx();
+  if (!ctx) return;
+  const out = getOutputNode(ctx);
+  const now = ctx.currentTime + 0.048;
+
+  const notes = [
+    { f: 1975.5, delay: 0,     dur: 0.22, vol: 0.23, type: "sine" },
+    { f: 2960.0, delay: 0.012, dur: 0.20, vol: 0.14, type: "sine" },
+  ];
+  notes.forEach((n) => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = n.type;
+    osc.frequency.setValueAtTime(n.f, now + n.delay);
+    g.gain.setValueAtTime(0.0001, now + n.delay);
+    g.gain.linearRampToValueAtTime(n.vol, now + n.delay + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + n.delay + n.dur);
+    osc.connect(g).connect(out);
+    osc.start(now + n.delay);
+    osc.stop(now + n.delay + n.dur + 0.02);
   });
 }
 
@@ -615,6 +797,8 @@ export function playRicochet() {
   if (!ctx) return;
   const out = getOutputNode(ctx);
   const now = ctx.currentTime;
+
+  triggerMechNoise(ctx, now, 0.022, "bandpass", 3100, 2.2, 0.22, 0.001, out);
 
   const osc = ctx.createOscillator();
   const g = ctx.createGain();
@@ -668,10 +852,15 @@ export function playCannon() {
 
 // ── 通用戰術回饋音效 ──
 export function playTone(type = "hit") {
-  if (type === "headshot") { playHeadshot(); return; }
-  if (type === "ricochet") { playRicochet(); return; }
-  if (type === "cannon")   { playCannon(); return; }
-  if (type === "reload")   { playReloadStage("equip"); return; }
+  if (type === "headshot")      { playHeadshot(); return; }
+  if (type === "headshot_kill") { playKillHeadshot(); return; }
+  if (type === "hit_enemy")     { playHitmarker(true); return; }
+  if (type === "armor_hit")     { playArmorHit(); return; }
+  if (type === "armor_break")   { playArmorBreak(); return; }
+  if (type === "kill")          { playKillConfirm(); return; }
+  if (type === "ricochet")      { playRicochet(); return; }
+  if (type === "cannon")        { playCannon(); return; }
+  if (type === "reload")        { playReloadStage("equip"); return; }
 
   const ctx = getCtx();
   if (!ctx) return;
@@ -698,12 +887,11 @@ export function playTone(type = "hit") {
   };
 
   if (type === "hit") {
-    beep(920, 0.055, 0.22, "triangle", 0, 520);
-  } else if (type === "kill") {
-    beep(740, 0.08, 0.24, "triangle", 0);
-    beep(1180, 0.14, 0.26, "triangle", 0.075);
+    // 兼顧戰場清脆命中標記與 UI 點擊手感
+    playHitmarker(false);
   } else if (type === "hurt") {
-    beep(140, 0.16, 0.34, "sawtooth", 0, 55);
+    triggerLowThud(ctx, now, 155, 48, 0.14, 0.34, out);
+    beep(140, 0.16, 0.28, "sawtooth", 0, 55);
   } else if (type === "shield") {
     playRicochet();
   } else if (type === "flash") {
