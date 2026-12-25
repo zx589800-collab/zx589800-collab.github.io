@@ -1,0 +1,1422 @@
+// ==========================================================
+// GLOBAL AR HUNT V11.5 - 戰場 HUD、防毒濾毒罐量條、VR 右眼鏡像、360° 掃描與彈窗 UI 模組 (hud_ui.js)
+// 1. 自 game.js 拆出所有 HUD DOM 更新、VR 雙眼同步鏡像、倉庫遊戲幣保險箱、復活針彈窗、嘲諷卡、360° 掃描與副本進場彈窗
+// 2. 新增 V11.5 血甲數值內嵌進度條與喪屍模式專屬濾毒罐量條（平時隱藏、直橫向位於武器列上方並自動讓位予戰術輪盤、VR 雙眼對齊 Arm 下方）
+// 3. 副本倒地遮罩即時顯示 30% 純遊戲幣廣告領回預估額度 (getDungeonDeathSalvageCoins)，徹底移除看廣告復活顯示
+// 4. 全面移除系統 Emoji，統一透過 pixel_icons.js?v=11.5 渲染原創像素圖示
+// ==========================================================
+import {
+  $, clamp, distMeters, fmtMMSS, fmtDuration, cardinal, escHtml,
+} from "./utils.js?v=11.5";
+import { playTone, playReloadStage, unlockAudio } from "./audio.js?v=11.5";
+import { updatePartyHud } from "./party.js?v=11.5";
+import { isTacMapOpen, closeTacMap } from "./map.js?v=11.5";
+import { getBuildingScanStatus } from "./buildings.js?v=11.5";
+import {
+  EXTRACTION_ENTRANCE_OPEN_M, DUNGEON_MODES, SKIRMISH_DAILY_MAX, SKIRMISH_MAX_ROUNDS,
+  ZOMBIE_DAILY_MAX, ZOMBIE_MAX_ROUNDS, FIXED_NEST_UNLOCK_KILLS,
+  RANDOM_ZOMBIE_RADIUS_M, RANDOM_ZOMBIE_CLEAR_GOAL, NEST_PHASE_META,
+  isSkirmishActive, isZombieHordeActive, startSkirmishRun, startZombieHordeRun,
+  checkPartyPersonalCooldown, getPersonalCooldownKey, getZombieZoneDoc,
+  getReviveSyringeCandidates, getDungeonStats, getNextRotationMs, getSiteVariant,
+  getRequiredKeyMeta, getSiteStatus, canJoinActiveSlot, getModeReward,
+  getDistanceToLargeParkBoundary, getExtractionCycleInfo, isNpcSafeModeActive,
+  getActiveMissionTracker, getDungeonDeathSalvageCoins,
+} from "./dungeon.js?v=11.5";
+import {
+  isCustomRoomActive, isCustomRoomItemBanned, isCustomRoomWeaponBanned,
+} from "./custom_room.js?v=11.5";
+import { getMedalMeta, updateMissionBadgeDom } from "./missions.js?v=11.5";
+import {
+  REVIVE_SYRINGE_COOLDOWN_MS, REVIVE_SYRINGE_QUOTA_MAX,
+  refillReviveSyringeFromBag, ensureDailyReset, getLootBagSummary, renderSupplyStrip,
+} from "./shop.js?v=11.5";
+import { setVrRenderOptions } from "./scene3d.js?v=11.5";
+import { getGamepadStatus } from "./gamepad.js?v=11.5";
+import { ensureQuickSupplies } from "./bag_ui.js?v=11.5";
+import { t, getContinentLabel } from "./i18n.js?v=11.5";
+import { getCountryFlag } from "./geo_region.js?v=11.5";
+import {
+  ACTIVE_WINDOW_MS, MAX_HP, MAX_ARMOR_HP, MAX_AC_VIOLATIONS,
+  KILL_TAUNT_STICKERS, getTauntStickerMeta, isHeavyWeapon, isLauncherWeapon,
+  state, nowMs, canUseIronSight, getSlotWeapon, getCurrentWeapon,
+} from "./state.js?v=11.5";
+import {
+  syncAiModeUi, setSpaceFloorBounds, formatFloorLabel, detectEnvironmentSuggestion,
+  startSpaceScan360, stopSpaceScan360, getSpaceScanState, applyAutoEnvMode,
+  stopClothingScanPreview,
+} from "./vision_ai.js?v=11.5";
+import { switchCameraForVr } from "./sensors.js?v=11.5";
+import { captureAcLedger, getAcLockState } from "./world_spawner.js?v=11.5";
+import {
+  getCurrentZoom, startWeaponEquip, syncDistanceWheelPanel,
+  triggerSupplyAction, equipThrowable, syncSelf,
+} from "./combat_pvp.js?v=11.5";
+import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+
+const VR_HUD_POS_KEY = "ar_vr_hud_pos_v11";
+
+let deps = {
+  getDb: () => null,
+  getFb: () => null,
+  enterDungeon: async () => {},
+  isProtectionActive: () => false,
+  isManualUnlockableShield: () => false,
+  getEffectiveRiotMaxHp: () => 300,
+};
+
+let selectedDungeonSite = null;
+let pendingScanLaunch = null;
+let scanQuickBattleMode = "skirmish";
+let scanFloorVal = 1;
+let scanMaxFloorVal = 1;
+let scanMinBasementVal = 0;
+
+let lastPortalSummaryMs = 0;
+let lastVrMirrorMs = 0;
+let lastVrHudHtml = "";
+let lastVrModalSig = "";
+let hudDirty = false;
+let lastHudDomMs = 0;
+let cachedBagSum = null;
+let cachedBagSumMs = 0;
+
+function iconKey(raw, fallback = "box") {
+  const s = String(raw || "").trim();
+  if (!s) return fallback;
+  return s.startsWith("px:") ? s.slice(3) : s;
+}
+
+export function initHudUi(options = {}) {
+  deps = { ...deps, ...options };
+}
+
+export function getSelectedDungeonSite() {
+  return selectedDungeonSite;
+}
+
+export function setScanQuickBattleMode(mode) {
+  scanQuickBattleMode = mode === "zombie" ? "zombie" : "skirmish";
+}
+
+export function adjustScanFloorValues(kind, delta) {
+  if (kind === "max") {
+    scanMaxFloorVal = clamp(scanMaxFloorVal + delta, 1, 99);
+  } else if (kind === "min") {
+    scanMinBasementVal = clamp(scanMinBasementVal + delta, 0, 10);
+  } else if (kind === "cur") {
+    syncScanFloorBoundsFromInputs();
+    const minAllowed = scanMinBasementVal > 0 ? -scanMinBasementVal : 1;
+    if (delta > 0) {
+      scanFloorVal = scanFloorVal === -1 ? 1 : clamp(scanFloorVal + 1, minAllowed, scanMaxFloorVal);
+    } else {
+      scanFloorVal = scanFloorVal === 1 ? (scanMinBasementVal > 0 ? -1 : 1) : clamp(scanFloorVal - 1, minAllowed, scanMaxFloorVal);
+    }
+  }
+  renderSpaceScanUi();
+}
+
+export function getCachedBagSummary(now = nowMs(), force = false) {
+  if (!force && cachedBagSum && (now - cachedBagSumMs) < 320) return cachedBagSum;
+  cachedBagSum = getLootBagSummary(state);
+  cachedBagSumMs = now;
+  return cachedBagSum;
+}
+
+export function requestHudUpdate() {
+  hudDirty = true;
+}
+
+export function isHudDirty() {
+  return hudDirty;
+}
+
+export function getLastHudDomMs() {
+  return lastHudDomMs;
+}
+
+// ── Toast 與彈窗管理 ──
+export function showToast(msg, dur = 2000) {
+  const box = $("toast-box");
+  if (!box || !msg) return;
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  box.appendChild(el);
+  while (box.children.length > 3) box.removeChild(box.firstChild);
+  setTimeout(() => el.remove(), dur);
+}
+
+export function showLobbyError(msg) {
+  const errBox = $("boot-error-box");
+  if (errBox) { errBox.classList.remove("hidden"); errBox.textContent = msg; }
+  showToast(msg, 3200);
+}
+
+export function openModal(id) {
+  const bd = $("modal-backdrop");
+  if (!bd) return;
+  const clothModal = $("modal-clothing-scan");
+  if (id !== "modal-clothing-scan" && clothModal && !clothModal.classList.contains("hidden")) {
+    stopClothingScanPreview(true);
+  }
+  bd.style.zIndex = "1200";
+  bd.classList.remove("hidden");
+  bd.querySelectorAll(".modal").forEach((m) => m.classList.toggle("hidden", m.id !== id));
+  if (id === "modal-bag") updateStashCoinBankUi();
+  if (state.vrMode) syncVrRightEyeMirrors(nowMs(), true);
+}
+
+export function closeAllModals() {
+  if (getSpaceScanState().active) {
+    stopSpaceScan360(false);
+    pendingScanLaunch = null;
+  }
+  const clothModal = $("modal-clothing-scan");
+  if (clothModal && !clothModal.classList.contains("hidden")) {
+    stopClothingScanPreview(true);
+  }
+  const bd = $("modal-backdrop");
+  if (!bd) return;
+  bd.classList.add("hidden");
+  bd.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+  if (state.vrMode) syncVrRightEyeMirrors(nowMs(), true);
+}
+
+export function isAnyModalOpen() {
+  const bd = $("modal-backdrop");
+  const npcBox = $("npc-dialog-box");
+  const deathBox = $("death-overlay");
+  const wipeBox = $("dg-wipe-overlay");
+  return Boolean(
+    (bd && !bd.classList.contains("hidden"))
+    || (npcBox && !npcBox.classList.contains("hidden"))
+    || (deathBox && !deathBox.classList.contains("hidden"))
+    || (wipeBox && !wipeBox.classList.contains("hidden"))
+    || isTacMapOpen()
+  );
+}
+
+// ── VR 雙眼透視、HUD 拖曳與右眼同步鏡像引擎（100ms 節流） ──
+function stripCloneIds(node) {
+  if (!node) return node;
+  if (node.removeAttribute) node.removeAttribute("id");
+  node.querySelectorAll?.("[id]").forEach((el) => el.removeAttribute("id"));
+  return node;
+}
+
+export function hideVrRightEyeMirrors() {
+  const hudM = $("vr-right-hud-mirror");
+  const modM = $("vr-right-modal-mirror");
+  if (hudM) { hudM.classList.add("hidden"); hudM.innerHTML = ""; }
+  if (modM) { modM.classList.add("hidden"); modM.innerHTML = ""; }
+  lastVrHudHtml = "";
+  lastVrModalSig = "";
+}
+
+export function syncVrRightEyeMirrors(now = nowMs(), force = false) {
+  if (!state.vrMode || !state.inGame) {
+    if (lastVrHudHtml || lastVrModalSig) hideVrRightEyeMirrors();
+    return;
+  }
+  if (!force && now - lastVrMirrorMs < 100) return;
+  lastVrMirrorMs = now;
+
+  const hudMirror = $("vr-right-hud-mirror");
+  const srcCluster = $("hud-left-cluster");
+  const srcToast = $("toast-box");
+  if (hudMirror && srcCluster) {
+    hudMirror.classList.remove("hidden");
+    const toastHtml = srcToast ? srcToast.innerHTML : "";
+    const curHudHtml = `${srcCluster.innerHTML}__T__${toastHtml}`;
+    if (curHudHtml !== lastVrHudHtml) {
+      lastVrHudHtml = curHudHtml;
+      const cloned = stripCloneIds(srcCluster.cloneNode(true));
+      hudMirror.innerHTML = "";
+      hudMirror.appendChild(cloned);
+      if (toastHtml) {
+        const toastClone = document.createElement("div");
+        toastClone.className = "vr-right-toast-clone";
+        toastClone.innerHTML = toastHtml;
+        hudMirror.appendChild(toastClone);
+      }
+    }
+    const srcRadar = $("radar-canvas");
+    const dstRadar = hudMirror.querySelector(".radar-wrap canvas");
+    if (srcRadar && dstRadar && srcRadar.width > 0 && srcRadar.height > 0) {
+      if (dstRadar.width !== srcRadar.width || dstRadar.height !== srcRadar.height) {
+        dstRadar.width = srcRadar.width;
+        dstRadar.height = srcRadar.height;
+      }
+      const dCtx = dstRadar.getContext("2d");
+      if (dCtx) {
+        dCtx.clearRect(0, 0, dstRadar.width, dstRadar.height);
+        dCtx.drawImage(srcRadar, 0, 0);
+      }
+    }
+  }
+
+  const modMirror = $("vr-right-modal-mirror");
+  if (!modMirror) return;
+
+  let activeNode = null;
+  let bgMode = "modal";
+  const gpWheel = $("gp-wheel-overlay");
+  const gpBar = $("gp-hud-bar");
+  const wipeEl = $("dg-wipe-overlay");
+  const deathEl = $("death-overlay");
+  const npcEl = $("npc-dialog-box");
+  const mapEl = $("map-overlay");
+  const bd = $("modal-backdrop");
+
+  if (gpWheel && !gpWheel.classList.contains("hidden")) {
+    activeNode = gpWheel.querySelector(".gp-wheel-ring");
+    bgMode = "wheel";
+  } else if (gpBar && !gpBar.classList.contains("hidden")) {
+    activeNode = gpBar;
+    bgMode = "clear";
+  } else if (wipeEl && !wipeEl.classList.contains("hidden")) {
+    activeNode = wipeEl.querySelector(".death-card");
+    bgMode = "modal";
+  } else if (deathEl && !deathEl.classList.contains("hidden")) {
+    activeNode = deathEl.querySelector(".death-card");
+    bgMode = "modal";
+  } else if (npcEl && !npcEl.classList.contains("hidden")) {
+    activeNode = npcEl;
+    bgMode = "clear";
+  } else if (mapEl && !mapEl.classList.contains("hidden")) {
+    activeNode = mapEl;
+    bgMode = "clear";
+  } else if (bd && !bd.classList.contains("hidden")) {
+    activeNode = bd.querySelector(".modal:not(.hidden)");
+    bgMode = "modal";
+  }
+
+  if (!activeNode) {
+    if (lastVrModalSig) {
+      modMirror.classList.add("hidden");
+      modMirror.innerHTML = "";
+      lastVrModalSig = "";
+    }
+    return;
+  }
+
+  modMirror.classList.remove("hidden");
+  modMirror.classList.toggle("is-transparent-bg", bgMode === "wheel");
+  modMirror.classList.toggle("is-clear-bg", bgMode === "clear");
+
+  const srcBodies = Array.from(activeNode.querySelectorAll(".modal-body:not(.hidden)"));
+  const scrollSig = srcBodies.map((b) => Math.round(b.scrollTop)).join(",");
+  const srcSelects = Array.from(activeNode.querySelectorAll("select"));
+  const srcInputs = Array.from(activeNode.querySelectorAll("input"));
+  const formSig = srcSelects.map((s) => s.selectedIndex).join(",")
+    + "|" + srcInputs.map((ip) => (ip.type === "checkbox" ? (ip.checked ? "1" : "0") : ip.value)).join(",");
+  const htmlSig = `${bgMode}|${activeNode.id || activeNode.className}|${scrollSig}|${formSig}|${activeNode.innerHTML}`;
+
+  if (htmlSig !== lastVrModalSig) {
+    lastVrModalSig = htmlSig;
+    const cloned = stripCloneIds(activeNode.cloneNode(true));
+    modMirror.innerHTML = "";
+    modMirror.appendChild(cloned);
+
+    const dstBodies = Array.from(cloned.querySelectorAll(".modal-body:not(.hidden)"));
+    for (let i = 0; i < Math.min(srcBodies.length, dstBodies.length); i++) {
+      dstBodies[i].scrollTop = srcBodies[i].scrollTop;
+    }
+
+    const dstSelects = cloned.querySelectorAll("select");
+    for (let i = 0; i < Math.min(srcSelects.length, dstSelects.length); i++) {
+      dstSelects[i].selectedIndex = srcSelects[i].selectedIndex;
+    }
+    const dstInputs = cloned.querySelectorAll("input");
+    for (let i = 0; i < Math.min(srcInputs.length, dstInputs.length); i++) {
+      if (srcInputs[i].type === "checkbox") dstInputs[i].checked = srcInputs[i].checked;
+      else dstInputs[i].value = srcInputs[i].value;
+    }
+  }
+
+  const srcCanvases = activeNode.querySelectorAll("canvas");
+  const dstCanvases = modMirror.querySelectorAll("canvas");
+  for (let i = 0; i < Math.min(srcCanvases.length, dstCanvases.length); i++) {
+    const sc = srcCanvases[i], dc = dstCanvases[i];
+    if (sc.width > 0 && sc.height > 0) {
+      if (dc.width !== sc.width || dc.height !== sc.height) {
+        dc.width = sc.width;
+        dc.height = sc.height;
+      }
+      const dcCtx = dc.getContext("2d");
+      if (dcCtx) {
+        dcCtx.clearRect(0, 0, dc.width, dc.height);
+        dcCtx.drawImage(sc, 0, 0);
+      }
+    }
+  }
+}
+
+export function applySavedVrHudPosition() {
+  try {
+    const raw = localStorage.getItem(VR_HUD_POS_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      document.documentElement.style.setProperty("--vr-hud-x", `${p.x}px`);
+      document.documentElement.style.setProperty("--vr-hud-y", `${p.y}px`);
+    }
+  } catch (_) {}
+}
+
+export function setVrHudDragMode(enabled) {
+  state.vrHudDragMode = Boolean(enabled && state.vrMode);
+  document.body.classList.toggle("vr-hud-dragging", state.vrHudDragMode);
+  $("vr-hud-drag-bar")?.classList.toggle("hidden", !state.vrHudDragMode);
+  if (state.vrHudDragMode) {
+    closeAllModals();
+    showToast("請直接拖曳調整 HUD 位置（左右眼同步），完成後點「完成」", 2400);
+  }
+}
+
+export function resetVrHudPosition() {
+  document.documentElement.style.setProperty("--vr-hud-x", "0px");
+  document.documentElement.style.setProperty("--vr-hud-y", "0px");
+  try { localStorage.removeItem(VR_HUD_POS_KEY); } catch (_) {}
+  showToast("VR 雙眼 HUD 位置已重置", 1500);
+}
+
+export function bindVrHudDragging() {
+  const cluster = $("hud-left-cluster");
+  if (!cluster) return;
+  let dragging = false, startX = 0, startY = 0, baseX = 0, baseY = 0;
+
+  cluster.addEventListener("pointerdown", (e) => {
+    if (!state.vrMode || !state.vrHudDragMode) return;
+    e.preventDefault();
+    dragging = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    const cs = getComputedStyle(document.documentElement);
+    baseX = parseFloat(cs.getPropertyValue("--vr-hud-x")) || 0;
+    baseY = parseFloat(cs.getPropertyValue("--vr-hud-y")) || 0;
+    try { cluster.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  cluster.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const maxX = Math.max(40, window.innerWidth * 0.18);
+    const maxY = Math.max(60, window.innerHeight * 0.45);
+    const nx = clamp(Math.round(baseX + (e.clientX - startX)), -36, maxX);
+    const ny = clamp(Math.round(baseY + (e.clientY - startY)), -36, maxY);
+    document.documentElement.style.setProperty("--vr-hud-x", `${nx}px`);
+    document.documentElement.style.setProperty("--vr-hud-y", `${ny}px`);
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    const cs = getComputedStyle(document.documentElement);
+    const x = parseFloat(cs.getPropertyValue("--vr-hud-x")) || 0;
+    const y = parseFloat(cs.getPropertyValue("--vr-hud-y")) || 0;
+    try { localStorage.setItem(VR_HUD_POS_KEY, JSON.stringify({ x, y })); } catch (_) {}
+  };
+  cluster.addEventListener("pointerup", endDrag);
+  cluster.addEventListener("pointercancel", endDrag);
+}
+
+export async function setVrMode(enabled, userTriggered = false) {
+  const onFlag = Boolean(enabled);
+  state.vrMode = onFlag;
+  document.body.classList.toggle("vr-mode", onFlag);
+  $("btn-vr-exit")?.classList.toggle("hidden", !onFlag);
+  if (!onFlag) {
+    setVrHudDragMode(false);
+    hideVrRightEyeMirrors();
+  }
+  if ($("chk-vr-mode")) $("chk-vr-mode").checked = onFlag;
+  setVrRenderOptions({ enabled: onFlag, ipdMm: state.vrIpdMm });
+
+  if (state.inGame) {
+    switchCameraForVr(onFlag, state.vrPreferWideCam !== false).catch(() => {});
+  }
+
+  if (onFlag) {
+    applySavedVrHudPosition();
+    closeAllModals();
+    closeTacMap();
+    if (userTriggered) {
+      const reqFs = document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen;
+      if (reqFs && !document.fullscreenElement) {
+        try { await reqFs.call(document.documentElement); } catch (_) {}
+      }
+      try { await screen.orientation?.lock?.("landscape"); } catch (_) {}
+      showToast("VR 雙眼安全區鏡像已啟動（點右上角退出按鈕即可離開 VR）", 3000);
+    }
+    syncVrRightEyeMirrors(nowMs(), true);
+  } else if (userTriggered) {
+    try { screen.orientation?.unlock?.(); } catch (_) {}
+    showToast("已退出 VR 雙眼透視模式", 1600);
+  }
+  updateHudDom();
+}
+
+// ── 倉庫遊戲幣保險箱 ──
+export function updateStashCoinBankUi() {
+  if ($("stash-wallet-coins")) $("stash-wallet-coins").textContent = state.devTestMode ? "∞" : String(Math.max(0, Math.floor(state.coins || 0)));
+  if ($("stash-bank-coins")) $("stash-bank-coins").textContent = String(Math.max(0, Math.floor(state.stashCoins || 0)));
+}
+
+function isStashBankLocked(now = nowMs()) {
+  if (state.inDungeon || isCustomRoomActive(state)) { showToast("副本、突圍與對戰房進行中禁止存取倉庫遊戲幣", 1800); return true; }
+  if (now < (state.stashCombatLockUntil || 0)) {
+    showToast(`倉庫受擊鎖定中（剩 ${fmtMMSS(state.stashCombatLockUntil - now)}）`, 1800);
+    return true;
+  }
+  return false;
+}
+
+export function depositStashCoins(all = false) {
+  if (isStashBankLocked()) return;
+  const wallet = Math.max(0, Math.floor(Number(state.coins || 0)));
+  const raw = Math.floor(Number($("input-stash-coins")?.value || 0));
+  const amt = all ? wallet : raw;
+  if (amt <= 0) { showToast("請輸入有效的存入金額", 1400); return; }
+  if (!state.devTestMode && amt > wallet) { showToast("身上遊戲幣不足", 1400); return; }
+  if (!state.devTestMode) state.coins = wallet - amt;
+  state.stashCoins = Math.max(0, Math.floor(Number(state.stashCoins || 0))) + amt;
+  if ($("input-stash-coins")) $("input-stash-coins").value = "";
+  captureAcLedger();
+  playTone("hit");
+  showToast(`已存入 ${amt} 遊戲幣至倉庫（倉庫餘額 ${state.stashCoins}）`, 1800);
+  updateStashCoinBankUi(); updateHudDom(); syncSelf(true);
+}
+
+export function withdrawStashCoins() {
+  if (isStashBankLocked()) return;
+  const bank = Math.max(0, Math.floor(Number(state.stashCoins || 0)));
+  const amt = Math.floor(Number($("input-stash-coins")?.value || 0));
+  if (amt <= 0) { showToast("請輸入有效的領出金額", 1400); return; }
+  if (amt > bank) { showToast("倉庫遊戲幣餘額不足", 1400); return; }
+  state.stashCoins = bank - amt;
+  if (!state.devTestMode) state.coins = Math.max(0, Math.floor(Number(state.coins || 0))) + amt;
+  if ($("input-stash-coins")) $("input-stash-coins").value = "";
+  captureAcLedger();
+  playTone("hit");
+  showToast(`已從倉庫領出 ${amt} 遊戲幣（倉庫餘額 ${state.stashCoins}）`, 1800);
+  updateStashCoinBankUi(); updateHudDom(); syncSelf(true);
+}
+
+// ── 副本內「復活針」救援彈窗 ──
+export function openReviveSyringeModal() {
+  const now = nowMs();
+  if (!state.inDungeon) { showToast("復活針僅限副本內使用", 1600); return; }
+  const cdLeft = (state.reviveSyringeCdUntil || 0) - now;
+  if (cdLeft > 0) { showToast(`復活針冷卻中（剩 ${fmtMMSS(cdLeft)}）`, 1600); return; }
+
+  const qs = ensureQuickSupplies(state);
+  if (!state.devTestMode && Number(qs.reviveSyringe || 0) <= 0) {
+    const moved = refillReviveSyringeFromBag(state, REVIVE_SYRINGE_QUOTA_MAX);
+    if (moved <= 0) {
+      showToast("配額與包包皆無復活針，請至積分商店購買", 1800);
+      return;
+    }
+  }
+
+  const listEl = $("revive-syringe-list");
+  const statusEl = $("revive-syringe-status");
+  const candidates = getReviveSyringeCandidates(state, now);
+  if (statusEl) {
+    statusEl.textContent = `全副本通用：可救援任意倒地玩家（不限同隊 · 無距離限制 · 配額剩 ${state.devTestMode ? "∞" : qs.reviveSyringe} 支）`;
+  }
+  if (listEl) {
+    if (candidates.length === 0) {
+      listEl.innerHTML = `<div class="muted center-note" style="padding:14px 0;">目前副本內沒有可救援的倒地玩家。</div>`;
+    } else {
+      const syrIcon = pxIconHtml("revive_syringe", 14);
+      const partyIcon = pxIconHtml("party", 14);
+      listEl.innerHTML = candidates.map((c) => `
+        <div class="party-member-card">
+          <div class="pm-left">
+            <span class="pm-name">${c.isAlly ? `${partyIcon} 隊友` : `${syrIcon} 玩家`} · ${escHtml(c.codename)}</span>
+            <span class="pm-sub">樓層 ${formatFloorLabel(c.floor)} · 無距離限制</span>
+          </div>
+          <button type="button" class="btn-mini gold js-syringe-target" data-uid="${escHtml(c.uid)}" data-name="${escHtml(c.codename)}">${syrIcon} 救援</button>
+        </div>`).join("");
+      listEl.querySelectorAll(".js-syringe-target").forEach((btn) => {
+        btn.addEventListener("click", () => executeReviveSyringe(btn.dataset.uid, btn.dataset.name));
+      });
+    }
+  }
+  openModal("modal-revive-syringe");
+}
+
+async function executeReviveSyringe(targetUid, targetName = "玩家") {
+  const now = nowMs();
+  if (!state.inDungeon || !targetUid) return;
+  const qs = ensureQuickSupplies(state);
+  if (!state.devTestMode) {
+    if (Number(qs.reviveSyringe || 0) <= 0) {
+      if (refillReviveSyringeFromBag(state, REVIVE_SYRINGE_QUOTA_MAX) <= 0) {
+        showToast("復活針不足", 1500);
+        return;
+      }
+    }
+    qs.reviveSyringe = Math.max(0, Number(qs.reviveSyringe || 0) - 1);
+  }
+  state.reviveSyringeCdUntil = now + REVIVE_SYRINGE_COOLDOWN_MS;
+  state.itemCdUntil.reviveSyringe = state.reviveSyringeCdUntil;
+  closeAllModals();
+
+  const db = deps.getDb();
+  const fb = deps.getFb();
+  if (db && fb?.addDoc && fb?.collection) {
+    try {
+      await fb.addDoc(fb.collection(db, "hit_events"), {
+        eventType: "syringe_revive",
+        fromUid: state.uid,
+        fromName: state.codename,
+        toUid: targetUid,
+        ts: now,
+      });
+    } catch (_) {}
+  }
+  playTone("loot");
+  showToast(`已對「${targetName}」施打復活針！（冷卻 3 分鐘）`, 2200);
+  renderSupplyStrip(); updateHudDom(); syncSelf(true);
+}
+
+// ── 擊殺嘲諷貼圖設定與陣亡展示 ──
+export function renderTauntSettingsUi() {
+  const grid = $("taunt-sticker-grid");
+  const inp = $("input-taunt-text");
+  if (inp && inp !== document.activeElement) inp.value = state.killTaunt?.text || "太輕鬆了";
+  if (!grid) return;
+  const curId = state.killTaunt?.stickerId || KILL_TAUNT_STICKERS[0].id;
+  grid.innerHTML = KILL_TAUNT_STICKERS.map((s) => `
+    <button type="button" class="taunt-sticker-btn ${s.id === curId ? "active" : ""}" data-sticker-id="${s.id}" data-default-txt="${escHtml(s.label)}">
+      <img src="${escHtml(s.gif)}" alt="${escHtml(s.name)}" loading="lazy" style="width:38px;height:38px;object-fit:cover;border-radius:6px;display:block;margin:0 auto 2px;" onerror="this.style.display='none'" />
+      <span>${escHtml(s.name)}</span>
+    </button>`).join("");
+}
+
+export function showDeathTauntCard(tauntInfo) {
+  const card = $("death-taunt-card");
+  if (!card) return;
+  if (!tauntInfo) { card.classList.add("hidden"); return; }
+  const stMeta = getTauntStickerMeta(tauntInfo.stickerId);
+  const stickerEl = $("death-taunt-sticker");
+  if (stickerEl) {
+    stickerEl.innerHTML = stMeta.gif
+      ? `<img src="${escHtml(stMeta.gif)}" alt="${escHtml(stMeta.name || "")}" style="width:62px;height:62px;object-fit:cover;border-radius:8px;display:block;" onerror="this.style.display='none'" />`
+      : pxIconHtml(iconKey(stMeta.icon, "skull"), 40);
+  }
+  const medalEl = $("death-taunt-medal");
+  if (medalEl) {
+    const mMeta = tauntInfo.medalId ? getMedalMeta(tauntInfo.medalId) : null;
+    if (mMeta) {
+      medalEl.innerHTML = `${pxIconHtml(iconKey(mMeta.icon, "medal"), 14)} ${escHtml(mMeta.name)}`;
+      medalEl.style.color = mMeta.color || "#fde047";
+      medalEl.classList.remove("hidden");
+    } else {
+      medalEl.textContent = "";
+      medalEl.classList.add("hidden");
+    }
+  }
+  if ($("death-taunt-killer")) {
+    $("death-taunt-killer").textContent = `${tauntInfo.killerName || "敵方特勤"}${tauntInfo.weaponName ? ` · ${tauntInfo.weaponName}` : ""}`;
+  }
+  if ($("death-taunt-text")) $("death-taunt-text").textContent = String(tauntInfo.text || stMeta.label).slice(0, 16);
+  card.classList.remove("hidden");
+}
+
+// ── 360° 周邊環境掃描彈窗 ──
+function getEffectiveScanMode(scanSt = getSpaceScanState()) {
+  return scanSt?.suggestion?.mode === "indoor" ? "indoor" : "outdoor";
+}
+
+function syncScanFloorBoundsFromInputs() {
+  scanMaxFloorVal = clamp(Math.round(Number(scanMaxFloorVal) || 1), 1, 99);
+  scanMinBasementVal = clamp(Math.round(Number(scanMinBasementVal) || 0), 0, 10);
+  const minAllowed = scanMinBasementVal > 0 ? -scanMinBasementVal : 1;
+  if (scanFloorVal === 0) scanFloorVal = 1;
+  scanFloorVal = clamp(scanFloorVal, minAllowed, scanMaxFloorVal);
+}
+
+export function renderSpaceScanUi(scanSt = getSpaceScanState()) {
+  syncScanFloorBoundsFromInputs();
+  const sug = scanSt.suggestion || detectEnvironmentSuggestion(false);
+  const aiLabel = sug.mode === "indoor" ? "室內" : "室外";
+  const confPct = Math.round(clamp((sug.confidence || 0.6) * 100, 50, 99));
+
+  const isQuick = pendingScanLaunch?.kind === "quick";
+  $("scan-quick-mode-row")?.classList.toggle("hidden", !isQuick);
+  if (isQuick) {
+    const daily = ensureDailyReset(state);
+    const skMax = Math.min(3, Number(SKIRMISH_DAILY_MAX || 3));
+    const zbMax = Math.min(3, Number(ZOMBIE_DAILY_MAX || 3));
+    const skLeft = state.devTestMode ? "∞" : `${Math.max(0, skMax - Number(daily.skirmishCount || 0))}/${skMax}`;
+    const zbLeft = state.devTestMode ? "∞" : `${Math.max(0, zbMax - Number(daily.zombieCount || 0))}/${zbMax}`;
+    const bSk = $("btn-scan-mode-skirmish"), bZb = $("btn-scan-mode-siege");
+    if (bSk) {
+      bSk.innerHTML = `${pxIconHtml("bolt", 14)} 遭遇戰·${SKIRMISH_MAX_ROUNDS}輪 (${skLeft})`;
+      bSk.style.outline = scanQuickBattleMode === "skirmish" ? "2px solid #facc15" : "none";
+    }
+    if (bZb) {
+      bZb.innerHTML = `${pxIconHtml("zombie", 14)} 喪屍圍城·${ZOMBIE_MAX_ROUNDS}輪 (${zbLeft})`;
+      bZb.style.outline = scanQuickBattleMode === "zombie" ? "2px solid #4ade80" : "none";
+    }
+  }
+
+  if ($("scan-deg-text")) {
+    $("scan-deg-text").textContent = `${scanSt.accumDeg}° / 360° (${scanSt.pct}%)${scanSt.completed ? " 完成" : ""}`;
+  }
+  if ($("scan-progress-fill")) {
+    $("scan-progress-fill").style.width = `${scanSt.pct}%`;
+  }
+  if ($("scan-portal-status")) {
+    const dCnt = scanSt.doorCount || 0, sCnt = scanSt.stairCount || 0;
+    $("scan-portal-status").textContent = (dCnt > 0 || sCnt > 0)
+      ? `已偵測門框 ${dCnt} 處 · 樓梯轉接口 ${sCnt} 處（已去重）`
+      : "門框／樓梯偵測：旋轉鏡頭以標記上下樓轉換點";
+  }
+  if ($("scan-ai-result")) {
+    $("scan-ai-result").textContent = `AI 統一判讀結果：${aiLabel}（${confPct}% · ${sug.reason || "環境分析中"}）`;
+  }
+
+  $("scan-floor-row")?.classList.remove("hidden");
+  if ($("scan-floor-val")) $("scan-floor-val").textContent = formatFloorLabel(scanFloorVal);
+  if ($("scan-max-floor-val")) $("scan-max-floor-val").textContent = `${scanMaxFloorVal}F`;
+  if ($("scan-min-floor-val")) $("scan-min-floor-val").textContent = scanMinBasementVal > 0 ? `B${scanMinBasementVal}F` : "無";
+}
+
+export function openSpaceScanModal(launchConfig) {
+  if (!launchConfig) return;
+  if (isCustomRoomActive(state)) {
+    showToast("自訂對戰房進行中，請先離開房間再參與副本或快速戰鬥", 2000);
+    return;
+  }
+  if (launchConfig.kind === "quick" || launchConfig.kind === "skirmish" || launchConfig.kind === "zombie") {
+    if (state.inDungeon) { showToast("副本進行中無法啟動快速戰鬥", 1800); return; }
+    if (isSkirmishActive()) { showToast("遭遇戰進行中", 1600); return; }
+    if (isZombieHordeActive()) { showToast("喪屍圍城進行中", 1600); return; }
+    if (launchConfig.kind === "skirmish" || launchConfig.kind === "zombie") {
+      scanQuickBattleMode = launchConfig.kind;
+    }
+  } else if (launchConfig.kind === "dungeon") {
+    if (isSkirmishActive()) { showToast("請先完成或撤出目前的遭遇戰再進入副本", 2000); return; }
+    if (isZombieHordeActive()) { showToast("請先撤離目前的喪屍圍城再進入副本", 2000); return; }
+  }
+
+  pendingScanLaunch = launchConfig;
+  scanMaxFloorVal = Math.max(1, Number(state.maxFloor || 1));
+  scanMinBasementVal = Math.max(0, Number(state.minBasement || 0));
+  scanFloorVal = Number(state.floor || 1) || 1;
+  if ($("scan-mode-title")) {
+    $("scan-mode-title").innerHTML = `${pxIconHtml("refresh", 15)} 360° 環境掃描 · ${escHtml(launchConfig.title || "作戰準備")}`;
+  }
+  const st = startSpaceScan360();
+  openModal("modal-space-scan");
+  renderSpaceScanUi(st);
+}
+
+export function cancelSpaceScanModal() {
+  stopSpaceScan360(false);
+  pendingScanLaunch = null;
+  closeAllModals();
+}
+
+export async function confirmSpaceScanAndLaunch() {
+  const launch = pendingScanLaunch;
+  pendingScanLaunch = null;
+  syncScanFloorBoundsFromInputs();
+  const scanSt = stopSpaceScan360(true);
+  const effMode = getEffectiveScanMode(scanSt);
+  closeAllModals();
+
+  setSpaceFloorBounds(scanMaxFloorVal, scanMinBasementVal);
+  await applyAutoEnvMode({
+    forceMode: effMode,
+    floor: effMode === "indoor" ? scanFloorVal : 1,
+    lightweight: true,
+    silent: false,
+  });
+  updateHudDom();
+
+  if (!launch) return;
+  const resolvedKind = launch.kind === "quick" ? scanQuickBattleMode : launch.kind;
+  if (resolvedKind === "skirmish") {
+    const res = startSkirmishRun(state);
+    if (!res.ok && res.error) showToast(res.error, 2400);
+  } else if (resolvedKind === "zombie") {
+    const res = startZombieHordeRun(state);
+    if (!res.ok && res.error) showToast(res.error, 2400);
+  } else if (resolvedKind === "dungeon") {
+    await deps.enterDungeon(Boolean(launch.useKey), Boolean(launch.isJoin));
+  }
+}
+
+// ── 副本詳情與入場彈窗（區分重／輕度感染區） ──
+export function openDungeonSiteModal(site) {
+  if (!site) return;
+  if (isCustomRoomActive(state)) {
+    showToast("自訂對戰房進行中，請先離開房間再參與副本", 1800);
+    return;
+  }
+  selectedDungeonSite = site;
+  const now = nowMs(), v = getSiteVariant(site, now), st = getSiteStatus(site, state, now);
+  const joinInfo = canJoinActiveSlot(site, state, now);
+  const isLargeExt = Boolean(site.isLargePark || v.modeId === "extraction");
+  const isZombieSite = Boolean(site.isZombieClearSite);
+  const isRandomZombie = Boolean(site.isRandomZombieZone);
+  const hasFixedPoly = Boolean(isZombieSite && Array.isArray(site.polygon) && site.polygon.length >= 3);
+  const dist = (isLargeExt || hasFixedPoly)
+    ? getDistanceToLargeParkBoundary(state.lat, state.lng, site)
+    : distMeters(state.lat, state.lng, site.lat, site.lng);
+  const openNeedM = isLargeExt
+    ? EXTRACTION_ENTRANCE_OPEN_M
+    : (isRandomZombie ? (site.radiusM || RANDOM_ZOMBIE_RADIUS_M) : (isZombieSite ? (hasFixedPoly ? 5 : (site.radiusM || 120)) : 5));
+  const keyMeta = getRequiredKeyMeta(v.difficulty, v.modeId);
+  const reward = getModeReward(v.modeId, v.difficulty, true, Boolean(site.isTest));
+  const modeInfo = DUNGEON_MODES[v.modeId] || DUNGEON_MODES.tower;
+  const extCyc = isLargeExt ? getExtractionCycleInfo(now, site.id) : null;
+  const zCloud = (isZombieSite || isRandomZombie) ? getZombieZoneDoc(site.id) : null;
+  const nestPhaseKey = zCloud?.nestPhase || "dormant";
+  const nestPhaseMeta = NEST_PHASE_META[nestPhaseKey] || NEST_PHASE_META.dormant;
+
+  const pCdKey = getPersonalCooldownKey(v.modeId, site);
+  const partyCdInfo = pCdKey ? checkPartyPersonalCooldown(state, v.modeId, site, false, now) : { ok: true, blockedMembers: [] };
+  const isPartyOrSelfPersonalCd = Boolean(pCdKey && !partyCdInfo.ok);
+  const isCooldownState = st.status === "cooldown" || isPartyOrSelfPersonalCd;
+  const vIconHtml = pxIconHtml(iconKey(v.icon, "tower"), 15);
+  const kIconHtml = pxIconHtml(iconKey(keyMeta.icon, "key"), 14);
+
+  if ($("dg-modal-title")) $("dg-modal-title").innerHTML = `${vIconHtml} ${escHtml(site.name)}`;
+  if ($("dg-variant-badge")) $("dg-variant-badge").innerHTML = `${vIconHtml} ${escHtml(v.label)}`;
+  if ($("dg-rotation-info")) {
+    $("dg-rotation-info").textContent = isLargeExt
+      ? `24H 開放 · ${extCyc.remainMin}分後轉${extCyc.isHard ? "普通" : "困難"}`
+      : (isRandomZombie
+        ? `12H 輕度感染 · 剩 ${fmtDuration(Math.max(0, (site.expiresAt || now) - now))}`
+        : (isZombieSite ? `重度感染 · 母巢：${nestPhaseMeta.shortLabel}` : `輪替倒數 ${fmtDuration(getNextRotationMs(now))}`));
+  }
+  if ($("dg-site-name")) $("dg-site-name").textContent = site.name;
+  if ($("dg-site-meta")) {
+    const distLabel = isLargeExt
+      ? (dist <= 0.5 ? "園區內部" : `距邊界 ${dist.toFixed(1)}m`)
+      : (isRandomZombie
+        ? `距中心 ${dist >= 1000 ? `${(dist / 1000).toFixed(2)}km` : `${Math.round(dist)}m`}（半徑 1.5km）`
+        : (hasFixedPoly ? (dist <= 0.5 ? "場域內部" : `距邊界 ${dist.toFixed(1)}m`) : `距離 ${dist.toFixed(1)}m`));
+    $("dg-site-meta").textContent = `${site.category || "公園"} · ${distLabel} · ${modeInfo.desc}`;
+  }
+
+  const statusEl = $("dg-site-status");
+  if (statusEl) {
+    statusEl.className = "dg-site-status";
+    if (joinInfo.hasTeamSlot) { statusEl.classList.add("is-joinable"); statusEl.textContent = "狀態：隊友作戰中（可免鑰匙加入共鬥）"; }
+    else if (st.status === "cleared" && isRandomZombie) { statusEl.classList.add("is-cooldown"); statusEl.textContent = "狀態：本 12H 時段已清剿完畢，請等待下個時段輪替"; }
+    else if (isPartyOrSelfPersonalCd) {
+      statusEl.classList.add("is-cooldown");
+      const names = (partyCdInfo.blockedMembers || []).map((c) => `${c.codename}(${fmtMMSS(c.leftMs)})`).join("、");
+      statusEl.textContent = `狀態：個人 30 分鐘冷卻中 — ${names}（可使用${keyMeta.name}免等）`;
+    } else if (st.status === "cooldown") {
+      statusEl.classList.add("is-cooldown");
+      statusEl.textContent = `狀態：進出鎖定 4 小時中（剩 ${fmtDuration(st.cooldownLeftMs)}）`;
+    } else if (st.status === "active") { statusEl.classList.add("is-active"); statusEl.textContent = `狀態：${st.ownerLabel} 挑戰中`; }
+    else if (site.isTest) statusEl.textContent = "狀態：測試副本（無獎勵・結束自動回復原狀態）";
+    else if (isRandomZombie) {
+      const curK = Math.max(0, Number(zCloud?.totalKills || site.totalKills || 0));
+      const goalK = Number(site.clearGoal || RANDOM_ZOMBIE_CLEAR_GOAL);
+      statusEl.textContent = dist <= openNeedM
+        ? `狀態：已位於 1.5km 輕度感染區內，可投入合作清剿（全區進度 ${Math.min(curK, goalK)}/${goalK} · 禁 PvP · 需濾毒罐）`
+        : "狀態：需進入 1.5km 輕度感染區內才可投入合作清剿";
+    } else if (isZombieSite) {
+      const curK = Math.max(0, Number(zCloud?.totalKills || 0));
+      const needK = Number(site.unlockKills || FIXED_NEST_UNLOCK_KILLS);
+      statusEl.textContent = dist <= openNeedM
+        ? `狀態：已進入重度感染清剿場域 · 母巢【${nestPhaseMeta.label}】（破膜進度 ${Math.min(curK, needK)}/${needK} · 可 PvP · 濾毒罐加速消耗）`
+        : `狀態：需進入場域${hasFixedPoly ? "邊界 5m 內" : ` ${openNeedM}m 內`}開啟重度感染喪屍清剿`;
+    } else if (isLargeExt) statusEl.textContent = dist <= openNeedM ? `狀態：可立即突圍 [${extCyc.label}]（禁買賣・結束個人冷卻 30 分）` : `狀態：大型公園突圍 24H 開放 [${extCyc.label}]（走近任一邊界 3m 開啟）`;
+    else statusEl.textContent = dist <= openNeedM ? "狀態：已進入 5m 內，可立即挑戰（進出皆鎖 4 小時）" : "狀態：需走近至 5m 內開啟（進出皆鎖 4 小時）";
+  }
+
+  if ($("dg-reward-box")) {
+    if (site.isTest) $("dg-reward-box").innerHTML = `${pxIconHtml("wrench", 14)} <b>測試副本模式</b>：無實際獎勵與寶箱，結束無論成敗<b>自動回復測試前血量、護甲、護盾、彈藥與消耗品</b>。`;
+    else if (isRandomZombie) $("dg-reward-box").innerHTML = `${pxIconHtml("biohazard", 14)} <b>12H 輕度感染合作清剿（1.5km 純 PvE · 禁 PvP）</b>：入場自動配戴防毒面具（輕度毒霧），依<b>擊殺數 × 怪物階級</b>分配獎勵；結束個人冷卻 30 分鐘（可用初階鑰匙跳過）。`;
+    else if (isZombieSite) $("dg-reward-box").innerHTML = `${pxIconHtml("zombie", 14)} <b>固定據點重度感染母巢（PvPvE）</b>：場內毒霧濃密且濾毒罐消耗加速、開放 PvP 並禁一鍵撤出！擊破領保底獎勵並掉落實體箱爭奪；結束個人冷卻 30 分鐘（可用高階鑰匙跳過）。`;
+    else if (isLargeExt) $("dg-reward-box").innerHTML = `${pxIconHtml("park", 14)} <b>突圍規則</b>：單人／組隊皆可，無限回合刷怪（4h普通T1~T4 / 2h困難T5~T7），內含補給與專屬配件掉落，走到撤出口 10m 內安全撤離；結束個人冷卻 30 分鐘（可用高階鑰匙跳過）。`;
+    else {
+      const partName = v.difficulty === "hell" ? "T3~T5 高階細項零件＋T3/T4藍圖" : (v.difficulty === "hard" ? "T2~T4 細項零件＋T2/T3藍圖" : "T1~T3 細項零件＋T1/T2藍圖");
+      $("dg-reward-box").innerHTML = `${pxIconHtml("box", 14)} 通關獎勵：<b>+${reward.coins} 幣</b> · <b>+${reward.pts} 分</b> · 頭盔 · ${partName}${v.difficulty === "hell" ? " · 機率掉祕石" : ""}`;
+    }
+  }
+
+  const keyRow = $("dg-key-row"), ownedKey = state.inv[keyMeta.keyId] || 0;
+  if (keyRow) {
+    keyRow.classList.toggle("hidden", !isCooldownState);
+    if ($("dg-key-label")) $("dg-key-label").innerHTML = `${kIconHtml} 持有${escHtml(keyMeta.name)}：<b id="dg-key-count">${ownedKey}</b> 把`;
+    if ($("dg-key-hint")) $("dg-key-hint").textContent = pCdKey ? "組隊免等須冷卻中成員每人消耗 1 把" : "組隊免等須每人消耗 1 把";
+  }
+  const keyStartBtn = $("btn-dg-start-key");
+  if (keyStartBtn) {
+    keyStartBtn.classList.toggle("hidden", !isCooldownState);
+    keyStartBtn.innerHTML = `${kIconHtml} 消耗 1 把${escHtml(keyMeta.name)}立即開打`;
+  }
+  const hideStart = isCooldownState || st.status === "cleared" || joinInfo.hasTeamSlot;
+  $("btn-dg-join")?.classList.toggle("hidden", !joinInfo.hasTeamSlot);
+  $("btn-dg-start")?.classList.toggle("hidden", hideStart);
+  openModal("modal-dungeon");
+}
+
+// ── 武器列、輪盤與自動保護切換 ──
+export function renderWeaponStrip() {
+  const strip = $("weapon-strip");
+  if (!strip) return;
+  strip.innerHTML = "";
+  const slotLabels = ["1", "2", "3"];
+  const heavyLock = isHeavyWeapon(getSlotWeapon(0));
+
+  for (let idx = 0; idx < 3; idx++) {
+    const w = getSlotWeapon(idx);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isLockedSlot = idx === 1 && (heavyLock || !w);
+    const isBannedSlot = Boolean(w && isCustomRoomWeaponBanned(state, w));
+    btn.className = "w-chip"
+      + (!state.rocketEquipped && !state.heldThrowable && state.weaponIdx === idx && !isLockedSlot ? " active" : "")
+      + ((isLockedSlot || isBannedSlot) ? " locked" : "");
+
+    if (isLockedSlot) {
+      btn.disabled = true;
+      btn.innerHTML = `<span class="wp-name">2 重武占用</span><span class="wp-range">單主武</span>`;
+    } else {
+      const baseName = `${w.id} ${w.name.split(" ")[0]}`.slice(0, 10);
+      btn.innerHTML = `<span class="wp-name">${slotLabels[idx]} ${escHtml(baseName)}</span><span class="wp-range">${isBannedSlot ? "禁用" : `${w.range}m`}</span>`;
+      btn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        if (isBannedSlot) { showToast(`此對戰房已禁用【${w.name}】`, 1500); return; }
+        if (state.riotActive && idx !== 2) { showToast("舉盾狀態下僅能使用副武器（手槍／單手榴彈）", 1400); return; }
+        const changed = state.weaponIdx !== idx || Boolean(state.heldThrowable) || Boolean(state.rocketEquipped);
+        state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
+        state.weaponIdx = idx; state.spreadDeg = w.spread;
+        if (changed) { startWeaponEquip(w, false); playReloadStage("equip"); }
+        syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
+      });
+    }
+    strip.appendChild(btn);
+  }
+}
+
+export function handleToggleShieldButton() {
+  const now = nowMs();
+  if (state.vehicleShieldOn) { showToast("載具移動保護中（40~180 km/h），降速後自動解除", 1600); return; }
+  if (now < state.forcedShieldUntil) { showToast(`強制保護中（剩 ${Math.ceil((state.forcedShieldUntil - now) / 1000)}s），無法關閉`, 1600); return; }
+  if (!state.shieldOn) {
+    if (state.inDungeon || isCustomRoomActive(state)) { showToast("副本與對戰房進行中禁止開啟自動保護裝置", 1800); return; }
+    if (now < state.shieldLockUntil) { showToast(`戰鬥鎖定中，剩餘 ${fmtMMSS(state.shieldLockUntil - now)} 才可開啟自動保護`, 2000); return; }
+    state.shieldOn = true; showToast("已開啟自動保護裝置（點射擊鍵可快捷解除）", 1600);
+  } else {
+    state.shieldOn = false; showToast("已關閉自動保護裝置，恢復作戰", 1400);
+  }
+  updateHudDom(); syncSelf(true);
+}
+
+export function syncRadialLayout() {
+  const leftSlot = $("slot-radial-left"), rightSlot = $("slot-radial-right");
+  const gadWrap = $("radial-gadget-wrap"), supWrap = $("radial-supply-wrap");
+  if (!leftSlot || !rightSlot || !gadWrap || !supWrap) return;
+  if (state.swapRadials) {
+    if (leftSlot.firstElementChild !== supWrap) leftSlot.appendChild(supWrap);
+    if (rightSlot.firstElementChild !== gadWrap) rightSlot.appendChild(gadWrap);
+  } else {
+    if (leftSlot.firstElementChild !== gadWrap) leftSlot.appendChild(gadWrap);
+    if (rightSlot.firstElementChild !== supWrap) rightSlot.appendChild(supWrap);
+  }
+  if (leftSlot.firstElementChild) leftSlot.firstElementChild.dataset.side = state.leftHand ? "right" : "left";
+  if (rightSlot.firstElementChild) rightSlot.firstElementChild.dataset.side = state.leftHand ? "left" : "right";
+}
+
+function setRadialWheelPriorityState(isOpen) {
+  state.radialWheelOpen = Boolean(isOpen);
+  const filterWrap = $("hud-filter-wrap");
+  if (filterWrap) filterWrap.classList.toggle("yield-hidden", state.radialWheelOpen);
+}
+
+export function bindRadialOrigins() {
+  const supFan = $("radial-supply-fan"), adrSubFan = $("radial-adr-subfan"), gadFan = $("radial-gadget-fan");
+  const closeFans = () => {
+    [supFan, adrSubFan, gadFan].forEach((f) => {
+      if (!f) return;
+      f.classList.add("hidden");
+      f.querySelectorAll(".fan-item").forEach((el) => el.classList.remove("hover-active"));
+    });
+    setRadialWheelPriorityState(false);
+  };
+
+  const bindArcControl = (originBtn, fanEl, subFanEl, onShortTap, onSelectItem) => {
+    if (!originBtn || !fanEl) return;
+    let timer = null, opened = false, activePointerId = null, hoveredItem = null;
+
+    const clearHover = () => {
+      fanEl.querySelectorAll(".fan-item").forEach((el) => el.classList.remove("hover-active"));
+      subFanEl?.querySelectorAll(".fan-item").forEach((el) => el.classList.remove("hover-active"));
+      hoveredItem = null;
+    };
+
+    const pickItemAt = (clientX, clientY) => {
+      let best = null, bestD = 44;
+      if (subFanEl && !subFanEl.classList.contains("hidden")) {
+        subFanEl.querySelectorAll(".fan-item").forEach((el) => {
+          const r = el.getBoundingClientRect();
+          if (clientX >= r.left - 14 && clientX <= r.right + 14 && clientY >= r.top - 8 && clientY <= r.bottom + 8) {
+            const d = Math.hypot(clientX - (r.left + r.width / 2), clientY - (r.top + r.height / 2));
+            if (d < bestD + 30) { bestD = d; best = el; }
+          }
+        });
+      }
+      if (!best) {
+        fanEl.querySelectorAll(".fan-item").forEach((el) => {
+          const r = el.getBoundingClientRect();
+          const d = Math.hypot(clientX - (r.left + r.width / 2), clientY - (r.top + r.height / 2));
+          if (d < bestD) { bestD = d; best = el; }
+        });
+      }
+      if (best !== hoveredItem) {
+        clearHover();
+        if (best) {
+          best.classList.add("hover-active"); hoveredItem = best;
+          if (subFanEl) {
+            const isAdrGroup = best.dataset.supply === "adr_group", isAdrSub = best.classList.contains("adr-sub-item");
+            if (isAdrGroup || isAdrSub) {
+              subFanEl.classList.remove("hidden");
+              if (isAdrSub) fanEl.querySelector('[data-supply="adr_group"]')?.classList.add("hover-active");
+            } else subFanEl.classList.add("hidden");
+          }
+        }
+      }
+    };
+
+    originBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+    originBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); unlockAudio();
+      activePointerId = e.pointerId; opened = false; clearHover();
+      originBtn.classList.add("pressing");
+      try { originBtn.setPointerCapture(e.pointerId); } catch (_) {}
+      (fanEl === supFan ? gadFan : supFan)?.classList.add("hidden");
+      adrSubFan?.classList.add("hidden");
+      timer = setTimeout(() => {
+        opened = true;
+        fanEl.classList.remove("hidden");
+        setRadialWheelPriorityState(true);
+      }, 200);
+    });
+    originBtn.addEventListener("pointermove", (e) => { if (activePointerId === e.pointerId && opened) pickItemAt(e.clientX, e.clientY); });
+
+    const finishGesture = (e, cancelled = false) => {
+      if (activePointerId !== null && e?.pointerId !== undefined && e.pointerId !== activePointerId) return;
+      if (timer) { clearTimeout(timer); timer = null; }
+      originBtn.classList.remove("pressing");
+      if (activePointerId !== null) try { originBtn.releasePointerCapture(activePointerId); } catch (_) {}
+      const wasOpen = opened, chosen = hoveredItem;
+      activePointerId = null; opened = false; closeFans();
+      if (cancelled) return;
+      if (wasOpen) { if (chosen) onSelectItem(chosen); } else onShortTap();
+    };
+    originBtn.addEventListener("pointerup", (e) => finishGesture(e, false));
+    originBtn.addEventListener("pointercancel", (e) => finishGesture(e, true));
+    originBtn.addEventListener("lostpointercapture", (e) => finishGesture(e, true));
+  };
+
+  bindArcControl($("btn-radial-supply"), supFan, adrSubFan, () => triggerSupplyAction("med"), (el) => {
+    const supId = el.dataset.supply;
+    if (supId === "adr_group") {
+      const qs = ensureQuickSupplies(state);
+      triggerSupplyAction(["adrA", "adrB", "adrC"].find((k) => Number(qs[k] || 0) > 0) || "adrA");
+    } else if (supId) triggerSupplyAction(supId);
+  });
+
+  bindArcControl($("btn-radial-gadget"), gadFan, null, () => {
+    if (state.heldThrowable) {
+      state.heldThrowable = null; state.fragEquipped = false;
+      startWeaponEquip(getCurrentWeapon(), true); syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
+    } else equipThrowable(state.lastThrowableType || "flash");
+  }, (el) => { if (el.dataset.gadget) equipThrowable(el.dataset.gadget); });
+}
+
+export function updateMissionTrackerDom(now) {
+  const box = $("mission-tracker");
+  if (!box) return;
+  const mt = (!state.inDungeon && !isCustomRoomActive(state) && !state.tutorial?.active) ? getActiveMissionTracker(state, now) : null;
+  if (!mt) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  box.classList.toggle("is-bounty", mt.kind === "bounty");
+  box.classList.toggle("is-skirmish", mt.kind === "skirmish");
+  if ($("mt-badge")) $("mt-badge").textContent = mt.badge;
+  if ($("mt-title")) $("mt-title").textContent = mt.title;
+  if ($("mt-hint")) $("mt-hint").textContent = mt.stepHint;
+  if ($("mt-reward")) $("mt-reward").textContent = mt.rewardText;
+  if ($("mt-dist")) $("mt-dist").textContent = `${mt.arrow} ${mt.dirLabel} ${mt.distM}m`;
+  if ($("mt-progress-fill")) $("mt-progress-fill").style.width = `${mt.progressPct}%`;
+}
+
+export function updateGamepadStatusDom(status = getGamepadStatus()) {
+  const el = $("gamepad-status-text");
+  if (!el) return;
+  if (!status.connected) {
+    el.textContent = "手把狀態：未偵測到手把（配對後按任意鍵即自動啟用，Switch 右手把 + 開任務）";
+  } else {
+    const modeTag = status.isSplitDual ? "雙分離手把已合併" : (status.isMiniPad ? "單手迷你模式" : "標準手把模式");
+    el.textContent = `已連線：${status.names.join(" + ")}（${modeTag} · + 任務 / - 撤退）`;
+  }
+}
+
+// ── V11.5 濾毒罐量條同步（非喪屍模式隱藏；VR 鏡像對齊 Arm 下方；讓位予戰術輪盤） ──
+function updateFilterHudDom(qs) {
+  const showFilter = Boolean(state.gasMaskOn || state.infectionSeverity);
+  const pct = Math.round(clamp(Number(state.gasFilterPct ?? 100), 0, 100));
+  const isHeavy = state.infectionSeverity === "heavy";
+  const spare = state.devTestMode ? "∞" : String(Number(qs.gasFilter || 0) + Number(state.inv?.gasFilter || 0));
+  const isLow = pct <= 20 && pct > 0;
+  const isEmpty = pct <= 0;
+
+  const mainWrap = $("hud-filter-wrap");
+  if (mainWrap) {
+    mainWrap.classList.toggle("hidden", !showFilter || Boolean(state.vrMode));
+    mainWrap.classList.toggle("yield-hidden", Boolean(state.radialWheelOpen));
+    mainWrap.classList.toggle("is-heavy", isHeavy);
+    mainWrap.classList.toggle("is-low", isLow);
+    mainWrap.classList.toggle("is-empty", isEmpty);
+  }
+  if ($("hud-filter-fill")) $("hud-filter-fill").style.width = `${pct}%`;
+  if ($("hud-filter-num")) $("hud-filter-num").textContent = `${pct}%`;
+  if ($("hud-filter-tag")) $("hud-filter-tag").textContent = isHeavy ? "重度毒霧" : "輕度毒霧";
+  if ($("hud-filter-spare")) $("hud-filter-spare").textContent = `x${spare}`;
+
+  // VR 專屬濾毒罐量條（位於 #hud-left-cluster 內 Arm 下方，自動隨左右眼鏡像同步）
+  const vrWrap = $("vr-hud-filter-wrap");
+  if (vrWrap) {
+    vrWrap.classList.toggle("hidden", !showFilter || !state.vrMode);
+    vrWrap.classList.toggle("is-heavy", isHeavy);
+    vrWrap.classList.toggle("is-low", isLow);
+    vrWrap.classList.toggle("is-empty", isEmpty);
+  }
+  if ($("vr-hud-filter-fill")) $("vr-hud-filter-fill").style.width = `${pct}%`;
+  if ($("vr-hud-filter-num")) $("vr-hud-filter-num").textContent = `${pct}%`;
+}
+
+// ── 主 HUD DOM 更新 ──
+export function updateHudDom() {
+  const now = nowMs();
+  const inCustomRoom = isCustomRoomActive(state);
+  hudDirty = false;
+  lastHudDomMs = now;
+
+  if ($("player-name")) {
+    const devHtml = state.devTestMode
+      ? ` ${pxIconHtml(state.devGodMode ? "sparkle" : "wrench", 13)}`
+      : "";
+    const eqMedal = state.equippedMedal ? getMedalMeta(state.equippedMedal) : null;
+    const medalHtml = eqMedal ? `${pxIconHtml(iconKey(eqMedal.icon, "medal"), 13)} ` : "";
+    const helmHtml = state.helmetHp > 0 ? ` ${pxIconHtml("helmet", 13)}` : "";
+    const maskHtml = state.gasMaskOn ? ` ${pxIconHtml("gasmask", 13)}` : "";
+    $("player-name").innerHTML = `${medalHtml}${escHtml(state.codename)}${helmHtml}${maskHtml}${devHtml}`;
+  }
+
+  // V11.5：HP 與 Armor 數值直接內嵌進度條內（移除右側獨立數值與 Emoji）
+  const maxArm = state.maxArmorHp || MAX_ARMOR_HP;
+  if ($("hp-num")) {
+    $("hp-num").textContent = `${Math.round(state.hp)}/${MAX_HP}`;
+    $("hp-num").classList.toggle("is-regen", Boolean(state.hpRegenActive));
+  }
+  if ($("hp-fill")) $("hp-fill").style.width = `${clamp(state.hp, 0, MAX_HP)}%`;
+  if ($("hud-armor-num")) $("hud-armor-num").textContent = `${Math.round(state.armorHp ?? 0)}/${maxArm}`;
+  if ($("hud-armor-fill")) $("hud-armor-fill").style.width = `${clamp(((state.armorHp ?? 0) / Math.max(1, maxArm)) * 100, 0, 100)}%`;
+
+  const covPill = $("hud-cover-pill");
+  if (covPill) {
+    if (state.aiMode === "indoor") {
+      covPill.className = "cover-pill";
+      covPill.textContent = state.onStairwell ? `樓道 ${formatFloorLabel(state.floor || 1)}` : `室內 ${formatFloorLabel(state.floor || 1)}`;
+    } else if (state.inCover && !state.peeking) { covPill.className = "cover-pill"; covPill.textContent = "隱蔽中"; }
+    else if (state.peeking) { covPill.className = "cover-pill peeking"; covPill.textContent = "露頭射擊"; }
+    else covPill.className = "cover-pill hidden";
+  }
+  $("cover-banner")?.classList.toggle("hidden", !(state.coverSystemEnabled && state.aiMode !== "indoor" && state.inCover && !state.peeking));
+
+  const bagSum = getCachedBagSummary(now);
+  const debuffPill = $("hud-debuff-pill");
+  if (debuffPill) {
+    const debuffs = [];
+    if (state.hp > 0 && state.hp < 35) debuffs.push("殘血抖動");
+    if (now < (state.flashBlindUntil || 0)) debuffs.push("致盲");
+    if (now < (state.crippledUntil || 0)) debuffs.push("致殘");
+    if (state.gasMaskOn) debuffs.push((state.gasFilterPct ?? 100) <= 0 ? "毒霧扣血" : "面具瞄準-");
+    if (bagSum.pct >= 85) debuffs.push("超重");
+    debuffPill.classList.toggle("hidden", debuffs.length === 0);
+    if (debuffs.length > 0) debuffPill.textContent = debuffs.join(" · ");
+  }
+
+  const bagBtn = $("btn-bag-dock");
+  if (bagBtn) {
+    bagBtn.classList.remove("wt-green", "wt-yellow", "wt-red");
+    bagBtn.classList.add(bagSum.pct >= 85 ? "wt-red" : (bagSum.pct >= 60 ? "wt-yellow" : "wt-green"));
+  }
+  if ($("hud-weight-pill")) $("hud-weight-pill").textContent = `${Number(bagSum.totalWeight).toFixed(1)}kg · ${bagSum.pct}%`;
+
+  $("floor-ctrl-wrap")?.classList.add("hidden");
+  if ($("hud-floor")) $("hud-floor").textContent = formatFloorLabel(state.floor || 1);
+  if ($("set-floor-val")) $("set-floor-val").textContent = formatFloorLabel(state.floor || 1);
+  if ($("set-max-floor-val")) $("set-max-floor-val").textContent = `${Math.max(1, Number(state.maxFloor || 1))}F`;
+  if ($("set-min-floor-val")) {
+    const minB = Math.max(0, Number(state.minBasement || 0));
+    $("set-min-floor-val").textContent = minB > 0 ? `B${minB}F` : "無";
+  }
+
+  if (now - lastPortalSummaryMs >= 750 || lastPortalSummaryMs === 0) {
+    lastPortalSummaryMs = now;
+    syncAiModeUi();
+    $("settings-floor-ctrl")?.classList.remove("hidden");
+    if ($("ai-portal-summary")) {
+      const portals = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [];
+      const sug = detectEnvironmentSuggestion(false);
+      const sugLabel = sug.mode === "indoor" ? "室內" : "室外";
+      if (portals.length > 0) {
+        const pTxt = portals.map((p) => `${p.label}(${formatFloorLabel(p.floor || state.floor || 1)})`).join("、");
+        $("ai-portal-summary").textContent = `AI 統一判定：${sugLabel}（${sug.reason}） · 轉換點：${pTxt}`;
+      } else {
+        $("ai-portal-summary").textContent = `AI 統一判定：${sugLabel}（${sug.reason}） · 門框／樓梯轉換點待掃描`;
+      }
+    }
+  }
+
+  const floorSyncBtn = $("btn-pvp-floor-sync");
+  if (floorSyncBtn) {
+    const cand = state.pvpFloorDesyncCandidate;
+    if (cand && state.aiMode === "indoor" && !state.inDungeon) {
+      floorSyncBtn.classList.remove("hidden");
+      floorSyncBtn.innerHTML = `${pxIconHtml("warn", 14)} 疑似與「${escHtml(cand.codename)}」同層誤差 · 對齊至 ${escHtml(formatFloorLabel(cand.floor))}`;
+    } else {
+      floorSyncBtn.classList.add("hidden");
+    }
+  }
+
+  if ($("hud-gps")) $("hud-gps").textContent = state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內";
+  if ($("hud-heading")) $("hud-heading").textContent = `${String(Math.round(state.heading)).padStart(3, "0")}° ${cardinal(state.heading)} · ${Math.round(state.pitch)}°`;
+  if ($("hud-online")) {
+    if (inCustomRoom) {
+      const rmCnt = Object.keys(state.customRoom?.players || {}).length || 1;
+      $("hud-online").textContent = `房 #${state.customRoomId} (${rmCnt}人)`;
+    } else {
+      const rCode = state.countryCode && state.countryCode !== "GLOBAL" ? `[${getCountryFlag(state.countryCode)}] ` : "";
+      $("hud-online").textContent = `${rCode}分區 ${state.enemies.size + 1}`;
+    }
+  }
+
+  const crBtn = $("btn-custom-room");
+  if (crBtn) {
+    crBtn.classList.toggle("hidden", Boolean(state.inDungeon));
+    crBtn.innerHTML = `${pxIconHtml("sword", 14)} ${inCustomRoom ? `房 #${escHtml(state.customRoomId)}` : "對戰房"}`;
+  }
+
+  const skBtn = $("btn-skirmish");
+  if (skBtn) {
+    const quickActive = isSkirmishActive() || isZombieHordeActive();
+    skBtn.classList.toggle("hidden", Boolean(state.inDungeon || inCustomRoom));
+    skBtn.classList.remove("exhausted");
+    skBtn.disabled = quickActive || Boolean(state.inDungeon || inCustomRoom);
+    skBtn.innerHTML = `${pxIconHtml("bolt", 14)} ${quickActive ? "快速戰鬥中" : "快速戰鬥"}`;
+  }
+
+  const syrCtxBtn = $("btn-open-revive-syringe");
+  if (syrCtxBtn) {
+    const hasSyringeTarget = state.inDungeon && !state.dungeon?.spectating && getReviveSyringeCandidates(state, now).length > 0;
+    syrCtxBtn.classList.toggle("hidden", !hasSyringeTarget);
+  }
+
+  const effRiotMax = deps.getEffectiveRiotMaxHp();
+  const hasShieldAccess = (state.hasRiotShield || state.devTestMode) && !isCustomRoomItemBanned(state, "riot");
+  $("ctrl-riot-wrap")?.classList.toggle("empty-slot", !hasShieldAccess);
+  const riotPill = $("riot-pill");
+  if (riotPill && hasShieldAccess) {
+    const broken = now < state.riotBrokenUntil || state.riotHp <= 0;
+    riotPill.classList.toggle("broken", broken);
+    riotPill.innerHTML = broken
+      ? `${pxIconHtml("warn", 13)} 破盾 ${fmtMMSS(Math.max(0, state.riotBrokenUntil - now))}`
+      : `${pxIconHtml("shield", 13)} ${Math.round(state.riotHp)}/${effRiotMax}`;
+  }
+  $("btn-riot")?.classList.toggle("active", state.riotActive);
+  $("controls-grid")?.classList.toggle("left-hand", Boolean(state.leftHand));
+  syncRadialLayout();
+
+  const qt = state.quickThrowables || { flash: 0, smoke: 0, frag: 0 };
+  const qs = ensureQuickSupplies(state);
+  updateFilterHudDom(qs);
+
+  const fmtQ = (n) => (state.devTestMode ? "∞" : String(n || 0));
+  const adrA = Number(qs.adrA || 0), adrB = Number(qs.adrB || 0), adrC = Number(qs.adrC || 0);
+  if ($("radial-supply-cnt")) $("radial-supply-cnt").textContent = fmtQ(qs.med);
+  if ($("fan-cnt-plate")) $("fan-cnt-plate").textContent = fmtQ(qs.plate);
+  if ($("fan-cnt-sedative")) $("fan-cnt-sedative").textContent = fmtQ(qs.sedative);
+  if ($("fan-cnt-apAmmo")) $("fan-cnt-apAmmo").textContent = fmtQ(qs.apAmmo);
+  if ($("fan-cnt-adr")) $("fan-cnt-adr").textContent = state.devTestMode ? "∞" : String(adrA + adrB + adrC);
+  if ($("fan-cnt-adrA")) $("fan-cnt-adrA").textContent = fmtQ(adrA);
+  if ($("fan-cnt-adrB")) $("fan-cnt-adrB").textContent = fmtQ(adrB);
+  if ($("fan-cnt-adrC")) $("fan-cnt-adrC").textContent = fmtQ(adrC);
+  if ($("fan-cnt-reviveSyringe")) $("fan-cnt-reviveSyringe").textContent = fmtQ(qs.reviveSyringe);
+  if ($("fan-cnt-gasFilter")) $("fan-cnt-gasFilter").textContent = fmtQ(qs.gasFilter);
+
+  const activeG = state.heldThrowable || state.lastThrowableType || "flash";
+  const gIconKeyMap = { flash: "flash", smoke: "smoke", frag: "frag" };
+  const gLblMap = { flash: "閃光", smoke: "煙霧", frag: "手榴彈" };
+  if ($("radial-gadget-icon")) $("radial-gadget-icon").innerHTML = pxIconHtml(gIconKeyMap[activeG] || "flash", 18);
+  if ($("radial-gadget-lbl")) $("radial-gadget-lbl").textContent = state.heldThrowable ? (gLblMap[state.heldThrowable] || "道具") : t("lblGadget");
+  if ($("radial-gadget-cnt")) $("radial-gadget-cnt").textContent = fmtQ(qt[activeG]);
+  $("btn-radial-gadget")?.classList.toggle("frag-armed", Boolean(state.heldThrowable));
+  if ($("fan-cnt-smoke")) $("fan-cnt-smoke").textContent = isCustomRoomItemBanned(state, "smoke") ? "禁" : fmtQ(qt.smoke);
+  if ($("fan-cnt-frag")) $("fan-cnt-frag").textContent = isCustomRoomItemBanned(state, "frag") ? "禁" : fmtQ(qt.frag);
+  if ($("fan-cnt-flash")) $("fan-cnt-flash").textContent = isCustomRoomItemBanned(state, "flash") ? "禁" : fmtQ(qt.flash);
+
+  const shieldActive = deps.isProtectionActive(now), manualUnlock = deps.isManualUnlockableShield(now), npcSafe = isNpcSafeModeActive();
+  const btnShieldSet = $("btn-toggle-shield");
+  if (btnShieldSet) {
+    if (state.vehicleShieldOn) { btnShieldSet.disabled = true; btnShieldSet.textContent = `載具自動保護中 (${Math.round(state.speedKmh)} km/h)`; }
+    else if (now < state.forcedShieldUntil) { btnShieldSet.disabled = true; btnShieldSet.textContent = `強制保護中（剩 ${Math.ceil((state.forcedShieldUntil - now) / 1000)}s）`; }
+    else if (state.inDungeon || inCustomRoom) { btnShieldSet.disabled = true; btnShieldSet.textContent = inCustomRoom ? "自動保護（對戰房中禁止開啟）" : "自動保護（副本中禁止開啟）"; }
+    else if (!state.shieldOn && now < state.shieldLockUntil) { btnShieldSet.disabled = true; btnShieldSet.textContent = `戰鬥未脫離（剩 ${fmtMMSS(state.shieldLockUntil - now)}）`; }
+    else { btnShieldSet.disabled = false; btnShieldSet.textContent = state.shieldOn ? "自動保護：已開啟（點此關閉）" : "自動保護：已關閉（點此開啟）"; }
+  }
+  const shieldBanner = $("shield-banner");
+  if (shieldBanner) {
+    if (shieldActive) {
+      shieldBanner.classList.remove("hidden");
+      const forceSec = Math.max(0, Math.ceil((state.forcedShieldUntil - now) / 1000));
+      shieldBanner.textContent = manualUnlock
+        ? "自動保護啟動中 · 點擊射擊鍵可快捷解除"
+        : (forceSec > 0 ? `強制保護啟動中（剩 ${forceSec}s）· 已鎖定開火與投擲` : "載具保護啟動中 · 已鎖定開火與投擲");
+    } else if (npcSafe && !inCustomRoom) {
+      shieldBanner.classList.remove("hidden");
+      shieldBanner.textContent = "NPC 對話／任務進行中 · PvP 免互射保護";
+    } else shieldBanner.classList.add("hidden");
+  }
+
+  updateMissionTrackerDom(now);
+  updateMissionBadgeDom(state);
+
+  const curW = getCurrentWeapon(), isLauncherMode = !state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(curW));
+  const btnFire = $("btn-fire");
+  if (btnFire) {
+    btnFire.classList.toggle("shield-unlock-mode", manualUnlock);
+    btnFire.classList.toggle("throw-mode", !manualUnlock && Boolean(state.heldThrowable));
+    btnFire.classList.toggle("rocket-mode", !manualUnlock && isLauncherMode);
+    if ($("fire-title")) $("fire-title").textContent = manualUnlock ? "解除保護" : (state.heldThrowable ? "THROW" : (isLauncherMode ? "LAUNCH" : "FIRE"));
+    const isPumpCanInterrupt = state.pumpReloadActive && state.reloadingUntil > now && (state.ammo[state.weaponIdx] || 0) >= 1;
+    const actionSubMap = {
+      plate: "換板中...",
+      gasmask_on: "戴面具中...",
+      gasmask_off: "脫面具中...",
+      filter_swap: "換濾毒罐...",
+    };
+    if ($("fire-sub")) {
+      $("fire-sub").textContent = manualUnlock
+        ? "點此關閉保護"
+        : (state.actionFx?.endAt > now ? (actionSubMap[state.actionFx.type] || "注射中...")
+          : (state.equipUntil > now ? "切槍中..."
+            : (isPumpCanInterrupt ? "點擊可開火"
+              : (state.reloadingUntil > now ? "換彈中..."
+                : (state.heldThrowable ? `${state.throwPreviewDist}m`
+                  : (isLauncherMode ? `${state.launcherPreviewDist}m` : (curW.auto ? "長按連發" : "單發點擊")))))));
+    }
+  }
+
+  const zoom = getCurrentZoom(), scopeBtn = $("btn-scope"), ironEligible = canUseIronSight(curW);
+  if (scopeBtn) {
+    if (ironEligible) {
+      scopeBtn.innerHTML = `${pxIconHtml("optic", 14)} ${state.ironSightActive ? "機瞄" : "1x"}`;
+      scopeBtn.disabled = Boolean(state.heldThrowable || state.riotActive);
+    } else {
+      scopeBtn.innerHTML = `${pxIconHtml("optic", 14)} ${curW.cat === "shotgun" ? "無鏡" : `${zoom}x`}`;
+      scopeBtn.disabled = curW.cat === "shotgun" || curW.scopes.length <= 1 || Boolean(state.heldThrowable);
+    }
+  }
+  $("scope-overlay")?.classList.toggle("hidden", zoom <= 1 || Boolean(state.ironSightActive) || state.vrMode);
+  if ($("scope-label")) $("scope-label").textContent = `${zoom}x`;
+
+  const ac = getAcLockState(), acBanner = $("ac-banner");
+  if (acBanner) { acBanner.classList.toggle("hidden", !ac.locked); acBanner.classList.toggle("danger", ac.locked); acBanner.textContent = ac.reason; }
+
+  const dgBanner = $("dungeon-banner");
+  if (dgBanner) {
+    dgBanner.classList.toggle("hidden", !(state.inDungeon && state.dungeon));
+    if (state.inDungeon && state.dungeon && $("dg-banner-text")) {
+      const dg = state.dungeon;
+      const aliveCnt = state.dungeonEnemies.filter((m) => m.hp > 0 && !m.isNest).length;
+      const tTag = (dg.teamCount || 1) > 1 ? ` · ${dg.teamCount}人` : "";
+      if (dg.modeId === "extraction") {
+        const cyc = getExtractionCycleInfo(now, dg.site?.id);
+        $("dg-banner-text").textContent = `[突圍] ${cyc.label}${tTag} · 無限回合 · 場上 ${aliveCnt} 隻${cyc.warnText ? ` · ${cyc.warnText}` : ""}`;
+      } else if (dg.modeId === "zombie") {
+        const nest = state.dungeonEnemies.find((m) => m && m.isNest && m.hp > 0);
+        const pMeta = NEST_PHASE_META[nest?.nestPhase || "dormant"] || NEST_PHASE_META.dormant;
+        const needK = nest?.unlockKills || FIXED_NEST_UNLOCK_KILLS;
+        const curK = Math.min(needK, Number(dg.sharedKills || 0));
+        const nestTxt = !nest
+          ? "母巢已擊破 · 爭奪戰利品箱"
+          : (nest.nestPhase === "dormant"
+            ? `母巢護膜無敵 (${curK}/${needK})`
+            : `${pMeta.label} · 母巢 HP ${Math.round(nest.hp)}/${Math.round(nest.maxHp)}`);
+        $("dg-banner-text").textContent = `[重度感染] ${dg.site?.name || "固定清剿"} [PvPvE] · ${nestTxt}`;
+      } else if (dg.modeId === "random_zombie") {
+        const goalK = Number(dg.site?.clearGoal || RANDOM_ZOMBIE_CLEAR_GOAL);
+        const curK = Math.min(goalK, Number(dg.sharedKills || 0));
+        const remTxt = fmtDuration(Math.max(0, (dg.site?.expiresAt || now) - now));
+        $("dg-banner-text").textContent = `[輕度感染] 12H 合作清剿 [1.5km 禁PvP] · 進度 ${curK}/${goalK} · 貢獻 ${dg.myContribScore || 0} 分 · 剩 ${remTxt}`;
+      } else {
+        $("dg-banner-text").textContent = `${dg.variant.label}${tTag} · 第 ${dg.wave}/${dg.maxWaves === Infinity ? "∞" : dg.maxWaves} 波 · 剩 ${aliveCnt} 隻`;
+      }
+    }
+  }
+
+  // 副本倒地 30% 純遊戲幣廣告領回按鈕預估金額同步
+  const recBtn = $("btn-dg-wipe-recover");
+  if (recBtn && state.inDungeon && state.dungeon?.spectating) {
+    const isTest = Boolean(state.dungeon.site?.isTest);
+    const salvage = isTest ? 0 : getDungeonDeathSalvageCoins(state, now);
+    recBtn.classList.toggle("hidden", isTest);
+    recBtn.textContent = salvage > 0
+      ? `觀看廣告領取 30% 收益 (+${salvage} 遊戲幣)`
+      : "觀看廣告領取 30% 遊戲幣收益";
+  }
+
+  const isDeadPvp = !state.inDungeon && (state.manualRevivePending || now < state.deadUntil);
+  const isTauntPreview = now < (state.tauntPreviewUntil || 0);
+  $("death-overlay")?.classList.toggle("hidden", !isDeadPvp && !isTauntPreview);
+  const manBtn = $("btn-manual-revive");
+  if (isDeadPvp) {
+    const cdLeftMs = Math.max(0, (state.deadUntil || 0) - now);
+    const cdSec = Math.ceil(cdLeftMs / 1000);
+    if ($("death-timer")) $("death-timer").textContent = cdLeftMs > 0 ? fmtMMSS(cdLeftMs) : "已就緒（請手動點擊復活）";
+    if (manBtn) {
+      manBtn.disabled = cdLeftMs > 0;
+      manBtn.textContent = cdLeftMs > 0 ? `復活冷卻中（${cdSec}s）` : "立即復活";
+    }
+  } else if (isTauntPreview) {
+    if ($("death-timer")) $("death-timer").textContent = "預覽中";
+    if (manBtn) { manBtn.disabled = true; manBtn.textContent = "預覽中"; }
+  }
+
+  updateStashCoinBankUi();
+
+  const dgStats = getDungeonStats();
+  if ($("set-geo-region")) {
+    const rCode = getCountryFlag(state.countryCode);
+    $("set-geo-region").textContent = `[${rCode}] ${state.countryName || state.countryCode || "解析中"} · ${getContinentLabel(state.continent)} · 網格 ${state.geoCell || "--"} (11km九宮格)`;
+  }
+  if ($("set-dg-status")) $("set-dg-status").textContent = `${dgStats.osmStatus} · ${getBuildingScanStatus()} · 載具 ${dgStats.v9Vehicles} / NPC ${dgStats.v9Npcs} / 寶箱 ${dgStats.v9Crates}`;
+  if ($("set-dem-elev")) $("set-dem-elev").textContent = Number.isFinite(state.groundElev) ? `海拔 ${state.groundElev.toFixed(1)} m（背景快取）` : "偵測中…";
+  if ($("set-ac-speed")) $("set-ac-speed").textContent = `${Math.round(state.speedKmh)} km/h (${state.moveState})`;
+  if ($("set-ac-status")) $("set-ac-status").textContent = state.lastSyncErr ? `同步異常 (${state.lastSyncErr})` : (ac.locked ? "載具保護中 (40~180)" : `正常（違規 ${state.acViolations}/${MAX_AC_VIOLATIONS}）`);
+  if ($("set-ac-clock")) $("set-ac-clock").textContent = `${state.clockOffsetMs >= 0 ? "+" : ""}${state.clockOffsetMs} ms`;
+  if ($("stat-skipped")) $("stat-skipped").textContent = String(state.syncSkipped);
+  if ($("stat-batched")) $("stat-batched").textContent = String(state.hitBatched);
+  if ($("stat-gps-drop")) $("stat-gps-drop").textContent = String(state.gpsDropped);
+  if ($("set-sensor-src")) $("set-sensor-src").textContent = state.sensorSrc;
+  if ($("set-account-info")) $("set-account-info").textContent = `${state.codename} (${state.isGoogle ? "Google 綁定" : "遊客"}${state.isDevChen ? " · Chen Dev" : ""})`;
+  if ($("rng-compass")) $("rng-compass").value = String(Math.round(state.compassOffset));
+  if ($("compass-val")) $("compass-val").textContent = `${Math.round(state.compassOffset)}°`;
+  updateGamepadStatusDom();
+  updatePartyHud(state, ACTIVE_WINDOW_MS, now);
+}
