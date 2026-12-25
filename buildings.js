@@ -1,14 +1,16 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 即時 OSM 建築物輪廓、樓層快取與戶外建築掩護 AI 模組 (buildings.js)
-// 1. 透過 Overpass API 抓取玩家半徑 320m 內的建築多邊形、名稱與地上／地下樓層標籤
-// 2. 新增 findNearestBuilding 與 computeBuildingRearCoverPoint，供戶外副本敵軍 AI 躲在建築物後方使用
-// 3. 完整保留 map.js（戰術大地圖）、radar.js（圓形雷達）與 isPointInsideAnyBuilding 避障介面
+// GLOBAL AR HUNT V11.5 - 即時 OSM 建築物輪廓、樓層快取與戶外建築掩護 AI 模組 (buildings.js)
+// 1. 透過 Overpass API 抓取玩家半徑 320m 內的建築多邊形、名稱、預估半徑與地上／地下樓層標籤
+// 2. 預計算建築半徑 (radiusM) 與快速包圍盒過濾，加速戶外副本敵軍 AI 建築掩護點計算與避障查詢
+// 3. 加入 Overpass 失敗 25 秒退避冷卻，避免行動端網路不穩時重複打爆 API 造成耗電
+// 4. 完整保留 map.js（戰術大地圖）、radar.js（圓形雷達）與 isPointInsideAnyBuilding 避障介面
 // ==========================================================
-import { distMeters, bearingDeg, offsetLatLng, normDeg, clamp } from "./utils.js?v=9.0";
+import { distMeters, bearingDeg, offsetLatLng, normDeg, clamp } from "./utils.js?v=11.5";
 
 export const BUILDING_SCAN_RADIUS_M = 320;
 const REFETCH_MOVE_M = 120;
 const REFETCH_COOLDOWN_MS = 45 * 1000;
+const FAIL_BACKOFF_MS = 25 * 1000;
 const MAX_BUILDINGS = 320;
 
 const OVERPASS_ENDPOINTS = [
@@ -22,6 +24,7 @@ const cacheState = {
   lastLat: null,
   lastLng: null,
   lastFetchAt: 0,
+  lastFailAt: 0,
   fetching: false,
   statusText: "尚未掃描建物",
 };
@@ -84,9 +87,18 @@ function parseFloorInfo(tags) {
   return { levels, underground, estimated, label };
 }
 
+function computePolygonRadiusM(centerLat, centerLng, pts) {
+  let maxR = 4;
+  for (let i = 0; i < pts.length; i++) {
+    const r = distMeters(centerLat, centerLng, pts[i][0], pts[i][1]);
+    if (r > maxR) maxR = r;
+  }
+  return Number(clamp(maxR, 4, 24).toFixed(1));
+}
+
 function parseOverpassBuildings(elements, refLat, refLng) {
   if (!Array.isArray(elements)) return [];
-  const out = [];
+  const ranked = [];
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
@@ -125,33 +137,36 @@ function parseOverpassBuildings(elements, refLat, refLng) {
     const floor = parseFloorInfo(tags);
     const name = String(tags["name:zh"] || tags.name || "").trim().slice(0, 18);
 
-    out.push({
-      id: `b_${el.id}`,
-      name,
-      buildingType: String(tags.building || "yes"),
-      levels: floor.levels,
-      underground: floor.underground,
-      levelsEstimated: floor.estimated,
-      floorLabel: floor.label,
-      centerLat,
-      centerLng,
-      minLat,
-      maxLat,
-      minLng,
-      maxLng,
-      polygon: pts,
-      _dist: dist,
+    ranked.push({
+      dist,
+      item: {
+        id: `b_${el.id}`,
+        name,
+        buildingType: String(tags.building || "yes"),
+        levels: floor.levels,
+        underground: floor.underground,
+        levelsEstimated: floor.estimated,
+        floorLabel: floor.label,
+        centerLat,
+        centerLng,
+        radiusM: computePolygonRadiusM(centerLat, centerLng, pts),
+        minLat,
+        maxLat,
+        minLng,
+        maxLng,
+        polygon: pts,
+      },
     });
   }
 
-  out.sort((a, b) => a._dist - b._dist);
-  return out.slice(0, MAX_BUILDINGS);
+  ranked.sort((a, b) => a.dist - b.dist);
+  return ranked.slice(0, MAX_BUILDINGS).map((r) => r.item);
 }
 
 function makeGridCacheKey(lat, lng) {
   const gx = Math.round(lat * 400);
   const gy = Math.round(lng * 400);
-  return `ar_bld_v1_${gx}_${gy}`;
+  return `ar_bld_v115_${gx}_${gy}`;
 }
 
 async function fetchFromOverpass(query) {
@@ -182,6 +197,9 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
   const now = Date.now();
 
   if (cacheState.fetching) return cacheState.buildings;
+  if (!force && cacheState.lastFailAt > 0 && (now - cacheState.lastFailAt) < FAIL_BACKOFF_MS) {
+    return cacheState.buildings;
+  }
   if (!force && cacheState.lastLat != null && cacheState.lastLng != null) {
     const movedM = distMeters(cacheState.lastLat, cacheState.lastLng, lat, lng);
     if (movedM < REFETCH_MOVE_M && (now - cacheState.lastFetchAt) < REFETCH_COOLDOWN_MS) {
@@ -221,6 +239,7 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
       cacheState.lastLat = lat;
       cacheState.lastLng = lng;
       cacheState.lastFetchAt = Date.now();
+      cacheState.lastFailAt = 0;
       const withFloor = parsed.filter((b) => b.floorLabel).length;
       cacheState.statusText = `已載入 ${parsed.length} 棟建物（含樓層 ${withFloor} 棟）`;
       try {
@@ -228,6 +247,7 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
       } catch (_) {}
       notifyListeners();
     } else {
+      cacheState.lastFailAt = Date.now();
       cacheState.statusText = "建物圖資暫時忙碌（維持原圖層）";
     }
   } finally {
@@ -249,26 +269,34 @@ function pointInPoly(lat, lng, poly) {
   return inside;
 }
 
-// ── 供 V11 戶外喪屍避障與室內外判定共用 ──
+// ── 供戶外喪屍避障、道路生怪過濾與室內外判定共用 ──
 export function isPointInsideAnyBuilding(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   const list = cacheState.buildings;
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
-    if (lat < b.minLat || lat > b.maxLat || lng < b.minLng || lng > b.maxLng) continue;
-    if (pointInPoly(lat, lng, b.polygon)) return b;
+    if (!b || lat < b.minLat || lat > b.maxLat || lng < b.minLng || lng > b.maxLng) continue;
+    if (Array.isArray(b.polygon) && pointInPoly(lat, lng, b.polygon)) return b;
   }
   return null;
 }
 
-// ── V11 尋找附近建築物 ──
+// ── 尋找附近建築物（含粗略經緯度包圍盒預濾） ──
 export function findNearestBuilding(lat, lng, maxDistM = 36) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   const list = cacheState.buildings;
   if (!Array.isArray(list) || list.length === 0) return null;
+
+  const degLatPad = maxDistM / 111000 + 0.0002;
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  const degLngPad = maxDistM / (111000 * cosLat) + 0.0002;
+
   let best = null;
   let bestDist = maxDistM;
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
     if (!b || !Number.isFinite(b.centerLat) || !Number.isFinite(b.centerLng)) continue;
+    if (Math.abs(b.centerLat - lat) > degLatPad || Math.abs(b.centerLng - lng) > degLngPad) continue;
     const d = distMeters(lat, lng, b.centerLat, b.centerLng);
     if (d <= bestDist) {
       bestDist = d;
@@ -278,21 +306,15 @@ export function findNearestBuilding(lat, lng, maxDistM = 36) {
   return best;
 }
 
-// ── V11 計算「建築物背對玩家後方」的掩護點（供戶外副本敵軍 AI 躲避使用） ──
+// ── 計算「建築物背對玩家後方」的掩護點（供戶外副本敵軍 AI 躲避使用） ──
 export function computeBuildingRearCoverPoint(mobLat, mobLng, tgtLat, tgtLng, maxSearchDistM = 36) {
   const found = findNearestBuilding(mobLat, mobLng, maxSearchDistM);
   if (!found?.building) return null;
   const b = found.building;
 
-  let approxRadiusM = 8;
-  if (Array.isArray(b.polygon) && b.polygon.length > 0) {
-    let maxR = 4;
-    for (let i = 0; i < b.polygon.length; i++) {
-      const r = distMeters(b.centerLat, b.centerLng, b.polygon[i][0], b.polygon[i][1]);
-      if (r > maxR) maxR = r;
-    }
-    approxRadiusM = clamp(maxR, 4, 24);
-  }
+  const approxRadiusM = Number.isFinite(b.radiusM)
+    ? clamp(b.radiusM, 4, 24)
+    : (Array.isArray(b.polygon) && b.polygon.length > 0 ? computePolygonRadiusM(b.centerLat, b.centerLng, b.polygon) : 8);
 
   const awayFromPlayerBear = bearingDeg(tgtLat, tgtLng, b.centerLat, b.centerLng);
   const candidateOffsets = [0, 28, -28, 52, -52];
