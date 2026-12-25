@@ -88,8 +88,53 @@ let ctx = {
 let armoryFilterCat = "all";
 let workbenchWeaponCat = "all";
 let workbenchAttSlot = "all";
+let pendingWbAttEnsureVisible = false;
 let selectedModWeaponId = "";
 let weaponStonePicks = Object.create(null);
+
+// ── 橫式分頁條捲動記憶（避免點擊分類重繪後跳回第一格） ──
+const tabScrollCache = {
+  armory: 0,
+  wbWeapons: 0,
+  wbAtts: 0,
+};
+
+function saveTabBarScroll(container, key) {
+  const prevBar = container?.querySelector?.(`.h-scroll-tabs[data-scroll-key="${key}"]`);
+  if (prevBar) tabScrollCache[key] = prevBar.scrollLeft || 0;
+}
+
+function restoreTabBarScroll(bar, key, ensureActiveVisible = false) {
+  if (!bar) return;
+  bar.dataset.scrollKey = key;
+  bar.addEventListener("scroll", () => {
+    tabScrollCache[key] = bar.scrollLeft || 0;
+  }, { passive: true });
+
+  const applyPos = () => {
+    bar.style.scrollBehavior = "auto";
+    bar.scrollLeft = Math.max(0, Number(tabScrollCache[key] || 0));
+    if (ensureActiveVisible && bar.clientWidth > 0) {
+      const act = bar.querySelector(".style-pill.active");
+      if (act) {
+        const left = act.offsetLeft;
+        const right = left + act.offsetWidth;
+        const viewL = bar.scrollLeft;
+        const viewR = viewL + bar.clientWidth;
+        if (left < viewL) bar.scrollLeft = Math.max(0, left - 12);
+        else if (right > viewR) bar.scrollLeft = Math.max(0, right - bar.clientWidth + 12);
+        tabScrollCache[key] = bar.scrollLeft;
+      }
+    }
+  };
+
+  applyPos();
+  requestAnimationFrame(() => {
+    if (!bar.isConnected) return;
+    applyPos();
+    bar.style.scrollBehavior = "";
+  });
+}
 
 export function initArmoryUi(options) {
   ctx = { ...ctx, ...options };
@@ -412,6 +457,7 @@ function renderWeaponModModal() {
       </div>`;
     sec.querySelector(".js-slot-go-wb")?.addEventListener("click", () => {
       workbenchAttSlot = slotKey;
+      pendingWbAttEnsureVisible = true;
       ctx.openBagModal("workbench", "attachment");
     });
 
@@ -500,6 +546,7 @@ export function renderArmoryModal() {
 
   const list = $("armory-list");
   if (!list) return;
+  saveTabBarScroll(list, "armory");
   list.innerHTML = "";
 
   if (roomLocked) {
@@ -543,10 +590,15 @@ export function renderArmoryModal() {
     b.type = "button";
     b.className = "style-pill" + (armoryFilterCat === c.id ? " active" : "");
     b.textContent = `${c.label}(${cnt})`;
-    b.addEventListener("click", () => { armoryFilterCat = c.id; renderArmoryModal(); });
+    b.addEventListener("click", () => {
+      tabScrollCache.armory = bar.scrollLeft || 0;
+      armoryFilterCat = c.id;
+      renderArmoryModal();
+    });
     bar.appendChild(b);
   });
   list.appendChild(bar);
+  restoreTabBarScroll(bar, "armory", false);
 
   const filtered = (armoryFilterCat === "all" ? ownedCatalog : ownedCatalog.filter((w) => w.cat === armoryFilterCat))
     .slice()
@@ -646,6 +698,7 @@ export function renderWorkbenchWeapons(container) {
     return `T${t}:<b>${sum}</b>`;
   }).join(" ");
 
+  saveTabBarScroll(container, "wbWeapons");
   container.innerHTML = "";
 
   const resBar = document.createElement("div");
@@ -699,10 +752,15 @@ export function renderWorkbenchWeapons(container) {
     b.type = "button";
     b.className = "style-pill" + (workbenchWeaponCat === c.id ? " active" : "");
     b.textContent = `${c.label}(${cnt})`;
-    b.addEventListener("click", () => { workbenchWeaponCat = c.id; refresh(); });
+    b.addEventListener("click", () => {
+      tabScrollCache.wbWeapons = bar.scrollLeft || 0;
+      workbenchWeaponCat = c.id;
+      refresh();
+    });
     bar.appendChild(b);
   });
   container.appendChild(bar);
+  restoreTabBarScroll(bar, "wbWeapons", false);
 
   const filtered = (workbenchWeaponCat === "all" ? unownedCatalog : unownedCatalog.filter((w) => w.cat === workbenchWeaponCat))
     .slice()
@@ -801,6 +859,7 @@ export function renderWorkbenchAttachments(container) {
     return `T${t}:<b>${sum}</b>`;
   }).join(" ");
 
+  saveTabBarScroll(container, "wbAtts");
   container.innerHTML = "";
 
   const resBar = document.createElement("div");
@@ -838,10 +897,17 @@ export function renderWorkbenchAttachments(container) {
     b.type = "button";
     b.className = "style-pill" + (workbenchAttSlot === sc.id ? " active" : "");
     b.textContent = `${sc.icon} ${sc.label}(${cnt})`;
-    b.addEventListener("click", () => { workbenchAttSlot = sc.id; refresh(); });
+    b.addEventListener("click", () => {
+      tabScrollCache.wbAtts = slotBar.scrollLeft || 0;
+      workbenchAttSlot = sc.id;
+      refresh();
+    });
     slotBar.appendChild(b);
   });
   container.appendChild(slotBar);
+  const ensureAttVis = pendingWbAttEnsureVisible;
+  pendingWbAttEnsureVisible = false;
+  restoreTabBarScroll(slotBar, "wbAtts", ensureAttVis);
 
   const filtered = (workbenchAttSlot === "all" ? unownedAtts : unownedAtts.filter((a) => a.slot === workbenchAttSlot))
     .slice()
