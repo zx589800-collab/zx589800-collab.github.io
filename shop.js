@@ -129,12 +129,25 @@ let exchangeListings = [];
 let lotteryPoolState = { month: "", coinsPool: 0, ticketHolders: [], winners: [] };
 let unsubExchange = null;
 let unsubLottery = null;
+let exchangeBusy = false;
+const claimingSoldIds = new Set();
 
 const nowMs = () => (deps?.now ? deps.now() : Date.now());
 
+function isShopModalVisible() {
+  const m = $("modal-shop");
+  return Boolean(m && !m.classList.contains("hidden"));
+}
+
+function isShopInputFocused() {
+  const m = $("modal-shop");
+  const act = typeof document !== "undefined" ? document.activeElement : null;
+  return Boolean(m && act && m.contains(act) && /^(INPUT|TEXTAREA|SELECT)$/i.test(act.tagName));
+}
+
 function isTradeBlockedInDungeon(st) {
-  if (st?.inDungeon) {
-    deps?.showToast?.("🚫 副本與突圍進行中嚴禁購買或販售物品，請先撤離！", 2000);
+  if (st?.inDungeon || st?.customRoomId) {
+    deps?.showToast?.("🚫 副本、突圍與對戰房進行中嚴禁購買或販售物品，請先撤離或離房！", 2000);
     return true;
   }
   return false;
@@ -159,6 +172,7 @@ export function refundLegacyReviveTickets(st, silent = false) {
   if (!st.devTestMode) {
     st.points = Math.max(0, Number(st.points || 0)) + refundPts;
   }
+  deps?.captureAcLedger?.();
   const noteEl = $("shop-revive-refund-note");
   if (noteEl) {
     noteEl.textContent = `💰 已將下架的 ${legacyCount} 張舊復活卷 1:1 折現退還 +${refundPts} 榮譽幣`;
@@ -384,6 +398,7 @@ export function sellAllLootInShop(bonusMult = 1) {
   const count = sellable.reduce((s, it) => s + Math.max(1, Number(it?.count || 1)), 0);
   st.lootBag = bag.filter((it) => isProtectedWearableLoot(it));
   if (!st.devTestMode) st.coins = (st.coins || 0) + earned;
+  deps.captureAcLedger?.();
   deps.playTone?.("loot");
   const bonusTag = skinBonus > 0 ? `（含造型 +${Math.round(skinBonus * 100)}%）` : "";
   deps.showToast(`💰 已出售 ${count} 件戰利品／雜物！${st.devTestMode ? "（測試模式無限信用）" : `獲得 ＋${earned} 戰爭信用${bonusTag}`}`, 2000);
@@ -418,6 +433,7 @@ function buyReviveSyringe() {
   if ((st.quickSupplies.reviveSyringe || 0) < REVIVE_SYRINGE_QUOTA_MAX) {
     refillReviveSyringeFromBag(st, 1);
   }
+  deps.captureAcLedger?.();
   deps.playTone?.("hit");
   deps.showToast(
     `💉 已購入復活針 x1（配額 ${st.quickSupplies.reviveSyringe}/${REVIVE_SYRINGE_QUOTA_MAX} · 包包 ${st.inv.reviveSyringe} · 0kg）`,
@@ -446,6 +462,7 @@ function buyThrowableItem(tItem) {
     st.coins -= tItem.price;
   }
   st.inv[tItem.id] = (st.inv[tItem.id] || 0) + 1;
+  deps.captureAcLedger?.();
   deps.playTone?.("hit");
   deps.showToast(`${tItem.icon} 已取得 ${tItem.name} x1（背包持有 ${st.inv[tItem.id]}/${maxStack}${st.devTestMode ? " · 測試免費" : ""}）`, 1700);
   renderShopModal();
@@ -475,6 +492,7 @@ function buyAmmoPack(ammoItem) {
     st.ammoReserve = st.ammoReserve || {};
     st.ammoReserve[ammoItem.id] = Math.min(maxStack, (st.ammoReserve[ammoItem.id] || 0) + ammoItem.rounds);
   }
+  deps.captureAcLedger?.();
   deps.playTone?.("hit");
   deps.showToast(`🔫 已取得 ${ammoItem.name}${st.devTestMode ? "（測試免費）" : ""}`, 1500);
   renderShopModal();
@@ -504,6 +522,7 @@ async function buyMonthlyLotteryTicket() {
   }
   st.coins -= LOTTERY_TICKET_PRICE;
   st.lotteryTicketMonth = monthKey;
+  deps.captureAcLedger?.();
   await addLotteryPoolTicketAndCoins(monthKey, st.uid, st.codename, LOTTERY_TICKET_PRICE);
   deps.playTone?.("loot");
   deps.showToast(`🎟️ 已購入 ${monthKey} 月度續獎池彩券！（0 kg；月底抽出 3 名平分獎池）`, 2600);
@@ -513,7 +532,7 @@ async function buyMonthlyLotteryTicket() {
 }
 
 // ==========================================================
-// V11 交易所與月度續獎池（支援 Firestore 雲端同步＋本機備援）
+// V11 交易所與月度續獎池（支援 Firestore 雲端同步＋賣家安全自助領款＋本機備援）
 // ==========================================================
 function loadLocalExchangeState() {
   try {
@@ -558,6 +577,43 @@ async function addLotteryPoolTicketAndCoins(monthKey, uid, codename, addCoins = 
   }
 }
 
+// ── 賣家端安全領取已成交但尚未入帳的交易所款項（由賣家自己寫入 players/{uid}，符合 Firestore 規則） ──
+async function claimSoldExchangePayouts(db, fb, soldList) {
+  const st = deps?.getState?.();
+  if (!st || !st.uid || st.devTestMode || !db || !fb?.doc || !fb?.setDoc) return;
+  if (!Array.isArray(soldList) || soldList.length === 0) return;
+
+  for (const ls of soldList) {
+    if (!ls?.id || ls.sellerUid !== st.uid || ls.status !== "sold" || ls.sellerPaid === true) continue;
+    if (claimingSoldIds.has(ls.id)) continue;
+    claimingSoldIds.add(ls.id);
+    try {
+      await fb.setDoc(fb.doc(db, "exchange_listings", ls.id), {
+        sellerPaid: true,
+        sellerPaidAt: nowMs(),
+      }, { merge: true });
+
+      const isHonor = ls.currency === "honor";
+      const sellerNet = Math.max(1, Math.floor(Number(ls.price || 0) * (1 - EXCHANGE_TAX_RATE)));
+      if (isHonor) {
+        st.points = Math.max(0, Number(st.points || 0)) + sellerNet;
+      } else {
+        st.coins = Math.max(0, Number(st.coins || 0)) + sellerNet;
+      }
+      deps.captureAcLedger?.();
+      deps.playTone?.("loot");
+      deps.showToast?.(
+        `💰 交易所售出【${ls.name || "物品"}】！實得 ＋${sellerNet} ${isHonor ? "榮譽幣" : "戰爭信用"}（已自動入帳）`,
+        2800
+      );
+      deps.updateHudDom?.();
+      deps.syncSelf?.(true);
+    } catch (_) {
+      claimingSoldIds.delete(ls.id);
+    }
+  }
+}
+
 export function attachExchangeListeners(db, fb) {
   detachExchangeListeners();
   loadLocalExchangeState();
@@ -565,13 +621,31 @@ export function attachExchangeListeners(db, fb) {
   try {
     unsubExchange = fb.onSnapshot(fb.collection(db, "exchange_listings"), (snap) => {
       const list = [];
+      const unpaidSoldMine = [];
+      const myUid = deps?.getState?.()?.uid || "";
       snap.forEach((docSnap) => {
         const d = docSnap.data();
-        if (d && d.status === "open") list.push({ id: docSnap.id, ...d });
+        if (!d) return;
+        if (d.status === "open") {
+          list.push({ id: docSnap.id, ...d });
+        } else if (d.status === "sold" && myUid && d.sellerUid === myUid && d.sellerPaid !== true) {
+          unpaidSoldMine.push({ id: docSnap.id, ...d });
+        }
       });
       list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       exchangeListings = list;
-      if (currentTab === "exchange") renderExchangePanel();
+
+      if (unpaidSoldMine.length > 0) {
+        claimSoldExchangePayouts(db, fb, unpaidSoldMine);
+      }
+
+      if (isShopModalVisible() && currentTab === "exchange") {
+        if (isShopInputFocused()) {
+          renderExchangeListOnly();
+        } else {
+          renderExchangePanel();
+        }
+      }
     }, () => {});
 
     const mKey = getMonthKey();
@@ -584,7 +658,19 @@ export function attachExchangeListeners(db, fb) {
           ticketHolders: Array.isArray(d.ticketHolders) ? d.ticketHolders : [],
           winners: Array.isArray(d.winners) ? d.winners : [],
         };
-        if (currentTab === "exchange" || currentTab === "coins") renderShopModal();
+        if (!isShopModalVisible()) return;
+        if (currentTab === "exchange") {
+          if (isShopInputFocused()) {
+            const pc = $("ex-pool-coins");
+            const ph = $("ex-pool-holders");
+            if (pc) pc.textContent = String(lotteryPoolState.coinsPool || 0);
+            if (ph) ph.textContent = `(${lotteryPoolState.ticketHolders.length} 人參與)`;
+          } else {
+            renderExchangePanel();
+          }
+        } else if (currentTab === "coins") {
+          renderShopModal();
+        }
       }
     }, () => {});
   } catch (_) {}
@@ -634,7 +720,7 @@ function getSellableItemsForExchange(st) {
 
 async function listItemOnExchange(selItem, currency, rawPrice) {
   const st = deps.getState();
-  if (!selItem || isTradeBlockedInDungeon(st)) return;
+  if (!selItem || exchangeBusy || isTradeBlockedInDungeon(st)) return;
   if (st.devTestMode) {
     deps.showToast("🛠️ 測試者模式關閉後再上架正式交易所，以免影響正式經濟", 2000);
     return;
@@ -652,49 +738,55 @@ async function listItemOnExchange(selItem, currency, rawPrice) {
     return;
   }
 
-  if (selItem.itemKind === "craftPart") {
-    if ((st.craftParts?.[selItem.itemId] || 0) <= 0) return;
-    st.craftParts[selItem.itemId] -= 1;
-  } else if (selItem.itemKind === "blueprint") {
-    if ((st.tierBlueprints?.[selItem.itemId] || 0) <= 0) return;
-    st.tierBlueprints[selItem.itemId] -= 1;
-  } else if (selItem.itemKind === "loot") {
-    const idx = Number(selItem.itemId);
-    const entry = st.lootBag?.[idx];
-    if (!entry) return;
-    if ((entry.count || 1) > 1) entry.count -= 1;
-    else st.lootBag.splice(idx, 1);
+  exchangeBusy = true;
+  try {
+    if (selItem.itemKind === "craftPart") {
+      if ((st.craftParts?.[selItem.itemId] || 0) <= 0) return;
+      st.craftParts[selItem.itemId] -= 1;
+    } else if (selItem.itemKind === "blueprint") {
+      if ((st.tierBlueprints?.[selItem.itemId] || 0) <= 0) return;
+      st.tierBlueprints[selItem.itemId] -= 1;
+    } else if (selItem.itemKind === "loot") {
+      const idx = Number(selItem.itemId);
+      const entry = st.lootBag?.[idx];
+      if (!entry) return;
+      if ((entry.count || 1) > 1) entry.count -= 1;
+      else st.lootBag.splice(idx, 1);
+    }
+
+    const listing = {
+      id: `ex_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      sellerUid: st.uid, sellerName: st.codename || "特勤",
+      itemKind: selItem.itemKind, itemId: selItem.itemId, tier: selItem.tier,
+      icon: selItem.icon, name: selItem.name,
+      raw: selItem.raw ? { ...selItem.raw, count: 1 } : null,
+      currency: isHonor ? "honor" : "coins", price, status: "open", sellerPaid: false, createdAt: nowMs(),
+    };
+
+    const db = deps?.getDb?.();
+    const fb = deps?.getFb?.();
+    if (db && fb?.doc && fb?.setDoc) {
+      try { await fb.setDoc(fb.doc(db, "exchange_listings", listing.id), listing); }
+      catch (_) { exchangeListings.unshift(listing); saveLocalExchangeState(); }
+    } else {
+      exchangeListings.unshift(listing);
+      saveLocalExchangeState();
+    }
+
+    deps.captureAcLedger?.();
+    deps.playTone?.("hit");
+    deps.showToast(`⚖️ 已上架【${listing.name}】售價 ${price} ${isHonor ? "榮譽幣" : "戰爭信用"}（成交實得 90%）`, 2200);
+    renderExchangePanel();
+    deps.updateHudDom?.();
+    deps.syncSelf?.(true);
+  } finally {
+    exchangeBusy = false;
   }
-
-  const listing = {
-    id: `ex_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    sellerUid: st.uid, sellerName: st.codename || "特勤",
-    itemKind: selItem.itemKind, itemId: selItem.itemId, tier: selItem.tier,
-    icon: selItem.icon, name: selItem.name,
-    raw: selItem.raw ? { ...selItem.raw, count: 1 } : null,
-    currency: isHonor ? "honor" : "coins", price, status: "open", createdAt: nowMs(),
-  };
-
-  const db = deps?.getDb?.();
-  const fb = deps?.getFb?.();
-  if (db && fb?.doc && fb?.setDoc) {
-    try { await fb.setDoc(fb.doc(db, "exchange_listings", listing.id), listing); }
-    catch (_) { exchangeListings.unshift(listing); saveLocalExchangeState(); }
-  } else {
-    exchangeListings.unshift(listing);
-    saveLocalExchangeState();
-  }
-
-  deps.playTone?.("hit");
-  deps.showToast(`⚖️ 已上架【${listing.name}】售價 ${price} ${isHonor ? "榮譽幣" : "戰爭信用"}（成交實得 90%）`, 2200);
-  renderExchangePanel();
-  deps.updateHudDom?.();
-  deps.syncSelf?.(true);
 }
 
 async function buyExchangeListing(listing) {
   const st = deps.getState();
-  if (!listing || listing.status !== "open" || isTradeBlockedInDungeon(st)) return;
+  if (!listing || listing.status !== "open" || exchangeBusy || isTradeBlockedInDungeon(st)) return;
   const isHonor = listing.currency === "honor";
 
   if (listing.sellerUid === st.uid) {
@@ -708,84 +800,131 @@ async function buyExchangeListing(listing) {
 
   if (isHonor) {
     if ((st.points || 0) < listing.price) { deps.showToast(`🏆 榮譽幣不足（需要 ${listing.price} 榮譽幣）`, 1600); return; }
-    st.points -= listing.price;
   } else {
     if ((st.coins || 0) < listing.price) { deps.showToast(`🪙 戰爭信用不足（需要 ${listing.price} 幣）`, 1600); return; }
-    st.coins -= listing.price;
   }
 
-  if (listing.itemKind === "craftPart") {
-    st.craftParts = st.craftParts || {};
-    st.craftParts[listing.itemId] = (st.craftParts[listing.itemId] || 0) + 1;
-  } else if (listing.itemKind === "blueprint") {
-    st.tierBlueprints = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
-    st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
-  } else if (listing.itemKind === "loot") {
-    st.lootBag = st.lootBag || [];
-    const baseLoot = listing.raw
-      ? { ...listing.raw }
-      : { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3, count: 1 };
-    if (isHonor) { baseLoot.boughtWithHonor = true; baseLoot.noDrop = true; }
-    st.lootBag.push(baseLoot);
-  }
-
-  const sellerNet = Math.max(1, Math.floor(listing.price * (1 - EXCHANGE_TAX_RATE)));
-  const taxRaw = Math.max(1, listing.price - sellerNet);
-  const taxToPoolCoins = isHonor ? taxRaw * HONOR_TO_COINS_RATE : taxRaw;
-  await addLotteryPoolTicketAndCoins(getMonthKey(), null, null, taxToPoolCoins);
-
-  const db = deps?.getDb?.();
-  const fb = deps?.getFb?.();
-  if (db && fb?.doc && fb?.setDoc) {
-    try {
-      await fb.setDoc(fb.doc(db, "exchange_listings", listing.id), { status: "sold", buyerUid: st.uid, soldAt: nowMs() }, { merge: true });
-      if (fb.increment && listing.sellerUid) {
-        const payField = isHonor ? { points: fb.increment(sellerNet) } : { coins: fb.increment(sellerNet) };
-        await fb.setDoc(fb.doc(db, "players", listing.sellerUid), payField, { merge: true });
+  exchangeBusy = true;
+  try {
+    const db = deps?.getDb?.();
+    const fb = deps?.getFb?.();
+    if (db && fb?.doc && fb?.setDoc) {
+      const ref = fb.doc(db, "exchange_listings", listing.id);
+      if (fb.getDoc) {
+        try {
+          const fresh = await fb.getDoc(ref);
+          if (!fresh.exists() || fresh.data()?.status !== "open") {
+            exchangeListings = exchangeListings.filter((x) => x.id !== listing.id);
+            deps.showToast("⚠️ 此商品剛剛已被其他玩家買走或下架", 1800);
+            renderExchangePanel();
+            return;
+          }
+        } catch (_) {}
       }
-    } catch (_) {}
-  } else {
-    exchangeListings = exchangeListings.filter((x) => x.id !== listing.id);
-    saveLocalExchangeState();
-  }
+      try {
+        await fb.setDoc(ref, {
+          status: "sold",
+          buyerUid: st.uid,
+          soldAt: nowMs(),
+          sellerPaid: false,
+        }, { merge: true });
+      } catch (_) {
+        deps.showToast("⚠️ 購買失敗：商品可能已被搶購或雲端權限不足", 2000);
+        return;
+      }
+    } else {
+      exchangeListings = exchangeListings.filter((x) => x.id !== listing.id);
+      saveLocalExchangeState();
+    }
 
-  deps.playTone?.("loot");
-  deps.showToast(`✅ 交易成功！獲得【${listing.name}】（10% 抽成 ＋${taxToPoolCoins} 幣已匯入月度續獎池）`, 2400);
-  renderExchangePanel();
-  deps.updateHudDom?.();
-  deps.syncSelf?.(true);
+    if (isHonor) st.points -= listing.price;
+    else st.coins -= listing.price;
+
+    if (listing.itemKind === "craftPart") {
+      st.craftParts = st.craftParts || {};
+      st.craftParts[listing.itemId] = (st.craftParts[listing.itemId] || 0) + 1;
+    } else if (listing.itemKind === "blueprint") {
+      st.tierBlueprints = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+      st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
+    } else if (listing.itemKind === "loot") {
+      st.lootBag = st.lootBag || [];
+      const baseLoot = listing.raw
+        ? { ...listing.raw }
+        : { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3, count: 1 };
+      if (isHonor) { baseLoot.boughtWithHonor = true; baseLoot.noDrop = true; }
+      st.lootBag.push(baseLoot);
+    }
+
+    exchangeListings = exchangeListings.filter((x) => x.id !== listing.id);
+    const sellerNet = Math.max(1, Math.floor(listing.price * (1 - EXCHANGE_TAX_RATE)));
+    const taxRaw = Math.max(1, listing.price - sellerNet);
+    const taxToPoolCoins = isHonor ? taxRaw * HONOR_TO_COINS_RATE : taxRaw;
+    await addLotteryPoolTicketAndCoins(getMonthKey(), null, null, taxToPoolCoins);
+
+    deps.captureAcLedger?.();
+    deps.playTone?.("loot");
+    deps.showToast(`✅ 交易成功！獲得【${listing.name}】（10% 抽成 ＋${taxToPoolCoins} 幣已匯入月度續獎池）`, 2400);
+    renderExchangePanel();
+    deps.updateHudDom?.();
+    deps.syncSelf?.(true);
+  } finally {
+    exchangeBusy = false;
+  }
 }
 
 async function cancelExchangeListing(listing) {
   const st = deps.getState();
-  if (!listing || listing.sellerUid !== st.uid || isTradeBlockedInDungeon(st)) return;
+  if (!listing || listing.sellerUid !== st.uid || listing.status !== "open" || exchangeBusy || isTradeBlockedInDungeon(st)) return;
 
-  if (listing.itemKind === "craftPart") {
-    st.craftParts = st.craftParts || {};
-    st.craftParts[listing.itemId] = (st.craftParts[listing.itemId] || 0) + 1;
-  } else if (listing.itemKind === "blueprint") {
-    st.tierBlueprints = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
-    st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
-  } else if (listing.itemKind === "loot") {
-    st.lootBag = st.lootBag || [];
-    st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3, count: 1 });
-  }
+  exchangeBusy = true;
+  try {
+    const db = deps?.getDb?.();
+    const fb = deps?.getFb?.();
+    if (db && fb?.doc && fb?.setDoc) {
+      const ref = fb.doc(db, "exchange_listings", listing.id);
+      if (fb.getDoc) {
+        try {
+          const fresh = await fb.getDoc(ref);
+          if (!fresh.exists() || fresh.data()?.status !== "open") {
+            exchangeListings = exchangeListings.filter((x) => x.id !== listing.id);
+            deps.showToast("⚠️ 商品已成交或已下架，無法重複取回", 1800);
+            renderExchangePanel();
+            return;
+          }
+        } catch (_) {}
+      }
+      try {
+        await fb.setDoc(ref, { status: "cancelled" }, { merge: true });
+      } catch (_) {
+        deps.showToast("⚠️ 下架失敗：商品可能剛已成交，請稍後確認入帳", 2000);
+        return;
+      }
+    }
 
-  const db = deps?.getDb?.();
-  const fb = deps?.getFb?.();
-  if (db && fb?.doc && fb?.setDoc) {
-    try { await fb.setDoc(fb.doc(db, "exchange_listings", listing.id), { status: "cancelled" }, { merge: true }); }
-    catch (_) {}
-  } else {
+    listing.status = "cancelled";
     exchangeListings = exchangeListings.filter((x) => x.id !== listing.id);
-    saveLocalExchangeState();
-  }
+    if (!db) saveLocalExchangeState();
 
-  deps.playTone?.("hit");
-  deps.showToast(`↩️ 已下架並取回【${listing.name}】`, 1500);
-  renderExchangePanel();
-  deps.updateHudDom?.();
-  deps.syncSelf?.(true);
+    if (listing.itemKind === "craftPart") {
+      st.craftParts = st.craftParts || {};
+      st.craftParts[listing.itemId] = (st.craftParts[listing.itemId] || 0) + 1;
+    } else if (listing.itemKind === "blueprint") {
+      st.tierBlueprints = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
+      st.tierBlueprints[listing.itemId] = (st.tierBlueprints[listing.itemId] || 0) + 1;
+    } else if (listing.itemKind === "loot") {
+      st.lootBag = st.lootBag || [];
+      st.lootBag.push(listing.raw || { id: listing.itemId, tier: listing.tier, name: listing.name, sellCoins: listing.price, weight: 0.3, count: 1 });
+    }
+
+    deps.captureAcLedger?.();
+    deps.playTone?.("hit");
+    deps.showToast(`↩️ 已下架並取回【${listing.name}】`, 1500);
+    renderExchangePanel();
+    deps.updateHudDom?.();
+    deps.syncSelf?.(true);
+  } finally {
+    exchangeBusy = false;
+  }
 }
 
 function ensureExchangeTabDom() {
@@ -810,6 +949,39 @@ function ensureExchangeTabDom() {
   }
 }
 
+function renderExchangeListOnly() {
+  const panel = $("shop-panel-exchange");
+  if (!panel || !deps) return;
+  const st = deps.getState();
+  const countEl = panel.querySelector("#ex-list-count");
+  if (countEl) countEl.textContent = String(exchangeListings.length);
+
+  const listWrap = panel.querySelector("#ex-list-wrap");
+  if (!listWrap) return;
+  listWrap.innerHTML = "";
+  if (exchangeListings.length === 0) {
+    listWrap.innerHTML = `<div class="muted center-note">目前交易所尚無上架物品，快來當第一位賣家！</div>`;
+  } else {
+    exchangeListings.forEach((ls) => {
+      const isMine = ls.sellerUid === st.uid;
+      const isHonor = ls.currency === "honor";
+      const ts = LOOT_TIER_STYLE[ls.tier] || LOOT_TIER_STYLE[1];
+      const row = document.createElement("div");
+      row.className = "shop-item";
+      row.innerHTML = `
+        <div class="shop-item-info">
+          <b style="color:${ts.color};">${ls.icon || "📦"} [T${ls.tier || 1}] ${escHtml(ls.name)}</b>
+          <div class="muted">賣家：${escHtml(ls.sellerName || "特勤")} · 售價：<b>${ls.price} ${isHonor ? "🏆榮譽幣" : "🪙信用"}</b></div>
+        </div>
+        <button type="button" class="btn-mini ${isMine ? "" : (isHonor ? "accent" : "gold")} js-ex-act">
+          ${isMine ? "↩️ 下架" : "購買"}
+        </button>`;
+      row.querySelector(".js-ex-act")?.addEventListener("click", () => buyExchangeListing(ls));
+      listWrap.appendChild(row);
+    });
+  }
+}
+
 function renderExchangePanel() {
   ensureExchangeTabDom();
   const panel = $("shop-panel-exchange");
@@ -825,7 +997,7 @@ function renderExchangePanel() {
     <div class="coin-banner" style="margin-bottom:8px;">
       <div>
         <div class="muted">🎰 ${monthKey} 月度續獎池（月底抽 3 名平分）</div>
-        <div class="coin-balance">🪙 <b>${poolCoins}</b> 信用 <span class="muted" style="font-size:11px;">(${holderCnt} 人參與)</span></div>
+        <div class="coin-balance">🪙 <b id="ex-pool-coins">${poolCoins}</b> 信用 <span id="ex-pool-holders" class="muted" style="font-size:11px;">(${holderCnt} 人參與)</span></div>
       </div>
       <span class="party-count-chip">${hasTicket ? "🎟️ 本月已購票" : "未購彩券"}</span>
     </div>
@@ -833,7 +1005,7 @@ function renderExchangePanel() {
       定價限基準價 <b>±20%</b> · 賣家實得 <b>90%</b>（10% 入續獎池）· <b>1 榮譽幣 = ${HONOR_TO_COINS_RATE} 戰爭信用</b>
     </div>
     <div id="ex-sell-box" class="stats-box" style="margin:0 0 10px 0;"></div>
-    <div style="font-weight:800;font-size:12.5px;margin-bottom:6px;color:#7dd3fc;">📋 交易所上架清單 (${exchangeListings.length})</div>
+    <div style="font-weight:800;font-size:12.5px;margin-bottom:6px;color:#7dd3fc;">📋 交易所上架清單 (<span id="ex-list-count">${exchangeListings.length}</span>)</div>
     <div id="ex-list-wrap" class="shop-list"></div>`;
 
   const sellBox = panel.querySelector("#ex-sell-box");
@@ -887,30 +1059,7 @@ function renderExchangePanel() {
     }
   }
 
-  const listWrap = panel.querySelector("#ex-list-wrap");
-  if (listWrap) {
-    if (exchangeListings.length === 0) {
-      listWrap.innerHTML = `<div class="muted center-note">目前交易所尚無上架物品，快來當第一位賣家！</div>`;
-    } else {
-      exchangeListings.forEach((ls) => {
-        const isMine = ls.sellerUid === st.uid;
-        const isHonor = ls.currency === "honor";
-        const ts = LOOT_TIER_STYLE[ls.tier] || LOOT_TIER_STYLE[1];
-        const row = document.createElement("div");
-        row.className = "shop-item";
-        row.innerHTML = `
-          <div class="shop-item-info">
-            <b style="color:${ts.color};">${ls.icon || "📦"} [T${ls.tier || 1}] ${escHtml(ls.name)}</b>
-            <div class="muted">賣家：${escHtml(ls.sellerName || "特勤")} · 售價：<b>${ls.price} ${isHonor ? "🏆榮譽幣" : "🪙信用"}</b></div>
-          </div>
-          <button type="button" class="btn-mini ${isMine ? "" : (isHonor ? "accent" : "gold")} js-ex-act">
-            ${isMine ? "↩️ 下架" : "購買"}
-          </button>`;
-        row.querySelector(".js-ex-act")?.addEventListener("click", () => buyExchangeListing(ls));
-        listWrap.appendChild(row);
-      });
-    }
-  }
+  renderExchangeListOnly();
 }
 
 export function claimStarterCoins(state, isGoogle, cloudClaimed) {
@@ -1071,6 +1220,7 @@ export function renderShopModal() {
         s.points -= TECH_STONE_PTS_COST;
       }
       s.techStones = (s.techStones || 0) + 1;
+      deps.captureAcLedger?.();
       deps.playTone?.("hit");
       deps.showToast(`💎 已取得技術祕石 x1（持有 ${s.techStones}${s.devTestMode ? " · 測試免費" : ""}）`, 1500);
       renderShopModal(); deps.updateHudDom?.(); deps.syncSelf?.(true);
@@ -1085,8 +1235,9 @@ export function renderShopModal() {
         s.points -= RIOT_SHIELD_PTS_COST;
       }
       s.hasRiotShield = true;
-      s.riotHp = deps.RIOT_MAX_HP || 300;
+      s.riotHp = typeof deps.getEffectiveRiotMaxHp === "function" ? deps.getEffectiveRiotMaxHp() : (deps.RIOT_MAX_HP || 300);
       s.riotBrokenUntil = 0;
+      deps.captureAcLedger?.();
       deps.playTone?.("loot");
       deps.showToast("🛡️ 已解鎖「特勤防爆盾牌」！長壓左下角即可舉盾", 2400);
       renderShopModal(); deps.updateHudDom?.(); deps.syncSelf?.(true);
@@ -1107,10 +1258,10 @@ export function renderShopModal() {
   if (!list) return;
   list.innerHTML = "";
 
-  // ── 商店分類篩選列（讓頁面整潔好找） ──
+  // ── 商店分類篩選列（單排橫向可滑動） ──
   const catBar = document.createElement("div");
-  catBar.className = "bag-cat-tabs";
-  catBar.style.cssText = "margin:0 0 8px 0;flex-wrap:wrap;";
+  catBar.className = "bag-cat-tabs h-scroll-tabs";
+  catBar.style.cssText = "margin:0 0 8px 0;flex-wrap:nowrap;overflow-x:auto;";
   const cats = [
     { id: "all", label: "全部" },
     { id: "supply", label: "💊 補給" },
@@ -1119,7 +1270,7 @@ export function renderShopModal() {
     { id: "ammo", label: "🔫 彈藥" },
   ];
   catBar.innerHTML = cats.map((c) =>
-    `<button type="button" class="style-pill ${currentCoinCat === c.id ? "active" : ""}" data-shop-cat="${c.id}">${c.label}</button>`
+    `<button type="button" class="style-pill ${currentCoinCat === c.id ? "active" : ""}" data-shop-cat="${c.id}" style="flex-shrink:0;">${c.label}</button>`
   ).join("");
   catBar.querySelectorAll("[data-shop-cat]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1291,6 +1442,7 @@ function buyCoinItem(item) {
   }
 
   st.inv[item.id] = (st.inv[item.id] || 0) + 1;
+  deps.captureAcLedger?.();
   deps.playTone?.("hit");
   const quotaMsg = (!st.devTestMode && item.dailyLimit && item.dailyKey)
     ? ` · 今日 ${daily[item.dailyKey]}/${item.dailyLimit}`
