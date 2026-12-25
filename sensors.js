@@ -6,7 +6,7 @@
 // 4. 降溫解析度鎖定、曝光／對焦容錯、VR 廣角切鏡與退回主鏡頭防呆、iOS/Android 3D 羅盤融合
 // ==========================================================
 import { $, clamp, normDeg, diffDeg, distMeters } from "./utils.js?v=9.0";
-import { refreshNearbyParkSites } from "./dungeon.js?v=10.0";
+import { refreshNearbyParkSites } from "./dungeon.js?v=11.0";
 import {
   state, nowMs, ORIENTATION_MODE_KEY, VEHICLE_SHIELD_MIN_KMH, TELEPORT_VIOLATION_KMH,
 } from "./state.js?v=10.5.3";
@@ -25,6 +25,7 @@ let cameraFacing = "environment"; // "environment" | "user"
 let cameraVrProfile = false;
 let cameraSwitchingPromise = null;
 let lastSiteRefreshMs = 0;
+let gpsWatchId = null;
 
 // ── GPS 精度加權濾波緩衝 ──
 const gpsFilterBuf = [];
@@ -198,8 +199,8 @@ function pushAndFilterGpsSample(lat, lng, acc, now) {
 }
 
 export function startGpsWatch() {
-  if (!navigator.geolocation) return;
-  navigator.geolocation.watchPosition(
+  if (!navigator.geolocation || gpsWatchId !== null) return;
+  gpsWatchId = navigator.geolocation.watchPosition(
     (pos) => {
       const acc = pos.coords.accuracy || 20;
       if (acc > 95) { state.gpsDropped += 1; return; }
@@ -621,14 +622,20 @@ export function startOrientationSensors() {
     }
   }, { passive: true });
 
+  let lastViewportAngle = getScreenOrientationAngle();
   const onViewportRotate = () => {
-    if (state.sensorSrc.includes("iOS")) state.smoothHeading = null;
+    const curAngle = getScreenOrientationAngle();
+    if (curAngle !== lastViewportAngle) {
+      lastViewportAngle = curAngle;
+      if (state.sensorSrc.includes("iOS")) state.smoothHeading = null;
+    }
     if (state.inGame) deps.updateHudDom();
   };
   window.addEventListener("orientationchange", onViewportRotate);
   window.addEventListener("resize", onViewportRotate);
 
   let dragX = null, dragY = null;
+  const endDrag = () => { dragX = null; dragY = null; };
   $("game-screen")?.addEventListener("pointerdown", (e) => {
     if (e.target.closest("button, input, select, .modal, .map-overlay, .hud-top, .hud-bottom, .mission-tracker")) return;
     dragX = e.clientX; dragY = e.clientY;
@@ -642,5 +649,6 @@ export function startOrientationSensors() {
     dragX = e.clientX; dragY = e.clientY;
     if (state.sensorSrc === "待機中") state.sensorSrc = "觸控拖曳";
   });
-  window.addEventListener("pointerup", () => { dragX = null; dragY = null; });
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
 }
