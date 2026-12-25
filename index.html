@@ -15,8 +15,10 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="style.css?v=11.0" />
   <link rel="manifest" href="manifest.json?v=11.0" />
+  <link rel="icon" type="image/png" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-192.png" />
   <!--
+    GLOBAL AR HUNT V11
     未來通過 Google AdSense H5 Games Ads 審核後，解除下方註解並將 ads.js 的 USE_GOOGLE_H5_ADS 改為 true 即可啟用真實獎勵廣告：
     <script>window.adsbygoogle = window.adsbygoogle || []; window.adBreak = window.adConfig = function(o){ adsbygoogle.push(o); };</script>
   -->
@@ -308,7 +310,7 @@
 
         <div class="top-right-col">
           <div class="right-edge-dock">
-            <button id="btn-bag-dock" type="button" class="bag-edge-btn wt-green" title="開啟包包／服飾／工作台／配額／槍械／倉庫">
+            <button id="btn-bag-dock" type="button" class="bag-edge-btn wt-green" title="開啟包包／配額／服飾／槍械／工作台／倉庫">
               <span id="hud-weight-pill" class="bag-wt-txt">0.0kg</span>
               <span class="bag-edge-icon">🎒</span>
             </button>
@@ -543,15 +545,15 @@
       </div>
     </div>
 
-    <!-- 整合式背包／服飾與勳章／工作台／配額／槍械／個人倉庫介面 -->
+    <!-- 整合式背包／配額／服飾與勳章／槍械／工作台／個人倉庫介面（V11 側欄排序與服飾 3D 預覽） -->
     <div id="modal-bag" class="modal bag-shell hidden">
       <div class="bag-layout">
         <nav class="bag-side-tabs" aria-label="裝備選單">
           <button type="button" class="bag-side-tab active" data-bag-nav="bag">🎒<span data-i18n="bagTabBag">包包</span></button>
-          <button type="button" class="bag-side-tab" data-bag-nav="wardrobe">👕<span data-i18n="bagTabWardrobe">服飾</span></button>
-          <button type="button" class="bag-side-tab" data-bag-nav="workbench">🛠️<span data-i18n="bagTabBench">工作台</span></button>
           <button type="button" class="bag-side-tab" data-bag-nav="quota">🧰<span data-i18n="bagTabQuota">配額</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="wardrobe">👕<span data-i18n="bagTabWardrobe">服飾</span></button>
           <button type="button" class="bag-side-tab" data-bag-nav="armory">🔫<span data-i18n="bagTabArmory">槍械</span></button>
+          <button type="button" class="bag-side-tab" data-bag-nav="workbench">🛠️<span data-i18n="bagTabBench">工作台</span></button>
           <button type="button" class="bag-side-tab" data-bag-nav="stash">📦<span data-i18n="bagTabStash">倉庫</span></button>
         </nav>
 
@@ -562,6 +564,25 @@
           </div>
 
           <div id="bag-view-bag" class="modal-body">
+            <div class="bag-cat-tabs h-scroll-tabs">
+              <button type="button" class="style-pill active" data-bag-cat="all" data-i18n="catAll">全部</button>
+              <button type="button" class="style-pill" data-bag-cat="tactical" data-i18n="catTactical">戰術物資</button>
+              <button type="button" class="style-pill" data-bag-cat="parts" data-i18n="catParts">零件材料</button>
+              <button type="button" class="style-pill" data-bag-cat="blueprint" data-i18n="catBlueprint">設計圖</button>
+              <button type="button" class="style-pill" data-bag-cat="special" data-i18n="catSpecial">重要物品</button>
+            </div>
+
+            <div id="bag-item-grid" class="bag-item-grid"></div>
+            <div id="bag-item-actions" class="bag-item-actions hidden"></div>
+          </div>
+
+          <div id="bag-view-quota" class="modal-body hidden">
+            <div id="quota-stage" class="quota-stage"></div>
+            <div class="muted" style="font-size:11px;margin:6px 0 4px;">🎒 背包現有戰術補給品（點上方 + 裝填至快捷欄 · 復活針配額上限 5 支）：</div>
+            <div id="quota-bag-grid" class="bag-item-grid"></div>
+          </div>
+
+          <div id="bag-view-wardrobe" class="modal-body hidden">
             <div class="mc-top-stage">
               <div class="mc-equip-slots">
                 <div class="mc-slot" id="slot-equip-helmet" title="帽子／頭盔插槽">
@@ -579,48 +600,26 @@
               </div>
 
               <div class="mc-doll-wrap">
-                <canvas id="paperdoll-canvas" width="110" height="146"></canvas>
-                <div class="muted" style="font-size:10px;" data-i18n="syncTo3d">外觀同步至 3D 角色</div>
+                <canvas id="paperdoll-canvas" width="110" height="146" title="左右拖曳旋轉 · 外觀同步至 3D 角色"></canvas>
+                <div class="muted mc-doll-hint" style="font-size:10px;">↔️ 左右拖曳旋轉角色</div>
               </div>
 
               <div class="mc-appearance-ctrl">
                 <button type="button" class="btn-mini js-app-cycle" data-part="gender" data-i18n="appGender">性別</button>
-                <button type="button" class="btn-mini js-app-cycle" data-part="skin" data-i18n="appSkin">膚色</button>
                 <button type="button" class="btn-mini js-app-cycle" data-part="hair" data-i18n="appHair">髮型</button>
-                <button type="button" class="btn-mini accent" id="btn-jump-wardrobe" data-i18n="btnJumpWardrobe">👕 服飾/勳章</button>
-                <button type="button" class="btn-mini gold" id="btn-jump-workbench" data-i18n="btnJumpBench">🛠️ 打造</button>
+                <button type="button" class="btn-mini js-app-cycle" data-part="skin" data-i18n="appSkin">膚色</button>
               </div>
             </div>
-
-            <div class="bag-cat-tabs">
-              <button type="button" class="style-pill active" data-bag-cat="all" data-i18n="catAll">全部</button>
-              <button type="button" class="style-pill" data-bag-cat="tactical" data-i18n="catTactical">戰術物資</button>
-              <button type="button" class="style-pill" data-bag-cat="parts" data-i18n="catParts">零件材料</button>
-              <button type="button" class="style-pill" data-bag-cat="blueprint" data-i18n="catBlueprint">設計圖</button>
-              <button type="button" class="style-pill" data-bag-cat="special" data-i18n="catSpecial">重要物品</button>
-            </div>
-
-            <div id="bag-item-grid" class="bag-item-grid"></div>
-            <div id="bag-item-actions" class="bag-item-actions hidden"></div>
-          </div>
-
-          <div id="bag-view-wardrobe" class="modal-body hidden">
             <div id="wardrobe-container"></div>
-          </div>
-
-          <div id="bag-view-workbench" class="modal-body hidden">
-            <div id="workbench-container"></div>
-          </div>
-
-          <div id="bag-view-quota" class="modal-body hidden">
-            <div id="quota-stage" class="quota-stage"></div>
-            <div class="muted" style="font-size:11px;margin:6px 0 4px;">🎒 背包現有戰術補給品（點上方 + 裝填至快捷欄 · 復活針配額上限 5 支）：</div>
-            <div id="quota-bag-grid" class="bag-item-grid"></div>
           </div>
 
           <div id="bag-view-armory" class="modal-body hidden">
             <div id="armory-sound-styles" class="hidden"></div>
             <div id="armory-list" class="armory-list"></div>
+          </div>
+
+          <div id="bag-view-workbench" class="modal-body hidden">
+            <div id="workbench-container"></div>
           </div>
 
           <div id="bag-view-stash" class="modal-body hidden">
@@ -764,7 +763,7 @@
         <h3 data-i18n="rankTitle">🏆 全球與五大洲戰績排行</h3>
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
-      <div id="rank-region-tabs" class="bag-cat-tabs" style="padding:8px 12px 2px;margin:0;flex-wrap:wrap;">
+      <div id="rank-region-tabs" class="bag-cat-tabs h-scroll-tabs" style="padding:8px 12px 2px;margin:0;">
         <button type="button" class="style-pill active" data-rank-scope="global" data-i18n="scopeGlobal">🌍 全球</button>
         <button type="button" class="style-pill" data-rank-scope="asia" data-i18n="scopeAsia">🌏 亞洲</button>
         <button type="button" class="style-pill" data-rank-scope="europe" data-i18n="scopeEurope">🌍 歐洲</button>
