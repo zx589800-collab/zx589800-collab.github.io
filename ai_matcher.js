@@ -1,14 +1,15 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 室內／室外 AI 人形視覺配對、近距貼框、衣物與配件色塊比對引擎 (ai_matcher.js)
+// GLOBAL AR HUNT V11.5 - 室內／室外 AI 人形視覺配對、近距貼框、樓道±1層鎖定與衣物配件比對引擎 (ai_matcher.js)
 // 1. 支援 4 種識別模式：通用人形 (generic)／衣物特徵 (clothing)／配件色塊 (accessory)／衣物＋配件雙重 (clothing_accessory)
-// 2. 配件識別依玩家選定的部位（臂章／頭飾／胸章）精準比對 HSV 色塊；未建檔時自動退回通用人形防呆
-// 3. 保留近距離（≤6m 或半身特寫）2D 真人框直接貼合與 12~15m 近距 GPS 誤差容錯
+// 2. 新增 V11.5 樓道交火與實境同層校正視覺鎖定：同層優先配對；樓層差 ±1 且近距 ≤18m（含樓梯過渡態）允許視線人形鎖定 (crossFloorVisualLock)
+// 3. 保留近距離（≤6m 或半身特寫）2D 真人框直接貼合、室外 12m 近距容錯、指南針微調與自動清理過期追蹤快取
 // ==========================================================
-import { clamp, toRad } from "./utils.js?v=9.0";
-import { THREE, isScene3DReady, getScene3D, projectWorldPointToScreen } from "./scene3d.js?v=10.0";
+import { clamp, toRad } from "./utils.js?v=11.5";
+import { THREE, isScene3DReady, getScene3D, projectWorldPointToScreen } from "./scene3d.js?v=11.5";
 
 export const INDOOR_PRESENCE_MAX_M = 55;
 export const INDOOR_CLOTHING_MAX_M = 40;
+export const CROSS_FLOOR_VISUAL_MAX_M = 18;
 
 const AI_GRACE_MS = 650;
 const INDOOR_AI_GRACE_MS = 820;
@@ -148,8 +149,23 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
   const matchMode = state.indoorMatchMode || "generic";
   const wantFeatureMatch = matchMode === "clothing" || matchMode === "accessory" || matchMode === "clothing_accessory";
   const indoorMaxRange = wantFeatureMatch ? INDOOR_CLOTHING_MAX_M : INDOOR_PRESENCE_MAX_M;
+  const myFloor = Math.round(Number(state.floor || 1));
+  const selfOnStairwell = Boolean(state.floorTransitionDir || (state.stairwellGraceUntil || 0) > now);
 
   const realPlayers = playerEntries.filter((e) => !e.isTest && !e.dead);
+  const activeUids = new Set();
+  realPlayers.forEach((e) => {
+    e.crossFloorVisualLock = false;
+    if (e.raw?.uid) activeUids.add(e.raw.uid);
+  });
+
+  // 定期清理已離線或死亡玩家的過期追蹤快取
+  if (aiTrackMemory.size > activeUids.size) {
+    for (const uid of aiTrackMemory.keys()) {
+      if (!activeUids.has(uid)) aiTrackMemory.delete(uid);
+    }
+  }
+
   const aiBoxes = Array.isArray(state.aiBoxes) ? state.aiBoxes : [];
   aiBoxes.forEach((b) => { b._matchedUid = ""; b._matchSim = 0; b._isAlly = false; b._filteredBystander = false; });
 
@@ -160,11 +176,13 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
     return false;
   };
 
-  // 僅當附近同層玩家真的有人建檔對應特徵時，才啟用嚴格路人過濾；無人建檔時自動走通用人形配對
+  // 僅當附近同層或樓道±1層候選玩家真的有人建檔對應特徵時，才啟用嚴格路人過濾
   const anyTargetHasFilterSig = Boolean(
-    isIndoor && wantFeatureMatch && realPlayers.some(
-      (ent) => (ent.raw.floor || 1) === state.floor && ent.gpsDist <= indoorMaxRange && targetHasModeSig(ent.raw.clothingSig)
-    )
+    isIndoor && wantFeatureMatch && realPlayers.some((ent) => {
+      const fDiff = Math.abs(Math.round(Number(ent.raw.floor || 1)) - myFloor);
+      const inRange = fDiff === 0 ? ent.gpsDist <= indoorMaxRange : (fDiff === 1 && ent.gpsDist <= CROSS_FLOOR_VISUAL_MAX_M);
+      return inRange && targetHasModeSig(ent.raw.clothingSig);
+    })
   );
 
   const crowdDetected = aiBoxes.length > realPlayers.length && aiBoxes.length > 0;
@@ -174,7 +192,16 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
 
   if (isIndoor) {
     realPlayers.forEach((ent, pIdx) => {
-      if ((ent.raw.floor || 1) !== state.floor || ent.gpsDist > indoorMaxRange) return;
+      const tgtFloor = Math.round(Number(ent.raw.floor || 1));
+      const floorDiff = Math.abs(tgtFloor - myFloor);
+      const targetOnStairwell = Boolean(ent.raw.onStairwell || ent.raw.floorTransitionDir);
+      const allowCrossFloor = floorDiff === 1 && ent.gpsDist <= CROSS_FLOOR_VISUAL_MAX_M
+        && (selfOnStairwell || targetOnStairwell || ent.gpsDist <= 15);
+
+      if (floorDiff > 1) return;
+      if (floorDiff === 0 && ent.gpsDist > indoorMaxRange) return;
+      if (floorDiff === 1 && !allowCrossFloor) return;
+
       const playerMoving = ent.raw.moveState === "walk" || ent.raw.moveState === "run";
       const prevMem = aiTrackMemory.get(ent.raw.uid);
       const hasMem = Boolean(prevMem && (now - prevMem.lastSeenAt) <= 1500);
@@ -197,12 +224,17 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
           : { active: false, passed: true, sim: 0 };
         if (feat.active && !feat.passed) return;
 
+        // 跨 ±1 層視覺配對時，要求畫面距離合理（防遠處路人誤配）並保留同層優先權
+        if (floorDiff === 1 && estDist > CROSS_FLOOR_VISUAL_MAX_M + 4) return;
+
         let score = hasMem
           ? Math.hypot(bx - refX, by - refY) * 0.68
           : (
             Math.hypot(bx - viewW * 0.5, by - ch * 0.5) * 0.34
             + ((!isCloseGps && ent.gpsVisible) ? Math.hypot(bx - ent.gpsSx, by - ent.sy) * 0.10 : 0)
           );
+
+        if (floorDiff === 1) score += 28;
 
         if (feat.active && feat.sim > 0) {
           score -= feat.sim * 190;
@@ -217,6 +249,7 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
           bw: b.w * viewW, bh: b.h * ch,
           estDist, box: b, clothSim: feat.sim,
           isCloseUp: isHalfBodyCloseUp || estDist <= 6.0,
+          crossFloor: floorDiff === 1,
         });
       });
     });
@@ -272,6 +305,7 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
           bx, by, bw: b.w * viewW, bh: b.h * ch,
           estDist, box: b, clothSim: feat.sim,
           isCloseUp: isHalfBodyCloseUp || estDist <= 6.0,
+          crossFloor: false,
         });
       });
     });
@@ -367,6 +401,7 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
     ent.visible = visible;
     ent.aiSnapped = true;
     ent.wallBlocked = false;
+    ent.crossFloorVisualLock = Boolean(pair.crossFloor);
     ent.aiDistM = dist;
     ent.dist = dist;
     ent.clothingMatchPct = pair.clothSim > 0 ? Math.round(pair.clothSim * 100) : 0;
@@ -379,6 +414,7 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
     aiTrackMemory.set(ent.raw.uid, {
       sx, sy, w, h, dist, aiDistM: dist,
       clothingMatchPct: ent.clothingMatchPct,
+      crossFloorVisualLock: Boolean(pair.crossFloor),
       worldPos, direct2D: pair.isCloseUp,
       boxSeenAt, lastSeenAt: now,
     });
@@ -406,6 +442,7 @@ export function applyAiVisualMatching({ state, playerEntries, viewW, ch, fovH, f
       ent.visible = proj ? proj.visible : true;
       ent.aiSnapped = true;
       ent.wallBlocked = false;
+      ent.crossFloorVisualLock = Boolean(mem.crossFloorVisualLock);
       ent.sx = proj ? proj.sx : mem.sx;
       ent.sy = proj ? proj.sy : mem.sy;
       ent.w = proj ? proj.w : mem.w;
