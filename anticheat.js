@@ -1,20 +1,22 @@
 // ==========================================================
-// GLOBAL AR HUNT v8.6 3D - 防作弊、行車鎖槍與封包驗證模組 (anticheat.js)
-// 支援：伺服器時間校正 + 行車 ≥60 km/h 鎖槍 + 瞬移/模擬定位偵測
-//      + PvP 與 v8.6 組隊共鬥副本封包防偽驗證
+// GLOBAL AR HUNT V11.5 - 防作弊、行車載具保護與封包驗證模組 (anticheat.js)
+// 1. 門檻全面對齊 state.js?v=11.5（載具保護 40~180 km/h、異常瞬移 >180 km/h），消除舊版 v8.6 (60/190) 衝突
+// 2. 支援伺服器時間校正 (calibrateServerTime / serverNow)、GPS 瞬移檢測與 PvP／組隊共鬥／投擲物封包防偽驗證
+// 3. 全面移除系統 Emoji，保留所有匯出介面供主控與戰鬥模組統一歸檔串接
 // ==========================================================
+import { VEHICLE_SHIELD_MIN_KMH, TELEPORT_VIOLATION_KMH } from "./state.js?v=11.5";
 
-const DRIVE_LOCK_KMH = 60;          // 觸發行車鎖槍門檻
-const DRIVE_UNLOCK_KMH = 42;        // 解除行車鎖槍門檻（防跳動遲滯）
-const DRIVE_HOLD_MS = 4500;         // 觸發後最少維持 4.5 秒
-const TELEPORT_KMH = 190;           // 異常高速瞬移判定門檻
-const TELEPORT_MIN_DIST_M = 80;     // 瞬移判定最短距離
-const GPS_EXEMPT_MS = 6500;         // 切回前景後的 GPS 免檢視窗
-const MAX_STRIKES = 3;              // 累計違規次數上限
-const CHEAT_LOCK_MS = 20 * 1000;    // 單次違規暫時鎖槍 20 秒
-const HIT_FRESH_MS = 25 * 1000;     // 收件匣事件有效時間窗
+const DRIVE_LOCK_KMH = VEHICLE_SHIELD_MIN_KMH; // 40 km/h（與 state.js / sensors.js 單一來源對齊）
+const DRIVE_UNLOCK_KMH = 30;                   // 解除行車保護遲滯門檻（防臨界跳動）
+const DRIVE_HOLD_MS = 4500;                    // 觸發後最少維持 4.5 秒
+const TELEPORT_KMH = TELEPORT_VIOLATION_KMH;   // 180 km/h（異常高速瞬移判定門檻）
+const TELEPORT_MIN_DIST_M = 80;                // 瞬移判定最短距離
+const GPS_EXEMPT_MS = 6500;                    // 切回前景後的 GPS 免檢視窗
+const MAX_STRIKES = 3;                         // 累計違規次數上限
+const CHEAT_LOCK_MS = 20 * 1000;               // 單次違規暫時鎖槍 20 秒
+const HIT_FRESH_MS = 25 * 1000;                // 收件匣與命中事件有效時間窗
 
-// v8.6 組隊共鬥專用事件白名單（須通過同隊 partyKey 驗證）
+// 組隊共鬥專用事件白名單（須通過同隊 partyKey 驗證）
 export const COOP_EVENTS = new Set([
   "__DG_JOIN__",
   "__DG_LEAVE__",
@@ -22,6 +24,14 @@ export const COOP_EVENTS = new Set([
   "__MOB_HIT__",
   "__MOB_STUN__",
   "__MOB_ATK__",
+]);
+
+const SPECIAL_WEAPON_NAMES = new Set([
+  "火箭彈",
+  "40mm 榴彈",
+  "破片手榴彈",
+  "戰術閃光彈",
+  "近戰",
 ]);
 
 let deps = null;
@@ -120,13 +130,12 @@ export function evaluateGpsSample(pos) {
   lastGps = { lat, lng, acc, ts: now };
 
   if (speedKmh !== null && Number.isFinite(speedKmh)) {
-    // 輕量平滑，避免單次 GPS 抖動誤鎖
     currentSpeedKmh = currentSpeedKmh > 0
       ? currentSpeedKmh * 0.45 + speedKmh * 0.55
       : speedKmh;
 
     const sNow = serverNow();
-    if (currentSpeedKmh >= DRIVE_LOCK_KMH) {
+    if (currentSpeedKmh >= DRIVE_LOCK_KMH && currentSpeedKmh <= TELEPORT_KMH) {
       driveLockUntil = Math.max(driveLockUntil, sNow + DRIVE_HOLD_MS);
     } else if (currentSpeedKmh <= DRIVE_UNLOCK_KMH && sNow >= driveLockUntil) {
       driveLockUntil = 0;
@@ -143,7 +152,7 @@ function registerStrike(reason) {
 
   const sNow = serverNow();
   cheatLockUntil = Math.max(cheatLockUntil, sNow + CHEAT_LOCK_MS);
-  deps?.showToast?.(`⛔ 防作弊警告 (${strikes}/${MAX_STRIKES})：${reason}`, 2800);
+  deps?.showToast?.(`[防作弊警告 ${strikes}/${MAX_STRIKES}] ${reason}`, 2800);
   deps?.onStrike?.(strikes, reason);
 
   if (strikes >= MAX_STRIKES) {
@@ -157,16 +166,16 @@ export function getActionLock(now = serverNow()) {
     return {
       locked: true,
       type: "cheat",
-      banner: `⛔ 異常定位暫時鎖定作戰（剩 ${rem}s）`,
-      toast: `⛔ 異常定位鎖定中（剩 ${rem}s）`,
+      banner: `[異常定位] 暫時鎖定作戰（剩 ${rem}s）`,
+      toast: `[異常定位] 鎖定中（剩 ${rem}s）`,
     };
   }
-  if (now < driveLockUntil || currentSpeedKmh >= DRIVE_LOCK_KMH) {
+  if (now < driveLockUntil || (currentSpeedKmh >= DRIVE_LOCK_KMH && currentSpeedKmh <= TELEPORT_KMH)) {
     return {
       locked: true,
       type: "drive",
-      banner: `🚗 行車安全模式 (${Math.round(currentSpeedKmh)} km/h ≥ ${DRIVE_LOCK_KMH}) · 已鎖定開火與拾取`,
-      toast: `🚗 行車模式 (${Math.round(currentSpeedKmh)} km/h) 禁止作戰`,
+      banner: `[載具保護] ${Math.round(currentSpeedKmh)} km/h (40~180) · 已鎖定開火與拾取`,
+      toast: `[載具保護] ${Math.round(currentSpeedKmh)} km/h 禁止作戰`,
     };
   }
   return { locked: false, type: "", banner: "", toast: "" };
@@ -199,7 +208,7 @@ export function validateIncomingHit(hit, state, weapons = []) {
     return true;
   }
 
-  // 2) v8.6 組隊共鬥副本封包（僅允許同小隊成員互傳）
+  // 2) 組隊共鬥副本封包（僅允許同小隊成員互傳）
   if (COOP_EVENTS.has(wName)) {
     if (!hit.from || hit.from === state?.uid) { droppedHits++; return false; }
     const sameParty = Boolean(state?.partyKey && hit.partyKey && hit.partyKey === state.partyKey);
@@ -215,17 +224,16 @@ export function validateIncomingHit(hit, state, weapons = []) {
       if (!Number.isFinite(dmg) || dmg <= 0 || dmg > 180) { droppedHits++; return false; }
       return true;
     }
-    // __DG_JOIN__ / __DG_LEAVE__ / __DG_STATE__ / __MOB_STUN__
     if (!Number.isFinite(dmg) || dmg < 0 || dmg > 10) { droppedHits++; return false; }
     return true;
   }
 
-  // 3) 一般 PvP 槍枝與火箭傷害封包
+  // 3) 一般 PvP 槍枝、榴彈、手榴彈與火箭傷害封包
   if (!Number.isFinite(dmg) || dmg <= 0 || dmg > 350) {
     droppedHits++;
     return false;
   }
-  const validWeapon = wName === "火箭彈" || weapons.some((w) => w.name === wName);
+  const validWeapon = SPECIAL_WEAPON_NAMES.has(wName) || weapons.some((w) => w.name === wName);
   if (!validWeapon) {
     droppedHits++;
     return false;
@@ -236,7 +244,7 @@ export function validateIncomingHit(hit, state, weapons = []) {
 export function getAntiCheatStats() {
   return {
     speedKmh: Math.round(currentSpeedKmh),
-    isDriving: currentSpeedKmh >= DRIVE_LOCK_KMH || serverNow() < driveLockUntil,
+    isDriving: (currentSpeedKmh >= DRIVE_LOCK_KMH && currentSpeedKmh <= TELEPORT_KMH) || serverNow() < driveLockUntil,
     strikes,
     maxStrikes: MAX_STRIKES,
     droppedHits,
