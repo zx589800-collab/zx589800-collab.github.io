@@ -1,33 +1,34 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 玩家自訂對戰房與獨立位面隔離模組 (custom_room.js)
+// GLOBAL AR HUNT V11.5 - 玩家自訂對戰房與獨立位面隔離模組 (custom_room.js)
 // 1. 支援 4 碼開房／加房、選填密碼、- [數字] + 自訂時間與擊殺數、8 項多選禁用按鈕與內聯錯誤提示
 // 2. 等候大廳（準備／未準備）與勝利結算共用個人頭像卡（含角色頭像、預留工會圖案／名稱、勳章與自動置中）
-// 3. 紅藍對抗直向上藍下紅／橫向左藍右紅；開戰自動從玩家已擁有武器庫補配合法槍械，退房 100% 還原狀態
-// 4. 修正手機點輸入框彈出鍵盤觸發 resize 導致彈窗重繪、焦點遺失無法打字的問題
+// 3. 全面移除 Emoji 改由 pixel_icons.js?v=11.5 繪製像素圖示，橫幅更新加入字串快取減少每 250ms DOM 重繪
+// 4. 開戰自動補配合法武器並隔離感染區防毒面具狀態，退房 100% 還原戰前狀態；保留行動端鍵盤聚焦不重繪保護
 // ==========================================================
-import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=9.0";
-import { playTone } from "./audio.js?v=10.0";
-import { getMedalMeta } from "./missions.js?v=11.0";
-import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE } from "./sprites.js?v=10.0";
+import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=11.5";
+import { playTone } from "./audio.js?v=11.5";
+import { getMedalMeta } from "./missions.js?v=11.5";
+import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE } from "./sprites.js?v=11.5";
 import {
   state, nowMs, MAX_HP, MAX_ARMOR_HP, INDOOR_MATCH_KEY,
   WEAPON_MAP, isHeavyWeapon, isLauncherWeapon, getComputedWeaponStats,
   clampAllSlotAmmo, createVitalsSnapshot, applyVitalsSnapshot,
-} from "./state.js?v=10.5.3";
+} from "./state.js?v=11.5";
+import { pxIconHtml } from "./pixel_icons.js?v=11.5";
 
 export const ROOM_RADIUS_OPTIONS = [30, 80, 150];
 export const ROOM_OOB_LIMIT_MS = 8000;
 export const ROOM_MAX_PLAYERS = 12;
 
 export const ROOM_BAN_ITEMS = [
-  { key: "frag",     label: "💣 破片手榴彈" },
-  { key: "flash",    label: "⚡ 閃光彈" },
-  { key: "smoke",    label: "💨 煙霧彈" },
-  { key: "launcher", label: "🚀 爆裂重武/榴彈" },
-  { key: "sniper",   label: "🎯 狙擊槍" },
-  { key: "shotgun",  label: "💥 霰彈槍" },
-  { key: "lmg",      label: "🔫 輕機槍" },
-  { key: "riot",     label: "🛡️ 防爆盾" },
+  { key: "frag",     icon: "frag",     label: "破片手榴彈" },
+  { key: "flash",    icon: "flash",    label: "閃光彈" },
+  { key: "smoke",    icon: "smoke",    label: "煙霧彈" },
+  { key: "launcher", icon: "rocket",   label: "爆裂重武/榴彈" },
+  { key: "sniper",   icon: "optic",    label: "狙擊槍" },
+  { key: "shotgun",  icon: "ammo_12g", label: "霰彈槍" },
+  { key: "lmg",      icon: "gun",      label: "輕機槍" },
+  { key: "riot",     icon: "shield",   label: "防爆盾" },
 ];
 
 const MATCH_MODE_LABELS = {
@@ -36,6 +37,11 @@ const MATCH_MODE_LABELS = {
   accessory: "配件色塊識別",
   clothing_accessory: "衣物＋配件雙重識別",
 };
+
+function resolveIconKey(rawIcon, fallback = "medal") {
+  const s = String(rawIcon || "").trim();
+  return /^(px:)?[a-z0-9_]+$/i.test(s) ? s : fallback;
+}
 
 let deps = {
   getDb: () => null,
@@ -61,6 +67,7 @@ let preRoomWeaponIdx = 0;
 let preRoomMatchMode = null;
 let lastOobWarnSec = -1;
 let lastBannerSyncMs = 0;
+let lastBannerHtml = "";
 let lastEndRoomSentMs = 0;
 let lastEndRoomCode = "";
 let inlineStatusMsg = "";
@@ -217,6 +224,8 @@ function applyRoomMatchMode(mode) {
 function applyMatchStartLocalSetup(code, data, isMidJoin = false) {
   enforceCustomRoomLegalLoadout();
   state.shieldOn = false;
+  state.gasMaskOn = false;
+  state.infectionSeverity = "none";
   state.hp = MAX_HP;
   state.armorHp = state.maxArmorHp || MAX_ARMOR_HP;
   state.deadUntil = 0;
@@ -228,8 +237,8 @@ function applyMatchStartLocalSetup(code, data, isMidJoin = false) {
   lastEndRoomCode = "";
   deps.closeAllModals?.();
   playTone("loot");
-  const prefix = isMidJoin ? `⚔️ 已中途加入開戰房 #${code}` : `⚔️ 對戰房 #${code} 開戰`;
-  deps.showToast?.(`${prefix}！（5 秒開局保護 · 範圍 ${data.radiusM}m · 搶 ${data.killGoal} 殺）`, 2800);
+  const prefix = isMidJoin ? `[開戰] 已中途加入開戰房 #${code}` : `[開戰] 對戰房 #${code} 開戰`;
+  deps.showToast?.(`${prefix}（5 秒開局保護 · 範圍 ${data.radiusM}m · 搶 ${data.killGoal} 殺）`, 2800);
 }
 
 function restorePreRoomState() {
@@ -311,7 +320,7 @@ export function enforceCustomRoomLegalLoadout() {
       state.weaponIdx = validIdx >= 0 ? validIdx : 0;
     }
     deps.renderWeaponStrip?.();
-    deps.showToast?.("🔧 偵測到禁用武器，系統已自動從你的武器庫補配合法裝備！", 2600);
+    deps.showToast?.("偵測到禁用武器，系統已自動從你的武器庫補配合法裝備", 2600);
   }
   return changed;
 }
@@ -355,7 +364,7 @@ function attachRoomListener(code) {
   roomUnsub = fb.onSnapshot(fb.doc(db, "custom_rooms", code), (snap) => {
     if (!snap.exists()) {
       if (state.customRoomId === code) {
-        deps.showToast?.("🚪 房主已解散對戰房，已返回大世界並還原狀態", 2400);
+        deps.showToast?.("房主已解散對戰房，已返回大世界並還原狀態", 2400);
         leaveCustomRoom(true);
       }
       return;
@@ -368,7 +377,7 @@ function attachRoomListener(code) {
     const myRec = data.players?.[state.uid];
     if (!myRec) {
       if (state.customRoomId === code) {
-        deps.showToast?.("🚪 你已不在對戰房名單中，已返回大世界", 2200);
+        deps.showToast?.("你已不在對戰房名單中，已返回大世界", 2200);
         leaveCustomRoom(true);
       }
       return;
@@ -395,7 +404,7 @@ function attachRoomListener(code) {
       lastEndRoomSentMs = 0;
       lastEndRoomCode = "";
       playTone("loot");
-      const winText = data.winnerLabel ? `🏆 ${data.winnerLabel}` : "🏁 對戰結束";
+      const winText = data.winnerLabel ? `[結算] ${data.winnerLabel}` : "[結算] 對戰結束";
       deps.showToast?.(`${winText}！已開啟戰績結算面板`, 3400);
       openEndedModal = true;
       deps.syncSelf?.(true);
@@ -417,23 +426,23 @@ export async function createCustomRoom(customOpts = null) {
   ensureRoomStateFields();
   if (busyRequest) return false;
   if (deps.isBusyInPve?.() || state.inDungeon) {
-    setInlineMsg("🚫 副本或快速戰鬥進行中，無法建立對戰房", true);
-    deps.showToast?.("🚫 副本或快速戰鬥進行中，無法建立對戰房", 2000);
+    setInlineMsg("[鎖定] 副本或快速戰鬥進行中，無法建立對戰房", true);
+    deps.showToast?.("[鎖定] 副本或快速戰鬥進行中，無法建立對戰房", 2000);
     return false;
   }
   if (state.customRoomId) {
-    setInlineMsg(`⚠️ 你已在對戰房 #${state.customRoomId} 中`, true);
+    setInlineMsg(`你已在對戰房 #${state.customRoomId} 中`, true);
     return false;
   }
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.getDoc || !fb?.setDoc) {
-    setInlineMsg("⚠️ 雲端尚未連線，無法建立線上對戰房", true);
+    setInlineMsg("雲端尚未連線，無法建立線上對戰房", true);
     return false;
   }
 
   busyRequest = true;
-  setInlineMsg("⏳ 正在建立自訂對戰房…", false);
+  setInlineMsg("正在建立自訂對戰房…", false);
   try {
     const cfg = { ...formCfg, ...(customOpts || {}) };
     const durationMin = clamp(Math.round(Number(cfg.durationMin) || 10), 1, 60);
@@ -495,14 +504,14 @@ export async function createCustomRoom(customOpts = null) {
 
     setInlineMsg("", false);
     playTone("loot");
-    deps.showToast?.(`⚔️ 已建立對戰房 #${code}${password ? "（已設密碼）" : "（公開房）"}`, 2400);
+    deps.showToast?.(`已建立對戰房 #${code}${password ? "（已設密碼）" : "（公開房）"}`, 2400);
     deps.syncDungeonMapPins?.();
     deps.updateHudDom?.();
     deps.syncSelf?.(true);
     renderCustomRoomModal();
     return true;
   } catch (err) {
-    const errMsg = `⚠️ 建立失敗（${err?.code || err?.message || "請確認 Firestore 規則已發布 custom_rooms"}）`;
+    const errMsg = `建立失敗（${err?.code || err?.message || "請確認 Firestore 規則已發布 custom_rooms"}）`;
     setInlineMsg(errMsg, true);
     deps.showToast?.(errMsg, 3200);
     return false;
@@ -515,13 +524,13 @@ export async function joinCustomRoom(rawCode, rawPass = "") {
   ensureRoomStateFields();
   if (busyRequest) return false;
   if (deps.isBusyInPve?.() || state.inDungeon) {
-    setInlineMsg("🚫 副本或快速戰鬥進行中，無法加入對戰房", true);
+    setInlineMsg("[鎖定] 副本或快速戰鬥進行中，無法加入對戰房", true);
     return false;
   }
   const code = String(rawCode || "").trim().replace(/\D/g, "").slice(0, 4);
   const inputPass = String(rawPass || "").trim().slice(0, 16);
   if (code.length !== 4) {
-    setInlineMsg("⚠️ 請輸入正確的 4 碼房號", true);
+    setInlineMsg("請輸入正確的 4 碼房號", true);
     return false;
   }
   if (state.customRoomId === code) {
@@ -529,36 +538,36 @@ export async function joinCustomRoom(rawCode, rawPass = "") {
     return true;
   }
   if (state.customRoomId) {
-    setInlineMsg(`⚠️ 請先退出目前的對戰房 #${state.customRoomId}`, true);
+    setInlineMsg(`請先退出目前的對戰房 #${state.customRoomId}`, true);
     return false;
   }
 
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.getDoc || !fb?.setDoc) {
-    setInlineMsg("⚠️ 雲端尚未連線，無法加入對戰房", true);
+    setInlineMsg("雲端尚未連線，無法加入對戰房", true);
     return false;
   }
 
   busyRequest = true;
-  setInlineMsg(`⏳ 正在搜尋對戰房 #${code}…`, false);
+  setInlineMsg(`正在搜尋對戰房 #${code}…`, false);
   try {
     const ref = fb.doc(db, "custom_rooms", code);
     const snap = await fb.getDoc(ref);
     if (!snap.exists()) {
-      setInlineMsg(`❌ 找不到對戰房 #${code}，請確認房號是否正確`, true);
+      setInlineMsg(`找不到對戰房 #${code}，請確認房號是否正確`, true);
       return false;
     }
     const data = snap.data() || {};
     const roomPass = String(data.password || "").trim();
     if (roomPass && roomPass !== inputPass) {
-      setInlineMsg("🔒 房間密碼錯誤，請輸入正確密碼後再加入", true);
+      setInlineMsg("[鎖定] 房間密碼錯誤，請輸入正確密碼後再加入", true);
       return false;
     }
 
     const players = data.players || {};
     if (!players[state.uid] && Object.keys(players).length >= ROOM_MAX_PLAYERS) {
-      setInlineMsg(`🚫 對戰房 #${code} 人數已滿（上限 ${ROOM_MAX_PLAYERS} 人）`, true);
+      setInlineMsg(`對戰房 #${code} 人數已滿（上限 ${ROOM_MAX_PLAYERS} 人）`, true);
       return false;
     }
 
@@ -591,7 +600,7 @@ export async function joinCustomRoom(rawCode, rawPass = "") {
       applyMatchStartLocalSetup(code, data, true);
     } else {
       playTone("loot");
-      deps.showToast?.(`⚔️ 已加入對戰房 #${code}（獨立位面隔離中）`, 2200);
+      deps.showToast?.(`已加入對戰房 #${code}（獨立位面隔離中）`, 2200);
     }
     deps.syncDungeonMapPins?.();
     deps.updateHudDom?.();
@@ -601,7 +610,7 @@ export async function joinCustomRoom(rawCode, rawPass = "") {
     }
     return true;
   } catch (err) {
-    const errMsg = `⚠️ 加入失敗（${err?.code || err?.message || "連線異常"}）`;
+    const errMsg = `加入失敗（${err?.code || err?.message || "連線異常"}）`;
     setInlineMsg(errMsg, true);
     deps.showToast?.(errMsg, 3200);
     return false;
@@ -630,7 +639,7 @@ export async function toggleMyRoomReady() {
 export async function switchMyRoomTeam(targetTeam) {
   if (!state.customRoomId || !state.customRoom || state.customRoom.mode !== "tdm") return;
   if (state.customRoom.status === "playing") {
-    deps.showToast?.("🚫 對戰進行中無法更換陣營", 1600);
+    deps.showToast?.("[鎖定] 對戰進行中無法更換陣營", 1600);
     return;
   }
   const team = targetTeam === "blue" ? "blue" : "red";
@@ -652,7 +661,7 @@ export async function startCustomRoomMatch() {
   const rm = state.customRoom;
   if (!state.customRoomId || !rm || busyRequest) return;
   if (rm.hostUid !== state.uid) {
-    setInlineMsg("⚠️ 僅房主可點擊開始對戰", true);
+    setInlineMsg("僅房主可點擊開始對戰", true);
     return;
   }
   const db = deps.getDb?.();
@@ -681,7 +690,7 @@ export async function startCustomRoomMatch() {
       updatedAt: now,
     }, { merge: true });
   } catch (err) {
-    setInlineMsg(`⚠️ 開始對戰失敗（${err?.code || "連線異常"}）`, true);
+    setInlineMsg(`開始對戰失敗（${err?.code || "連線異常"}）`, true);
   } finally {
     busyRequest = false;
   }
@@ -723,19 +732,19 @@ export async function leaveCustomRoom(silentRemote = false) {
   const rm = state.customRoom;
   detachRoomListener();
 
-  if (code && !silentRemote) {
+  if (code && !silentRemote && rm) {
     const db = deps.getDb?.();
     const fb = deps.getFb?.();
     if (db && fb?.doc && fb?.setDoc) {
       try {
-        const players = { ...(rm?.players || {}) };
+        const players = { ...(rm.players || {}) };
         delete players[state.uid];
         const remainUids = Object.keys(players);
         if (remainUids.length === 0 && fb.deleteDoc) {
           await fb.deleteDoc(fb.doc(db, "custom_rooms", code));
         } else {
-          const nextHostUid = (rm?.hostUid === state.uid && remainUids.length > 0) ? remainUids[0] : (rm?.hostUid || "");
-          const nextHostName = players[nextHostUid]?.codename || rm?.hostName || "房主";
+          const nextHostUid = (rm.hostUid === state.uid && remainUids.length > 0) ? remainUids[0] : (rm.hostUid || "");
+          const nextHostName = players[nextHostUid]?.codename || rm.hostName || "房主";
           await fb.setDoc(fb.doc(db, "custom_rooms", code), {
             ...rm,
             hostUid: nextHostUid,
@@ -753,6 +762,7 @@ export async function leaveCustomRoom(silentRemote = false) {
   state.customRoom = null;
   state.customRoomOobUntil = 0;
   lastOobWarnSec = -1;
+  lastBannerHtml = "";
   lastEndRoomSentMs = 0;
   lastEndRoomCode = "";
   setInlineMsg("", false);
@@ -762,7 +772,7 @@ export async function leaveCustomRoom(silentRemote = false) {
   $("custom-room-banner")?.classList.add("hidden");
 
   if (!silentRemote && code) {
-    deps.showToast?.(`🚪 已離開對戰房 #${code}（戰前配裝與狀態已還原 · 附 5 秒保護）`, 2200);
+    deps.showToast?.(`已離開對戰房 #${code}（戰前配裝與狀態已還原 · 附 5 秒保護）`, 2200);
   }
   deps.syncDungeonMapPins?.();
   deps.updateHudDom?.();
@@ -776,14 +786,14 @@ function resolveWinnerLabel(rm) {
   if (rm.mode === "tdm") {
     const r = Number(rm.teamScores?.red || 0);
     const b = Number(rm.teamScores?.blue || 0);
-    if (b > r) return `🔵 藍隊勝出 (${b} : ${r})`;
-    if (r > b) return `🔴 紅隊勝出 (${r} : ${b})`;
-    return `🤝 藍紅平手 (${b} : ${r})`;
+    if (b > r) return `藍隊勝出 (${b} : ${r})`;
+    if (r > b) return `紅隊勝出 (${r} : ${b})`;
+    return `藍紅平手 (${b} : ${r})`;
   }
   const sorted = Object.values(rm.players || {}).sort((a, b) => (b.kills || 0) - (a.kills || 0) || (a.deaths || 0) - (b.deaths || 0));
   if (!sorted.length) return "平手";
   const top = sorted[0];
-  return `👑 ${top.codename || "特勤"} (${top.kills || 0} 殺)`;
+  return `冠軍 ${top.codename || "特勤"} (${top.kills || 0} 殺)`;
 }
 
 export async function recordCustomRoomKill(killerUid, victimUid) {
@@ -874,7 +884,7 @@ export function stepCustomRoom(now = nowMs()) {
         state.customRoomOobUntil = now + ROOM_OOB_LIMIT_MS;
         lastOobWarnSec = 8;
         playTone("empty");
-        deps.showToast?.(`⚠️ 已超出對戰房範圍 (${Math.round(d)}m/${maxR}m)！8 秒內返回否則判定陣亡！`, 2400);
+        deps.showToast?.(`[出界警告] 已超出對戰房範圍 (${Math.round(d)}m/${maxR}m)，8 秒內返回否則判定陣亡`, 2400);
       } else {
         const remSec = Math.max(0, Math.ceil((state.customRoomOobUntil - now) / 1000));
         if (remSec > 0 && remSec <= 5 && remSec !== lastOobWarnSec) {
@@ -890,7 +900,7 @@ export function stepCustomRoom(now = nowMs()) {
     } else if (state.customRoomOobUntil) {
       state.customRoomOobUntil = 0;
       lastOobWarnSec = -1;
-      deps.showToast?.("✅ 已返回對戰房作戰範圍內", 1400);
+      deps.showToast?.("已返回對戰房作戰範圍內", 1400);
     }
   } else if (state.customRoomOobUntil) {
     state.customRoomOobUntil = 0;
@@ -910,6 +920,7 @@ export function updateCustomRoomBanner(now = nowMs()) {
   const rm = state.customRoom;
   if (!state.customRoomId || !rm) {
     bar.classList.add("hidden");
+    lastBannerHtml = "";
     return;
   }
   bar.classList.remove("hidden");
@@ -919,24 +930,29 @@ export function updateCustomRoomBanner(now = nowMs()) {
   const myK = Number(myRec?.kills || 0);
   const oobLeft = state.customRoomOobUntil > now ? Math.ceil((state.customRoomOobUntil - now) / 1000) : 0;
 
+  let nextHtml = "";
   if (oobLeft > 0) {
     bar.style.borderColor = "rgba(239, 68, 68, 0.9)";
-    txt.textContent = `🚨 出界警告！${oobLeft} 秒內返回 ${rm.radiusM}m 戰場內，否則判定陣亡！`;
-    return;
+    nextHtml = `${pxIconHtml("warn", 12)} 出界警告！${oobLeft} 秒內返回 ${rm.radiusM}m 戰場內，否則判定陣亡！`;
+  } else {
+    bar.style.borderColor = "rgba(56, 189, 248, 0.65)";
+    if (rm.status === "lobby") {
+      const cnt = Object.keys(rm.players || {}).length;
+      nextHtml = `${pxIconHtml("sword", 12)} 房 #${escHtml(rm.code)} [${modeTag} · ${rm.radiusM}m · 搶${rm.killGoal}殺] · 等候中 (${cnt}人 · 已隔離外界)`;
+    } else if (rm.status === "playing") {
+      const remMs = Math.max(0, Number(rm.endsAt || 0) - now);
+      const scoreHtml = rm.mode === "tdm"
+        ? `${pxIconHtml("team_blue", 11)} ${rm.teamScores?.blue || 0} : ${rm.teamScores?.red || 0} ${pxIconHtml("team_red", 11)}`
+        : `我 ${myK}/${rm.killGoal}殺`;
+      nextHtml = `${pxIconHtml("sword", 12)} 房 #${escHtml(rm.code)} · ${scoreHtml} · 剩 ${escHtml(fmtMMSS(remMs))} · ${rm.radiusM}m`;
+    } else {
+      nextHtml = `${pxIconHtml("flag", 12)} 房 #${escHtml(rm.code)} 已結束 · ${escHtml(rm.winnerLabel || "結算中")}`;
+    }
   }
 
-  bar.style.borderColor = "rgba(56, 189, 248, 0.65)";
-  if (rm.status === "lobby") {
-    const cnt = Object.keys(rm.players || {}).length;
-    txt.textContent = `⚔️ 房 #${rm.code} [${modeTag} · ${rm.radiusM}m · 搶${rm.killGoal}殺] · 等候中 (${cnt}人 · 已隔離外界)`;
-  } else if (rm.status === "playing") {
-    const remMs = Math.max(0, Number(rm.endsAt || 0) - now);
-    const scoreTxt = rm.mode === "tdm"
-      ? `🔵${rm.teamScores?.blue || 0} : ${rm.teamScores?.red || 0}🔴`
-      : `我 ${myK}/${rm.killGoal}殺`;
-    txt.textContent = `⚔️ 房 #${rm.code} · ${scoreTxt} · 剩 ${fmtMMSS(remMs)} · ${rm.radiusM}m`;
-  } else {
-    txt.textContent = `🏁 房 #${rm.code} 已結束 · ${rm.winnerLabel || "結算中"}`;
+  if (nextHtml !== lastBannerHtml) {
+    lastBannerHtml = nextHtml;
+    txt.innerHTML = nextHtml;
   }
 }
 
@@ -948,7 +964,7 @@ export function copyCustomRoomInvite() {
   const shareText = `來打 GLOBAL AR HUNT 自訂對戰房！房號：${state.customRoomId}${pw ? `（密碼：${pw}）` : ""}\n${url}`;
   if (navigator.clipboard?.writeText) {
     navigator.clipboard.writeText(shareText)
-      .then(() => deps.showToast?.(`🔗 已複製房號 #${state.customRoomId} 邀請連結！`, 2000))
+      .then(() => deps.showToast?.(`已複製房號 #${state.customRoomId} 邀請連結`, 2000))
       .catch(() => deps.showToast?.(`房號：${state.customRoomId}`, 2200));
   } else {
     deps.showToast?.(`房號：${state.customRoomId}`, 2200);
@@ -1021,25 +1037,29 @@ function buildPlayerCardHtml(p, rm, isLobby) {
     ? (p.team === "blue" ? "rgba(59,130,246,0.55)" : "rgba(239,68,68,0.55)")
     : "rgba(148,163,184,0.28)";
 
+  const guildBadgeHtml = guildIcon
+    ? (/^(px:)?[a-z0-9_]+$/i.test(guildIcon) ? pxIconHtml(guildIcon, 10) : escHtml(guildIcon.slice(0, 2)))
+    : pxIconHtml("shield", 10);
+
   const guildLine = guildName
-    ? `<div style="font-size:10px;color:#93c5fd;font-weight:700;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🛡️ ${escHtml(guildName)}</div>`
+    ? `<div style="font-size:10px;color:#93c5fd;font-weight:700;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${pxIconHtml("shield", 10)} ${escHtml(guildName)}</div>`
     : "";
   const medalLine = medal
-    ? `<div style="font-size:10px;color:${medal.color || "#fde047"};font-weight:800;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${medal.icon} ${escHtml(medal.name)}</div>`
+    ? `<div style="font-size:10px;color:${medal.color || "#fde047"};font-weight:800;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${pxIconHtml(resolveIconKey(medal.icon, "medal"), 10, { color: medal.color })} ${escHtml(medal.name)}</div>`
     : "";
-  const nameLine = `<div style="font-size:12px;color:#f8fafc;font-weight:800;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(p.codename || "特勤")}${isHost ? " 👑" : ""}${isSelf ? " (你)" : ""}</div>`;
+  const nameLine = `<div style="font-size:12px;color:#f8fafc;font-weight:800;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(p.codename || "特勤")}${isHost ? ` ${pxIconHtml("crown", 11)}` : ""}${isSelf ? " (你)" : ""}</div>`;
 
   const rightHtml = isLobby
     ? (p.ready
-      ? `<span style="padding:3px 7px;border-radius:6px;font-size:10.5px;font-weight:800;background:rgba(34,197,94,0.2);color:#4ade80;border:1px solid rgba(74,222,128,0.5);white-space:nowrap;">✅ 已準備</span>`
-      : `<span style="padding:3px 7px;border-radius:6px;font-size:10.5px;font-weight:700;background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.35);white-space:nowrap;">⏳ 未準備</span>`)
+      ? `<span style="padding:3px 7px;border-radius:6px;font-size:10.5px;font-weight:800;background:rgba(34,197,94,0.2);color:#4ade80;border:1px solid rgba(74,222,128,0.5);white-space:nowrap;">${pxIconHtml("check", 10)} 已準備</span>`
+      : `<span style="padding:3px 7px;border-radius:6px;font-size:10.5px;font-weight:700;background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.35);white-space:nowrap;">${pxIconHtml("clock", 10)} 未準備</span>`)
     : `<div style="text-align:right;white-space:nowrap;"><b style="font-size:12.5px;color:#fde047;">${p.kills || 0}</b><span class="muted" style="font-size:11px;"> / ${p.deaths || 0}</span></div>`;
 
   return `
     <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.72);border:1px solid ${teamBorder};margin-bottom:5px;">
       <div style="position:relative;width:40px;height:40px;flex-shrink:0;">
         <canvas class="js-cr-avatar" data-uid="${escHtml(p.uid)}" width="40" height="40" style="width:40px;height:40px;border-radius:8px;border:1.5px solid ${teamBorder};display:block;"></canvas>
-        <span title="工會圖案（預留）" style="position:absolute;right:-4px;bottom:-4px;width:16px;height:16px;border-radius:50%;background:rgba(7,11,18,0.9);border:1px solid rgba(148,163,184,0.45);display:flex;align-items:center;justify-content:center;font-size:9px;color:#94a3b8;">${guildIcon ? escHtml(guildIcon) : "🛡️"}</span>
+        <span title="工會圖案（預留）" style="position:absolute;right:-4px;bottom:-4px;width:16px;height:16px;border-radius:50%;background:rgba(7,11,18,0.9);border:1px solid rgba(148,163,184,0.45);display:flex;align-items:center;justify-content:center;font-size:9px;color:#94a3b8;">${guildBadgeHtml}</span>
       </div>
       <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;min-height:40px;">
         ${guildLine}
@@ -1073,27 +1093,29 @@ export function renderCustomRoomModal() {
 
     const banBtnsHtml = ROOM_BAN_ITEMS.map((item) => {
       const banned = formCfg.bannedItems.includes(item.key);
-      return `<button type="button" class="style-pill ${banned ? "active" : ""} js-cr-ban" data-ban="${item.key}" style="${banned ? "border-color:#ef4444;background:rgba(239,68,68,0.22);color:#fecaca;" : ""}">${item.label}</button>`;
+      return `<button type="button" class="style-pill ${banned ? "active" : ""} js-cr-ban" data-ban="${item.key}" style="${banned ? "border-color:#ef4444;background:rgba(239,68,68,0.22);color:#fecaca;" : ""}">${pxIconHtml(item.icon, 12)} ${escHtml(item.label)}</button>`;
     }).join("");
 
     body.innerHTML = `
       ${inlineBannerHtml}
       <div class="stats-box" style="margin-top:0;">
-        <div style="font-weight:800;margin-bottom:6px;">🔑 輸入 4 碼房號加入好友對戰</div>
+        <div style="font-weight:800;margin-bottom:6px;">${pxIconHtml("key", 13)} 輸入 4 碼房號加入好友對戰</div>
         <div class="dg-tool-row" style="gap:6px;flex-wrap:wrap;">
           <input id="input-cr-join-code" class="text-input compact-input" type="tel" maxlength="4" value="${escHtml(formCfg.joinCode)}" placeholder="4 碼房號" style="flex:1;min-width:95px;letter-spacing:2px;font-weight:800;text-align:center;" />
           <input id="input-cr-join-pass" class="text-input compact-input" type="text" maxlength="16" value="${escHtml(formCfg.joinPass)}" placeholder="密碼（公開房留空）" style="flex:1.2;min-width:110px;" />
-          <button id="btn-cr-join" type="button" class="btn-mini ally" style="padding:8px 14px;">🚪 加入</button>
+          <button id="btn-cr-join" type="button" class="btn-mini ally" style="padding:8px 14px;">${pxIconHtml("door", 12)} 加入</button>
         </div>
       </div>
 
       <div class="stats-box" style="margin-top:8px;">
-        <div style="font-weight:800;margin-bottom:8px;">⚔️ 建立自訂對戰房（與外界完全隔離）</div>
+        <div style="font-weight:800;margin-bottom:8px;">${pxIconHtml("sword", 13)} 建立自訂對戰房（與外界完全隔離）</div>
 
         <div style="margin-bottom:8px;">
           <div class="muted" style="font-size:11px;margin-bottom:4px;">對戰模式</div>
           <div class="bag-cat-tabs" style="margin:0;">
-            ${pillRow("mode", ["ffa", "tdm"], (v) => (v === "tdm" ? "🔵🔴 紅藍組隊死鬥（團隊總殺）" : "🔫 個人大亂鬥（個人擊殺）"))}
+            ${pillRow("mode", ["ffa", "tdm"], (v) => (v === "tdm"
+              ? `${pxIconHtml("team_blue", 11)}${pxIconHtml("team_red", 11)} 紅藍組隊死鬥（團隊總殺）`
+              : `${pxIconHtml("gun", 12)} 個人大亂鬥（個人擊殺）`))}
           </div>
         </div>
 
@@ -1105,7 +1127,7 @@ export function renderCustomRoomModal() {
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-          <span class="muted" style="font-size:11.5px;">⏱️ 對戰時間（分鐘）</span>
+          <span class="muted" style="font-size:11.5px;">${pxIconHtml("timer", 12)} 對戰時間（分鐘）</span>
           <div style="display:inline-flex;align-items:center;gap:6px;">
             <button id="btn-cr-dur-dec" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
             <input id="input-cr-dur" class="text-input compact-input" type="number" min="1" max="60" value="${formCfg.durationMin}" style="width:62px;text-align:center;font-weight:800;padding:5px 4px;" />
@@ -1114,7 +1136,7 @@ export function renderCustomRoomModal() {
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-          <span class="muted" style="font-size:11.5px;">🎯 勝利擊殺數（${formCfg.mode === "tdm" ? "團隊總殺" : "個人擊殺"}）</span>
+          <span class="muted" style="font-size:11.5px;">${pxIconHtml("optic", 12)} 勝利擊殺數（${formCfg.mode === "tdm" ? "團隊總殺" : "個人擊殺"}）</span>
           <div style="display:inline-flex;align-items:center;gap:6px;">
             <button id="btn-cr-kill-dec" type="button" class="btn-mini" style="min-width:34px;font-size:15px;">−</button>
             <input id="input-cr-kill" class="text-input compact-input" type="number" min="1" max="200" value="${formCfg.killGoal}" style="width:62px;text-align:center;font-weight:800;padding:5px 4px;" />
@@ -1123,12 +1145,12 @@ export function renderCustomRoomModal() {
         </div>
 
         <div style="margin-bottom:8px;">
-          <div class="muted" style="font-size:11px;margin-bottom:4px;">🔒 房間密碼（選填 · 留空則任何人憑房號皆可進入）</div>
+          <div class="muted" style="font-size:11px;margin-bottom:4px;">${pxIconHtml("lock", 11)} 房間密碼（選填 · 留空則任何人憑房號皆可進入）</div>
           <input id="input-cr-pass" class="text-input compact-input" type="text" maxlength="16" value="${escHtml(formCfg.password)}" placeholder="留空為公開房，輸入則設為密碼房" />
         </div>
 
         <div style="margin-bottom:8px;">
-          <div class="muted" style="font-size:11px;margin-bottom:4px;">🔍 辨人模式（房內統一套用）</div>
+          <div class="muted" style="font-size:11px;margin-bottom:4px;">${pxIconHtml("search", 11)} 辨人模式（房內統一套用）</div>
           <select id="sel-cr-match-mode" class="mini-select" style="width:100%;padding:6px 8px;">
             <option value="generic" ${formCfg.matchMode === "generic" ? "selected" : ""}>通用人形模式（熟人免拍照）</option>
             <option value="clothing" ${formCfg.matchMode === "clothing" ? "selected" : ""}>衣物特徵過濾（自拍衣物防路人）</option>
@@ -1138,13 +1160,13 @@ export function renderCustomRoomModal() {
         </div>
 
         <div style="margin-bottom:10px;">
-          <div class="muted" style="font-size:11px;margin-bottom:4px;">🚫 禁用武器與物品（可複選 · 亮紅為禁用）</div>
+          <div class="muted" style="font-size:11px;margin-bottom:4px;">${pxIconHtml("ban", 11)} 禁用武器與物品（可複選 · 亮紅為禁用）</div>
           <div class="bag-cat-tabs" style="margin:0;flex-wrap:wrap;gap:5px;">
             ${banBtnsHtml}
           </div>
         </div>
 
-        <button id="btn-cr-create" type="button" class="btn-primary" style="width:100%;">⚔️ 建立對戰房並進入等候室</button>
+        <button id="btn-cr-create" type="button" class="btn-primary" style="width:100%;">${pxIconHtml("sword", 13)} 建立對戰房並進入等候室</button>
       </div>
       <div class="muted small-note" style="margin-top:6px;">
         • 對戰房內不可更換槍械與配件；若開戰時身上全為禁用武器，系統將自動從你已擁有的武器庫補配。退房 100% 還原狀態。
@@ -1207,28 +1229,28 @@ export function renderCustomRoomModal() {
   const banLabels = bannedList.map((k) => ROOM_BAN_ITEMS.find((it) => it.key === k)?.label || k);
 
   const statusBadge = rm.status === "playing"
-    ? `<span style="color:#4ade80;font-weight:800;">🔥 對戰進行中</span>`
+    ? `<span style="color:#4ade80;font-weight:800;">${pxIconHtml("fire", 12)} 對戰進行中</span>`
     : (rm.status === "ended"
-      ? `<span style="color:#fde047;font-weight:800;">🏆 ${escHtml(rm.winnerLabel || "對戰結束")}</span>`
-      : `<span style="color:#38bdf8;font-weight:800;">⏳ 等候準備 (${readyCnt}/${players.length})</span>`);
+      ? `<span style="color:#fde047;font-weight:800;">${pxIconHtml("trophy", 12)} ${escHtml(rm.winnerLabel || "對戰結束")}</span>`
+      : `<span style="color:#38bdf8;font-weight:800;">${pxIconHtml("clock", 12)} 等候準備 (${readyCnt}/${players.length})</span>`);
 
   const tdmScoreHtml = (isTdm && !isLobby)
     ? `<div style="display:flex;justify-content:center;gap:16px;font-size:15px;font-weight:900;margin:6px 0;">
-         <span style="color:#60a5fa;">🔵 藍隊 ${rm.teamScores?.blue || 0}</span>
+         <span style="color:#60a5fa;">${pxIconHtml("team_blue", 12)} 藍隊 ${rm.teamScores?.blue || 0}</span>
          <span>:</span>
-         <span style="color:#f87171;">🔴 紅隊 ${rm.teamScores?.red || 0}</span>
+         <span style="color:#f87171;">${pxIconHtml("team_red", 12)} 紅隊 ${rm.teamScores?.red || 0}</span>
        </div>`
     : "";
 
   const teamPickHtml = (isTdm && isLobby)
     ? `<div class="dg-tool-row" style="margin:6px 0;">
-         <button id="btn-cr-team-blue" type="button" class="btn-mini ${state.customRoomTeam === "blue" ? "ally" : ""}" style="flex:1;">🔵 加入藍隊</button>
-         <button id="btn-cr-team-red" type="button" class="btn-mini ${state.customRoomTeam === "red" ? "danger" : ""}" style="flex:1;">🔴 加入紅隊</button>
+         <button id="btn-cr-team-blue" type="button" class="btn-mini ${state.customRoomTeam === "blue" ? "ally" : ""}" style="flex:1;">${pxIconHtml("team_blue", 11)} 加入藍隊</button>
+         <button id="btn-cr-team-red" type="button" class="btn-mini ${state.customRoomTeam === "red" ? "danger" : ""}" style="flex:1;">${pxIconHtml("team_red", 11)} 加入紅隊</button>
        </div>`
     : "";
 
   const scanBtnHtml = needScan
-    ? `<button id="btn-cr-open-scan" type="button" class="btn-mini gold" style="width:100%;margin-top:6px;">🤳 拍攝衣物／配件特徵（目前：${escHtml(state.clothingSig?.summary || "尚未建檔")}）</button>`
+    ? `<button id="btn-cr-open-scan" type="button" class="btn-mini gold" style="width:100%;margin-top:6px;">${pxIconHtml("camera", 12)} 拍攝衣物／配件特徵（目前：${escHtml(state.clothingSig?.summary || "尚未建檔")}）</button>`
     : "";
 
   let rosterLayoutHtml = "";
@@ -1250,11 +1272,11 @@ export function renderCustomRoomModal() {
     rosterLayoutHtml = `
       <div style="${gridStyle}">
         <div style="padding:6px;border-radius:8px;background:rgba(30,58,138,0.22);border:1px solid rgba(59,130,246,0.4);">
-          <div style="font-size:11px;font-weight:800;color:#93c5fd;margin-bottom:4px;">🔵 藍隊 (${blueList.length})</div>
+          <div style="font-size:11px;font-weight:800;color:#93c5fd;margin-bottom:4px;">${pxIconHtml("team_blue", 11)} 藍隊 (${blueList.length})</div>
           ${blueHtml}
         </div>
         <div style="padding:6px;border-radius:8px;background:rgba(127,29,29,0.22);border:1px solid rgba(239,68,68,0.4);">
-          <div style="font-size:11px;font-weight:800;color:#fca5a5;margin-bottom:4px;">🔴 紅隊 (${redList.length})</div>
+          <div style="font-size:11px;font-weight:800;color:#fca5a5;margin-bottom:4px;">${pxIconHtml("team_red", 11)} 紅隊 (${redList.length})</div>
           ${redHtml}
         </div>
       </div>`;
@@ -1267,14 +1289,14 @@ export function renderCustomRoomModal() {
 
   let actionBtns = "";
   if (isLobby) {
-    const readyBtn = `<button id="btn-cr-ready" type="button" class="${myReady ? "btn-secondary" : "btn-gold"}" style="flex:1;">${myReady ? "⏳ 取消準備" : "✅ 我準備好了"}</button>`;
+    const readyBtn = `<button id="btn-cr-ready" type="button" class="${myReady ? "btn-secondary" : "btn-gold"}" style="flex:1;">${myReady ? `${pxIconHtml("clock", 12)} 取消準備` : `${pxIconHtml("check", 12)} 我準備好了`}</button>`;
     const startBtn = isHost
-      ? `<button id="btn-cr-start" type="button" class="btn-primary" style="flex:1.4;">🚀 開始對戰</button>`
+      ? `<button id="btn-cr-start" type="button" class="btn-primary" style="flex:1.4;">${pxIconHtml("sword", 12)} 開始對戰</button>`
       : "";
     actionBtns = `${readyBtn}${startBtn}`;
   } else if (rm.status === "ended") {
     actionBtns = isHost
-      ? `<button id="btn-cr-restart" type="button" class="btn-primary" style="flex:1.6;">🔄 返回等候室再戰</button>`
+      ? `<button id="btn-cr-restart" type="button" class="btn-primary" style="flex:1.6;">${pxIconHtml("refresh", 12)} 返回等候室再戰</button>`
       : `<button type="button" class="btn-secondary" style="flex:1.6;" disabled>等待房主重開…</button>`;
   }
 
@@ -1282,27 +1304,27 @@ export function renderCustomRoomModal() {
     ${inlineBannerHtml}
     <div class="party-summary-card" style="margin-bottom:8px;">
       <div>
-        <div class="muted">對戰房號${rm.password ? " 🔒密碼房" : " 🌐公開房"}（獨立位面）</div>
+        <div class="muted">對戰房號 ${rm.password ? `${pxIconHtml("lock", 11)} 密碼房` : `${pxIconHtml("globe", 11)} 公開房`}（獨立位面）</div>
         <div class="party-code-title"><b>#${escHtml(rm.code)}</b> ${statusBadge}</div>
       </div>
-      <button id="btn-cr-copy-invite" type="button" class="btn-mini ally">🔗 複製邀請</button>
+      <button id="btn-cr-copy-invite" type="button" class="btn-mini ally">${pxIconHtml("link", 11)} 複製邀請</button>
     </div>
 
     <div class="stats-box" style="margin:0 0 8px 0;font-size:11.5px;">
       <div>規則：<b>${isTdm ? "紅藍組隊死鬥" : "個人大亂鬥"}</b> · 範圍 <b>${rm.radiusM}m</b> · <b>${rm.durationMin} 分鐘</b> · 搶 <b>${rm.killGoal} 殺</b></div>
-      <div>辨人：<b>${escHtml(MATCH_MODE_LABELS[rm.matchMode] || "通用人形")}</b> · 🔒 房內禁止更換槍械與配件</div>
+      <div>辨人：<b>${escHtml(MATCH_MODE_LABELS[rm.matchMode] || "通用人形")}</b> · ${pxIconHtml("lock", 11)} 房內禁止更換槍械與配件</div>
       <div>禁用：<b>${banLabels.length ? escHtml(banLabels.join("、")) : "無禁用（全武器開放）"}</b></div>
       ${tdmScoreHtml}
       ${teamPickHtml}
       ${scanBtnHtml}
     </div>
 
-    <div class="muted" style="font-size:11px;margin-bottom:4px;">👥 ${isLobby ? "等候室成員" : "戰績排名（擊殺 / 死亡）"} (${players.length}/${ROOM_MAX_PLAYERS})：</div>
+    <div class="muted" style="font-size:11px;margin-bottom:4px;">${pxIconHtml("party", 12)} ${isLobby ? "等候室成員" : "戰績排名（擊殺 / 死亡）"} (${players.length}/${ROOM_MAX_PLAYERS})：</div>
     ${rosterLayoutHtml}
 
     <div class="dg-tool-row" style="gap:6px;flex-wrap:wrap;">
       ${actionBtns}
-      <button id="btn-cr-leave" type="button" class="btn-danger" style="flex:1;">🚪 退出房間</button>
+      <button id="btn-cr-leave" type="button" class="btn-danger" style="flex:1;">${pxIconHtml("door", 12)} 退出房間</button>
     </div>
   `;
 
