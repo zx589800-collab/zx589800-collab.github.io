@@ -1,8 +1,9 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js) [Part 1/2]
-// 1. 升級自訂對戰房 (custom_room.js) 串接：8 項多選禁用武器／投擲物／防爆盾攔截、開火自動補配合法武器與密碼房邀請
-// 2. 完整保留完全位面隔離、FFA/TDM 敵我判定、房內計分、5 秒快復活與前鏡頭自拍／配件色塊建檔
-// 3. 保留連發震動 90ms 節流、小雷達降頻、室內跨樓層封堵、任務／勳章／復活針與個人 30 分鐘冷卻
+// GLOBAL AR HUNT V11 - 主戰場核心控制器 (game.js)
+// 1. 修正啟動階段 flushFunnelQueue 非阻塞化、Google 首登綁定代號補齊 uid、以及自訂對戰房內拾取醫療包／開箱位面隔離
+// 2. 全面注入 V11 模組依賴（captureAcLedger / getEffectiveRiotMaxHp / renderWorkbenchWeapons / renderWorkbenchAttachments）
+// 3. 串接戰地風雲風格命中／破甲／爆頭／擊殺音效（hit_enemy / armor_hit / armor_break / headshot / headshot_kill / kill）與 47 配件槍口特效透傳
+// 4. 完整保留自訂對戰房、VR 雙眼鏡像、360° 掃描、手把頭手分離、任務／勳章／復活針與所有既有戰鬥系統
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
@@ -83,7 +84,9 @@ import {
 import {
   initBagUi, openBagModal, renderBagView, setActiveBagCat, ensureQuickSupplies, ensureApparelState,
 } from "./bag_ui.js?v=10.5";
-import { initArmoryUi, renderArmoryModal } from "./armory_ui.js?v=10.5";
+import {
+  initArmoryUi, renderArmoryModal, renderWorkbenchWeapons, renderWorkbenchAttachments,
+} from "./armory_ui.js?v=10.5";
 import {
   applyI18nToDom, t, getContinentLabel,
 } from "./i18n.js?v=11.0";
@@ -940,12 +943,12 @@ async function verifyAndBindCodename(isGoogle, uid, codename) {
       if (!isGoogle) return { ok: false, error: `🚫 代號【${data.codename || codename}】已被 Google 帳號綁定，遊客無法使用！` };
       if (data.ownerUid && data.ownerUid !== uid) return { ok: false, error: `🚫 代號【${data.codename || codename}】已被其他 Google 帳號綁定，請更換其他代號！` };
       state.boundCodename = data.codename || codename;
-      await fb.setDoc(fb.doc(db, "players", uid), { boundCodename: state.boundCodename, isGoogle: true }, { merge: true }).catch(() => {});
+      await fb.setDoc(fb.doc(db, "players", uid), { uid, boundCodename: state.boundCodename, isGoogle: true }, { merge: true }).catch(() => {});
       return { ok: true, codename: state.boundCodename, autoRestored: false };
     }
     if (isGoogle) {
       await fb.setDoc(nameRef, { ownerUid: uid, codename, normName: docId, isGoogle: true, boundAt: nowMs() });
-      await fb.setDoc(fb.doc(db, "players", uid), { boundCodename: codename, isGoogle: true }, { merge: true }).catch(() => {});
+      await fb.setDoc(fb.doc(db, "players", uid), { uid, boundCodename: codename, isGoogle: true }, { merge: true }).catch(() => {});
       state.boundCodename = codename;
     }
     return { ok: true, codename, autoRestored: false };
@@ -1350,17 +1353,26 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
     dmg = MAX_HP + 50;
   } else if (state.riotActive && state.riotHp > 0 && now >= state.riotBrokenUntil) {
     const blocked = Math.min(state.riotHp, Math.round(dmg * 0.85));
-    state.riotHp -= blocked; dmg = Math.max(1, dmg - blocked); playTone("ricochet"); triggerHaptic("shield_hit");
+    state.riotHp -= blocked; dmg = Math.max(1, dmg - blocked); triggerHaptic("shield_hit");
     if (state.riotHp <= 0) {
       state.riotHp = 0; state.riotActive = false; state.riotBrokenUntil = now + RIOT_BROKEN_CD_MS;
+      playTone("armor_break");
       showToast("💥 防爆盾已破盾！須等 5 分鐘後才自動回復", 2600);
+    } else {
+      playTone("ricochet");
     }
   } else if (hitZone === "head") {
     if (state.helmetHp > 0 && state.helmetTier > 0) {
       const hMeta = HELMET_TIERS[state.helmetTier] || HELMET_TIERS[1];
       const hAbsorb = Math.min(state.helmetHp, Math.round(dmg * hMeta.reduce));
-      state.helmetHp -= hAbsorb; dmg = Math.max(1, dmg - hAbsorb); playTone("ricochet"); triggerHaptic("shield_hit");
-      if (state.helmetHp <= 0) { state.helmetHp = 0; state.helmetTier = 0; showToast("🪖 頭盔已破碎！後續爆頭將造成真實傷害", 2200); }
+      state.helmetHp -= hAbsorb; dmg = Math.max(1, dmg - hAbsorb); triggerHaptic("shield_hit");
+      if (state.helmetHp <= 0) {
+        state.helmetHp = 0; state.helmetTier = 0;
+        playTone("armor_break");
+        showToast("🪖 頭盔已破碎！後續爆頭將造成真實傷害", 2200);
+      } else {
+        playTone("armor_hit");
+      }
     } else {
       if (!opts.isPvp) dmg = Math.round(dmg * 2.0);
       playTone("hurt"); triggerHaptic("hurt");
@@ -1369,11 +1381,13 @@ function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone = "tor
     if (!opts.isPvp) dmg = Math.max(1, Math.round(dmg * 0.85));
     state.crippledUntil = Math.max(state.crippledUntil || 0, now + 4000); playTone("hurt"); triggerHaptic("hurt");
   } else if ((state.armorHp || 0) > 0) {
+    const prevArmor = state.armorHp;
     const armorNeed = Math.round(dmg * 0.7);
     const armorLost = Math.min(state.armorHp, armorNeed);
     state.armorHp -= armorLost;
     dmg = Math.max(1, Math.round(dmg * 0.3) + (armorNeed - armorLost));
-    playTone("ricochet"); triggerHaptic("shield_hit");
+    playTone(prevArmor > 0 && state.armorHp <= 0 ? "armor_break" : "armor_hit");
+    triggerHaptic("shield_hit");
   } else {
     playTone("hurt"); triggerHaptic("hurt");
   }
@@ -1789,6 +1803,7 @@ function fireOneShot() {
     triggerHaptic("launcher");
     const fxRes = triggerWeaponFireFx(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", "tactical", {
       rawWeaponId: w.id, reloadType: w.reloadType || "", isPump: w.reloadType === "pump_gl",
+      equippedMods: w?.id ? (state.equippedMods?.[w.id] || null) : null,
     });
     if (fxRes?.pumped) setTimeout(() => { if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack"); }, 120);
     showToast(`${lSol.meta.icon} 落點 ${lSol.distM}m (±${lSol.errM}m · ${(flightMs / 1000).toFixed(1)}s)`, 1100);
@@ -1822,6 +1837,7 @@ function fireOneShot() {
 
   const fxRes = triggerWeaponFireFx(w.modelId || w.id, silenced ? "suppressed" : "tactical", {
     rawWeaponId: w.id, reloadType: w.reloadType || "", isAuto: Boolean(w.auto), isPump, silenced,
+    equippedMods: w?.id ? (state.equippedMods?.[w.id] || null) : null,
   });
   if (fxRes?.pumped) setTimeout(() => { if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack"); }, 115);
   else if (w.cat === "sniper" && !w.auto) setTimeout(() => { if (state.inGame && state.reloadingUntil <= nowMs()) playReloadStage("bolt_rack"); }, 180);
@@ -1910,7 +1926,7 @@ function fireOneShot() {
       const res = damageArmoredVehicle(bestHit.raw, Math.max(1, Math.round(dmg * (ammoInfo.vehicleDmgMult || 0.35) * apBoost)), apBoost > 1, now);
       if (res.hit) {
         state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: res.armored ? "#38bdf8" : "#fb923c", label: (!isShotgun || pIdx === 0) ? (res.armored ? `🛡️-${res.effDmg}` : `-${res.effDmg}`) : "", endMs: now + 240 });
-        if (!playedHitSound && !res.armored) { playTone("hit"); playedHitSound = true; }
+        if (!playedHitSound) { playTone(res.armored ? "armor_hit" : "hit_enemy"); playedHitSound = true; }
       }
     } else if (bestHit.isMob) {
       const mob = bestHit.raw;
@@ -1931,16 +1947,27 @@ function fireOneShot() {
       const medalMult = getMedalMobDmgMult(mob);
       const scaledDmg = Math.max(1, Math.round(dmg * nestMult * medalMult));
       let eff = scaledDmg;
+      let brokeArmor = false;
+      let hitArmor = false;
       if (zone !== "limb" && (mob.armor || 0) > 0) {
+        const prevMobArmor = mob.armor || 0;
         const armorDmg = Math.round(scaledDmg * apBoost), absorb = Math.min(mob.armor, Math.round(armorDmg * 0.7));
         mob.armor -= absorb; eff = Math.max(1, armorDmg - absorb);
-        if (!playedHitSound) { playTone("ricochet"); playedHitSound = true; }
-      } else if (!playedHitSound) {
-        playTone(zone === "head" ? "headshot" : "hit");
-        if (zone === "head") triggerHaptic("headshot");
-        playedHitSound = true;
+        hitArmor = true;
+        brokeArmor = prevMobArmor > 0 && mob.armor <= 0;
       }
       mob.hp = Math.max(0, mob.hp - eff);
+      if (mob.hp <= 0) {
+        playTone(zone === "head" ? "headshot_kill" : "kill");
+        triggerHaptic(zone === "head" ? "headshot" : "kill");
+        playedHitSound = true;
+      } else if (!playedHitSound) {
+        if (brokeArmor) playTone("armor_break");
+        else if (hitArmor) playTone("armor_hit");
+        else if (zone === "head") { playTone("headshot"); triggerHaptic("headshot"); }
+        else playTone("hit_enemy");
+        playedHitSound = true;
+      }
       if (mob.isNest) {
         nestHitMob = mob;
         nestHitDmgTotal += eff;
@@ -1950,7 +1977,6 @@ function fireOneShot() {
         : (isShotgun ? `-${eff}` : `${zoneTag} -${eff}`);
       state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: mob.isNest && mob.nestPhase === "enraged" ? "#fde047" : (zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8")), label: lbl, endMs: now + 240 });
       if (mob.hp <= 0) {
-        playTone("kill"); triggerHaptic("kill");
         if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) {
           state.kills += 1;
           recordMissionProgress(state, mob.isZombie ? "kill_zombie" : "kill_mob", 1);
@@ -1963,22 +1989,31 @@ function fireOneShot() {
     } else if (bestHit.isTest) {
       const tgt = bestHit.raw;
       let eff = dmg;
+      let hitShield = false;
+      let brokeShield = false;
       if (zone !== "limb" && tgt.riotActive && tgt.riotHp > 0 && zone !== "head") {
+        const prevRiot = tgt.riotHp || 0;
         const absorb = Math.min(tgt.riotHp, Math.round(dmg * apBoost));
         tgt.riotHp -= absorb; eff = Math.max(1, dmg - absorb);
-        if (!playedHitSound) { playTone("ricochet"); playedHitSound = true; }
-      } else if (!playedHitSound) {
-        playTone(zone === "head" ? "headshot" : "hit");
-        if (zone === "head") triggerHaptic("headshot");
-        playedHitSound = true;
+        hitShield = true;
+        brokeShield = prevRiot > 0 && tgt.riotHp <= 0;
       }
       tgt.hp = Math.max(0, tgt.hp - eff);
-      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
       if (tgt.hp <= 0 && !tgt._resetting) {
-        tgt._resetting = true; playTone("kill"); triggerHaptic("kill");
+        tgt._resetting = true;
+        playTone(zone === "head" ? "headshot_kill" : "kill");
+        triggerHaptic(zone === "head" ? "headshot" : "kill");
+        playedHitSound = true;
         showToast(`🎯 擊倒 ${tgt.codename}！2 秒後重置標靶`, 1400);
         setTimeout(() => { tgt.hp = 100; if (tgt.id === "tgt_2") tgt.riotHp = 180; tgt._resetting = false; }, 2000);
+      } else if (!playedHitSound) {
+        if (brokeShield) playTone("armor_break");
+        else if (hitShield) playTone("armor_hit");
+        else if (zone === "head") { playTone("headshot"); triggerHaptic("headshot"); }
+        else playTone("hit_enemy");
+        playedHitSound = true;
       }
+      state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : (zone === "limb" ? "#fb923c" : "#2ef2b8"), label: isShotgun ? `-${eff}` : `${zoneTag} -${eff}`, endMs: now + 240 });
     } else {
       if (!isSameCustomRoomPlane(state, bestHit.raw)) continue;
       if (inCustomRoom && isCustomRoomAlly(state, bestHit.raw)) continue;
@@ -1990,8 +2025,17 @@ function fireOneShot() {
       if (!isSameIndoorCqbPlane(bestHit.raw.inIndoorCqb)) { blockedWallTip = true; continue; }
       const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT));
       if (!playedHitSound) {
-        playTone(zone === "head" ? "headshot" : "hit");
-        if (zone === "head") triggerHaptic("headshot");
+        const tgtHasRiot = Boolean(bestHit.raw.riotActive && (bestHit.raw.riotHp || 0) > 0);
+        const tgtHasHelmet = zone === "head" && (bestHit.raw.helmetHp || 0) > 0;
+        const tgtHasArmor = zone === "torso" && (bestHit.raw.armorHp || 0) > 0;
+        if (tgtHasRiot) {
+          playTone("armor_hit");
+        } else if (zone === "head") {
+          playTone(tgtHasHelmet ? "armor_hit" : "headshot");
+          triggerHaptic("headshot");
+        } else {
+          playTone(tgtHasArmor ? "armor_hit" : "hit_enemy");
+        }
         playedHitSound = true;
       }
       state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: zone === "head" ? "#facc15" : "#ff4d5e", label: isShotgun ? `-${pvpDmg}` : `${zoneTag} -${pvpDmg}`, endMs: now + 240 });
@@ -4624,17 +4668,22 @@ function bindUiEvents() {
   bindRadialOrigins();
 
   on("btn-pickup-med", "click", () => {
+    if (isCustomRoomActive(state)) return;
     const idx = state.medkits.findIndex((m) => distMeters(state.lat, state.lng, m.lat, m.lng) <= MEDKIT_PICKUP_M);
     if (idx < 0) return;
     state.medkits.splice(idx, 1); state.hp = Math.min(MAX_HP, state.hp + MEDKIT_HEAL);
     const daily = ensureDailyReset(state);
     let extra = "";
-    if (daily.medCoinCount < MEDKIT_COIN_DAILY_MAX) { daily.medCoinCount += 1; state.coins += MEDKIT_COIN_REWARD; extra = ` · +${MEDKIT_COIN_REWARD} 幣`; }
+    if (daily.medCoinCount < MEDKIT_COIN_DAILY_MAX) { daily.medCoinCount += 1; state.coins += MEDKIT_COIN_REWARD; captureAcLedger(); extra = ` · +${MEDKIT_COIN_REWARD} 幣`; }
     recordMissionProgress(state, "pickup_med", 1);
     playTone("hit"); showToast(`💚 已拾取醫療包 +${MEDKIT_HEAL} HP${extra}`, 1800);
     ensureLocalMedkits(); updateHudDom(); syncSelf(true);
   });
-  on("btn-context-crate", "click", () => { const target = getV9SceneEntities()?.activeCrateTarget; if (target) openLootCrate(target); });
+  on("btn-context-crate", "click", () => {
+    if (isCustomRoomActive(state)) return;
+    const target = getV9SceneEntities()?.activeCrateTarget;
+    if (target) openLootCrate(target);
+  });
   on("btn-extract-now", "click", () => {
     if (!state.inDungeon || state.dungeon?.modeId !== "extraction") return;
     const ex = getActiveExtractionPoint();
@@ -4868,9 +4917,10 @@ async function boot() {
 
   initBagUi({
     getState: () => state, now: nowMs, MAX_ARMOR_HP, HELMET_TIERS, STASH_MAX_WEIGHT, STASH_MAX_SLOTS,
-    ensureCraftPartsObj, ensureTierBlueprints, renderArmoryModal, openModal,
+    ensureCraftPartsObj, ensureTierBlueprints, renderArmoryModal,
+    renderWorkbenchWeapons, renderWorkbenchAttachments, openModal,
     onOpenMissions: (tab) => openMissionsModal(tab || "achievements"),
-    playTone, showToast, updateHudDom, syncSelf,
+    playTone, showToast, updateHudDom, syncSelf, captureAcLedger,
   });
   initArmoryUi({
     getState: () => state, WEAPON_CATALOG, WEAPON_MAP, DEFAULT_WEAPONS,
@@ -4878,11 +4928,12 @@ async function boot() {
     getComputedWeaponStats, getSlotWeapon, getCurrentWeapon,
     ensureCraftPartsObj, ensureTierBlueprints, getWeaponCraftRecipe, getAttachmentCraftRecipe,
     getCraftPartName, findAvailableBlueprint, startWeaponEquip, syncDistanceWheelPanel,
-    renderWeaponStrip, openBagModal, openModal, playTone, playGunshot, showToast, updateHudDom, syncSelf,
+    renderWeaponStrip, openBagModal, openModal, playTone, playGunshot, showToast, updateHudDom, syncSelf, captureAcLedger,
   });
   initShopUi({
     getState: () => state, getDb: () => db, getFb: () => fb, now: nowMs, RIOT_MAX_HP, fmtMMSS,
     playTone, showToast, openModal, updateHudDom, syncSelf, openReviveSyringeModal,
+    captureAcLedger, getEffectiveRiotMaxHp,
     onOpenMissions: (tab) => openMissionsModal(tab || "daily"),
   });
   initPartyUi({
@@ -4906,6 +4957,7 @@ async function boot() {
   });
   initDungeon({
     getState: () => state, now: nowMs, distMeters, offsetLatLng, fmtMMSS, showToast, playTone, updateHudDom, syncSelf, renderSupplyStrip,
+    captureAcLedger, getEffectiveRiotMaxHp,
     onSitesUpdated: syncDungeonMapPins, onPlayerHit: applyPlayerDamage,
     onLootPickup: () => recordMissionProgress(state, "loot_crate", 1),
     onMissionProgress: (key, amt) => recordMissionProgress(state, key, amt),
@@ -4955,7 +5007,7 @@ async function boot() {
   }
 
   await initFirebase();
-  await flushFunnelQueue();
+  flushFunnelQueue().catch(() => {});
   refreshLobbyDeviceLockBanner();
   runGpsMockCheck();
   const gpsPassPoll = setInterval(() => {
