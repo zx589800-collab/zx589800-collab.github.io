@@ -132,6 +132,49 @@ let activeWorkbenchCat = "weapon";
 let selectedBagItemKey = null;
 let selectedSellQty = 1;
 
+// ── 橫式分頁條捲動記憶（避免點擊分頁重繪後跳回第一格） ──
+const tabScrollCache = {
+  wardrobe: 0,
+  workbench: 0,
+};
+
+function saveTabBarScroll(container, key) {
+  const prevBar = container?.querySelector?.(`.h-scroll-tabs[data-scroll-key="${key}"]`);
+  if (prevBar) tabScrollCache[key] = prevBar.scrollLeft || 0;
+}
+
+function restoreTabBarScroll(bar, key, ensureActiveVisible = false) {
+  if (!bar) return;
+  bar.dataset.scrollKey = key;
+  bar.addEventListener("scroll", () => {
+    tabScrollCache[key] = bar.scrollLeft || 0;
+  }, { passive: true });
+
+  const applyPos = () => {
+    bar.style.scrollBehavior = "auto";
+    bar.scrollLeft = Math.max(0, Number(tabScrollCache[key] || 0));
+    if (ensureActiveVisible && bar.clientWidth > 0) {
+      const act = bar.querySelector(".style-pill.active");
+      if (act) {
+        const left = act.offsetLeft;
+        const right = left + act.offsetWidth;
+        const viewL = bar.scrollLeft;
+        const viewR = viewL + bar.clientWidth;
+        if (left < viewL) bar.scrollLeft = Math.max(0, left - 12);
+        else if (right > viewR) bar.scrollLeft = Math.max(0, right - bar.clientWidth + 12);
+        tabScrollCache[key] = bar.scrollLeft;
+      }
+    }
+  };
+
+  applyPos();
+  requestAnimationFrame(() => {
+    if (!bar.isConnected) return;
+    applyPos();
+    bar.style.scrollBehavior = "";
+  });
+}
+
 function fmtKg(w) {
   const n = Number(w || 0);
   if (n <= 0) return "0kg";
@@ -491,8 +534,8 @@ export function openBagModal(view = "bag", subCat = null) {
 
   ctx.openModal("modal-bag");
 
-  if (view === "wardrobe") renderWardrobeView();
-  else if (view === "workbench") renderWorkbenchView();
+  if (view === "wardrobe") renderWardrobeView(Boolean(subCat));
+  else if (view === "workbench") renderWorkbenchView(Boolean(subCat));
   else if (view === "quota") renderQuotaView();
   else if (view === "armory") ctx.renderArmoryModal();
   else if (view === "stash") renderStashView(now);
@@ -500,7 +543,7 @@ export function openBagModal(view = "bag", subCat = null) {
 }
 
 // ── 分頁 3：服飾與勳章穿戴（僅顯示已擁有品項 ＋ 頂端 3D 人物手動旋轉預覽） ──
-export function renderWardrobeView() {
+export function renderWardrobeView(ensureActiveVisible = false) {
   const st = ctx.getState();
   const wrap = $("wardrobe-container");
   const db = window.ApparelDB;
@@ -511,6 +554,7 @@ export function renderWardrobeView() {
   // 同步更新頂端 3D 人物展示台與左側 頭盔／防彈衣／包包 槽位
   updateWardrobeStage(st);
 
+  saveTabBarScroll(wrap, "wardrobe");
   wrap.innerHTML = "";
   const eq = st.equippedApparel;
   const activeSkin = getEquippedSkinMeta(st);
@@ -546,7 +590,11 @@ export function renderWardrobeView() {
     btn.type = "button";
     btn.className = "style-pill" + (activeWardrobeSlot === s.id ? " active" : "");
     btn.textContent = `${s.icon} ${s.label}(${ownedCnt})`;
-    btn.addEventListener("click", () => { activeWardrobeSlot = s.id; renderWardrobeView(); });
+    btn.addEventListener("click", () => {
+      tabScrollCache.wardrobe = pills.scrollLeft || 0;
+      activeWardrobeSlot = s.id;
+      renderWardrobeView(false);
+    });
     pills.appendChild(btn);
   });
 
@@ -556,9 +604,14 @@ export function renderWardrobeView() {
   medalTabBtn.type = "button";
   medalTabBtn.className = "style-pill" + (activeWardrobeSlot === "medal" ? " active" : "");
   medalTabBtn.textContent = `🏅 勳章(${ownedMedals.length})`;
-  medalTabBtn.addEventListener("click", () => { activeWardrobeSlot = "medal"; renderWardrobeView(); });
+  medalTabBtn.addEventListener("click", () => {
+    tabScrollCache.wardrobe = pills.scrollLeft || 0;
+    activeWardrobeSlot = "medal";
+    renderWardrobeView(false);
+  });
   pills.appendChild(medalTabBtn);
   wrap.appendChild(pills);
+  restoreTabBarScroll(pills, "wardrobe", ensureActiveVisible);
 
   const grid = document.createElement("div");
   grid.className = "armory-list";
@@ -738,7 +791,7 @@ function craftApparelItem(st, item) {
   ctx.syncSelf(true);
 }
 
-export function renderWorkbenchView() {
+export function renderWorkbenchView(ensureActiveVisible = false) {
   const st = ctx.getState();
   const wrap = $("workbench-container");
   const db = window.ApparelDB;
@@ -746,6 +799,7 @@ export function renderWorkbenchView() {
   ensureApparelState(st);
 
   const cp = ctx.ensureCraftPartsObj();
+  saveTabBarScroll(wrap, "workbench");
   wrap.innerHTML = "";
 
   // 頂端 8 大類單排橫式滑動選單（槍械｜配件｜帽飾｜外衣｜包包｜上衣｜褲子｜鞋子）
@@ -757,10 +811,15 @@ export function renderWorkbenchView() {
     btn.type = "button";
     btn.className = "style-pill" + (activeWorkbenchCat === c.id ? " active" : "");
     btn.textContent = `${c.icon} ${c.label}`;
-    btn.addEventListener("click", () => { activeWorkbenchCat = c.id; renderWorkbenchView(); });
+    btn.addEventListener("click", () => {
+      tabScrollCache.workbench = pills.scrollLeft || 0;
+      activeWorkbenchCat = c.id;
+      renderWorkbenchView(false);
+    });
     pills.appendChild(btn);
   });
   wrap.appendChild(pills);
+  restoreTabBarScroll(pills, "workbench", ensureActiveVisible);
 
   // 分頁 1：未擁有槍械打造（串接 armory_ui.js 的 renderWorkbenchWeapons）
   if (activeWorkbenchCat === "weapon") {
