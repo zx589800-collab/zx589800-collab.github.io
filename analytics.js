@@ -1,11 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 內建瀏覽器防呆提示與輕量新手漏斗統計 (analytics.js)
-// 1. 偵測 Threads / Instagram / Facebook / LINE 內建瀏覽器，於大廳顯示改用 Safari/Chrome 開啟提示
-// 2. 輕量追蹤 5 大新手漏斗節點（進大廳 → 通過 GPS → 進戰場 → 開第一槍 → 玩滿 3 分鐘）寫入 Firestore
-// 3. 提供 fetchFunnelReport() 供 Chen 開發者面板於手機直接檢視近 7 日流失節點與來源分佈
+// GLOBAL AR HUNT V11.5 - 內建瀏覽器防呆提示與輕量新手漏斗統計 (analytics.js)
+// 1. 偵測 Threads / Instagram / Facebook / LINE 內建瀏覽器，於大廳顯示改用 Safari / Chrome 開啟提示（全像素圖示、零 Emoji）
+// 2. 輕量追蹤 5 大新手漏斗節點（進大廳 → 通過 GPS → 進戰場 → 開第一槍 → 玩滿 3 分鐘）寫入 Firestore，登入前失敗自動暫存補送
+// 3. 優化 fetchFunnelReport()：優先以時間區間與上限查詢節省 Firestore 讀取配額，無索引時自動退回相容讀取
 // ==========================================================
+import { pxIconHtml } from "./pixel_icons.js?v=11.5";
 
 const FUNNEL_SESSION_KEY = "ar_funnel_sid_v11";
+const MAX_PENDING_QUEUE = 12;
 
 let deps = {
   getDb: () => null,
@@ -91,11 +93,15 @@ export function renderWebViewWarningBanner() {
   ].join(";");
 
   box.innerHTML = `
-    <div style="font-weight:800;color:#fde047;margin-bottom:4px;">⚠️ 偵測到 ${env.browser} 內建瀏覽器</div>
+    <div style="font-weight:800;color:#fde047;margin-bottom:4px;display:flex;align-items:center;gap:6px;">
+      ${pxIconHtml("warn", 14)}<span>偵測到 ${env.browser} 內建瀏覽器</span>
+    </div>
     <div>內建瀏覽器容易擋掉 <b>相機、GPS 與陀螺儀</b> 導致畫面黑屏或無法轉動。請點右上角「⋯」選擇<b>「在 ${targetBrowser} 中開啟」</b>，或複製網址貼上！</div>
-    <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
-      <button type="button" id="btn-copy-webview-url" class="btn-mini gold">📋 複製遊戲網址</button>
-      <span id="webview-copy-hint" style="font-size:11px;color:#86efac;"></span>
+    <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button type="button" id="btn-copy-webview-url" class="btn-mini gold" style="display:inline-flex;align-items:center;gap:5px;">
+        ${pxIconHtml("copy", 13)}<span>複製遊戲網址</span>
+      </button>
+      <span id="webview-copy-hint" style="font-size:11px;color:#86efac;display:inline-flex;align-items:center;gap:4px;"></span>
     </div>
   `;
 
@@ -128,7 +134,11 @@ export function renderWebViewWarningBanner() {
         ta.remove();
       } catch (_) {}
     }
-    if (hintEl) hintEl.textContent = ok ? `✅ 已複製！請改用 ${targetBrowser} 開啟` : "請長按網址列手動複製";
+    if (hintEl) {
+      hintEl.innerHTML = ok
+        ? `${pxIconHtml("check", 12)}<span>已複製！請改用 ${targetBrowser} 開啟</span>`
+        : "請長按網址列手動複製";
+    }
   });
 }
 
@@ -138,17 +148,23 @@ export function initFunnelAnalytics(options = {}) {
   detectClientEnv();
 }
 
+function enqueuePayload(payload) {
+  if (pendingPayloads.length >= MAX_PENDING_QUEUE) pendingPayloads.shift();
+  pendingPayloads.push(payload);
+}
+
 async function writeToFirestore(payload) {
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.setDoc) {
-    pendingPayloads.push(payload);
+    enqueuePayload(payload);
     return false;
   }
   try {
     await fb.setDoc(fb.doc(db, "funnel_sessions", getOrCreateFunnelSessionId()), payload, { merge: true });
     return true;
   } catch (_) {
+    enqueuePayload(payload);
     return false;
   }
 }
@@ -163,7 +179,9 @@ export async function flushFunnelQueue() {
   }
   try {
     await fb.setDoc(fb.doc(db, "funnel_sessions", getOrCreateFunnelSessionId()), merged, { merge: true });
-  } catch (_) {}
+  } catch (_) {
+    enqueuePayload(merged);
+  }
 }
 
 // ── 追蹤單一漏斗節點（每場 Session 每節點僅寫入一次） ──
@@ -174,6 +192,7 @@ export function trackFunnelStep(stepKey, extra = null) {
   const now = Date.now();
   const payload = {
     sessionId: getOrCreateFunnelSessionId(),
+    ver: "11.5",
     os: env.os,
     browser: env.browser,
     isInAppWebView: Boolean(env.isInAppWebView),
@@ -186,14 +205,24 @@ export function trackFunnelStep(stepKey, extra = null) {
   writeToFirestore(payload);
 }
 
-// ── 供 Chen 開發者面板讀取近 N 日新手漏斗報表 ──
+// ── 供開發者面板讀取近 N 日新手漏斗報表（優先時間範圍＋上限查詢，無索引時退回全表） ──
 export async function fetchFunnelReport(db, fb, days = 7) {
   if (!db || !fb?.collection || !fb?.getDocs) {
     return { ok: false, error: "雲端資料庫尚未連線" };
   }
   try {
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    const snap = await fb.getDocs(fb.collection(db, "funnel_sessions"));
+    const colRef = fb.collection(db, "funnel_sessions");
+    let snap = null;
+    if (fb.query && fb.where && fb.limit) {
+      try {
+        snap = await fb.getDocs(fb.query(colRef, fb.where("updatedAt", ">=", cutoff), fb.limit(500)));
+      } catch (_) {
+        snap = null;
+      }
+    }
+    if (!snap) snap = await fb.getDocs(colRef);
+
     const counts = {
       lobby_open: 0,
       gps_passed: 0,
