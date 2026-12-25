@@ -61,6 +61,8 @@ let preRoomWeaponIdx = 0;
 let preRoomMatchMode = null;
 let lastOobWarnSec = -1;
 let lastBannerSyncMs = 0;
+let lastEndRoomSentMs = 0;
+let lastEndRoomCode = "";
 let inlineStatusMsg = "";
 let inlineStatusIsErr = false;
 let busyRequest = false;
@@ -212,6 +214,24 @@ function applyRoomMatchMode(mode) {
   deps.syncAiModeUi?.();
 }
 
+function applyMatchStartLocalSetup(code, data, isMidJoin = false) {
+  enforceCustomRoomLegalLoadout();
+  state.shieldOn = false;
+  state.hp = MAX_HP;
+  state.armorHp = state.maxArmorHp || MAX_ARMOR_HP;
+  state.deadUntil = 0;
+  state.manualRevivePending = false;
+  state.customRoomOobUntil = 0;
+  state.forcedShieldUntil = nowMs() + 5000;
+  lastOobWarnSec = -1;
+  lastEndRoomSentMs = 0;
+  lastEndRoomCode = "";
+  deps.closeAllModals?.();
+  playTone("loot");
+  const prefix = isMidJoin ? `⚔️ 已中途加入開戰房 #${code}` : `⚔️ 對戰房 #${code} 開戰`;
+  deps.showToast?.(`${prefix}！（5 秒開局保護 · 範圍 ${data.radiusM}m · 搶 ${data.killGoal} 殺）`, 2800);
+}
+
 function restorePreRoomState() {
   if (preRoomSnapshot) {
     applyVitalsSnapshot(preRoomSnapshot);
@@ -326,6 +346,8 @@ function pickBalancedTeam(playersObj = {}) {
 
 function attachRoomListener(code) {
   detachRoomListener();
+  lastEndRoomSentMs = 0;
+  lastEndRoomCode = "";
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.onSnapshot || !code) return;
@@ -360,36 +382,31 @@ function attachRoomListener(code) {
       applyRoomMatchMode(data.matchMode);
     }
 
+    let openEndedModal = false;
+
     // 偵測開戰轉換：檢查並補配合法武器、滿血滿甲、給予 5 秒開局保護並關閉彈窗
     if (prevStatus !== "playing" && data.status === "playing") {
-      enforceCustomRoomLegalLoadout();
-      state.shieldOn = false;
-      state.hp = MAX_HP;
-      state.armorHp = state.maxArmorHp || MAX_ARMOR_HP;
-      state.deadUntil = 0;
-      state.manualRevivePending = false;
-      state.customRoomOobUntil = 0;
-      state.forcedShieldUntil = nowMs() + 5000;
-      lastOobWarnSec = -1;
-      deps.closeAllModals?.();
-      playTone("loot");
-      deps.showToast?.(`⚔️ 對戰房 #${code} 開戰！（5 秒開局保護 · 範圍 ${data.radiusM}m · 搶 ${data.killGoal} 殺）`, 2800);
+      applyMatchStartLocalSetup(code, data, false);
       deps.syncSelf?.(true);
     } else if (prevStatus === "playing" && data.status === "ended") {
       state.firing = false;
       state.customRoomOobUntil = 0;
       state.forcedShieldUntil = nowMs() + 5000;
+      lastEndRoomSentMs = 0;
+      lastEndRoomCode = "";
       playTone("loot");
       const winText = data.winnerLabel ? `🏆 ${data.winnerLabel}` : "🏁 對戰結束";
       deps.showToast?.(`${winText}！已開啟戰績結算面板`, 3400);
-      renderCustomRoomModal();
-      deps.openModal?.("modal-custom-room");
+      openEndedModal = true;
       deps.syncSelf?.(true);
     } else if (teamChanged) {
       deps.syncSelf?.(true);
     }
 
     renderCustomRoomModal();
+    if (openEndedModal) {
+      deps.openModal?.("modal-custom-room");
+    }
     updateCustomRoomBanner(nowMs());
     deps.updateHudDom?.();
     deps.onRoomStateChanged?.(data);
@@ -569,12 +586,19 @@ export async function joinCustomRoom(rawCode, rawPass = "") {
     attachRoomListener(code);
 
     setInlineMsg("", false);
-    playTone("loot");
-    deps.showToast?.(`⚔️ 已加入對戰房 #${code}（獨立位面隔離中）`, 2200);
+    if (data.status === "playing") {
+      // 中途加入已開戰房間：立即執行禁裝補槍、補滿血甲與 5 秒開局保護
+      applyMatchStartLocalSetup(code, data, true);
+    } else {
+      playTone("loot");
+      deps.showToast?.(`⚔️ 已加入對戰房 #${code}（獨立位面隔離中）`, 2200);
+    }
     deps.syncDungeonMapPins?.();
     deps.updateHudDom?.();
     deps.syncSelf?.(true);
-    renderCustomRoomModal();
+    if (data.status !== "playing") {
+      renderCustomRoomModal();
+    }
     return true;
   } catch (err) {
     const errMsg = `⚠️ 加入失敗（${err?.code || err?.message || "連線異常"}）`;
@@ -626,7 +650,7 @@ export async function switchMyRoomTeam(targetTeam) {
 
 export async function startCustomRoomMatch() {
   const rm = state.customRoom;
-  if (!state.customRoomId || !rm) return;
+  if (!state.customRoomId || !rm || busyRequest) return;
   if (rm.hostUid !== state.uid) {
     setInlineMsg("⚠️ 僅房主可點擊開始對戰", true);
     return;
@@ -635,6 +659,9 @@ export async function startCustomRoomMatch() {
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.setDoc) return;
 
+  busyRequest = true;
+  lastEndRoomSentMs = 0;
+  lastEndRoomCode = "";
   const now = nowMs();
   const durMs = Math.max(1, Number(rm.durationMin || 10)) * 60 * 1000;
   const resetPlayers = {};
@@ -655,15 +682,21 @@ export async function startCustomRoomMatch() {
     }, { merge: true });
   } catch (err) {
     setInlineMsg(`⚠️ 開始對戰失敗（${err?.code || "連線異常"}）`, true);
+  } finally {
+    busyRequest = false;
   }
 }
 
 export async function restartCustomRoomLobby() {
   const rm = state.customRoom;
-  if (!state.customRoomId || !rm || rm.hostUid !== state.uid) return;
+  if (!state.customRoomId || !rm || rm.hostUid !== state.uid || busyRequest) return;
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.setDoc) return;
+
+  busyRequest = true;
+  lastEndRoomSentMs = 0;
+  lastEndRoomCode = "";
   const resetPlayers = {};
   Object.entries(rm.players || {}).forEach(([uid, p]) => {
     if (!p) return;
@@ -678,7 +711,10 @@ export async function restartCustomRoomLobby() {
       players: resetPlayers,
       updatedAt: nowMs(),
     }, { merge: true });
-  } catch (_) {}
+  } catch (_) {
+  } finally {
+    busyRequest = false;
+  }
 }
 
 export async function leaveCustomRoom(silentRemote = false) {
@@ -717,6 +753,8 @@ export async function leaveCustomRoom(silentRemote = false) {
   state.customRoom = null;
   state.customRoomOobUntil = 0;
   lastOobWarnSec = -1;
+  lastEndRoomSentMs = 0;
+  lastEndRoomCode = "";
   setInlineMsg("", false);
 
   restorePreRoomState();
@@ -755,35 +793,43 @@ export async function recordCustomRoomKill(killerUid, victimUid) {
   const fb = deps.getFb?.();
   if (!db || !fb?.doc || !fb?.setDoc) return;
 
-  const players = { ...(rm.players || {}) };
-  const teamScores = { red: Number(rm.teamScores?.red || 0), blue: Number(rm.teamScores?.blue || 0) };
+  const canInc = typeof fb.increment === "function";
+  const nextPlayersLocal = { ...(rm.players || {}) };
+  const nextTeamScoresLocal = { red: Number(rm.teamScores?.red || 0), blue: Number(rm.teamScores?.blue || 0) };
+  const playersPatch = {};
+  const teamScoresPatch = {};
 
-  if (victimUid && players[victimUid]) {
-    players[victimUid] = { ...players[victimUid], deaths: Number(players[victimUid].deaths || 0) + 1 };
+  if (victimUid && nextPlayersLocal[victimUid]) {
+    const nextD = Number(nextPlayersLocal[victimUid].deaths || 0) + 1;
+    nextPlayersLocal[victimUid] = { ...nextPlayersLocal[victimUid], deaths: nextD };
+    playersPatch[victimUid] = { deaths: canInc ? fb.increment(1) : nextD };
   }
-  if (killerUid && killerUid !== victimUid && players[killerUid]) {
-    const nextK = Number(players[killerUid].kills || 0) + 1;
-    players[killerUid] = { ...players[killerUid], kills: nextK };
+  if (killerUid && killerUid !== victimUid && nextPlayersLocal[killerUid]) {
+    const nextK = Number(nextPlayersLocal[killerUid].kills || 0) + 1;
+    nextPlayersLocal[killerUid] = { ...nextPlayersLocal[killerUid], kills: nextK };
+    playersPatch[killerUid] = {
+      ...(playersPatch[killerUid] || {}),
+      kills: canInc ? fb.increment(1) : nextK,
+    };
     if (rm.mode === "tdm") {
-      const kt = players[killerUid].team === "blue" ? "blue" : "red";
-      teamScores[kt] += 1;
+      const kt = nextPlayersLocal[killerUid].team === "blue" ? "blue" : "red";
+      nextTeamScoresLocal[kt] += 1;
+      teamScoresPatch[kt] = canInc ? fb.increment(1) : nextTeamScoresLocal[kt];
     }
   }
 
   const goal = Math.max(1, Number(rm.killGoal || 10));
   let reachedGoal = false;
   if (rm.mode === "tdm") {
-    reachedGoal = teamScores.red >= goal || teamScores.blue >= goal;
-  } else if (killerUid && players[killerUid]) {
-    reachedGoal = Number(players[killerUid].kills || 0) >= goal;
+    reachedGoal = nextTeamScoresLocal.red >= goal || nextTeamScoresLocal.blue >= goal;
+  } else if (killerUid && nextPlayersLocal[killerUid]) {
+    reachedGoal = Number(nextPlayersLocal[killerUid].kills || 0) >= goal;
   }
 
-  const nextRoom = { ...rm, players, teamScores };
-  const patch = {
-    players,
-    teamScores,
-    updatedAt: nowMs(),
-  };
+  const nextRoom = { ...rm, players: nextPlayersLocal, teamScores: nextTeamScoresLocal };
+  const patch = { updatedAt: nowMs() };
+  if (Object.keys(playersPatch).length > 0) patch.players = playersPatch;
+  if (Object.keys(teamScoresPatch).length > 0) patch.teamScores = teamScoresPatch;
   if (reachedGoal) {
     patch.status = "ended";
     patch.winnerLabel = resolveWinnerLabel(nextRoom);
@@ -803,7 +849,10 @@ export function stepCustomRoom(now = nowMs()) {
 
   if (rm.status === "playing" && rm.endsAt > 0 && now >= rm.endsAt) {
     const isHost = rm.hostUid === state.uid;
-    if (isHost || now >= rm.endsAt + 4000) {
+    const canTriggerEnd = isHost || now >= rm.endsAt + 4000;
+    if (canTriggerEnd && (lastEndRoomCode !== state.customRoomId || now - lastEndRoomSentMs >= 3000)) {
+      lastEndRoomCode = state.customRoomId;
+      lastEndRoomSentMs = now;
       const db = deps.getDb?.();
       const fb = deps.getFb?.();
       if (db && fb?.doc && fb?.setDoc) {
