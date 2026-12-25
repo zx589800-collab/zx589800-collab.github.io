@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>關於與聯絡我們 | GLOBAL AR HUNT v9.6</title>
+  <title>關於與聯絡我們 | GLOBAL AR HUNT V11.5</title>
   <style>
     :root {
       --bg: #050d10;
@@ -25,7 +25,7 @@
       line-height: 1.7;
     }
     .wrap {
-      max-width: 720px;
+      max-width: 740px;
       margin: 0 auto;
       background: var(--card);
       border: 1px solid var(--border);
@@ -78,16 +78,9 @@
       font-size: 14px;
       color: var(--text);
     }
-    ul {
-      margin: 6px 0 12px;
-      padding-left: 20px;
-    }
-    li {
-      margin-bottom: 6px;
-    }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
       gap: 10px;
       margin: 12px 0 16px;
     }
@@ -97,16 +90,27 @@
       background: rgba(255, 255, 255, 0.04);
       border: 1px solid rgba(255, 255, 255, 0.09);
     }
-    .feat-card b {
-      display: block;
-      margin-bottom: 4px;
+    .feat-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: 5px;
       font-size: 14px;
+      font-weight: 700;
       color: var(--mint);
+    }
+    .px-ico {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      display: inline-block;
+      image-rendering: pixelated;
     }
     .feat-card span {
       font-size: 12.5px;
       color: var(--muted);
-      line-height: 1.5;
+      line-height: 1.55;
+      display: block;
     }
     .contact-box {
       margin-top: 12px;
@@ -147,42 +151,77 @@
   <div class="wrap">
     <div class="top-bar">
       <a class="back-link" href="./index.html">← 返回 GLOBAL AR HUNT</a>
-      <span class="ver-tag">GLOBAL AR HUNT v9.6 3D · HTML5 實境戰術網頁遊戲</span>
+      <span class="ver-tag">GLOBAL AR HUNT V11.5 3D · HTML5 實境戰術網頁遊戲</span>
     </div>
 
     <h1>關於 GLOBAL AR HUNT</h1>
-    <p class="lead"><strong>GLOBAL AR HUNT v9.6</strong> 是一款免下載、開啟手機瀏覽器即可遊玩的實境定位（GPS + AR）多人戰術網頁遊戲，將真實街道、活動中心與社區公園化為即時戰場與合作據點。</p>
+    <p class="lead"><strong>GLOBAL AR HUNT V11.5</strong> 是一款免下載、開啟手機瀏覽器即可遊玩的實境定位（GPS + AR + VR）多人戰術網頁遊戲，將真實城市道路、活動中心與社區公園化為即時戰場與合作據點。</p>
 
     <h2>一、核心遊戲特色</h2>
     <div class="grid">
       <div class="feat-card">
-        <b>📡 1200m 實境雷達與戰術地圖</b>
-        <span>結合 1200 公尺動態雷達、1000 公尺 AR 實境視野與雙圖層戰術地圖，即時掌握隊友、敵對玩家、隨機空投、道路 NPC 與周邊據點。</span>
+        <div class="feat-title">
+          <svg class="px-ico" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="4" y="1" width="8" height="2" fill="#2ef2b8"/><rect x="2" y="3" width="2" height="2" fill="#2ef2b8"/><rect x="12" y="3" width="2" height="2" fill="#2ef2b8"/><rect x="1" y="5" width="2" height="6" fill="#2ef2b8"/><rect x="13" y="5" width="2" height="6" fill="#2ef2b8"/><rect x="2" y="11" width="2" height="2" fill="#2ef2b8"/><rect x="12" y="11" width="2" height="2" fill="#2ef2b8"/><rect x="4" y="13" width="8" height="2" fill="#2ef2b8"/><rect x="7" y="7" width="2" height="2" fill="#38bdf8"/><rect x="9" y="5" width="2" height="2" fill="#38bdf8"/><rect x="11" y="3" width="1" height="2" fill="#fbbf24"/>
+          </svg>
+          1200m 實境雷達與城市道路生成
+        </div>
+        <span>結合 1200 公尺動態雷達、1000 公尺 AR/VR 實境視野與雙圖層戰術地圖；醫療包、隨機 NPC 與野外寶箱依真實城市道路分佈並自動排除軍營、水域與山區。</span>
       </div>
+
       <div class="feat-card">
-        <b>👥 6 人小隊、共鬥副本與突圍</b>
-        <span>支援最多 6 人組隊免傷協作，於小型公園／活動中心挑戰每 4 小時輪替的訊號塔守護與攻堅陣地（T1～T7 敵軍），並於大型公園體驗「突圍」模式與雙層裝甲載具作戰。</span>
+        <div class="feat-title">
+          <svg class="px-ico" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="3" y="2" width="4" height="4" fill="#38bdf8"/><rect x="9" y="3" width="4" height="3" fill="#2ef2b8"/><rect x="2" y="7" width="6" height="6" fill="#38bdf8"/><rect x="8" y="7" width="6" height="6" fill="#2ef2b8"/><rect x="3" y="13" width="4" height="2" fill="#1e293b"/><rect x="9" y="13" width="4" height="2" fill="#1e293b"/>
+          </svg>
+          6 人小隊、共鬥副本、突圍與自訂房
+        </div>
+        <span>支援 6 人組隊協作與獨立位面自訂對戰房（FFA／紅藍 TDM）；於公園與活動中心挑戰輪替訊號塔、攻堅、大型公園突圍與雙層裝甲載具作戰。</span>
       </div>
+
       <div class="feat-card">
-        <b>🔫 75 支軍械、五級合成與遮蔽系統</b>
-        <span>收錄 9 大類 75 支原創造型槍械與 7 大實體配件，搭配 T1～T5 五級細項零件工坊、6 格 0 冷卻投擲物、遮蔽物隱蔽露頭機制與殘血／移動擬真彈道。</span>
+        <div class="feat-title">
+          <svg class="px-ico" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="1" y="5" width="11" height="3" fill="#94a3b8"/><rect x="12" y="6" width="3" height="2" fill="#64748b"/><rect x="3" y="4" width="4" height="1" fill="#2ef2b8"/><rect x="2" y="8" width="3" height="4" fill="#475569"/><rect x="7" y="8" width="2" height="5" fill="#cbd5e1"/><rect x="5" y="8" width="2" height="2" fill="#334155"/>
+          </svg>
+          110 支體素槍械、47 款配件與真 3D 機瞄
+        </div>
+        <span>收錄 9 大類 110 支寫實低模體素槍械與 47 款 7 大部位實體配件，全槍械皆支援真 3D 機械瞄準、動態後座反衝、三種換彈變體與工作台五級合成。</span>
       </div>
+
       <div class="feat-card">
-        <b>⚖️ 玩家交易所與月度續獎池</b>
-        <span>支援以戰爭信用或榮譽幣（1:10）於基準價 ±20% 內自由交易材料、藍圖與戰利品；10% 抽成匯入月度續獎池，月底抽出 3 名彩券得主平分獎金。</span>
+        <div class="feat-title">
+          <svg class="px-ico" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="4" y="2" width="8" height="2" fill="#4ade80"/><rect x="3" y="4" width="10" height="6" fill="#334155"/><rect x="4" y="5" width="3" height="3" fill="#2ef2b8"/><rect x="9" y="5" width="3" height="3" fill="#2ef2b8"/><rect x="5" y="10" width="6" height="4" fill="#64748b"/><rect x="2" y="9" width="3" height="3" fill="#fbbf24"/><rect x="11" y="9" width="3" height="3" fill="#fbbf24"/>
+          </svg>
+          喪屍感染區、毒霧與防毒濾毒系統
+        </div>
+        <span>區分隨機據點（輕度感染區）與全台 26 處固定據點（重度感染區），進入毒霧自動配戴防毒面具並消耗濾毒罐，搭配 5 大喪屍與合作清巢獎勵。</span>
       </div>
+
       <div class="feat-card">
-        <b>🛡️ 戶外安全與強化防作弊</b>
-        <span>時速 40～180 km/h 自動啟動載具保護模式；超過 180 km/h 異常跳點或數值竄改累計違規 3 次將強制踢出，兼顧移動安全與對戰公平。</span>
+        <div class="feat-title">
+          <svg class="px-ico" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="7" y="1" width="2" height="13" fill="#fbbf24"/><rect x="3" y="3" width="10" height="2" fill="#fbbf24"/><rect x="2" y="5" width="2" height="4" fill="#94a3b8"/><rect x="12" y="5" width="2" height="4" fill="#94a3b8"/><rect x="1" y="9" width="4" height="2" fill="#38bdf8"/><rect x="11" y="9" width="4" height="2" fill="#38bdf8"/><rect x="4" y="13" width="8" height="2" fill="#f59e0b"/>
+          </svg>
+          玩家交易所、月度獎池與勳章任務
+        </div>
+        <span>支援戰爭信用與榮譽幣（1:10）自由交易材料、藍圖與戰利品；10% 抽成匯入月度獎池，搭配日／週／月任務與 20 枚可穿戴被動勳章。</span>
       </div>
+
       <div class="feat-card">
-        <b>🏠 室內作戰與完整訓練環境</b>
-        <span>支援純本機人形 AI 視覺磁吸（建議室內或人少時開啟），並提供零獎勵、結束自動回復血甲與物資的室內測試副本供演練。</span>
+        <div class="feat-title">
+          <svg class="px-ico" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="4" y="1" width="8" height="2" fill="#38bdf8"/><rect x="2" y="3" width="12" height="6" fill="#0284c7"/><rect x="4" y="9" width="8" height="3" fill="#0369a1"/><rect x="6" y="12" width="4" height="2" fill="#38bdf8"/><rect x="7" y="14" width="2" height="1" fill="#2ef2b8"/><rect x="7" y="4" width="2" height="6" fill="#e2e8f0"/><rect x="5" y="6" width="6" height="2" fill="#e2e8f0"/>
+          </svg>
+          戶外載具保護、反作弊與室內 AI 作戰
+        </div>
+        <span>時速 40～180 km/h 自動啟動載具保護，支援純本機人形 AI 辨識、室內四階段上下樓偵測、樓道戰鬥保護、藍牙手把／VR 頭手分離與室內訓練環境。</span>
       </div>
     </div>
 
     <h2>二、開發與營運說明</h2>
-    <p>本專案由獨立開發者持續維護與更新，致力於提供輕量化、低流量消耗且不需安裝額外 App 的跨平台網頁遊戲體驗。遊戲內所有核心玩法皆可免費遊玩，並透過戰爭信用、榮譽幣、交易所與獎勵機制維持長期平衡。</p>
+    <p>本專案由獨立開發者持續維護與更新，致力於提供輕量化、低流量消耗且不需安裝額外 App 的跨平台網頁遊戲體驗。遊戲內所有核心玩法皆可免費遊玩，並透過戰爭信用、榮譽幣、交易所與任務獎勵維持長期平衡。</p>
 
     <h2>三、聯絡我們</h2>
     <p>如果你在遊玩過程中遇到任何系統問題、Bug 回報、帳號資料查詢，或有合作與建議事項，歡迎透過電子郵件與開發團隊聯繫：</p>
@@ -192,7 +231,7 @@
     </div>
 
     <footer>
-      <span>© 2026 GLOBAL AR HUNT v9.6</span>
+      <span>© 2026 GLOBAL AR HUNT V11.5</span>
       <div>
         <a href="./privacy.html">隱私權政策</a>
         ·
