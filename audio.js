@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 純 Web Audio API 擬真多層次槍聲、戰地風格命中／擊殺回饋、機械換彈與近爆耳鳴模組 (audio.js)
+// GLOBAL AR HUNT V11 - 純 Web Audio API 擬真多層次槍聲、COD 風格命中／BF 風格擊殺回饋、機械換彈與近爆耳鳴模組 (audio.js)
 // 1. 升級多層次程序化槍聲（超短破空瞬態＋口徑火藥主體＋膛壓重擊＋機械槍機循環＋空氣尾韻），細分 BR／DMR／AR／SMG／手槍／霰彈／機槍／狙擊／榴彈／火箭
-// 2. 新增 100% 原創純數學合成之戰地風格回饋音效：命中 (hit / hit_enemy)、護甲撞擊 (armor_hit)、破甲 (armor_break)、爆頭金屬脆響 (headshot)、擊殺確認音 (kill) 與爆頭擊殺 (headshot_kill)
+// 2. 100% 純數學原創合成（零版權疑慮）：決勝時刻風格乾脆瞬態命中 (hit_enemy / armor_hit / armor_break / headshot) ＋ 戰地風雲風格沉重重擊＋金屬銅鈴 Cha-Ching 擊殺 (kill / headshot_kill)
 // 3. 主輸出匯流排加入輕量動態壓縮器 (DynamicsCompressor)，防止連發射擊＋爆炸＋命中疊加破音，同時維持極低手機功耗
 // 4. 完整保留內建消音 (S12/A12/D07) 與消音器判定、零鳥叫純機械換彈音效，以及閃光／近爆耳鳴控制
 // ==========================================================
@@ -624,9 +624,31 @@ export function playReloadStage(stage = "mag_in") {
   }
 }
 
-// ── 戰地風格命中回饋音效（100% 純數學合成 · 零外部素材版權疑慮） ──
+// ── 決勝時刻 (COD) 風格命中 ＋ 戰地風雲 (Battlefield) 風格擊殺回饋（100% 純數學合成 · 零版權疑慮） ──
 
-// 1) 一般命中敵人（清脆短促「嗒！」肉體撞擊＋高頻命中標記，連發極具爽感）
+// 內部輔助：金屬銅鈴／彈殼泛音群（同時激發非整數倍金屬泛音＋微失諧閃爍光澤）
+function triggerMetallicChime(ctx, startAt, baseFreq, partials, durScale, volScale, out) {
+  partials.forEach((p) => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = p.type || "sine";
+    const f0 = baseFreq * p.ratio + (p.detuneHz || 0);
+    const dur = p.dur * durScale;
+    const peak = p.vol * volScale;
+    osc.frequency.setValueAtTime(f0, startAt);
+    if (p.drop) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(80, f0 * p.drop), startAt + dur);
+    }
+    g.gain.setValueAtTime(0.0001, startAt);
+    g.gain.linearRampToValueAtTime(peak, startAt + 0.0014);
+    g.gain.exponentialRampToValueAtTime(0.0005, startAt + dur);
+    osc.connect(g).connect(out);
+    osc.start(startAt);
+    osc.stop(startAt + dur + 0.02);
+  });
+}
+
+// 1) 決勝時刻 (COD) 風格一般命中（零音調嗶聲：極致乾脆短促「嗒／喀！」高頻拍擊＋肉體低中悶拍）
 export function playHitmarker(strong = false) {
   const ctx = getCtx();
   if (!ctx) return;
@@ -634,162 +656,152 @@ export function playHitmarker(strong = false) {
   const now = ctx.currentTime;
   const jitter = 0.96 + Math.random() * 0.08;
 
-  // 清脆命中瞬態 Tick（穿透槍聲）
-  triggerMechNoise(ctx, now, strong ? 0.024 : 0.018, "bandpass", 2950 * jitter, 2.4, strong ? 0.34 : 0.24, 0.001, out);
+  // 第一層：COD 標誌性超短高頻乾脆瞬態 Tick（3~12ms，利落穿透全自動槍聲）
+  triggerMechNoise(
+    ctx, now,
+    strong ? 0.013 : 0.010,
+    "bandpass",
+    (strong ? 4450 : 4100) * jitter,
+    1.55,
+    strong ? 0.44 : 0.28,
+    0.0005,
+    out
+  );
 
-  // 紮實的身體命中低中頻彈跳（Tactile Thwack）
-  const osc = ctx.createOscillator();
-  const g = ctx.createGain();
-  osc.type = "triangle";
-  osc.frequency.setValueAtTime((strong ? 660 : 780) * jitter, now);
-  osc.frequency.exponentialRampToValueAtTime(strong ? 220 : 340, now + (strong ? 0.048 : 0.036));
-  g.gain.setValueAtTime(0.0001, now);
-  g.gain.linearRampToValueAtTime(strong ? 0.28 : 0.20, now + 0.002);
-  g.gain.exponentialRampToValueAtTime(0.0008, now + (strong ? 0.052 : 0.040));
-  osc.connect(g).connect(out);
-  osc.start(now);
-  osc.stop(now + 0.06);
+  // 第二層：乾脆中頻皮肉／布料拍擊 Thip（無旋律滑音，純實感打擊）
+  triggerMechNoise(
+    ctx, now,
+    strong ? 0.024 : 0.017,
+    "bandpass",
+    (strong ? 1180 : 1380) * jitter,
+    1.85,
+    strong ? 0.40 : 0.24,
+    0.0006,
+    out
+  );
 
   if (strong) {
-    triggerLowThud(ctx, now, 175, 68, 0.038, 0.22, out);
+    // 第三層：COD 雙瞬態極微「tk!」咬合感＋短促胸腔悶震
+    triggerMechNoise(ctx, now + 0.006, 0.009, "highpass", 3350 * jitter, 1.1, 0.26, 0.0005, out);
+    triggerLowThud(ctx, now, 195, 68, 0.024, 0.24, out);
   }
 }
 
-// 2) 命中防彈衣／頭盔護甲（陶瓷抗彈板悶響＋短金屬叮聲，明確區分肉體與護甲）
+// 2) COD / Warzone 風格命中護甲（乾脆命中 Tick ＋ 陶瓷／凱夫拉抗彈板空心悶敲）
 export function playArmorHit() {
   const ctx = getCtx();
   if (!ctx) return;
   const out = getOutputNode(ctx);
   const now = ctx.currentTime;
-  const jitter = 0.95 + Math.random() * 0.1;
+  const jitter = 0.96 + Math.random() * 0.08;
 
-  // 抗彈板撞擊悶震
-  triggerLowThud(ctx, now, 240, 88, 0.045, 0.26, out);
-  triggerMechNoise(ctx, now, 0.026, "bandpass", 2250 * jitter, 2.8, 0.30, 0.001, out);
-
-  // 陶瓷／鋼板共振短鳴
-  const osc = ctx.createOscillator();
-  const g = ctx.createGain();
-  osc.type = "sine";
-  osc.frequency.setValueAtTime(1620 * jitter, now + 0.003);
-  osc.frequency.exponentialRampToValueAtTime(1240 * jitter, now + 0.085);
-  g.gain.setValueAtTime(0.0001, now + 0.003);
-  g.gain.linearRampToValueAtTime(0.18, now + 0.007);
-  g.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
-  osc.connect(g).connect(out);
-  osc.start(now + 0.003);
-  osc.stop(now + 0.11);
+  // 前置 COD 乾脆命中瞬態
+  triggerMechNoise(ctx, now, 0.012, "bandpass", 4150 * jitter, 1.6, 0.36, 0.0005, out);
+  // 抗彈板空心悶敲（藍甲撞擊辨識）
+  triggerLowThud(ctx, now, 255, 105, 0.036, 0.28, out);
+  triggerMechNoise(ctx, now, 0.032, "bandpass", 1420 * jitter, 4.0, 0.36, 0.0008, out);
+  // 短收尾金屬／陶瓷硬板敲擊泛音（不拖泥帶水）
+  triggerMetallicChime(ctx, now + 0.002, 1680 * jitter, [
+    { ratio: 1.0,  dur: 0.048, vol: 0.16, drop: 0.88, type: "triangle" },
+    { ratio: 1.54, dur: 0.034, vol: 0.09, drop: 0.90, type: "sine" },
+  ], 1.0, 1.0, out);
 }
 
-// 3) 擊碎護甲／破盾回饋（清脆碎裂連響＋金屬解體）
+// 3) COD / Warzone 風格碎甲／破盾（抗彈板爆裂重擊＋四段高頻陶瓷碎裂連響）
 export function playArmorBreak() {
   const ctx = getCtx();
   if (!ctx) return;
   const out = getOutputNode(ctx);
   const now = ctx.currentTime;
 
-  triggerLowThud(ctx, now, 210, 56, 0.09, 0.34, out);
-  [0, 0.026, 0.058].forEach((dt, i) => {
-    triggerMechNoise(ctx, now + dt, 0.034, "bandpass", 2600 + i * 750, 2.6, 0.30 - i * 0.05, 0.001, out);
+  triggerLowThud(ctx, now, 225, 56, 0.078, 0.38, out);
+  // 四段錯開的陶瓷／玻璃防彈板崩裂聲
+  const shards = [
+    { dt: 0.000, f: 3850, dur: 0.024, vol: 0.36 },
+    { dt: 0.018, f: 5250, dur: 0.028, vol: 0.32 },
+    { dt: 0.040, f: 6550, dur: 0.026, vol: 0.26 },
+    { dt: 0.068, f: 4450, dur: 0.036, vol: 0.20 },
+  ];
+  shards.forEach((s) => {
+    triggerMechNoise(ctx, now + s.dt, s.dur, "bandpass", s.f, 2.2, s.vol, 0.0006, out);
   });
-  const osc = ctx.createOscillator();
-  const g = ctx.createGain();
-  osc.type = "triangle";
-  osc.frequency.setValueAtTime(2150, now + 0.01);
-  osc.frequency.exponentialRampToValueAtTime(760, now + 0.16);
-  g.gain.setValueAtTime(0.20, now + 0.01);
-  g.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
-  osc.connect(g).connect(out);
-  osc.start(now + 0.01);
-  osc.stop(now + 0.19);
+  triggerMetallicChime(ctx, now + 0.006, 2520, [
+    { ratio: 1.0,  dur: 0.105, vol: 0.16, drop: 0.56, type: "triangle" },
+    { ratio: 1.62, dur: 0.080, vol: 0.11, drop: 0.62, type: "sine" },
+  ], 1.0, 1.0, out);
 }
 
-// 4) 爆頭專屬音效（戰地風格鋼盔「叮！」清脆金屬響＋短促貫穿衝擊）
+// 4) COD 風格爆頭命中（乾脆命中瞬態＋清脆骨頭／鋼盔碎裂「喀叮！」短促不拖尾）
 export function playHeadshot() {
   const ctx = getCtx();
   if (!ctx) return;
   const out = getOutputNode(ctx);
   const now = ctx.currentTime;
+  const jitter = 0.97 + Math.random() * 0.06;
 
-  // 貫穿瞬態脆響
-  triggerMechNoise(ctx, now, 0.026, "bandpass", 3450, 2.5, 0.34, 0.001, out);
-  triggerLowThud(ctx, now, 195, 72, 0.042, 0.24, out);
+  // COD 乾脆爆頭瞬態＋頭盔／顱骨脆響
+  triggerMechNoise(ctx, now, 0.014, "bandpass", 4650 * jitter, 1.6, 0.44, 0.0005, out);
+  triggerMechNoise(ctx, now, 0.028, "bandpass", 2350 * jitter, 1.8, 0.38, 0.0008, out);
+  triggerLowThud(ctx, now, 210, 74, 0.034, 0.28, out);
 
-  // 雙泛音金屬鋼盔「Dink!」清脆高辨識度回響
-  const partials = [
-    { f0: 2380, f1: 2290, dur: 0.18, vol: 0.25, delay: 0.003, type: "sine" },
-    { f0: 3560, f1: 3420, dur: 0.14, vol: 0.16, delay: 0.006, type: "triangle" },
-  ];
-  partials.forEach((p) => {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = p.type;
-    osc.frequency.setValueAtTime(p.f0, now + p.delay);
-    osc.frequency.exponentialRampToValueAtTime(p.f1, now + p.delay + p.dur);
-    g.gain.setValueAtTime(0.0001, now + p.delay);
-    g.gain.linearRampToValueAtTime(p.vol, now + p.delay + 0.003);
-    g.gain.exponentialRampToValueAtTime(0.0008, now + p.delay + p.dur);
-    osc.connect(g).connect(out);
-    osc.start(now + p.delay);
-    osc.stop(now + p.delay + p.dur + 0.02);
-  });
+  // 極短促清脆「Dink!」雙泛音（約 85ms 俐落收束）
+  triggerMetallicChime(ctx, now + 0.002, 2860 * jitter, [
+    { ratio: 1.0,  dur: 0.088, vol: 0.22, drop: 0.94, type: "sine" },
+    { ratio: 1.53, dur: 0.066, vol: 0.14, drop: 0.95, type: "triangle" },
+  ], 1.0, 1.0, out);
 }
 
-// 5) 擊殺確認音（戰地風格爽快「喀叮！」機械擊殺瞬態＋明亮雙音金屬鐘鳴）
+// 5) 戰地風雲 (Battlefield BF1/BFV) 風格擊殺確認音（「Cha-Ching!」沉重低頻收束＋同時激發之金屬銅鈴泛音閃爍）
 export function playKillConfirm() {
   const ctx = getCtx();
   if (!ctx) return;
   const out = getOutputNode(ctx);
   const now = ctx.currentTime;
 
-  // 確認擊殺的紮實瞬態與低頻收束
-  triggerLowThud(ctx, now, 170, 52, 0.075, 0.30, out);
-  triggerMechNoise(ctx, now, 0.022, "bandpass", 3750, 2.4, 0.30, 0.001, out);
+  // Phase 1 (0ms "Cha-")：沉重紮實的低頻終結重擊＋機械快門鎖扣瞬態
+  triggerLowThud(ctx, now, 152, 42, 0.105, 0.42, out);
+  triggerMechNoise(ctx, now, 0.015, "bandpass", 4150, 2.0, 0.36, 0.0005, out);
+  triggerMechNoise(ctx, now, 0.022, "bandpass", 1620, 1.7, 0.28, 0.0008, out);
 
-  // 雙層明亮上升金屬泛音（Cha-Ching 爽快擊殺回饋，純原創和聲比例）
-  const notes = [
-    { f: 1318.5, delay: 0.008, dur: 0.15, vol: 0.22, type: "triangle" },
-    { f: 1975.5, delay: 0.052, dur: 0.24, vol: 0.24, type: "sine" },
-    { f: 2637.0, delay: 0.056, dur: 0.19, vol: 0.12, type: "sine" },
-  ];
-  notes.forEach((n) => {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = n.type;
-    osc.frequency.setValueAtTime(n.f, now + n.delay);
-    g.gain.setValueAtTime(0.0001, now + n.delay);
-    g.gain.linearRampToValueAtTime(n.vol, now + n.delay + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0008, now + n.delay + n.dur);
-    osc.connect(g).connect(out);
-    osc.start(now + n.delay);
-    osc.stop(now + n.delay + n.dur + 0.02);
-  });
+  // Phase 2 (+17ms "-Ching!")：非整數倍金屬銅鈴／收銀機式清脆泛音同時爆發＋微失諧閃爍尾韻
+  const chimeAt = now + 0.017;
+  // 金屬槌敲擊瞬間的高頻亮點，賦予實體敲擊感而非電子嗶音
+  triggerMechNoise(ctx, chimeAt, 0.014, "highpass", 5200, 1.1, 0.22, 0.0005, out);
+  triggerMetallicChime(ctx, chimeAt, 2160, [
+    { ratio: 1.0,   detuneHz: 0,  dur: 0.31, vol: 0.22, type: "sine" },
+    { ratio: 1.0,   detuneHz: 14, dur: 0.28, vol: 0.16, type: "sine" }, // 14Hz 微失諧產生戰地經典閃爍光澤
+    { ratio: 1.495, detuneHz: 0,  dur: 0.22, vol: 0.14, type: "sine" },
+    { ratio: 2.37,  detuneHz: 0,  dur: 0.14, vol: 0.085, type: "sine" },
+    { ratio: 3.41,  detuneHz: 0,  dur: 0.085, vol: 0.045, type: "sine" },
+  ], 1.0, 1.0, out);
 }
 
-// 6) 爆頭擊殺終結音（鋼盔「叮！」＋擊殺確認鐘鳴連擊）
+// 6) 戰地風雲風格爆頭擊殺（清脆鋼盔「PING!」瞬間銜接明亮版「Cha-Ching!」終結音）
 export function playKillHeadshot() {
-  playHeadshot();
   const ctx = getCtx();
   if (!ctx) return;
   const out = getOutputNode(ctx);
-  const now = ctx.currentTime + 0.048;
+  const now = ctx.currentTime;
 
-  const notes = [
-    { f: 1975.5, delay: 0,     dur: 0.22, vol: 0.23, type: "sine" },
-    { f: 2960.0, delay: 0.012, dur: 0.20, vol: 0.14, type: "sine" },
-  ];
-  notes.forEach((n) => {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = n.type;
-    osc.frequency.setValueAtTime(n.f, now + n.delay);
-    g.gain.setValueAtTime(0.0001, now + n.delay);
-    g.gain.linearRampToValueAtTime(n.vol, now + n.delay + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0008, now + n.delay + n.dur);
-    osc.connect(g).connect(out);
-    osc.start(now + n.delay);
-    osc.stop(now + n.delay + n.dur + 0.02);
-  });
+  // 0ms：清脆穿透＋鋼盔金屬「PING!」
+  triggerLowThud(ctx, now, 168, 44, 0.11, 0.44, out);
+  triggerMechNoise(ctx, now, 0.015, "bandpass", 4750, 1.8, 0.42, 0.0005, out);
+  triggerMetallicChime(ctx, now + 0.002, 2840, [
+    { ratio: 1.0,  detuneHz: 0,  dur: 0.15, vol: 0.22, type: "sine" },
+    { ratio: 1.0,  detuneHz: 18, dur: 0.13, vol: 0.14, type: "sine" },
+    { ratio: 1.58, detuneHz: 0,  dur: 0.11, vol: 0.12, type: "triangle" },
+  ], 1.0, 1.0, out);
+
+  // +32ms：昇華版戰地「Cha-Ching!」銅鈴閃爍終結
+  const chimeAt = now + 0.032;
+  triggerMechNoise(ctx, chimeAt, 0.014, "highpass", 5500, 1.1, 0.22, 0.0005, out);
+  triggerMetallicChime(ctx, chimeAt, 2340, [
+    { ratio: 1.0,   detuneHz: 0,  dur: 0.34, vol: 0.23, type: "sine" },
+    { ratio: 1.0,   detuneHz: 16, dur: 0.31, vol: 0.17, type: "sine" },
+    { ratio: 1.50,  detuneHz: 0,  dur: 0.24, vol: 0.15, type: "sine" },
+    { ratio: 2.36,  detuneHz: 0,  dur: 0.16, vol: 0.095, type: "sine" },
+    { ratio: 3.38,  detuneHz: 0,  dur: 0.095, vol: 0.05, type: "sine" },
+  ], 1.0, 1.0, out);
 }
 
 export function playRicochet() {
