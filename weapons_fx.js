@@ -1,11 +1,17 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - weapons_fx.js（四發快裝／雙換彈變體／閒置觀賞槍枝＋3D 透傳＋DP-12 兩發一拉）
-// 1. 完整接收並透傳 reloadVariant / quadLoadActive / inspectUntil / inspectStartAt / inspectProg 至 weapons_3d.js
-// 2. 補齊 2D 備援：散彈槍四發快裝（2x2 霰彈連推）、一般/戰術甩匣雙換彈動作、閒置觀賞槍枝動畫
-// 3. 維持原有 3D 拋殼、VR 雙眼同步、機瞄對齊與 DP-12 兩發一拉上膛
+// GLOBAL AR HUNT V11 - weapons_fx.js（BattleBit 風格 47 配件特效同步、零 shadowBlur 熱路徑、三換彈變體與 3D/2D 雙引擎）
+// 1. 移除 2D 備援熱路徑中的 ctx.shadowBlur，避免手機 WebGL 退回 2D 時觸發高耗電軟體模糊導致掉幀過熱
+// 2. 共用 weapons_3d_specs.js?v=10.5.3 規格與輔助函式，完整對齊 47 款配件（短/標準/重型消音、側傾雙瞄、雙聯/四排彈匣等）
+// 3. 同步動態後座回復曲線、三種換彈變體（含近戰側傾撞匣）、四發快裝、閒置觀賞、DP-12 兩發一拉與 VR 雙眼渲染
 // ==========================================================
 import { drawFirstPersonActionFx } from "./action_fx.js?v=10.0";
 import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=10.5.5";
+import {
+  THROWABLE_IDS, SIDEARM_GL_IDS, REVOLVER_GL_IDS, BREAK_GL_IDS, PUMP_GL_IDS,
+  BELT_LMG_IDS, MAG_SHOTGUN_IDS, SILENCED_INTEGRAL_IDS,
+  getAttachment3DSpec, getWeaponRecoilProfile,
+  resolveReloadType, isPumpShotgunId, makeModSignature,
+} from "./weapons_3d_specs.js?v=10.5.3";
 
 const W = 320;
 const H = 260;
@@ -13,15 +19,25 @@ const OX = 205;
 const OY = 178;
 
 const GL_WEAPON_IDS = new Set(["P13", "P14", "R01", "R03", "R06", "R07", "R10"]);
-const SIDEARM_GL_IDS = new Set(["P13", "P14"]);
-const REVOLVER_GL_IDS = new Set(["R06", "R07"]);
-const BREAK_GL_IDS = new Set(["P13", "P14", "R01", "R03"]);
-const PUMP_GL_IDS = new Set(["R10"]);
-const BELT_LMG_IDS = new Set(["L02", "L03", "L05", "L06", "L07", "L08", "L09", "L10", "L11"]);
-const MAG_SHOTGUN_IDS = new Set(["SG05", "SG06", "SG07", "SG08", "SG11"]);
 const DOUBLE_PUMP_IDS = new Set(["SG10"]);
-const BUILTIN_SUPPRESSED_IDS = new Set(["S12", "A12", "D07"]);
 const BULLPUP_IDS = new Set(["A03", "A04", "A17", "B08"]);
+
+function hexToCss(hex, fallback = "#334155") {
+  if (typeof hex !== "number" || !Number.isFinite(hex)) return fallback;
+  return "#" + (hex >>> 0).toString(16).padStart(6, "0");
+}
+
+function isMuzzleSuppressed(rawWeaponId = "", equippedMods = null, opts = null) {
+  const rawUpper = String(rawWeaponId || "").toUpperCase();
+  if (SILENCED_INTEGRAL_IDS.has(rawUpper)) return true;
+  if (opts?.silenced) return true;
+  const muzId = equippedMods?.muzzle || opts?.equippedMods?.muzzle || opts?.muzzleId || "";
+  if (!muzId) return false;
+  const spec = getAttachment3DSpec(muzId);
+  if (spec?.silenced) return true;
+  const low = String(muzId).toLowerCase();
+  return low.includes("sup") || low.includes("sil");
+}
 
 function proj(x, y, z) {
   return [
@@ -158,8 +174,6 @@ const WEAPON_SPECS = {
   flash:   { scale: 1.9,  muzzle: pObj(36, 14, 0), grip: pObj(-4, -22, 0),  eject: pObj(20, 14, 4),  recoilX: 14, recoilY: -22, recoilScale: 0.06, recoilRot: -0.22, shellColor: null },
 };
 
-const THROWABLE_IDS = new Set(["frag", "smoke", "flash"]);
-
 export function resolveWeaponModelId(weaponId) {
   if (!weaponId) return "rifle";
   const raw = String(weaponId).trim();
@@ -189,27 +203,6 @@ export function resolveWeaponModelId(weaponId) {
   if (ch === "D" || ch === "N") return "sniper";
   if (ch === "R") return "rocket";
   return "rifle";
-}
-
-function resolveReloadType(modelId, rawWeaponId, explicitType = "") {
-  if (explicitType) return explicitType;
-  const up = String(rawWeaponId || "").toUpperCase();
-  const dbWeapon = typeof window !== "undefined" ? window.WeaponDB?.getWeapon?.(up) : null;
-  if (dbWeapon?.reloadType) return dbWeapon.reloadType;
-  if (BELT_LMG_IDS.has(up)) return "belt_lmg";
-  if (REVOLVER_GL_IDS.has(up)) return "revolver_gl";
-  if (BREAK_GL_IDS.has(up)) return "break_gl";
-  if (PUMP_GL_IDS.has(up)) return "pump_gl";
-  if (modelId === "shotgun" && !MAG_SHOTGUN_IDS.has(up)) return "pump";
-  return "mag";
-}
-
-function isPumpShotgunId(modelId, rawWeaponId, reloadType = "") {
-  const rt = resolveReloadType(modelId, rawWeaponId, reloadType);
-  if (rt === "pump" || rt === "pump_gl") return true;
-  if (modelId !== "shotgun") return false;
-  const up = String(rawWeaponId || "").toUpperCase();
-  return !MAG_SHOTGUN_IDS.has(up);
 }
 
 function getWeaponAnimAnchors(modelId, rawWeaponId, reloadType = "") {
@@ -364,58 +357,146 @@ function drawPaperdollAttachments(g, id, mods, barrelEndX) {
   const isShotgun = id === "shotgun";
   const isLmg = id === "lmg";
 
+  let barrelOffset = 0;
   if (mods.barrel && !isPistol) {
-    box(g, barrelEndX - 18, barrelEndX + 10, 2, 10, -4.4, 4.4, "#475569", "#334155", "#0f172a");
-    box(g, barrelEndX - 4, barrelEndX + 8, 3, 9, -4.8, 4.8, "#64748b", "#475569", "#1e293b");
+    const bSpec = getAttachment3DSpec(mods.barrel);
+    const bCol = hexToCss(bSpec?.color, "#334155");
+    const bAcc = hexToCss(bSpec?.accent, "#64748b");
+    const bShape = bSpec?.shape || "hvy";
+    barrelOffset = Math.round((Number(bSpec?.lenDelta || 0)) * 220);
+    if (bShape === "cqb") {
+      box(g, barrelEndX - 24, barrelEndX + barrelOffset, 2.5, 9.5, -4.0, 4.0, bAcc, bCol, "#0f172a");
+    } else if (bShape === "fluted" || bShape === "match") {
+      box(g, barrelEndX - 18, barrelEndX + 10 + barrelOffset, 2, 10.5, -4.6, 4.6, bAcc, bCol, "#0f172a");
+      drawHandguardVents(g, barrelEndX - 14, barrelEndX + 6 + barrelOffset, 4, 8.5, -4.6);
+    } else {
+      box(g, barrelEndX - 18, barrelEndX + 10 + barrelOffset, 2, 10, -4.4, 4.4, bAcc, bCol, "#0f172a");
+      box(g, barrelEndX - 4, barrelEndX + 8 + barrelOffset, 3, 9, -4.8, 4.8, "#64748b", bCol, "#1e293b");
+    }
   }
+
   if (mods.muzzle) {
+    const mSpec = getAttachment3DSpec(mods.muzzle);
     const mStr = String(mods.muzzle).toLowerCase();
-    const isSup = mStr.includes("sup") || mStr.includes("sil") || mStr.includes("01") || mStr.includes("02");
-    const mx0 = barrelEndX + (mods.barrel && !isPistol ? 8 : 0);
+    const shape = mSpec?.shape || ((mStr.includes("sup") || mStr.includes("sil")) ? "sup" : "comp");
+    const isSup = Boolean(mSpec?.silenced) || shape.startsWith("sup") || mStr.includes("sup") || mStr.includes("sil");
+    const mx0 = barrelEndX + (mods.barrel && !isPistol ? (8 + barrelOffset) : 0);
+    const mCol = hexToCss(mSpec?.color, "#1e293b");
+    const mAcc = hexToCss(mSpec?.accent, "#475569");
     if (isSup) {
-      box(g, mx0, mx0 + (isPistol ? 24 : 30), 2.5, 11.5, -4.8, 4.8, "#334155", "#1e293b", "#0f172a");
-      box(g, mx0 + 4, mx0 + 8, 2.2, 11.8, -5.0, 5.0, "#475569", "#334155", "#0f172a");
+      const supLen = shape === "sup_cqb" ? (isPistol ? 17 : 21) : (shape === "sup_hvy" ? (isPistol ? 28 : 38) : (isPistol ? 24 : 30));
+      const rad = shape === "sup_hvy" ? 5.4 : 4.8;
+      box(g, mx0, mx0 + supLen, 7 - rad, 7 + rad, -rad, rad, mAcc, mCol, "#0f172a");
+      box(g, mx0 + 4, mx0 + 8, 7 - rad - 0.3, 7 + rad + 0.3, -rad - 0.2, rad + 0.2, "#475569", mAcc, "#0f172a");
+      if (shape === "sup_hvy") {
+        box(g, mx0 + supLen - 7, mx0 + supLen - 3, 7 - rad - 0.2, 7 + rad + 0.2, -rad - 0.2, rad + 0.2, "#64748b", mAcc, "#0f172a");
+      }
+    } else if (shape === "breach") {
+      drawMuzzleBrake(g, mx0, 7, 5.0);
+      box(g, mx0 + 11, mx0 + 15, 2.5, 4.2, -5.2, 5.2, "#94a3b8", "#64748b", "#334155");
+      box(g, mx0 + 11, mx0 + 15, 9.8, 11.5, -5.2, 5.2, "#94a3b8", "#64748b", "#334155");
+    } else if (shape === "ap_brake") {
+      drawMuzzleBrake(g, mx0, 7, 5.4);
+      box(g, mx0 + 10, mx0 + 14, 3, 11, -5.4, 5.4, mAcc, mCol, "#0f172a");
     } else {
       drawMuzzleBrake(g, mx0, 7, 4.6);
     }
   }
+
   if (mods.optic) {
+    const oSpec = getAttachment3DSpec(mods.optic);
     const oStr = String(mods.optic).toLowerCase();
+    const shape = oSpec?.shape || (
+      (oStr.includes("8") || oStr.includes("sniper")) ? "sniper8x"
+        : (oStr.includes("6") ? "lpvo" : (oStr.includes("4") || oStr.includes("acog") ? "acog" : (oStr.includes("2") ? "prism" : "rds")))
+    );
     const topY = isLmg ? 20 : (isPistol ? 16 : 17);
-    const isHigh = oStr.includes("8") || oStr.includes("6") || oStr.includes("sniper") || oStr.includes("04");
-    const isMid = oStr.includes("4") || oStr.includes("2") || oStr.includes("acog") || oStr.includes("03");
-    if (isHigh && !isPistol && !isShotgun && !isLmg) {
+    const oCol = hexToCss(oSpec?.color, "#334155");
+    const oAcc = hexToCss(oSpec?.accent, "#ef4444");
+
+    if ((shape === "sniper8x" || shape === "lpvo") && !isPistol && !isShotgun && !isLmg) {
+      const tubeEnd = shape === "sniper8x" ? 74 : 62;
       box(g, 4, 12, topY, topY + 5, -4, 4, "#1e293b", "#0f172a", "#020617");
       box(g, 38, 46, topY, topY + 5, -4, 4, "#1e293b", "#0f172a", "#020617");
-      box(g, -4, 62, topY + 4, topY + 15, -6.5, 6.5, "#334155", "#1e293b", "#0f172a");
-      box(g, 54, 74, topY + 2.5, topY + 16.5, -8.0, 8.0, "#475569", "#334155", "#1e293b");
+      box(g, -4, tubeEnd - 12, topY + 4, topY + 15, -6.5, 6.5, oCol, "#1e293b", "#0f172a");
+      box(g, tubeEnd - 20, tubeEnd, topY + 2.5, topY + 16.5, -8.0, 8.0, "#475569", oCol, "#1e293b");
       box(g, 22, 30, topY + 15, topY + 19, -3, 3, "#64748b", "#475569", "#1e293b");
-      box(g, -6, -4, topY + 6, topY + 13, -4.5, 4.5, "#7dd3fc", "#38bdf8", "#0284c7");
-    } else if (isMid && !isPistol && !isShotgun) {
+      box(g, -6, -4, topY + 6, topY + 13, -4.5, 4.5, "#7dd3fc", oAcc, "#0284c7");
+    } else if ((shape === "acog" || shape === "prism3x" || shape === "prism" || shape === "canted") && !isPistol && !isShotgun) {
       box(g, 8, 36, topY, topY + 4, -4.2, 4.2, "#1e293b", "#0f172a", "#020617");
-      box(g, 2, 44, topY + 3, topY + 14, -6.2, 6.2, "#475569", "#334155", "#1e293b");
-      box(g, 0, 2, topY + 5, topY + 12, -4.2, 4.2, "#38bdf8", "#0284c7", "#0369a1");
+      box(g, 2, 44, topY + 3, topY + 14, -6.2, 6.2, "#475569", oCol, "#1e293b");
+      box(g, 0, 2, topY + 5, topY + 12, -4.2, 4.2, "#7dd3fc", oAcc, "#0369a1");
+      if (shape === "canted") {
+        // 45° 側傾輔助紅點
+        box(g, 24, 38, topY + 1, topY + 7, -11.5, -6.4, "#334155", "#1e293b", "#0f172a");
+        box(g, 28, 31, topY + 3, topY + 5.5, -9.8, -7.8, "#22c55e", "#4ade80", "#16a34a");
+      }
+    } else if (shape === "mini") {
+      box(g, 8, 22, topY, topY + 2.5, -4.2, 4.2, "#1e293b", "#0f172a", "#020617");
+      box(g, 10, 20, topY + 2.5, topY + 8.5, -4.4, -2.8, oCol, "#1e293b", "#0f172a");
+      box(g, 10, 20, topY + 2.5, topY + 8.5, 2.8, 4.4, oCol, "#1e293b", "#0f172a");
+      box(g, 14, 16, topY + 4.5, topY + 6.5, -1, 1, oAcc, oAcc, oAcc);
+    } else if (shape === "holo") {
+      box(g, 4, 28, topY, topY + 3.5, -5.8, 5.8, "#1e293b", "#0f172a", "#020617");
+      box(g, 6, 26, topY + 3.5, topY + 13, -6.2, -4.0, oCol, "#1e293b", "#0f172a");
+      box(g, 6, 26, topY + 3.5, topY + 13, 4.0, 6.2, oCol, "#1e293b", "#0f172a");
+      box(g, 6, 26, topY + 10.5, topY + 13.5, -6.2, 6.2, "#64748b", oCol, "#1e293b");
+      box(g, 14, 17, topY + 6, topY + 9, -1.5, 1.5, oAcc, oAcc, oAcc);
     } else {
       box(g, 6, 26, topY, topY + 3, -5.2, 5.2, "#1e293b", "#0f172a", "#020617");
-      box(g, 8, 24, topY + 3, topY + 11, -5.8, -3.6, "#475569", "#334155", "#1e293b");
-      box(g, 8, 24, topY + 3, topY + 11, 3.6, 5.8, "#475569", "#334155", "#1e293b");
-      box(g, 8, 24, topY + 9, topY + 11.5, -5.8, 5.8, "#64748b", "#475569", "#1e293b");
-      box(g, 14, 17, topY + 5, topY + 7.5, -1.2, 1.2, "#ef4444", "#ef4444", "#ef4444");
+      box(g, 8, 24, topY + 3, topY + 11, -5.8, -3.6, "#475569", oCol, "#1e293b");
+      box(g, 8, 24, topY + 3, topY + 11, 3.6, 5.8, "#475569", oCol, "#1e293b");
+      if (shape !== "reflex") {
+        box(g, 8, 24, topY + 9, topY + 11.5, -5.8, 5.8, "#64748b", oCol, "#1e293b");
+      }
+      box(g, 14, 17, topY + 5, topY + 7.5, -1.2, 1.2, oAcc, oAcc, oAcc);
     }
   }
+
   if (mods.grip && !isPistol) {
-    box(g, 63, 75, -24, -4, -4.2, 4.2, "#334155", "#1e293b", "#0f172a");
-    box(g, 64, 74, -26, -22, -4.8, 4.8, "#475569", "#334155", "#0f172a");
+    const gSpec = getAttachment3DSpec(mods.grip);
+    const shape = gSpec?.shape || "vert";
+    const gCol = hexToCss(gSpec?.color, "#334155");
+    if (shape === "bipod" || shape === "hvy_bipod") {
+      box(g, 66, 94, -10, -3.5, -6.2, -3.4, "#475569", gCol, "#0f172a");
+      box(g, 66, 94, -10, -3.5, 3.4, 6.2, "#475569", gCol, "#0f172a");
+    } else if (shape === "angled" || shape === "se5") {
+      box(g, 58, 82, -13, -4, -4.4, 4.4, "#475569", gCol, "#0f172a");
+      box(g, 62, 74, -18, -11, -4.2, 4.2, gCol, "#1e293b", "#0f172a");
+    } else if (shape === "stubby") {
+      box(g, 64, 74, -17, -4, -4.4, 4.4, "#475569", gCol, "#0f172a");
+    } else {
+      box(g, 63, 75, -24, -4, -4.2, 4.2, "#475569", gCol, "#0f172a");
+      box(g, 64, 74, -26, -22, -4.8, 4.8, "#64748b", gCol, "#0f172a");
+    }
   }
+
   if (mods.stock && !isPistol) {
-    box(g, -66, -24, -12, 14, -6.8, 6.8, "#475569", "#334155", "#0f172a");
-    box(g, -68, -62, -14, 15, -7.2, 7.2, "#1e293b", "#0f172a", "#020617");
+    const sSpec = getAttachment3DSpec(mods.stock);
+    const shape = sSpec?.shape || "tac";
+    const sCol = hexToCss(sSpec?.color, "#334155");
+    if (shape === "fold" || shape === "skel") {
+      box(g, -62, -24, 5, 11, -4.4, 4.4, "#64748b", sCol, "#0f172a");
+      box(g, -62, -24, -10, -5, -4.0, 4.0, sCol, "#1e293b", "#0f172a");
+      box(g, -66, -60, -12, 13, -5.5, 5.5, "#1e293b", "#0f172a", "#020617");
+    } else {
+      box(g, -66, -24, -12, 14, -6.8, 6.8, "#475569", sCol, "#0f172a");
+      if (shape === "cheek" || shape === "prs") {
+        box(g, -56, -32, 14, 18.5, -5.6, 5.6, "#64748b", "#334155", "#0f172a");
+      }
+      box(g, -68, -62, -14, 15, -7.2, 7.2, "#1e293b", "#0f172a", "#020617");
+    }
   }
+
   if (mods.laser) {
+    const lSpec = getAttachment3DSpec(mods.laser);
+    const lCol = hexToCss(lSpec?.color, "#334155");
+    const beamCss = hexToCss(lSpec?.beam, "#22c55e");
     const lx0 = isPistol ? 34 : 66;
     const ly0 = isPistol ? -6 : 2;
-    box(g, lx0, lx0 + 22, ly0, ly0 + 7.5, -12, -7.2, "#334155", "#1e293b", "#0f172a");
-    box(g, lx0 + 21, lx0 + 24.5, ly0 + 1.5, ly0 + 6, -10.8, -8.2, "#22c55e", "#4ade80", "#16a34a");
+    const len = lSpec?.shape === "peq" || lSpec?.shape === "range" ? 26 : 22;
+    box(g, lx0, lx0 + len, ly0, ly0 + 7.5, -12, -7.2, "#475569", lCol, "#0f172a");
+    box(g, lx0 + len - 1, lx0 + len + 2.8, ly0 + 1.5, ly0 + 6, -10.8, -8.2, beamCss, beamCss, beamCss);
   }
 }
 
@@ -857,8 +938,14 @@ function drawMagVoxel(g, modelId, rawWeaponId, equippedMods, dx = 0, dy = 0, dz 
   const [fTop, fSide, fBack] = st.pal.furn;
   const up = String(rawWeaponId || "").toUpperCase();
   const arch = st.arch;
+  const mSpec = equippedMods?.mag ? getAttachment3DSpec(equippedMods.mag) : null;
   const modMag = equippedMods?.mag ? String(equippedMods.mag).toLowerCase() : "";
-  const isDrum = modMag.includes("drum") || modMag.includes("03") || modMag.includes("04");
+  const magShape = mSpec?.shape || (modMag.includes("drum") ? "drum" : (modMag ? "ext" : ""));
+  const isDrum = magShape === "drum" || modMag.includes("drum") || modMag.includes("03") || modMag.includes("04");
+  const isDual = magShape === "dual";
+  const isQuad = magShape === "casket";
+  const isApMag = magShape === "ap_ext";
+  const isQuick = magShape === "quick";
 
   if (modelId === "pistol") {
     const ext = modMag ? 10 : (up === "P07" || up === "P17" || arch === 3 ? 10 : 0);
@@ -923,16 +1010,24 @@ function drawMagVoxel(g, modelId, rawWeaponId, equippedMods, dx = 0, dy = 0, dz 
     box(g, 26 + dx, 48 + dx, -32 + dy, -6 + dy, -15 + dz, 15 + dz, "#334155", "#1e293b", "#0f172a");
     return;
   }
-  const ext = modMag ? 10 : 0;
+  const ext = (magShape === "ext" || isQuad || isApMag) ? 10 : 0;
+  const zW = isQuad ? 7.2 : 4.6;
   if (isBullpup) {
-    box(g, -46 + dx, -26 + dx, -34 - ext + dy, -4 + dy, -4.8 + dz, 4.8 + dz, "#334155", "#1e293b", "#0f172a");
+    box(g, -46 + dx, -26 + dx, -34 - ext + dy, -4 + dy, -zW + dz, zW + dz, "#334155", "#1e293b", "#0f172a");
   } else if (isAk) {
-    box(g, 30 + dx, 48 + dx, -22 + dy, -4 + dy, -4.8 + dz, 4.8 + dz, "#92400e", "#78350f", "#451a03");
-    box(g, 36 + dx, 54 + dx, -38 - ext + dy, -20 + dy, -4.6 + dz, 4.6 + dz, "#78350f", "#451a03", "#291202");
+    box(g, 30 + dx, 48 + dx, -22 + dy, -4 + dy, -zW + dz, zW + dz, "#92400e", "#78350f", "#451a03");
+    box(g, 36 + dx, 54 + dx, -38 - ext + dy, -20 + dy, -zW + dz, zW + dz, "#78350f", "#451a03", "#291202");
   } else {
-    box(g, 28 + dx, 46 + dx, -34 - ext + dy, -4 + dy, -4.6 + dz, 4.6 + dz, "#475569", "#334155", "#1e293b");
-    box(g, 31 + dx, 43 + dx, -28 - ext + dy, -10 + dy, -5.0 + dz, -4.4 + dz, "#64748b", "#475569", "#1e293b");
-    box(g, 27 + dx, 47 + dx, -37 - ext + dy, -33 - ext + dy, -5.2 + dz, 5.2 + dz, "#64748b", "#334155", "#0f172a");
+    box(g, 28 + dx, 46 + dx, -34 - ext + dy, -4 + dy, -zW + dz, zW + dz, "#475569", "#334155", "#1e293b");
+    box(g, 31 + dx, 43 + dx, -28 - ext + dy, -10 + dy, -zW - 0.4 + dz, -zW + 0.2 + dz, "#64748b", "#475569", "#1e293b");
+    box(g, 27 + dx, 47 + dx, -37 - ext + dy, -33 - ext + dy, -zW - 0.6 + dz, zW + 0.6 + dz, isQuick ? "#38bdf8" : "#64748b", "#334155", "#0f172a");
+    if (isDual) {
+      box(g, 28 + dx, 46 + dx, -36 + dy, -8 + dy, -13.5 + dz, -6.2 + dz, "#334155", "#1e293b", "#0f172a");
+      box(g, 31 + dx, 43 + dx, -22 + dy, -16 + dy, -13.8 + dz, 4.8 + dz, "#64748b", "#475569", "#1e293b");
+    }
+    if (isApMag) {
+      box(g, 27.5 + dx, 46.5 + dx, -26 - ext + dy, -22 - ext + dy, -zW - 0.5 + dz, zW + 0.5 + dz, "#f59e0b", "#d97706", "#92400e");
+    }
   }
 }
 
@@ -959,6 +1054,23 @@ function drawDynamicMagazine(ctx, modelId, rawWeaponId, equippedMods, spec, scal
         const t = (p - 0.40) / 0.12;
         const ease = 1 - Math.pow(1 - t, 2);
         dy = -(1 - ease) * 58;
+      }
+    } else if (reloadVariant === 3) {
+      // 變體 3：近戰側傾撞匣快換（新匣直接頂落舊匣）
+      const dir = anchors.topMag ? 1 : -1;
+      if (p >= 0.14 && p < 0.34) {
+        const t = (p - 0.14) / 0.20;
+        dy = dir * t * 68;
+        dx = -t * 14;
+        dz = t * 12;
+        alpha = 1 - t * 0.88;
+      } else if (p >= 0.34 && p < 0.42) {
+        return;
+      } else if (p >= 0.42 && p < 0.64) {
+        const t = (p - 0.42) / 0.22;
+        const ease = 1 - Math.pow(1 - t, 3);
+        dy = dir * (1 - ease) * 58;
+        dx = (1 - ease) * 10;
       }
     } else if (reloadVariant === 2) {
       // 變體 2：戰術甩匣快換（快速甩出、更俐落直插）
@@ -1263,18 +1375,11 @@ function drawDynamicLeftHandAndAction(
   ctx.restore();
 }
 
-function makeModSignature(equippedMods) {
-  if (!equippedMods || typeof equippedMods !== "object") return "none";
-  const keys = Object.keys(equippedMods).filter((k) => equippedMods[k]).sort();
-  if (keys.length === 0) return "none";
-  return keys.map((k) => `${k}:${equippedMods[k]}`).join("|");
-}
-
 function getWeaponCanvas(weaponId, rawWeaponId = "", equippedMods = null) {
   const rawUpper = String(rawWeaponId || "").toUpperCase();
   const modelId = (GL_WEAPON_IDS.has(rawUpper) || rawUpper.startsWith("GL")) ? "gl" : resolveWeaponModelId(weaponId);
   const uidKey = rawWeaponId || weaponId || modelId;
-  const cacheKey = `v101px_${modelId}__${uidKey}__${makeModSignature(equippedMods)}`;
+  const cacheKey = `v11bb2d_${modelId}__${uidKey}__${makeModSignature(equippedMods)}`;
 
   if (spriteCache.has(cacheKey)) return spriteCache.get(cacheKey);
   if (spriteCache.size >= MAX_CACHE_ENTRIES) {
@@ -1321,6 +1426,17 @@ function computeReloadPose(modelId, prog, reloadType = "", reloadVariant = 1, qu
     }
     const pump = (p >= 0.78 && p <= 0.94) ? Math.sin(((p - 0.78) / 0.16) * Math.PI) : 0;
     return { dipY: tiltIn * 24 - pump * 12, shiftX: -tiltIn * 18 + pump * 10, tilt: -tiltIn * 0.28 + pump * 0.10 };
+  }
+  if (reloadVariant === 3) {
+    // 第 3 種換彈變體：近戰側傾撞匣快換
+    const hold = p < 0.14 ? p / 0.14 : (p > 0.86 ? (1 - p) / 0.14 : 1);
+    const knock = (p >= 0.32 && p <= 0.52) ? Math.sin(((p - 0.32) / 0.20) * Math.PI) : 0;
+    const rack = (p >= 0.72 && p <= 0.88) ? Math.sin(((p - 0.72) / 0.16) * Math.PI) : 0;
+    return {
+      dipY: hold * 10 - knock * 14 + rack * 6,
+      shiftX: -hold * 34 + knock * 16 + rack * 10,
+      tilt: -hold * 0.42 + knock * 0.18 + rack * 0.08,
+    };
   }
   if (reloadVariant === 2) {
     // 第 2 種換彈變體：戰術高抬側翻甩匣＋俐落拍擊上膛
@@ -1537,7 +1653,7 @@ export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}
   const rawUpper = String(rawId || "").toUpperCase();
   const modelId = (GL_WEAPON_IDS.has(rawUpper) || rawUpper.startsWith("GL")) ? "gl" : resolveWeaponModelId(weaponId);
   const rt = resolveReloadType(modelId, rawId, opts?.reloadType || "");
-  const isSup = Boolean(opts?.silenced || soundStyle === "suppressed" || BUILTIN_SUPPRESSED_IDS.has(rawUpper));
+  const isSup = Boolean(soundStyle === "suppressed" || isMuzzleSuppressed(rawUpper, opts?.equippedMods, opts));
 
   if (fxState.lastRawWeaponId !== rawUpper) {
     fxState.dp12ShotsSincePump = 0;
@@ -1591,18 +1707,33 @@ export function triggerWeaponFireFx(weaponId, soundStyle = "tactical", opts = {}
 
 function drawMuzzleFlash(ctx, x, y, style, seed) {
   const isSup = style === "suppressed";
-  const sc = isSup ? 0.42 : 1.0;
-  const rOut = (18 + seed * 8) * sc;
+  const sc = isSup ? 0.40 : 1.04;
+  const rOut = (18 + seed * 9) * sc;
   const rIn = (9 + seed * 4) * sc;
 
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(seed * Math.PI);
-  ctx.fillStyle = isSup ? "rgba(148, 163, 184, 0.55)" : "rgba(251, 146, 60, 0.9)";
-  ctx.fillRect(-rOut, -rIn * 0.45, rOut * 2, rIn * 0.9);
-  ctx.fillRect(-rIn * 0.45, -rOut, rIn * 0.9, rOut * 2);
-  ctx.fillStyle = isSup ? "rgba(226, 232, 240, 0.78)" : "#fef08a";
-  ctx.fillRect(-rIn * 0.75, -rIn * 0.75, rIn * 1.5, rIn * 1.5);
+  if (isSup) {
+    // 消音器：低調冷灰氣體小爆團（零高耗 blur）
+    ctx.fillStyle = "rgba(148, 163, 184, 0.46)";
+    ctx.fillRect(-rOut, -rIn * 0.55, rOut * 2, rIn * 1.1);
+    ctx.fillRect(-rIn * 0.55, -rOut * 0.85, rIn * 1.1, rOut * 1.7);
+    ctx.fillStyle = "rgba(226, 232, 240, 0.72)";
+    ctx.fillRect(-rIn * 0.6, -rIn * 0.6, rIn * 1.2, rIn * 1.2);
+  } else {
+    // 無消音：BattleBit 風格利落多層十字火光＋熾白核心
+    ctx.fillStyle = "rgba(249, 115, 22, 0.42)";
+    ctx.fillRect(-rOut * 1.25, -rIn * 0.65, rOut * 2.5, rIn * 1.3);
+    ctx.fillRect(-rIn * 0.65, -rOut * 1.25, rIn * 1.3, rOut * 2.5);
+    ctx.fillStyle = "rgba(251, 146, 60, 0.92)";
+    ctx.fillRect(-rOut, -rIn * 0.42, rOut * 2, rIn * 0.84);
+    ctx.fillRect(-rIn * 0.42, -rOut, rIn * 0.84, rOut * 2);
+    ctx.fillStyle = "#fef08a";
+    ctx.fillRect(-rIn * 0.72, -rIn * 0.72, rIn * 1.44, rIn * 1.44);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(-rIn * 0.34, -rIn * 0.34, rIn * 0.68, rIn * 0.68);
+  }
   ctx.restore();
 }
 
@@ -1658,7 +1789,9 @@ export function stepAndDrawWeaponFx({
     p.r += 28 * safeDt;
   }
 
-  fxState.recoil = Math.max(0, fxState.recoil - safeDt * 9.2);
+  const recProf = getWeaponRecoilProfile(modelId, uidKey, equippedMods);
+  const recDecay = recProf?.recoverRate || 9.2;
+  fxState.recoil = Math.max(0, fxState.recoil - safeDt * recDecay);
 
   const actionHide = (!hidden && actionFx && actionFx.endAt > now)
     ? drawFirstPersonActionFx(ctx, cw, ch, actionFx, now, leftHand)
@@ -1702,6 +1835,9 @@ export function stepAndDrawWeaponFx({
   }
 
   const flashActive = performance.now() < fxState.flashUntil && !THROWABLE_IDS.has(modelId);
+  const effectiveFlashStyle = (fxState.soundStyle === "suppressed" || isMuzzleSuppressed(uidKey, equippedMods))
+    ? "suppressed"
+    : fxState.soundStyle;
 
   // ── 優先走 Three.js 真 3D 第一人稱武器與 3D 拋彈殼渲染 ──
   let rendered3D = false;
@@ -1718,7 +1854,7 @@ export function stepAndDrawWeaponFx({
       equipUntil, equipMs,
       actionHide, riotActive, hidden, swayMult, leftHand,
       recoil: fxState.recoil,
-      flashActive, flashStyle: fxState.soundStyle, pumpSlide,
+      flashActive, flashStyle: effectiveFlashStyle, pumpSlide,
       glCylinderAngle: fxState.glCylinderAngle,
       beltFeedPhase: fxState.beltFeedPhase,
       pendingShells3D: fxState.pendingShells3D,
@@ -1802,16 +1938,13 @@ export function stepAndDrawWeaponFx({
         } else {
           ctx.translate(tf.anchorX, tf.anchorY);
           ctx.rotate(tf.angle);
-          ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
-          ctx.shadowBlur = 10;
-          ctx.shadowOffsetY = 4;
         }
         ctx.imageSmoothingEnabled = false;
 
         if (flashActive) {
           const mzLocalX = (spec.muzzle.x - spec.grip.x) * tf.scale;
           const mzLocalY = (spec.muzzle.y - spec.grip.y) * tf.scale;
-          drawMuzzleFlash(ctx, mzLocalX, mzLocalY, fxState.soundStyle, fxState.flashSeed);
+          drawMuzzleFlash(ctx, mzLocalX, mzLocalY, effectiveFlashStyle, fxState.flashSeed);
         }
 
         drawDynamicMagazine(ctx, modelId, uidKey, equippedMods, spec, tf.scale, reloadProg, isReloading, false, rt, Number(reloadVariant || 1));
