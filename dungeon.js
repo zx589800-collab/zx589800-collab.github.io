@@ -296,6 +296,8 @@ let ctx = {
   onTestRoadStart: null, onTestRoadFinished: null,
   onRandomZombieAutoExit: null,
   onMissionProgress: null,
+  captureAcLedger: null,
+  getEffectiveRiotMaxHp: null,
 };
 
 let activeAirdrop = null, nextAirdropAtMs = 0, nextCrateEventMs = 0, nextNpcSpawnMs = 0;
@@ -1248,6 +1250,7 @@ export function grantExtractionMobKillDrop(st, mob) {
   const ptsReward = Math.max(1, Math.round(tier * 1.35));
   st.coins = (st.coins || 0) + coinReward;
   st.points = (st.points || 0) + ptsReward;
+  ctx.captureAcLedger?.();
 
   const tags = [`+${coinReward}幣`, `+${ptsReward}分`];
   if (Math.random() < 0.38 + tier * 0.06) {
@@ -1360,7 +1363,8 @@ export function removeActiveAirdrop() { activeAirdrop = null; ctx.onSitesUpdated
 
 export function stepAirdropSpawner(lat, lng, inDungeon, now = ctx.now()) {
   if (activeAirdrop && now >= activeAirdrop.expiresAt) { activeAirdrop = null; ctx.onSitesUpdated?.(); }
-  if (inDungeon || activeAirdrop) return;
+  const st = ctx.getState?.();
+  if (inDungeon || st?.customRoomId || activeAirdrop) return;
   if (!nextAirdropAtMs) {
     nextAirdropAtMs = now + AIRDROP_MIN_INTERVAL_MS + Math.random() * (AIRDROP_MAX_INTERVAL_MS - AIRDROP_MIN_INTERVAL_MS);
     return;
@@ -1699,6 +1703,7 @@ function settleFixedZombieNestClear(st, dg, nestMob) {
     st.coins = (st.coins || 0) + finalCoins;
     st.points = (st.points || 0) + finalPts;
     const parts = grantRandomCraftParts(st, rw.partsCount, 5, 2);
+    ctx.captureAcLedger?.();
     ctx.playTone?.("loot");
     ctx.showToast?.(
       `🧬 喪屍母巢已擊破！傷害貢獻 ${Math.round(rw.ratio * 100)}% 保底：+${finalCoins}幣 / +${finalPts}分 / ${parts.slice(0, 2).join(" ")}`,
@@ -1737,6 +1742,7 @@ function settleRandomZombieZoneClear(st, dg) {
     const tb = st.tierBlueprints || (st.tierBlueprints = { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 });
     if (rw.ratio >= 0.25) tb.t3 = Number(tb.t3 || 0) + 1;
     else tb.t2 = Number(tb.t2 || 0) + 1;
+    ctx.captureAcLedger?.();
     ctx.onMissionProgress?.("random_zombie_clear", 1);
     ctx.playTone?.("loot");
     ctx.showToast?.(
@@ -1848,6 +1854,7 @@ function stepRandomZombieCoopMode(state, now) {
 export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey, playerState) {
   const now = ctx.now();
   if (!site) return { ok: false, error: "找不到指定據點" };
+  if (playerState?.customRoomId) return { ok: false, error: "⚔️ 自訂對戰房進行中，請先離開房間再參與副本" };
 
   if (modeId === "road_npc") {
     spawnRoadNpcEvent(playerState.lat, playerState.lng, playerState.heading || 0, true);
@@ -2077,7 +2084,7 @@ export function startZombieHordeRun(playerState) {
   const st = playerState || ctx.getState?.();
   const now = ctx.now();
   if (!st) return { ok: false, error: "玩家狀態尚未就緒" };
-  if (st.inDungeon) return { ok: false, error: "副本／突圍進行中無法開啟喪屍圍城" };
+  if (st.inDungeon || st.customRoomId) return { ok: false, error: "副本／突圍／對戰房進行中無法開啟喪屍圍城" };
   if (v9Scene.zombieHorde) return { ok: false, error: "目前已在喪屍圍城中！" };
   if (v9Scene.skirmish) return { ok: false, error: "請先完成或撤出目前的遭遇戰" };
   if (v9Scene.roadMission) return { ok: false, error: "請先完成或放棄目前的道路委託" };
@@ -2181,6 +2188,7 @@ function stepZombieHordeMode(state, now) {
       }
       const sup = grantSkirmishSimpleSupply(state);
       const parts = grantRandomCraftParts(state, zh.wave >= maxR ? 2 : 1, clamp(Math.ceil(zh.wave / 2) + 1, 1, 5), 1);
+      ctx.captureAcLedger?.();
       const tags = [`+${waveCoins}幣`, `+${wavePts}分`, sup, ...parts].filter(Boolean);
       ctx.playTone?.("loot");
 
@@ -2244,7 +2252,7 @@ export function startSkirmishRun(playerState) {
   const st = playerState || ctx.getState?.();
   const now = ctx.now();
   if (!st) return { ok: false, error: "玩家狀態尚未就緒" };
-  if (st.inDungeon) return { ok: false, error: "副本／突圍進行中無法開啟遭遇戰" };
+  if (st.inDungeon || st.customRoomId) return { ok: false, error: "副本／突圍／對戰房進行中無法開啟遭遇戰" };
   if (v9Scene.skirmish) return { ok: false, error: "目前已在遭遇戰中！" };
   if (v9Scene.zombieHorde) return { ok: false, error: "請先撤離目前的喪屍圍城" };
   if (v9Scene.roadMission) return { ok: false, error: "請先完成或放棄目前的道路委託" };
@@ -2307,6 +2315,7 @@ export function endSkirmishRun(playerState, cleared = false, customMsg = "") {
     st.coins = (st.coins || 0) + rewardCoins;
     const supTag = grantSkirmishSimpleSupply(st);
     const parts = grantRandomCraftParts(st, 2, 2, 1);
+    ctx.captureAcLedger?.();
     const tags = [`+${rewardCoins} 幣`, supTag, ...parts].filter(Boolean);
     ctx.playTone?.("loot");
     ctx.showToast?.(`🎉 遭遇戰 ${sk.maxRounds || SKIRMISH_MAX_ROUNDS}/${sk.maxRounds || SKIRMISH_MAX_ROUNDS} 輪清剿完成！${tags.join(" · ")}（附 5 秒保護）`, 3400);
@@ -2447,6 +2456,7 @@ export function openLootCrate(crate) {
   if (!crate || crate.opened) return null;
   const st = ctx.getState?.();
   if (!st) return null;
+  if (st.customRoomId) { ctx.showToast?.("⚔️ 自訂對戰房進行中禁止開啟大世界寶箱", 1600); return null; }
   crate.opened = true;
 
   if (crate.isRoadQuestItem && v9Scene.roadMission) {
@@ -2516,6 +2526,7 @@ export function openLootCrate(crate) {
       : `📦 獲得 T${loot.tier}【${loot.name}】＋${bonusCoins}幣 ${tags.slice(0, 4).join(" ")}`,
     3200
   );
+  ctx.captureAcLedger?.();
   ctx.onLootPickup?.(loot, crate); ctx.updateHudDom?.(); ctx.syncSelf?.(true);
   return loot;
 }
@@ -2587,6 +2598,7 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
       if (vTier >= 6) { grantRandomCraftParts(st, 5, 5, 3); st.techStones = (st.techStones || 0) + 2; }
       else if (vTier >= 4) { grantRandomCraftParts(st, 4, 4, 2); st.techStones = (st.techStones || 0) + 1; }
       else { grantRandomCraftParts(st, 2, 3, 1); grantExtractionSupply(st, false); }
+      ctx.captureAcLedger?.();
     }
     const crateTier = clamp(Math.ceil(vTier * 0.72), 2, 5);
     spawnLootCrate(vehicle.lat, vehicle.lng, crateTier, `[T${vTier}]${vehicle.name}殘骸箱`, { isExtractionDrop: Boolean(vehicle.isExtractionPatrol) });
@@ -2734,6 +2746,7 @@ function checkRoadMissionComplete(st) {
       const finalCoins = Math.round(rm.rewardCoins * npcBonus);
       st.coins = (st.coins || 0) + finalCoins;
       const gained = grantRandomCraftParts(st, 2, 3, 1);
+      ctx.captureAcLedger?.();
       st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
       v9Scene.npcs = (v9Scene.npcs || []).filter((n) => n.id !== npcId);
       ctx.onMissionProgress?.("help_npc", 1);
@@ -2901,7 +2914,7 @@ function stepExtractionParkMode(state, now) {
 
 function stepRandomFieldEvents(state, now) {
   v9Scene.npcs = v9Scene.npcs.filter((n) => n && ((v9Scene.activeNpc && v9Scene.activeNpc.id === n.id) || !n.expiresAt || now < n.expiresAt));
-  if (state.inDungeon) return;
+  if (state.inDungeon || state.customRoomId) return;
 
   const rm = v9Scene.roadMission;
   if (rm) {
@@ -3092,22 +3105,26 @@ function executeNpcOption(npc, opt) {
     startRoadMissionFromNpc(npc, st); closeNPCDialog(); return;
   }
   if (opt.action === "sell_all_loot") {
-    if (st.inDungeon) { ctx.showToast?.("🚫 副本／突圍進行中禁止販售物品", 1800); return; }
+    if (st.inDungeon || st.customRoomId) { ctx.showToast?.("🚫 副本／突圍／對戰房進行中禁止販售物品", 1800); return; }
     const bag = Array.isArray(st.lootBag) ? st.lootBag : [];
-    if (bag.length === 0) { ctx.showToast?.("🎒 背包內目前沒有戰利品可出售", 2000); return; }
+    const isWearable = (it) => Boolean(it && (it.kind === "apparel" || it.kind === "bag" || it.kind === "vest" || ["head", "shirt", "vest", "pants", "shoes", "bag"].includes(it.slot)));
+    const sellable = bag.filter((it) => !isWearable(it));
+    if (sellable.length === 0) { ctx.showToast?.("🎒 背包內目前沒有戰利品可出售", 2000); return; }
     const medalSellMult = 1 + Math.max(0, Number(st.medalPerks?.npcSellBonus || 0));
-    const earned = Math.round(bag.reduce((s, it) => s + Number(it.sellCoins || 25) * Math.max(1, Number(it.count || 1)), 0) * (opt.bonusMult || 1.15) * medalSellMult);
-    const totalCnt = bag.reduce((s, it) => s + Math.max(1, Number(it.count || 1)), 0);
-    st.lootBag = []; st.coins = (st.coins || 0) + earned;
+    const earned = Math.round(sellable.reduce((s, it) => s + Number(it.sellCoins || 25) * Math.max(1, Number(it.count || 1)), 0) * (opt.bonusMult || 1.15) * medalSellMult);
+    const totalCnt = sellable.reduce((s, it) => s + Math.max(1, Number(it.count || 1)), 0);
+    st.lootBag = bag.filter(isWearable); st.coins = (st.coins || 0) + earned;
+    ctx.captureAcLedger?.();
     ctx.playTone?.("loot"); ctx.showToast?.(`💰 已高價出售 ${totalCnt} 件戰利品！獲得 ＋${earned} 戰爭信用`, 2400);
     ctx.onSellAllLoot?.(earned, totalCnt); ctx.updateHudDom?.(); ctx.syncSelf?.(true); closeNPCDialog(); return;
   }
   if (opt.action === "buy_supply") {
-    if (st.inDungeon) { ctx.showToast?.("🚫 副本／突圍進行中禁止購買物品", 1800); return; }
+    if (st.inDungeon || st.customRoomId) { ctx.showToast?.("🚫 副本／突圍／對戰房進行中禁止購買物品", 1800); return; }
     const cost = st.devTestMode ? 0 : Number(opt.costCoins || 85);
     if (!st.devTestMode && (st.coins || 0) < cost) { ctx.showToast?.(`🪙 戰爭信用不足（需要 ${cost} 幣）`, 1600); return; }
     if (!st.devTestMode) st.coins -= cost;
     st.inv = st.inv || {}; st.inv[opt.itemId] = (st.inv[opt.itemId] || 0) + 1;
+    ctx.captureAcLedger?.();
     ctx.playTone?.("hit"); ctx.showToast?.(`✅ 交易完成！已放入戰術用品（${st.devTestMode ? "測試免費" : `剩餘 ${st.coins} 幣`}）`, 1800);
     ctx.renderSupplyStrip?.(); ctx.updateHudDom?.(); ctx.syncSelf?.(true); return;
   }
@@ -3124,6 +3141,7 @@ function executeNpcOption(npc, opt) {
     const npcBonus = 1 + Math.max(0, Number(st.medalPerks?.npcQuestBonus || 0));
     const rewardCoins = Math.round(Number(opt.rewardCoins || 200) * npcBonus);
     st.coins = (st.coins || 0) + rewardCoins;
+    ctx.captureAcLedger?.();
     npc.completed = true;
     st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
     const cratePos = offsetLatLng(npc.lat, npc.lng, 2.5, st.heading || 0);
@@ -3145,13 +3163,19 @@ function executeNpcOption(npc, opt) {
     ctx.updateHudDom?.(); closeNPCDialog(); return;
   }
   if (opt.action === "repair_gear") {
+    if (st.customRoomId) { ctx.showToast?.("⚔️ 自訂對戰房進行中無法使用大世界 NPC 焊補", 1800); return; }
     const cost = st.devTestMode ? 0 : Number(opt.costCoins || 60);
     if (!st.devTestMode && (st.coins || 0) < cost) { ctx.showToast?.(`🪙 戰爭信用不足（需要 ${cost} 幣）`, 1600); return; }
     if (!st.devTestMode) st.coins -= cost;
     st.armorHp = st.maxArmorHp || 200;
-    if (st.hasRiotShield || st.devTestMode) { st.riotHp = 300; st.riotBrokenUntil = 0; }
+    if (st.hasRiotShield || st.devTestMode) {
+      const effRiotMax = typeof ctx.getEffectiveRiotMaxHp === "function" ? ctx.getEffectiveRiotMaxHp() : 300;
+      st.riotHp = effRiotMax;
+      st.riotBrokenUntil = 0;
+    }
     st.hp = Math.min(100, (st.hp || 100) + 25); npc.completed = true;
     st.forcedShieldUntil = Math.max(st.forcedShieldUntil || 0, ctx.now() + 5000);
+    ctx.captureAcLedger?.();
     ctx.playTone?.("hit"); ctx.showToast?.("🔧 現場焊補完成！防彈衣與防爆盾已補滿並回復 +25 HP（附 5 秒保護）", 2200);
     ctx.onRepairGear?.(); ctx.updateHudDom?.(); ctx.syncSelf?.(true); closeNPCDialog();
   }
@@ -3160,6 +3184,10 @@ function executeNpcOption(npc, opt) {
 export function openNPCDialog(npc) {
   const st = ctx.getState?.();
   const now = ctx.now();
+  if (st?.customRoomId) {
+    ctx.showToast?.("⚔️ 自訂對戰房進行中，無法與大世界 NPC 互動", 1800);
+    return;
+  }
   if (st && now < (st.shieldLockUntil || 0)) {
     ctx.showToast?.(`⚔️ 未脫離戰鬥，待冷卻時間結束即可對話（剩 ${ctx.fmtMMSS(st.shieldLockUntil - now)}）`, 2400);
     return;
