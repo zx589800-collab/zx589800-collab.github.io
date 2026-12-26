@@ -1,14 +1,14 @@
 /**
- * GLOBAL AR HUNT V11 - Weapons, Ammo & Attachments Database
+ * GLOBAL AR HUNT V11.5 - Weapons, Ammo & Attachments Database
  * 110 支槍械（9大類、4階級、含副武榴彈手槍與 6 發輪轉榴彈槍）| 7大彈藥 | 7大槽位 47 款實體配件 | 寫實換彈類型標記 | 三語支援 (zh/en/ja)
  */
 (function (global) {
   "use strict";
 
-  const WEAPONS_DATA_VERSION = "11.0";
+  const WEAPONS_DATA_VERSION = "11.5";
 
   // =========================================================================
-  // 1. 槍械分類定義（9 大類：對齊 V11 基礎射程與初始倍鏡）
+  // 1. 槍械分類定義（9 大類：對齊 V11.5 基礎射程與初始倍鏡）
   // =========================================================================
   const WEAPON_CATEGORIES = {
     pistol:   { id: "pistol",   slot: "sidearm", shieldOk: true,  range: 90,   defaultScopes: [1],    name: { zh: "手槍",       en: "Pistol",         ja: "ハンドガン" } },
@@ -348,16 +348,16 @@
 
   function isAttachmentValidForWeapon(base, slot, att) {
     if (!base || !att || att.slot !== slot) return false;
+    if (!Array.isArray(base.attachSlots) || !base.attachSlots.includes(slot)) return false;
     const zoom = Number(att.mods?.zoom || 1);
     const magMult = Number(att.mods?.magMult || 1);
-    if (base.cat === "pistol" && base.ammo === "40mm") {
+    if (base.cat === "launcher" || (base.cat === "pistol" && base.ammo === "40mm")) {
       return slot === "laser" || (slot === "optic" && zoom <= 1.5);
     }
     if (base.cat === "pistol" && slot === "optic" && zoom >= 2) return false;
     if (base.cat === "shotgun" && ((slot === "optic" && zoom >= 2) || att.id === "mag_drum" || magMult >= 1.5)) return false;
     if (base.cat === "lmg" && slot === "optic" && zoom > 2) return false;
     if (base.cat === "sniper" && (att.id === "mag_drum" || magMult >= 1.6)) return false;
-    if (base.cat === "launcher" && slot === "optic" && zoom > 1.5) return false;
     return true;
   }
 
@@ -393,14 +393,21 @@
       return ATTACHMENTS_DATA.filter((att) => att.slot === slot);
     },
 
+    isAttachmentValidForWeapon(weaponIdOrObj, slot, attIdOrObj) {
+      const base = typeof weaponIdOrObj === "string" ? weaponMap[weaponIdOrObj] : weaponIdOrObj;
+      const att = typeof attIdOrObj === "string" ? attachmentMap[attIdOrObj] : attIdOrObj;
+      return isAttachmentValidForWeapon(base, slot, att);
+    },
+
     /**
-     * 計算裝配實體配件後的最終實戰數據（套用 V11 合理化配件限制與初始倍鏡）
+     * 計算裝配實體配件後的最終實戰數據（套用 V11.5 合理化配件限制與初始倍鏡）
      * @param {string} weaponId 槍枝 ID（如 "A01"）
      * @param {Object} equippedAttachments 例如 { optic: "opt_2x", muzzle: "muz_sup" }
      */
     calcStats(weaponId, equippedAttachments = {}) {
       const base = weaponMap[weaponId];
       if (!base) return null;
+      const eq = equippedAttachments && typeof equippedAttachments === "object" ? equippedAttachments : {};
       const ammo = AMMO_DATA[base.ammo] || AMMO_DATA["9mm"];
 
       let dmgMult = 1.0;
@@ -415,8 +422,8 @@
       let silenced = (base.id === "A12" || base.id === "D07" || base.id === "S12");
       const visualTags = [];
 
-      Object.keys(equippedAttachments).forEach((slot) => {
-        const attId = equippedAttachments[slot];
+      Object.keys(eq).forEach((slot) => {
+        const attId = eq[slot];
         if (!attId || !base.attachSlots.includes(slot)) return;
         const att = attachmentMap[attId];
         if (!isAttachmentValidForWeapon(base, slot, att)) return;
@@ -470,4 +477,4 @@
   global.ATTACHMENTS_DATA = ATTACHMENTS_DATA;
   global.WEAPONS_DATA = WEAPONS_DATA;
   global.WeaponDB = WeaponDB;
-})(window);
+})(typeof window !== "undefined" ? window : globalThis);
