@@ -1,14 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - 3D 全 7 種敵軍載具與軍規戰利品箱系統 (vehicles_crates_3d.js)
+// GLOBAL AR HUNT V11.5 - 3D 全 7 種敵軍載具與軍規戰利品箱系統 (vehicles_crates_3d.js)
 // 1. 完整支援 7 種 3D 載具：悍馬車(humvee)、武裝皮卡(pickup)、無人戰車(ugv)、裝甲車(apc)、機砲步戰車(ifv)、武裝直升機(heli)、主戰坦克(tank)
-// 2. 武裝直升機支援高空盤旋、主／尾旋翼高速旋轉與機鼻武器鎖定；連射型載具（悍馬／皮卡／UGV／IFV）支援槍口十字火光
-// 3. 雙層裝甲視覺連動：外層護甲歸零時自動剝落側面裝甲板；主砲蓄力／機槍連射連動火光與後座
-// 4. 軍規 3D 戰利品箱：依 T1~T5 稀有度顯示邊框與發光燈條，道路任務箱附帶旋轉金色信標
+// 2. 版本對齊 V11.5，修正蓄力火光縮放未歸位、非有限座標防護，並支援戰利品箱室內樓層差與戶外 DEM 高程差對齊
+// 3. 完整保留雙層裝甲板剝落、武裝直升機旋翼高速旋轉、連射十字火光、主砲蓄力後座與道路任務金色信標
 // ==========================================================
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
   getVoxelMaterial, geoToWorldPos,
-} from "./scene3d.js?v=10.0";
+} from "./scene3d.js?v=11.5";
 
 const DEG2RAD = Math.PI / 180;
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -510,10 +509,14 @@ function createCrateRig(tier = 1, isQuest = false) {
 export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now, dt, sizeBoost = 1 }) {
   if (!isScene3DReady() && !initScene3D("ar-3d-canvas")) return false;
   const { worldRoot } = getScene3D();
-  if (!worldRoot) return false;
+  if (!worldRoot || !state) return false;
+  if (!Number.isFinite(state.lat) || !Number.isFinite(state.lng)) return true;
 
   const tSec = now * 0.001;
   const safeDt = Math.min(0.1, Number.isFinite(dt) ? dt : 0.016);
+  const safeBoost = Number.isFinite(sizeBoost) && sizeBoost > 0 ? sizeBoost : 1;
+  const selfFloor = Number.isFinite(state.floor) ? state.floor : 1;
+  const hasSelfElev = state.aiMode !== "indoor" && Number.isFinite(state.groundElev);
 
   // 1) 同步全 7 種 3D 載具
   const activeVehKeys = new Set();
@@ -521,6 +524,10 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     const item = vehicles[i];
     const veh = item?.raw;
     if (!veh || (veh.hp ?? 0) <= 0) continue;
+    const vLat = veh.dispLat ?? veh.lat;
+    const vLng = veh.dispLng ?? veh.lng;
+    if (!Number.isFinite(vLat) || !Number.isFinite(vLng)) continue;
+
     const key = `veh_${veh.id || i}`;
     const kind = VALID_VEHICLE_KINDS.has(veh.kind)
       ? veh.kind
@@ -535,21 +542,22 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       vehiclePool.set(key, rig);
     }
 
-    const vLat = veh.dispLat ?? veh.lat;
-    const vLng = veh.dispLng ?? veh.lng;
-    const floorDiff = (veh.floor || state.floor) - state.floor;
-    const wp = geoToWorldPos(state.lat, state.lng, vLat, vLng, floorDiff);
+    const floorDiff = (veh.floor || selfFloor) - selfFloor;
+    const elevDiffM = hasSelfElev && Number.isFinite(veh.groundElev)
+      ? (veh.groundElev - state.groundElev)
+      : 0;
+    const wp = geoToWorldPos(state.lat, state.lng, vLat, vLng, floorDiff, elevDiffM);
 
     const isHeli = kind === "heli";
     const yOffset = isHeli
       ? (Number(veh.altitudeM) || 14) + Math.sin(tSec * 2.4 + i) * 0.45
       : Math.sin(tSec * 22 + i) * 0.015;
     rig.root.position.set(wp.x, wp.y + yOffset, wp.z);
-    rig.root.scale.set(sizeBoost, sizeBoost, sizeBoost);
+    rig.root.scale.set(safeBoost, safeBoost, safeBoost);
 
-    let hullHeading = typeof veh.heading === "number" ? veh.heading : (typeof veh.facing === "number" ? veh.facing : null);
+    const hullHeading = typeof veh.heading === "number" ? veh.heading : (typeof veh.facing === "number" ? veh.facing : null);
     const toPlayerYaw = -Math.atan2(-wp.x, wp.z);
-    const targetHullYaw = hullHeading != null && !Number.isNaN(hullHeading) ? -hullHeading * DEG2RAD : (toPlayerYaw + 0.45);
+    const targetHullYaw = hullHeading != null && Number.isFinite(hullHeading) ? -hullHeading * DEG2RAD : (toPlayerYaw + 0.45);
     rig.curHullYaw = rig.curHullYaw === null ? targetHullYaw : lerpAngle(rig.curHullYaw, targetHullYaw, Math.min(1, safeDt * 6));
     rig.hull.rotation.y = rig.curHullYaw;
 
@@ -571,6 +579,7 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     rig.chargeGlow.visible = isCharging || isMgFiring;
 
     if (isMgFiring) {
+      rig.chargeGlow.scale.set(1, 1, 1);
       rig.chargeGlow.rotation.z = tSec * 42;
       rig.barrelGroup.position.z = rig.barrelBaseZ + 0.06;
     } else if (isCharging) {
@@ -578,6 +587,7 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       rig.chargeGlow.scale.set(pulse, pulse, pulse);
       rig.barrelGroup.position.z = rig.barrelBaseZ + Math.sin(tSec * 26) * 0.04;
     } else {
+      rig.chargeGlow.scale.set(1, 1, 1);
       rig.barrelGroup.position.z = rig.barrelBaseZ;
     }
   }
@@ -594,6 +604,8 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
   for (let i = 0; i < crates.length; i++) {
     const c = crates[i]?.raw;
     if (!c || c.opened) continue;
+    if (!Number.isFinite(c.lat) || !Number.isFinite(c.lng)) continue;
+
     const key = `crate_${c.id || i}`;
     const tier = Math.max(1, Math.min(5, Number(c.tier || 1)));
     const isQuest = Boolean(c.isRoadQuestItem);
@@ -608,7 +620,11 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       cratePool.set(key, rig);
     }
 
-    const wp = geoToWorldPos(state.lat, state.lng, c.lat, c.lng, 0);
+    const crateFloorDiff = (c.floor || selfFloor) - selfFloor;
+    const crateElevDiffM = hasSelfElev && Number.isFinite(c.groundElev)
+      ? (c.groundElev - state.groundElev)
+      : 0;
+    const wp = geoToWorldPos(state.lat, state.lng, c.lat, c.lng, crateFloorDiff, crateElevDiffM);
     rig.root.position.set(wp.x, wp.y, wp.z);
     rig.root.rotation.y = -Math.atan2(-wp.x, wp.z) + 0.38;
 
