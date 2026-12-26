@@ -302,6 +302,7 @@ export const state = {
   infectionSeverity: null,
   adsSpeedMult: 1.0,
   radialWheelOpen: false,
+  rzPromptDismissedZoneId: "",
 
   vrMode: false,
   vrIpdMm: clamp(Number(readLs(VR_IPD_KEY, "64") || 64) || 64, 52, 76),
