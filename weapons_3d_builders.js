@@ -175,23 +175,66 @@ function addRealisticMag(parent, w, h, d, color, opts = {}) {
     : { roughness: 0.60, metalness: 0.34 };
 
   if (curved) {
-    addBox(g, w, h * 0.54, d, color, [0, h * 0.16, 0], matOpts, [-0.06, 0, 0]);
-    addBox(g, w * 0.98, h * 0.54, d, color, [0, -h * 0.28, -0.014], matOpts, [-0.24, 0, 0]);
-    addBox(g, w + 0.004, h * 0.36, 0.008, ribCol, [0, -h * 0.24, -0.022], { roughness: 0.55 }, [-0.24, 0, 0]);
-    addBox(g, w + 0.004, h * 0.36, 0.008, ribCol, [0, -h * 0.24, 0.002], { roughness: 0.55 }, [-0.24, 0, 0]);
-    addBox(g, w + 0.006, 0.014, d + 0.008, 0x1e293b, [0, -h * 0.55, -0.025], { metalness: 0.52 }, [-0.24, 0, 0]);
+    // 正值 rotX 使 -Y 朝 -Z（槍口前方）自然彎曲，上下兩段在接縫處精準銜接零斷層
+    const h1 = h * 0.52;
+    const h2 = h * 0.54;
+    const a1 = 0.05;
+    const a2 = 0.20;
+    const y1 = h * 0.19;
+
+    const topSeg = new THREE.Group();
+    topSeg.position.set(0, y1, 0);
+    topSeg.rotation.x = a1;
+    addBox(topSeg, w, h1, d, color, [0, 0, 0], matOpts);
+    addBox(topSeg, w + 0.003, h1 * 0.68, 0.007, ribCol, [0, -0.002, -d * 0.22], { roughness: 0.55 });
+    addBox(topSeg, w + 0.003, h1 * 0.68, 0.007, ribCol, [0, -0.002, d * 0.22], { roughness: 0.55 });
+    g.add(topSeg);
+
+    const jointY = y1 - (h1 * 0.5) * Math.cos(a1);
+    const jointZ = -(h1 * 0.5) * Math.sin(a1);
+    const y2 = jointY - (h2 * 0.5 - 0.004) * Math.cos(a2);
+    const z2 = jointZ - (h2 * 0.5 - 0.004) * Math.sin(a2);
+
+    const botSeg = new THREE.Group();
+    botSeg.position.set(0, y2, z2);
+    botSeg.rotation.x = a2;
+    addBox(botSeg, w * 0.99, h2, d, color, [0, 0, 0], matOpts);
+    addBox(botSeg, w + 0.003, h2 * 0.72, 0.007, ribCol, [0, 0, -d * 0.22], { roughness: 0.55 });
+    addBox(botSeg, w + 0.003, h2 * 0.72, 0.007, ribCol, [0, 0, d * 0.22], { roughness: 0.55 });
+    addBox(botSeg, w + 0.006, 0.013, d + 0.007, 0x1e293b, [0, -h2 * 0.5 - 0.004, 0], { metalness: 0.52 });
+    if (translucent) {
+      for (let i = 0; i < 2; i++) {
+        addBox(topSeg, w * 0.55, 0.010, d * 0.72, 0xfacc15, [0, h1 * 0.16 - i * 0.024, 0], { metalness: 0.85, roughness: 0.22 });
+        addBox(botSeg, w * 0.55, 0.010, d * 0.72, 0xfacc15, [0, h2 * 0.18 - i * 0.024, 0], { metalness: 0.85, roughness: 0.22 });
+      }
+    }
+    g.add(botSeg);
+
+    const tipDist = h2 * 0.5 + 0.008;
+    parent.userData.magMeta = {
+      w, h, d, curved: true,
+      tipY: y2 - tipDist * Math.cos(a2),
+      tipZ: z2 - tipDist * Math.sin(a2),
+      tipRotX: a2,
+    };
   } else {
     addBox(g, w, h, d, color, [0, -h * 0.10, 0], matOpts);
     addBox(g, w + 0.004, h * 0.76, 0.009, ribCol, [0, -h * 0.10, -d * 0.24], { roughness: 0.55 });
     addBox(g, w + 0.004, h * 0.76, 0.009, ribCol, [0, -h * 0.10, d * 0.24], { roughness: 0.55 });
     addBox(g, w + 0.006, 0.014, d + 0.008, 0x1e293b, [0, -h * 0.60, 0], { metalness: 0.52 });
+    if (translucent) {
+      for (let i = 0; i < 4; i++) {
+        addBox(g, w * 0.55, 0.010, d * 0.72, 0xfacc15, [0, h * 0.22 - i * 0.024, 0], { metalness: 0.85, roughness: 0.22 });
+      }
+    }
+    parent.userData.magMeta = {
+      w, h, d, curved: false,
+      tipY: -h * 0.60 - 0.006,
+      tipZ: 0,
+      tipRotX: 0,
+    };
   }
 
-  if (translucent) {
-    for (let i = 0; i < 4; i++) {
-      addBox(g, w * 0.55, 0.010, d * 0.72, 0xfacc15, [0, 0.02 - i * 0.024, -0.004 - i * 0.002], { metalness: 0.85, roughness: 0.22 });
-    }
-  }
   parent.add(g);
   return g;
 }
@@ -682,31 +725,63 @@ function addAttachments3D(gunGroup, magGroup, ctx) {
     }
   }
 
-  // 7) 彈匣（6 款）
-  if (mods.mag && magGroup && !isShotgun && !isLmg && !isGl && !isRocket && up !== "S06" && up !== "S10") {
+  // 7) 彈匣（6 款：依 magMeta 精準對齊，鼓彈／四排清除原廠匣防穿模）
+  if (mods.mag && magGroup && !magGroup.userData?.noMagMod && !isShotgun && !isLmg && !isGl && !isRocket && up !== "S06" && up !== "S10") {
     const mSpec = getAttachment3DSpec(mods.mag);
     const mStr = String(mods.mag).toLowerCase();
     const shape = mSpec?.shape || (mStr.includes("drum") ? "drum" : "ext");
     const mCol = mSpec?.color ?? 0x1e293b;
     const mAcc = mSpec?.accent ?? 0x38bdf8;
+    const meta = magGroup.userData?.magMeta || {
+      w: isPistol ? 0.025 : 0.032,
+      h: isPistol ? 0.094 : 0.142,
+      d: isPistol ? 0.036 : 0.060,
+      curved: !isPistol,
+      tipY: isPistol ? -0.062 : -0.090,
+      tipZ: isPistol ? -0.010 : -0.018,
+      tipRotX: 0.20,
+    };
 
     if (!isPistol && shape === "drum") {
-      addCylinder(magGroup, 0.056, 0.056, 0.062, 12, mCol, [0, -0.036, 0], { metalness: 0.45, roughness: 0.55 }, [Math.PI / 2, 0, 0]);
-      addCylinder(magGroup, 0.022, 0.022, 0.068, 8, mAcc, [0, -0.036, 0], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
+      magGroup.clear();
+      addBox(magGroup, 0.030, 0.072, 0.050, mCol, [0, 0.024, 0], { metalness: 0.45, roughness: 0.55 });
+      addCylinder(magGroup, 0.056, 0.056, 0.062, 12, mCol, [0, -0.042, 0], { metalness: 0.45, roughness: 0.55 }, [Math.PI / 2, 0, 0]);
+      addCylinder(magGroup, 0.059, 0.059, 0.010, 12, 0x0f172a, [0, -0.042, -0.026], { metalness: 0.52 }, [Math.PI / 2, 0, 0]);
+      addCylinder(magGroup, 0.059, 0.059, 0.010, 12, 0x0f172a, [0, -0.042, 0.026], { metalness: 0.52 }, [Math.PI / 2, 0, 0]);
+      addCylinder(magGroup, 0.022, 0.022, 0.068, 8, mAcc, [0, -0.042, 0], { metalness: 0.65 }, [Math.PI / 2, 0, 0]);
     } else if (!isPistol && shape === "dual") {
-      addBox(magGroup, 0.030, 0.132, 0.060, mCol, [0.038, -0.012, 0], { roughness: 0.60, metalness: 0.35 }, [-0.12, 0, 0]);
-      addBox(magGroup, 0.072, 0.022, 0.068, mAcc, [0.019, -0.014, -0.002], { roughness: 0.55 });
+      const dx = meta.w + 0.010;
+      const twin = new THREE.Group();
+      twin.position.set(dx, 0, 0);
+      addRealisticMag(twin, meta.w, meta.h, meta.d, mCol, { curved: meta.curved, ribColor: 0x1e293b });
+      magGroup.add(twin);
+      addBox(magGroup, dx + meta.w + 0.008, 0.024, meta.d + 0.008, mAcc, [dx * 0.5, 0.004, -0.002], { roughness: 0.55 }, [meta.curved ? 0.08 : 0, 0, 0]);
     } else if (!isPistol && shape === "casket") {
-      addBox(magGroup, 0.054, 0.148, 0.068, mCol, [0, -0.022, 0], { metalness: 0.48, roughness: 0.45 }, [-0.08, 0, 0]);
-      addBox(magGroup, 0.058, 0.016, 0.072, mAcc, [0, -0.092, -0.008], { metalness: 0.60 });
-    } else if (shape === "quick") {
-      addBox(magGroup, 0.036, 0.022, 0.052, mAcc, [0, -0.092, -0.012], { roughness: 0.70 });
-      addBox(magGroup, 0.022, 0.012, 0.030, 0x090d16, [0, -0.094, -0.012]);
-    } else if (shape === "ap_ext") {
-      addBox(magGroup, 0.032, 0.062, 0.054, mCol, [0, -0.096, -0.014], { metalness: 0.50 });
-      addBox(magGroup, 0.036, 0.014, 0.058, mAcc, [0, -0.124, -0.016], { emissive: mAcc, emissiveIntensity: 0.35 });
+      magGroup.clear();
+      addBox(magGroup, 0.032, 0.052, 0.056, mCol, [0, 0.036, 0], { metalness: 0.48, roughness: 0.48 });
+      const cask = new THREE.Group();
+      cask.position.set(0, -0.032, -0.006);
+      cask.rotation.x = 0.08;
+      addBox(cask, 0.054, 0.132, 0.066, mCol, [0, 0, 0], { metalness: 0.48, roughness: 0.45 });
+      addBox(cask, 0.058, 0.016, 0.072, mAcc, [0, -0.068, 0], { metalness: 0.60 });
+      magGroup.add(cask);
     } else {
-      addBox(magGroup, 0.030, 0.052, 0.050, mCol, [0, -0.090, -0.010], { metalness: 0.45 });
+      const tipG = new THREE.Group();
+      tipG.position.set(0, meta.tipY, meta.tipZ);
+      tipG.rotation.x = meta.tipRotX;
+      const ew = meta.w + 0.004;
+      const ed = meta.d + 0.004;
+      if (shape === "quick") {
+        addBox(tipG, ew, 0.022, ed, mAcc, [0, -0.010, 0], { roughness: 0.70 });
+        addBox(tipG, ew * 0.62, 0.012, ed * 0.58, 0x090d16, [0, -0.013, 0]);
+      } else if (shape === "ap_ext") {
+        addBox(tipG, meta.w + 0.002, 0.046, meta.d + 0.002, mCol, [0, -0.022, 0], { metalness: 0.50 });
+        addBox(tipG, ew + 0.002, 0.014, ed + 0.004, mAcc, [0, -0.048, 0], { emissive: mAcc, emissiveIntensity: 0.35 });
+      } else {
+        addBox(tipG, meta.w + 0.002, 0.040, meta.d + 0.002, mCol, [0, -0.019, 0], { metalness: 0.45 });
+        addBox(tipG, ew, 0.012, ed + 0.002, 0x1e293b, [0, -0.040, 0], { metalness: 0.55 });
+      }
+      magGroup.add(tipG);
     }
   }
 
@@ -896,8 +971,21 @@ export function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) 
       }
       addBarrelTube(gunGroup, zTip - 0.018, zTip + 0.040, barrelY, isDeagle ? 0.012 : 0.009, 0x94a3b8, { metalness: 0.86, roughness: 0.22 });
 
-      addBox(magGroup, 0.025, isAuto ? 0.136 : 0.094, 0.036, mCol, [0, -0.012, 0], { metalness: 0.58 }, [0.20, 0, 0]);
-      addBox(magGroup, 0.030, 0.014, 0.046, 0x334155, [0, isAuto ? -0.080 : -0.054, 0.010], { metalness: 0.62 }, [0.20, 0, 0]);
+      const pMagLen = isAuto ? 0.136 : 0.094;
+      const pMagTilt = 0.20;
+      const pMagSub = new THREE.Group();
+      pMagSub.position.set(0, -0.012, 0);
+      pMagSub.rotation.x = pMagTilt;
+      addBox(pMagSub, 0.025, pMagLen, 0.036, mCol, [0, 0, 0], { metalness: 0.58 });
+      addBox(pMagSub, 0.030, 0.014, 0.044, 0x334155, [0, -pMagLen * 0.5 - 0.005, 0], { metalness: 0.62 });
+      magGroup.add(pMagSub);
+      const pTipDist = pMagLen * 0.5 + 0.010;
+      magGroup.userData.magMeta = {
+        w: 0.025, h: pMagLen, d: 0.036, curved: false,
+        tipY: -0.012 - pTipDist * Math.cos(pMagTilt),
+        tipZ: -pTipDist * Math.sin(pMagTilt),
+        tipRotX: pMagTilt,
+      };
       magGroup.position.copy(magAnchor);
       gunGroup.add(magGroup);
       ejectAnchor.position.set(slideW * 0.5 + 0.006, 0.036, -0.065);
@@ -936,6 +1024,7 @@ export function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) 
       if (!hasMuzzleMod) addMuzzleBrake(gunGroup, zTip, barrelY, 0.014, "birdcage");
       topMag = true;
       magAnchor.set(0, 0.062, -0.06);
+      magGroup.userData.noMagMod = true;
       addBox(magGroup, 0.042, 0.022, 0.22, mCol, [0, 0, 0], { opacity: 0.74, transparent: true, roughness: 0.25 });
       for (let i = 0; i < 6; i++) {
         addBox(magGroup, 0.034, 0.008, 0.014, 0xfacc15, [0, -0.002, -0.08 + i * 0.032], { metalness: 0.85, roughness: 0.20 });
@@ -950,6 +1039,7 @@ export function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) 
       if (!hasMuzzleMod) addMuzzleBrake(gunGroup, zTip, barrelY, 0.015, "brake");
       if (!hasStockMod) addDetailedStock(gunGroup, "skeleton", fDark, bDark, 0.08);
       magAnchor.set(0, -0.032, -0.24);
+      magGroup.userData.noMagMod = true;
       addCylinder(magGroup, 0.033, 0.033, 0.24, 12, mCol, [0, 0, 0], { metalness: 0.58, roughness: 0.38 }, [Math.PI / 2, 0, 0]);
       addCylinder(magGroup, 0.036, 0.036, 0.016, 12, 0x475569, [0, 0, -0.11], { metalness: 0.68 }, [Math.PI / 2, 0, 0]);
       addCylinder(magGroup, 0.036, 0.036, 0.016, 12, 0x475569, [0, 0, 0.11], { metalness: 0.68 }, [Math.PI / 2, 0, 0]);
@@ -967,8 +1057,18 @@ export function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) 
       if (!hasMuzzleMod) addMuzzleBrake(gunGroup, zTip, barrelY, 0.015, "birdcage");
       if (!hasStockMod) addDetailedStock(gunGroup, "skeleton", fDark, bDark, 0.07);
       magAnchor.set(0, -0.098, -0.18);
-      addBox(magGroup, 0.026, 0.168, 0.038, mCol, [0, -0.01, 0], { metalness: 0.48 }, [0.22, 0, 0]);
-      addBox(magGroup, 0.030, 0.016, 0.044, 0x334155, [0, -0.092, -0.018], { metalness: 0.58 }, [0.22, 0, 0]);
+      const vSub = new THREE.Group();
+      vSub.position.set(0, -0.01, 0);
+      vSub.rotation.x = 0.22;
+      addBox(vSub, 0.026, 0.168, 0.038, mCol, [0, 0, 0], { metalness: 0.48 });
+      addBox(vSub, 0.030, 0.016, 0.044, 0x334155, [0, -0.088, 0], { metalness: 0.58 });
+      magGroup.add(vSub);
+      magGroup.userData.magMeta = {
+        w: 0.026, h: 0.168, d: 0.038, curved: false,
+        tipY: -0.01 - 0.094 * Math.cos(0.22),
+        tipZ: -0.094 * Math.sin(0.22),
+        tipRotX: 0.22,
+      };
     } else if (isGripMag) {
       addBox(gunGroup, 0.046, 0.046, 0.27, bMain, [0, 0.026, -0.08], { metalness: 0.56, roughness: 0.40 });
       addBox(gunGroup, 0.038, 0.024, 0.25, bDark, [0, -0.006, -0.08], { roughness: 0.65 });
@@ -986,8 +1086,18 @@ export function createWeaponRig(modelId, rawWeaponId, reloadType, equippedMods) 
         addBox(gunGroup, 0.048, 0.064, 0.016, 0x1e293b, [0, 0.012, 0.176], { roughness: 0.88 });
       }
       magAnchor.set(0, -0.084, 0.035);
-      addBox(magGroup, 0.025, 0.155, 0.036, mCol, [0, -0.015, 0], { metalness: 0.52 }, [0.16, 0, 0]);
-      addBox(magGroup, 0.029, 0.014, 0.042, 0x334155, [0, -0.092, 0.012], { metalness: 0.58 }, [0.16, 0, 0]);
+      const gmSub = new THREE.Group();
+      gmSub.position.set(0, -0.015, 0);
+      gmSub.rotation.x = 0.16;
+      addBox(gmSub, 0.025, 0.155, 0.036, mCol, [0, 0, 0], { metalness: 0.52 });
+      addBox(gmSub, 0.029, 0.014, 0.042, 0x334155, [0, -0.082, 0], { metalness: 0.58 });
+      magGroup.add(gmSub);
+      magGroup.userData.magMeta = {
+        w: 0.025, h: 0.155, d: 0.036, curved: false,
+        tipY: -0.015 - 0.088 * Math.cos(0.16),
+        tipZ: -0.088 * Math.sin(0.16),
+        tipRotX: 0.16,
+      };
     } else if (isMp5) {
       addCylinder(gunGroup, 0.022, 0.022, 0.31, 8, bMain, [0, 0.034, -0.08], { metalness: 0.62, roughness: 0.36 }, [Math.PI / 2, 0, 0]);
       addBox(gunGroup, 0.044, 0.040, 0.25, bDark, [0, 0.004, -0.05], { metalness: 0.54, roughness: 0.44 });
