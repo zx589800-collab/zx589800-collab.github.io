@@ -600,6 +600,15 @@
           </div>
 
           <div id="bag-view-wardrobe" class="modal-body hidden">
+            <button type="button" id="btn-open-personalize" class="pers-entry-btn">
+              <span class="pers-entry-left">
+                <span data-px="skin" data-px-size="14"></span>
+                <b>個人化外觀</b>
+                <span id="wardrobe-pers-summary" class="pers-entry-sub">男特勤 · 碎蓋短髮 · 冷靜凝視</span>
+              </span>
+              <span class="pers-entry-cta">編輯 ▸</span>
+            </button>
+
             <div class="mc-top-stage">
               <div class="mc-equip-slots">
                 <div class="mc-slot" id="slot-equip-helmet" title="帽子／頭盔插槽">
@@ -617,17 +626,50 @@
               </div>
 
               <div class="mc-doll-wrap">
-                <canvas id="paperdoll-canvas" width="110" height="146" title="左右拖曳旋轉 · 外觀同步至 3D 角色"></canvas>
-                <div class="muted mc-doll-hint" style="font-size:10px;">← → 左右拖曳旋轉角色</div>
-              </div>
-
-              <div class="mc-appearance-ctrl">
-                <button type="button" class="btn-mini js-app-cycle" data-part="gender" data-i18n="appGender">性別</button>
-                <button type="button" class="btn-mini js-app-cycle" data-part="hair" data-i18n="appHair">髮型</button>
-                <button type="button" class="btn-mini js-app-cycle" data-part="skin" data-i18n="appSkin">膚色</button>
+                <div id="wardrobe-doll-host" class="mc-doll-host">
+                  <canvas id="paperdoll-canvas" width="120" height="154" title="左右拖曳旋轉 · 外觀同步至 3D 角色"></canvas>
+                </div>
+                <div class="muted mc-doll-hint">← → 左右拖曳旋轉角色</div>
               </div>
             </div>
             <div id="wardrobe-container"></div>
+          </div>
+
+          <div id="bag-view-personalize" class="modal-body pers-view hidden">
+            <div class="pers-head-bar">
+              <button type="button" id="btn-pers-back" class="btn-mini">← 返回服飾</button>
+              <span id="pers-head-summary" class="pers-head-summary">男特勤 · 碎蓋短髮 · 冷靜凝視</span>
+              <button type="button" id="btn-pers-cam" class="btn-mini accent">切至全身</button>
+            </div>
+
+            <div class="pers-top-stage">
+              <div class="pers-doll-stage">
+                <div id="pers-doll-host" class="pers-doll-host"></div>
+                <div class="muted mc-doll-hint">← → 左右拖曳 360° 預覽</div>
+              </div>
+
+              <div class="pers-gender-col" role="group" aria-label="性別選擇">
+                <div class="pers-gender-title">性別</div>
+                <button type="button" class="pers-gender-btn active" data-pers-gender="0">
+                  <span class="pers-gender-sym">M</span>
+                  <span>男特勤</span>
+                </button>
+                <button type="button" class="pers-gender-btn" data-pers-gender="1">
+                  <span class="pers-gender-sym">F</span>
+                  <span>女特勤</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="pers-bottom-panel">
+              <div class="pers-cat-tabs" id="pers-cat-tabs">
+                <button type="button" class="pers-cat-tab active" data-pers-cat="hair">髮型</button>
+                <button type="button" class="pers-cat-tab" data-pers-cat="hairColor">髮色</button>
+                <button type="button" class="pers-cat-tab" data-pers-cat="expression">表情</button>
+                <button type="button" class="pers-cat-tab" data-pers-cat="skin">膚色</button>
+              </div>
+              <div id="pers-options-rail" class="pers-options-rail"></div>
+            </div>
           </div>
 
           <div id="bag-view-armory" class="modal-body hidden">
