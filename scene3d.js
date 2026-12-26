@@ -85,7 +85,7 @@ export function initScene3D(canvasId = "ar-3d-canvas") {
 
     // 1) AR 世界場景（3D 玩家／副本怪／NPC／裝甲車／寶箱）
     const worldScene = new THREE.Scene();
-    const worldCamera = new THREE.PerspectiveCamera(50, 1, 0.2, 1200);
+    const worldCamera = new THREE.PerspectiveCamera(50, 1, 0.35, 1200);
     worldCamera.rotation.order = "YXZ";
     const worldRoot = new THREE.Group();
     worldScene.add(worldRoot);
@@ -214,7 +214,7 @@ function ensureRendererSize(cw, ch) {
   if (!engine.ready) return;
   const w = Math.max(1, Math.round(cw));
   const h = Math.max(1, Math.round(ch));
-  const maxDpr = engine.vrMode ? 1.5 : 1.75;
+  const maxDpr = engine.vrMode ? 1.35 : 1.45;
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   if (w !== engine.lastW || h !== engine.lastH || dpr !== engine.lastDpr) {
     engine.lastW = w;
