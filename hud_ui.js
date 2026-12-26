@@ -21,7 +21,7 @@ import {
   getReviveSyringeCandidates, getDungeonStats, getNextRotationMs, getSiteVariant,
   getRequiredKeyMeta, getSiteStatus, canJoinActiveSlot, getModeReward,
   getDistanceToLargeParkBoundary, getExtractionCycleInfo, isNpcSafeModeActive,
-  getActiveMissionTracker, getDungeonDeathSalvageCoins,
+  getActiveMissionTracker, getDungeonDeathSalvageCoins, getActiveActivityBlockReason,
 } from "./dungeon.js?v=11.5";
 import {
   isCustomRoomActive, isCustomRoomItemBanned, isCustomRoomWeaponBanned,
@@ -690,16 +690,13 @@ export function openSpaceScanModal(launchConfig) {
     showToast("自訂對戰房進行中，請先離開房間再參與副本或快速戰鬥", 2000);
     return;
   }
-  if (launchConfig.kind === "quick" || launchConfig.kind === "skirmish" || launchConfig.kind === "zombie") {
-    if (state.inDungeon) { showToast("副本進行中無法啟動快速戰鬥", 1800); return; }
-    if (isSkirmishActive()) { showToast("遭遇戰進行中", 1600); return; }
-    if (isZombieHordeActive()) { showToast("喪屍圍城進行中", 1600); return; }
-    if (launchConfig.kind === "skirmish" || launchConfig.kind === "zombie") {
-      scanQuickBattleMode = launchConfig.kind;
-    }
-  } else if (launchConfig.kind === "dungeon") {
-    if (isSkirmishActive()) { showToast("請先完成或撤出目前的遭遇戰再進入副本", 2000); return; }
-    if (isZombieHordeActive()) { showToast("請先撤離目前的喪屍圍城再進入副本", 2000); return; }
+  const blockReason = getActiveActivityBlockReason(state, nowMs());
+  if (blockReason) {
+    showToast(blockReason, 2000);
+    return;
+  }
+  if (launchConfig.kind === "skirmish" || launchConfig.kind === "zombie") {
+    scanQuickBattleMode = launchConfig.kind;
   }
 
   pendingScanLaunch = launchConfig;
@@ -755,6 +752,11 @@ export function openDungeonSiteModal(site) {
   if (!site) return;
   if (isCustomRoomActive(state)) {
     showToast("自訂對戰房進行中，請先離開房間再參與副本", 1800);
+    return;
+  }
+  const blockReason = getActiveActivityBlockReason(state, nowMs());
+  if (blockReason) {
+    showToast(blockReason, 2000);
     return;
   }
   selectedDungeonSite = site;
