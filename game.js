@@ -931,11 +931,11 @@ function mainLoop(ts) {
 
   const isGunBusy = Boolean(state.firing || (state.reloadingUntil || 0) > now || state.pumpReloadActive);
   const radarElapsed = now - lastRadarDrawMs;
-  const headingChanged = Math.abs(diffDeg(state.heading || 0, lastRadarHeading)) >= 1.5;
-  const posChanged = Math.abs((state.lat || 0) - lastRadarLat) > 0.00001 || Math.abs((state.lng || 0) - lastRadarLng) > 0.00001;
+  const headingChanged = Math.abs(diffDeg(state.heading || 0, lastRadarHeading)) >= 0.45;
+  const posChanged = Math.abs((state.lat || 0) - lastRadarLat) > 0.000008 || Math.abs((state.lng || 0) - lastRadarLng) > 0.000008;
   const needRadarDraw = isGunBusy
-    ? radarElapsed >= 320
-    : (radarElapsed >= 250 || ((headingChanged || posChanged) && radarElapsed >= 110));
+    ? (radarElapsed >= 180 || ((headingChanged || posChanged) && radarElapsed >= 55))
+    : (radarElapsed >= 200 || ((headingChanged || posChanged) && radarElapsed >= 30));
   if (needRadarDraw) {
     lastRadarDrawMs = now;
     lastRadarHeading = state.heading || 0;
