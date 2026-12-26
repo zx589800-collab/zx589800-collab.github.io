@@ -19,29 +19,59 @@ const RARITY_COLORS = {
 };
 
 // ==========================================================
-// 0. 角色外觀自訂庫（玩家自訂 + NPC／敵人多樣化共用）
+// 0. 角色外觀自訂庫（玩家自訂 + 敵方／隨機 NPC + 喪屍共用）
+//    硬派寫實像素動漫風：2 性別 · 6 膚色 · 12 髮型 · 10 髮色 · 8 硬派表情
 // ==========================================================
 export const APPEARANCE_OPTIONS = {
   gender: [
-    { id: "male",   label: "男性" },
-    { id: "female", label: "女性" },
+    { id: "male",   label: "男特勤" },
+    { id: "female", label: "女特勤" },
   ],
   skin: [
-    { id: "fair",   label: "白皙", f: "#f3cdb0", t: "#fce0c8", s: "#d8a886" },
-    { id: "light",  label: "自然", f: "#eab38f", t: "#f5c6a5", s: "#c68b63" },
-    { id: "tan",    label: "小麥", f: "#d4956a", t: "#e5ab82", s: "#ad6f45" },
-    { id: "bronze", label: "古銅", f: "#a96d46", t: "#be815a", s: "#814e2e" },
-    { id: "deep",   label: "深棕", f: "#75472d", t: "#8c593c", s: "#522f1c" },
+    { id: "porcelain", label: "冷白",   f: "#f6d7c3", t: "#fde7d9", s: "#d8ae94", hex: 0xf6d7c3 },
+    { id: "fair",      label: "自然白", f: "#ecc0a0", t: "#f7d2b8", s: "#c99573", hex: 0xecc0a0 },
+    { id: "warm",      label: "暖膚",   f: "#dda37b", t: "#eab691", s: "#b77c56", hex: 0xdda37b },
+    { id: "tan",       label: "小麥",   f: "#c9895d", t: "#d89c72", s: "#9e643d", hex: 0xc9895d },
+    { id: "bronze",    label: "古銅",   f: "#a3653e", t: "#b67952", s: "#7b4828", hex: 0xa3653e },
+    { id: "deep",      label: "深棕",   f: "#73442a", t: "#88563a", s: "#502c18", hex: 0x73442a },
   ],
   hair: [
-    { id: "crew",     label: "短平頭", f: "#1e293b", t: "#334155", s: "#0f172a", style: "crew" },
-    { id: "side",     label: "側分褐", f: "#5c3a21", t: "#784c2b", s: "#3d2514", style: "side" },
-    { id: "punk",     label: "龐克金", f: "#ca8a04", t: "#eab308", s: "#854d0e", style: "punk" },
-    { id: "long",     label: "長髮黑", f: "#18181b", t: "#27272a", s: "#09090b", style: "long" },
-    { id: "silver",   label: "銀白髮", f: "#cbd5e1", t: "#e2e8f0", s: "#94a3b8", style: "side" },
-    { id: "bald",     label: "光頭",   f: "none",    t: "none",    s: "none",    style: "bald" },
-    { id: "ponytail", label: "高馬尾", f: "#27272a", t: "#3f3f46", s: "#18181b", style: "ponytail" },
-    { id: "bob",      label: "鮑伯棕", f: "#78350f", t: "#92400e", s: "#451a03", style: "bob" },
+    // 男／中性戰術髮型 (0~5)
+    { id: "buzz",      label: "戰術寸頭", style: "buzz",      group: "m", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "sidepart",  label: "側分油頭", style: "sidepart",  group: "m", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "textured",  label: "碎蓋短髮", style: "textured",  group: "m", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "slickback", label: "後梳背頭", style: "slickback", group: "m", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "mohawk",    label: "戰術莫西干", style: "mohawk",  group: "m", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "wolf_m",    label: "冷酷狼尾", style: "wolf_m",    group: "m", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    // 女／中性戰術髮型 (6~11)
+    { id: "ponytail",  label: "高馬尾",   style: "ponytail",  group: "f", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "bun",       label: "戰術丸子", style: "bun",       group: "f", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "bob",       label: "冷豔鮑伯", style: "bob",       group: "f", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "long_str",  label: "中長直髮", style: "long_str",  group: "f", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "side_pony", label: "側綁馬尾", style: "side_pony", group: "f", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+    { id: "wolf_f",    label: "俐落短狼", style: "wolf_f",    group: "f", f: "#1a1f2c", t: "#2c3447", s: "#0d111a" },
+  ],
+  hairColor: [
+    { id: "ink",        label: "墨黑",     f: "#1a1f2c", t: "#2d3548", s: "#0c1018", hex: 0x1a1f2c, iris: "#2b425e", irisHi: "#648cb8" },
+    { id: "espresso",   label: "深棕",     f: "#3e2723", t: "#573933", s: "#241512", hex: 0x3e2723, iris: "#5c4028", irisHi: "#9e7448" },
+    { id: "chestnut",   label: "暖栗",     f: "#6d3f26", t: "#8c5436", s: "#472716", hex: 0x6d3f26, iris: "#3f623d", irisHi: "#70a26c" },
+    { id: "ash_blond",  label: "亞麻金",   f: "#c7a35a", t: "#dfc07c", s: "#8f6f34", hex: 0xc7a35a, iris: "#2b6078", irisHi: "#5ca6c7" },
+    { id: "silver",     label: "銀白",     f: "#cfd8e3", t: "#e7eef5", s: "#94a3b8", hex: 0xcfd8e3, iris: "#7f2d3e", irisHi: "#c4566e" },
+    { id: "smoke",      label: "煙灰",     f: "#5b6472", t: "#768090", s: "#39404b", hex: 0x5b6472, iris: "#3a5b6e", irisHi: "#6ca3be" },
+    { id: "wine",       label: "暗酒紅",   f: "#7a2330", t: "#9e3242", s: "#4e131d", hex: 0x7a2330, iris: "#825c28", irisHi: "#cca04e" },
+    { id: "midnight",   label: "午夜藍",   f: "#20365c", t: "#304f82", s: "#122038", hex: 0x20365c, iris: "#2c6d82", irisHi: "#5cb8d4" },
+    { id: "frost_cyan", label: "冷冽青",   f: "#2a6f7b", t: "#3d8f9e", s: "#184750", hex: 0x2a6f7b, iris: "#35537a", irisHi: "#6b9bd4" },
+    { id: "olive_tint", label: "軍綠挑染", f: "#3b5230", t: "#547345", s: "#23331b", hex: 0x3b5230, iris: "#785826", irisHi: "#bd9144" },
+  ],
+  expression: [
+    { id: "calm",     label: "冷靜凝視" },
+    { id: "glare",    label: "皺眉戒備" },
+    { id: "smirk",    label: "冷笑" },
+    { id: "grit",     label: "咬牙激戰" },
+    { id: "scar",     label: "戰損疤痕" },
+    { id: "eyepatch", label: "戰術眼罩" },
+    { id: "shades",   label: "墨鏡特工" },
+    { id: "closed",   label: "沉著閉眼" },
   ],
   shirt: [
     { id: "olive",  label: "軍綠",   f: "#4d7c0f", t: "#65a30d", s: "#365314" },
@@ -69,14 +99,17 @@ export const APPEARANCE_OPTIONS = {
 export const DEFAULT_APPEARANCE = {
   gender: 0,
   skin: 1,
-  hair: 0,
+  hair: 2,
+  hairColor: 0,
+  expression: 0,
   shirt: 0,
   pants: 0,
   shoes: 0,
 };
 
 const MALE_HAIR_POOL = [0, 1, 2, 3, 4, 5];
-const FEMALE_HAIR_POOL = [1, 3, 4, 6, 7];
+const FEMALE_HAIR_POOL = [6, 7, 8, 9, 10, 11];
+const NPC_HAIR_COLOR_POOL = [0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 function hashStr(str) {
   let h = 2166136261;
@@ -95,12 +128,15 @@ function safeIdx(val, len) {
 
 export function generateAppearanceFromSeed(seedStr) {
   const h = hashStr(seedStr || "npc");
+  const h2 = hashStr(`${seedStr || "npc"}_v115`);
   const gender = (h >>> 20) % 2;
   const hairPool = gender === 1 ? FEMALE_HAIR_POOL : MALE_HAIR_POOL;
   return {
     gender,
     skin: h % APPEARANCE_OPTIONS.skin.length,
     hair: hairPool[(h >>> 4) % hairPool.length],
+    hairColor: NPC_HAIR_COLOR_POOL[h2 % NPC_HAIR_COLOR_POOL.length],
+    expression: (h2 >>> 6) % APPEARANCE_OPTIONS.expression.length,
     shirt: (h >>> 8) % APPEARANCE_OPTIONS.shirt.length,
     pants: (h >>> 12) % APPEARANCE_OPTIONS.pants.length,
     shoes: (h >>> 16) % APPEARANCE_OPTIONS.shoes.length,
@@ -111,17 +147,378 @@ function resolveAppearancePalette(app, hit = false) {
   const src = app && typeof app === "object" ? app : DEFAULT_APPEARANCE;
   const gender = APPEARANCE_OPTIONS.gender[safeIdx(src.gender, APPEARANCE_OPTIONS.gender.length)];
   const skin = APPEARANCE_OPTIONS.skin[safeIdx(src.skin, APPEARANCE_OPTIONS.skin.length)];
-  const hair = APPEARANCE_OPTIONS.hair[safeIdx(src.hair, APPEARANCE_OPTIONS.hair.length)];
+  const hairStyleObj = APPEARANCE_OPTIONS.hair[safeIdx(src.hair, APPEARANCE_OPTIONS.hair.length)];
+  const hairColorObj = APPEARANCE_OPTIONS.hairColor[safeIdx(src.hairColor ?? 0, APPEARANCE_OPTIONS.hairColor.length)];
+  const expression = APPEARANCE_OPTIONS.expression[safeIdx(src.expression ?? 0, APPEARANCE_OPTIONS.expression.length)];
   const shirt = APPEARANCE_OPTIONS.shirt[safeIdx(src.shirt, APPEARANCE_OPTIONS.shirt.length)];
   const pants = APPEARANCE_OPTIONS.pants[safeIdx(src.pants, APPEARANCE_OPTIONS.pants.length)];
   const shoes = APPEARANCE_OPTIONS.shoes[safeIdx(src.shoes, APPEARANCE_OPTIONS.shoes.length)];
   const isFemale = gender.id === "female";
 
+  const hair = {
+    ...hairStyleObj,
+    f: hairColorObj.f,
+    t: hairColorObj.t,
+    s: hairColorObj.s,
+    hex: hairColorObj.hex,
+  };
+
   if (hit) {
     const w = { f: "#ffffff", t: "#ffffff", s: "#e2e8f0" };
-    return { gender, isFemale, skin: w, hair: { ...w, style: hair.style }, shirt: w, pants: w, shoes: w };
+    return { gender, isFemale, skin: w, hair: { ...hair, ...w }, hairColor: hairColorObj, expression, shirt: w, pants: w, shoes: w };
   }
-  return { gender, isFemale, skin, hair, shirt, pants, shoes };
+  return { gender, isFemale, skin, hair, hairColor: hairColorObj, expression, shirt, pants, shoes };
+}
+
+const ZOMBIE_FACE_THEMES = {
+  z_walker:  { base: "#768d6c", hi: "#8da482", sh: "#51634a", dark: "#2a3426", eye: "#ef4444", eyeCore: "#fef08a", mouth: "#4a1216", vein: "#405239" },
+  z_runner:  { base: "#8b9484", hi: "#a3ad9c", sh: "#5c6556", dark: "#2c3129", eye: "#facc15", eyeCore: "#ffffff", mouth: "#6b1318", vein: "#5c262b" },
+  z_spitter: { base: "#5e8048", hi: "#79a15d", sh: "#3c542d", dark: "#1d2b15", eye: "#4ade80", eyeCore: "#dcfce7", mouth: "#22c55e", vein: "#2e6b34" },
+  z_bloater: { base: "#6d804c", hi: "#8ba163", sh: "#495731", dark: "#252e18", eye: "#a3e635", eyeCore: "#fef9c3", mouth: "#65a30d", vein: "#596e2c" },
+  z_brute:   { base: "#4d594b", hi: "#637260", sh: "#313a30", dark: "#1a2019", eye: "#f97316", eyeCore: "#fef08a", mouth: "#5c1116", vein: "#3b2323" },
+};
+
+// ── 硬派寫實像素動漫 32×32 臉部繪製引擎（3D CanvasTexture／2D 紙娃娃／個人化縮圖共用） ──
+export function drawPixelAnimeFace(ctx, w, h, opts = {}) {
+  if (!ctx || w <= 0 || h <= 0) return;
+  const u = w / 32;
+  const v = h / 32;
+  const px = (x, y, pw, ph, col) => {
+    ctx.fillStyle = col;
+    ctx.fillRect(Math.floor(x * u), Math.floor(y * v), Math.ceil(pw * u), Math.ceil(ph * v));
+  };
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  if (opts.isZombie) {
+    const zKey = ZOMBIE_FACE_THEMES[opts.zombieKind] ? opts.zombieKind : "z_walker";
+    const zt = ZOMBIE_FACE_THEMES[zKey];
+    // 腐化底色與立體陰影
+    px(0, 0, 32, 32, zt.base);
+    px(0, 0, 32, 4, zt.sh);
+    px(0, 27, 32, 5, zt.sh);
+    px(0, 0, 3, 32, zt.sh);
+    px(29, 0, 3, 32, zt.sh);
+    px(5, 5, 22, 6, zt.hi);
+    // 臉頰感染裂紋／血管
+    px(4, 18, 2, 5, zt.vein);
+    px(6, 20, 2, 4, zt.vein);
+    px(25, 16, 3, 2, zt.vein);
+    px(26, 18, 2, 5, zt.vein);
+    px(11, 6, 1, 5, zt.vein);
+    // 深陷暗影眼窩＋冷酷發光喪屍瞳孔
+    px(4, 11, 9, 6, zt.dark);
+    px(19, 11, 9, 6, zt.dark);
+    px(5, 10, 7, 1, zt.sh);
+    px(20, 10, 7, 1, zt.sh);
+    px(6, 13, 5, 3, zt.eye);
+    px(21, 13, 5, 3, zt.eye);
+    px(8, 13, 2, 2, zt.eyeCore);
+    px(22, 13, 2, 2, zt.eyeCore);
+    // 塌陷鼻骨
+    px(15, 17, 2, 3, zt.dark);
+    // 裂口獠牙／酸液下顎
+    px(8, 22, 16, 6, zt.dark);
+    px(9, 23, 14, 4, zt.mouth);
+    px(10, 23, 2, 2, "#e2e8f0");
+    px(14, 23, 2, 1, "#cbd5e1");
+    px(17, 23, 2, 1, "#cbd5e1");
+    px(20, 23, 2, 2, "#e2e8f0");
+    px(11, 26, 2, 1, "#cbd5e1");
+    px(19, 26, 2, 1, "#cbd5e1");
+    // 嘴角血跡／毒液滴落
+    px(9, 27, 2, 4, zt.mouth);
+    px(21, 27, 2, 3, zt.mouth);
+    if (zKey === "z_brute") {
+      // 暴君金屬縫合疤痕
+      px(3, 8, 26, 1, "#1e293b");
+      px(7, 7, 1, 3, "#94a3b8");
+      px(13, 7, 1, 3, "#94a3b8");
+      px(20, 7, 1, 3, "#94a3b8");
+    }
+    ctx.restore();
+    return;
+  }
+
+  const isFemale = Boolean(opts.isFemale);
+  const skinObj = APPEARANCE_OPTIONS.skin[safeIdx(opts.skin ?? 1, APPEARANCE_OPTIONS.skin.length)];
+  const hairColObj = APPEARANCE_OPTIONS.hairColor[safeIdx(opts.hairColor ?? 0, APPEARANCE_OPTIONS.hairColor.length)];
+  const exprObj = APPEARANCE_OPTIONS.expression[safeIdx(opts.expression ?? 0, APPEARANCE_OPTIONS.expression.length)];
+  const expr = exprObj.id;
+
+  const skinBase = skinObj.f;
+  const skinHi = skinObj.t;
+  const skinSh = skinObj.s;
+  const browCol = hairColObj.id === "silver" ? "#64748b" : hairColObj.s;
+  const irisCol = hairColObj.iris || "#2b425e";
+  const irisHi = hairColObj.irisHi || "#648cb8";
+
+  // 1) 臉部底色＋寫實動漫立體陰影（無可愛腮紅）
+  px(0, 0, 32, 32, skinBase);
+  px(0, 0, 32, 4, skinSh); // 額頭髮際陰影
+  px(0, 0, 2, 32, skinSh);
+  px(30, 0, 2, 32, skinSh);
+  // 下顎線條：男性方正硬朗、女性收尖俐落
+  if (isFemale) {
+    px(0, 26, 4, 6, skinSh);
+    px(28, 26, 4, 6, skinSh);
+    px(4, 29, 4, 3, skinSh);
+    px(24, 29, 4, 3, skinSh);
+    px(10, 28, 12, 2, skinHi);
+  } else {
+    px(0, 27, 3, 5, skinSh);
+    px(29, 27, 3, 5, skinSh);
+    px(3, 29, 26, 3, skinSh);
+    px(8, 27, 16, 2, skinBase);
+  }
+  // 眉骨與鼻樑立體高光
+  px(6, 7, 20, 2, skinHi);
+  px(15, 14, 2, 6, skinHi);
+  px(15, 20, 2, 1, skinSh); // 精簡寫實鼻底陰影
+
+  // 2) 眉毛（依表情與性別微調粗細）
+  const browH = isFemale ? 1 : 2;
+  if (expr === "glare" || expr === "grit") {
+    px(5, 10, 4, browH, browCol);
+    px(9, 11, 4, browH, browCol);
+    px(23, 10, 4, browH, browCol);
+    px(19, 11, 4, browH, browCol);
+  } else if (expr === "smirk") {
+    px(5, 11, 7, browH, browCol);
+    px(20, 10, 5, browH, browCol);
+    px(24, 9, 3, browH, browCol);
+  } else if (expr === "closed") {
+    px(6, 11, 6, 1, browCol);
+    px(20, 11, 6, 1, browCol);
+  } else {
+    px(5, 10, 7, browH, browCol);
+    px(20, 10, 7, browH, browCol);
+  }
+
+  // 3) 銳利寫實動漫眼眸（細長銳利，非 Q 版大圓眼）
+  const drawSharpEye = (ex, side) => {
+    if (expr === "closed") {
+      px(ex, 15, 6, 1, "#111827");
+      px(ex + (side < 0 ? 0 : 4), 14, 2, 1, "#111827");
+      px(ex + 1, 16, 4, 1, skinSh);
+      return;
+    }
+    const eyeH = isFemale ? 4 : 3;
+    const eyeY = isFemale ? 13 : 14;
+    // 上眼線（女性尾端微挑銳利眼線，男性沉穩厚上眶）
+    px(ex - (side < 0 && isFemale ? 1 : 0), eyeY - 1, 7 + (isFemale ? 1 : 0), 1, "#0f172a");
+    if (isFemale) {
+      px(side < 0 ? ex - 1 : ex + 6, eyeY - 2, 1, 1, "#0f172a");
+    }
+    // 眼白
+    px(ex, eyeY, 6, eyeH, "#eef2f6");
+    px(ex, eyeY, 6, 1, "#cbd5e1"); // 上眼瞼投影（立體冷峻感關鍵）
+    // 虹膜與瞳孔
+    const ix = side < 0 ? ex + 2 : ex + 1;
+    px(ix, eyeY, 3, eyeH, irisCol);
+    px(ix, eyeY + eyeH - 1, 3, 1, irisHi);
+    px(ix + 1, eyeY + 1, 1, 1, "#090d16");
+    // 單像素銳利眼神反光
+    px(ix + (side < 0 ? 0 : 2), eyeY, 1, 1, "#ffffff");
+    // 下眼眶微陰影
+    px(ex + 1, eyeY + eyeH, 4, 1, skinSh);
+  };
+
+  if (expr === "shades") {
+    // 俐落銳角戰術墨鏡（非機械戰警寬大發光條）
+    px(3, 13, 26, 1, "#0f172a");
+    px(4, 13, 10, 5, "#0b1120");
+    px(18, 13, 10, 5, "#0b1120");
+    px(5, 14, 8, 3, "#1e293b");
+    px(19, 14, 8, 3, "#1e293b");
+    px(14, 14, 4, 1, "#334155");
+    // 冷冽斜向反光線
+    px(6, 14, 2, 1, "#64748b");
+    px(7, 15, 2, 1, "#94a3b8");
+    px(20, 14, 2, 1, "#64748b");
+    px(21, 15, 2, 1, "#94a3b8");
+  } else {
+    drawSharpEye(6, -1);
+    if (expr === "eyepatch") {
+      // 戰術黑色獨眼罩＋斜綁帶
+      px(18, 12, 9, 6, "#0f172a");
+      px(19, 13, 7, 4, "#1e293b");
+      px(20, 14, 5, 1, "#334155");
+      px(27, 11, 5, 2, "#0f172a");
+      px(14, 10, 5, 2, "#0f172a");
+      px(10, 7, 5, 2, "#0f172a");
+      px(5, 4, 6, 2, "#0f172a");
+      px(0, 2, 6, 2, "#0f172a");
+    } else {
+      drawSharpEye(20, 1);
+    }
+  }
+
+  // 戰損疤痕（縱貫右頰與眼尾）
+  if (expr === "scar") {
+    px(9, 8, 1, 3, "#8c3b42");
+    px(8, 11, 1, 2, "#a1464e");
+    px(7, 17, 2, 5, "#8c3b42");
+    px(6, 22, 1, 3, "#a1464e");
+    px(6, 19, 4, 1, "#6b2830");
+  }
+
+  // 4) 嘴型（俐落硬派動漫線條）
+  const lipCol = isFemale ? "#9c565c" : "#6e423b";
+  if (expr === "smirk" || expr === "shades") {
+    px(12, 24, 6, 1, lipCol);
+    px(18, 23, 3, 1, lipCol);
+    px(14, 25, 4, 1, skinSh);
+  } else if (expr === "grit") {
+    px(11, 23, 10, 3, "#1f1215");
+    px(12, 24, 8, 1, "#e2e8f0");
+    px(14, 24, 1, 1, "#94a3b8");
+    px(17, 24, 1, 1, "#94a3b8");
+  } else if (expr === "glare") {
+    px(12, 24, 8, 1, lipCol);
+    px(11, 25, 1, 1, skinSh);
+    px(20, 25, 1, 1, skinSh);
+  } else {
+    px(12, 24, 8, 1, lipCol);
+    if (isFemale) px(13, 25, 6, 1, "#b86b72");
+    else px(14, 25, 4, 1, skinSh);
+  }
+
+  // 5) 頂部極細髮際陰影與鬢角過渡
+  if (!opts.skipHairline) {
+    px(0, 0, 32, 3, hairColObj.s);
+    px(0, 3, 3, 5, hairColObj.s);
+    px(29, 3, 3, 5, hairColObj.s);
+  }
+
+  ctx.restore();
+}
+
+// ── 個人化介面「髮型」大縮圖繪製（呈現 12 款髮型＋目前髮色與臉部輪廓） ──
+export function drawHairStylePreview(ctx, w, h, opts = {}) {
+  if (!ctx || w <= 0 || h <= 0) return;
+  const u = w / 32;
+  const v = h / 32;
+  const px = (x, y, pw, ph, col) => {
+    ctx.fillStyle = col;
+    ctx.fillRect(Math.floor(x * u), Math.floor(y * v), Math.ceil(pw * u), Math.ceil(ph * v));
+  };
+
+  const hairObj = APPEARANCE_OPTIONS.hair[safeIdx(opts.hair ?? 0, APPEARANCE_OPTIONS.hair.length)];
+  const colObj = APPEARANCE_OPTIONS.hairColor[safeIdx(opts.hairColor ?? 0, APPEARANCE_OPTIONS.hairColor.length)];
+  const skinObj = APPEARANCE_OPTIONS.skin[safeIdx(opts.skin ?? 1, APPEARANCE_OPTIONS.skin.length)];
+  const style = hairObj.style;
+  const f = colObj.f;
+  const t = colObj.t;
+  const s = colObj.s;
+
+  ctx.save();
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = false;
+
+  // 背景後髮層（馬尾／中長直髮／狼尾／側馬尾）
+  if (style === "ponytail") {
+    px(19, 3, 7, 5, s);
+    px(22, 7, 6, 15, f);
+    px(24, 8, 2, 11, t);
+    px(18, 4, 3, 3, "#e11d48");
+  } else if (style === "side_pony") {
+    px(22, 12, 6, 14, f);
+    px(24, 13, 2, 10, t);
+    px(21, 13, 2, 3, "#38bdf8");
+  } else if (style === "bun") {
+    px(11, 1, 10, 6, f);
+    px(13, 2, 6, 2, t);
+    px(10, 6, 12, 2, s);
+  } else if (style === "long_str") {
+    px(5, 8, 22, 21, s);
+    px(6, 9, 20, 19, f);
+  } else if (style === "wolf_m" || style === "wolf_f") {
+    px(6, 17, 20, 11, s);
+    px(5, 22, 5, 5, f);
+    px(22, 22, 5, 5, f);
+  }
+
+  // 頸部與肩膀剪影
+  px(13, 24, 6, 4, skinObj.s);
+  px(8, 27, 16, 5, "#1e293b");
+  px(11, 27, 10, 2, "#334155");
+
+  // 頭部剪影＋簡化動漫眼神
+  px(8, 8, 16, 16, skinObj.f);
+  px(8, 21, 3, 3, skinObj.s);
+  px(21, 21, 3, 3, skinObj.s);
+  px(10, 15, 4, 2, "#0f172a");
+  px(18, 15, 4, 2, "#0f172a");
+  px(11, 15, 2, 2, colObj.iris || "#38bdf8");
+  px(19, 15, 2, 2, colObj.iris || "#38bdf8");
+  px(14, 21, 4, 1, "#6e423b");
+
+  // 前髮與頭頂輪廓（12 款各有鮮明剪影）
+  if (style === "buzz") {
+    px(8, 6, 16, 4, f);
+    px(10, 6, 12, 2, t);
+    px(8, 9, 2, 3, s);
+    px(22, 9, 2, 3, s);
+  } else if (style === "sidepart") {
+    px(7, 5, 18, 6, f);
+    px(9, 5, 11, 3, t);
+    px(7, 10, 10, 3, f);
+    px(21, 9, 4, 4, s);
+  } else if (style === "textured") {
+    px(7, 5, 18, 6, f);
+    px(9, 6, 14, 2, t);
+    px(7, 10, 4, 4, f);
+    px(12, 10, 4, 3, f);
+    px(17, 10, 4, 4, f);
+    px(22, 10, 3, 4, s);
+  } else if (style === "slickback") {
+    px(8, 4, 16, 6, f);
+    px(10, 4, 12, 3, t);
+    px(7, 8, 2, 5, s);
+    px(23, 8, 2, 5, s);
+  } else if (style === "mohawk") {
+    px(13, 2, 6, 9, f);
+    px(14, 2, 4, 4, t);
+    px(8, 8, 5, 2, s);
+    px(19, 8, 5, 2, s);
+  } else if (style === "wolf_m") {
+    px(6, 5, 20, 6, f);
+    px(9, 6, 12, 2, t);
+    px(6, 10, 4, 9, f);
+    px(22, 10, 4, 9, f);
+    px(11, 10, 5, 4, f);
+    px(17, 10, 3, 3, s);
+  } else if (style === "ponytail" || style === "bun" || style === "side_pony") {
+    px(7, 5, 18, 6, f);
+    px(9, 6, 14, 2, t);
+    px(7, 10, 3, 8, f);
+    px(22, 10, 3, 8, f);
+    px(10, 10, 6, 3, f);
+    px(18, 10, 4, 2, f);
+  } else if (style === "bob") {
+    px(6, 5, 20, 6, f);
+    px(9, 6, 14, 2, t);
+    px(5, 10, 5, 13, f);
+    px(22, 10, 5, 13, f);
+    px(10, 10, 12, 3, f);
+  } else if (style === "long_str") {
+    px(6, 5, 20, 6, f);
+    px(9, 6, 14, 2, t);
+    px(5, 10, 4, 17, f);
+    px(23, 10, 4, 17, f);
+    px(10, 10, 5, 3, f);
+    px(18, 10, 5, 3, f);
+  } else if (style === "wolf_f") {
+    px(6, 5, 20, 6, f);
+    px(9, 6, 14, 2, t);
+    px(5, 10, 4, 11, f);
+    px(23, 10, 4, 11, f);
+    px(9, 10, 6, 4, f);
+    px(17, 10, 5, 3, f);
+  }
+  ctx.restore();
 }
 
 function drawFemaleFaceDetail(ctx, x1, x2, eyeY, dir) {
@@ -129,36 +526,39 @@ function drawFemaleFaceDetail(ctx, x1, x2, eyeY, dir) {
   ctx.fillStyle = "#0f172a";
   if (dir === "right") {
     ctx.fillRect(x1 - 1.5, eyeY - 1.2, 2.5, 1.3);
-    ctx.fillStyle = "rgba(244, 114, 182, 0.55)";
-    ctx.fillRect(x1 + 1, eyeY + 5.5, 3, 1.5);
+    ctx.fillStyle = "#9c565c";
+    ctx.fillRect(x1 + 1, eyeY + 5.5, 3, 1.4);
     return;
   }
   ctx.fillRect(x1 - 1.5, eyeY - 1.2, 2.2, 1.3);
   ctx.fillRect(x2 + 4.3, eyeY - 1.2, 2.2, 1.3);
-  ctx.fillStyle = "rgba(244, 114, 182, 0.55)";
-  ctx.fillRect((x1 + x2) * 0.5 + 0.5, eyeY + 6.5, 4.5, 1.6);
+  ctx.fillStyle = "#9c565c";
+  ctx.fillRect((x1 + x2) * 0.5 + 0.5, eyeY + 6.5, 4.5, 1.4);
 }
 
 function drawHairBlock(ctx, hair, x, y, w, dir) {
   if (!hair || hair.style === "bald" || hair.f === "none") return;
-  if (hair.style === "punk") {
-    drawBlock(ctx, x + w * 0.32, y - 6, w * 0.36, 9, hair.f, hair.t, hair.s, 4);
-  } else if (hair.style === "ponytail") {
+  const st = hair.style || "textured";
+  if (st === "mohawk" || st === "punk") {
+    drawBlock(ctx, x + w * 0.30, y - 6, w * 0.40, 9, hair.f, hair.t, hair.s, 4);
+  } else if (st === "ponytail" || st === "side_pony") {
     drawBlock(ctx, x - 1, y - 2, w + 2, 7, hair.f, hair.t, hair.s, 5.5);
+    const tailX = st === "side_pony" ? x + w - 2 : x + w * 0.32;
     if (dir === "back" || dir === "back_right") {
-      drawBlock(ctx, x + w * 0.32, y + 3, w * 0.36, 19, hair.f, hair.t, hair.s, 4);
-      ctx.fillStyle = "#f43f5e";
-      ctx.fillRect(x + w * 0.3, y + 3, w * 0.4, 2.6);
+      drawBlock(ctx, tailX, y + 3, w * 0.36, 19, hair.f, hair.t, hair.s, 4);
+      ctx.fillStyle = st === "side_pony" ? "#38bdf8" : "#e11d48";
+      ctx.fillRect(tailX, y + 3, w * 0.38, 2.5);
     } else if (dir === "right") {
       drawBlock(ctx, x - 7, y + 2, 8, 17, hair.f, hair.t, hair.s, 4);
-      ctx.fillStyle = "#f43f5e";
-      ctx.fillRect(x - 2, y + 3, 2.6, 4);
     } else {
       drawBlock(ctx, x + w - 3, y + 2, 6, 14, hair.s, hair.f, hair.s, 3);
-      drawBlock(ctx, x - 1, y + 4, 4, 9, hair.f, hair.t, hair.s, 3);
-      drawBlock(ctx, x + w - 3, y + 4, 4, 9, hair.f, hair.t, hair.s, 3);
+      drawBlock(ctx, x - 1, y + 4, 3.5, 9, hair.f, hair.t, hair.s, 3);
+      drawBlock(ctx, x + w - 2.5, y + 4, 3.5, 9, hair.f, hair.t, hair.s, 3);
     }
-  } else if (hair.style === "bob") {
+  } else if (st === "bun") {
+    drawBlock(ctx, x - 1, y - 2, w + 2, 7, hair.f, hair.t, hair.s, 5.5);
+    drawBlock(ctx, x + w * 0.28, y - 7, w * 0.44, 6, hair.f, hair.t, hair.s, 4);
+  } else if (st === "bob") {
     drawBlock(ctx, x - 1.5, y - 2, w + 3, 8, hair.f, hair.t, hair.s, 5.5);
     if (dir === "back" || dir === "back_right") {
       drawBlock(ctx, x - 1.5, y + 4, w + 3, 14, hair.f, hair.t, hair.s, 5);
@@ -168,23 +568,26 @@ function drawHairBlock(ctx, hair, x, y, w, dir) {
       drawBlock(ctx, x - 2, y + 5, 4.5, 12, hair.f, hair.t, hair.s, 3);
       drawBlock(ctx, x + w - 2.5, y + 5, 4.5, 12, hair.f, hair.t, hair.s, 3);
     }
-  } else if (hair.style === "long") {
+  } else if (st === "long_str" || st === "long" || st === "wolf_m" || st === "wolf_f") {
+    const tailH = st === "long_str" || st === "long" ? 18 : 13;
     drawBlock(ctx, x - 1, y - 2, w + 2, 8, hair.f, hair.t, hair.s, 5.5);
     if (dir === "back" || dir === "back_right") {
-      drawBlock(ctx, x - 1, y + 4, w + 2, 18, hair.f, hair.t, hair.s, 5);
+      drawBlock(ctx, x - 1, y + 4, w + 2, tailH, hair.f, hair.t, hair.s, 5);
     } else if (dir === "right") {
-      drawBlock(ctx, x - 2, y + 4, 8, 17, hair.f, hair.t, hair.s, 4);
+      drawBlock(ctx, x - 2, y + 4, 8, tailH, hair.f, hair.t, hair.s, 4);
     } else {
-      drawBlock(ctx, x - 2, y + 5, 4, 15, hair.f, hair.t, hair.s, 3);
-      drawBlock(ctx, x + w - 2, y + 5, 4, 15, hair.f, hair.t, hair.s, 3);
+      drawBlock(ctx, x - 2, y + 5, 4, tailH - 3, hair.f, hair.t, hair.s, 3);
+      drawBlock(ctx, x + w - 2, y + 5, 4, tailH - 3, hair.f, hair.t, hair.s, 3);
     }
-  } else if (hair.style === "side") {
+  } else if (st === "sidepart" || st === "side" || st === "textured") {
     drawBlock(ctx, x - 1, y - 2, w + 2, 7, hair.f, hair.t, hair.s, 5.5);
     if (dir !== "back") {
-      drawBlock(ctx, x - 1, y + 3, w * 0.55, 4, hair.f, hair.t, hair.s, 3);
+      drawBlock(ctx, x - 1, y + 3, w * 0.58, 4, hair.f, hair.t, hair.s, 3);
     }
+  } else if (st === "slickback") {
+    drawBlock(ctx, x - 1, y - 3, w + 2, 7, hair.f, hair.t, hair.s, 5.5);
   } else {
-    drawBlock(ctx, x - 1, y - 2, w + 2, 6, hair.f, hair.t, hair.s, 5.5);
+    drawBlock(ctx, x - 1, y - 2, w + 2, 5.5, hair.f, hair.t, hair.s, 5.5);
   }
 }
 
@@ -1573,13 +1976,20 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
     // 頭部與頭盔
     const headY = 15 + bob + leanY;
     drawBlock(ctx, 34, headY, 24, 23, norm.base.startsWith("back") ? pal.skin.s : pal.skin.f, pal.skin.t, pal.skin.s, depth);
+    if (!norm.base.startsWith("back")) {
+      ctx.save();
+      ctx.translate(34 + shift * 0.4, headY);
+      drawPixelAnimeFace(ctx, 24, 23, {
+        isFemale: pal.isFemale,
+        skin: player.appearance?.skin ?? 1,
+        hairColor: player.appearance?.hairColor ?? 0,
+        expression: player.appearance?.expression ?? 0,
+      });
+      ctx.restore();
+    }
     drawHairBlock(ctx, pal.hair, 34, headY, 24, norm.base);
     if ((player.helmetTier || 0) > 0) drawBlock(ctx, 33, headY - 2, 26, 9, "#334155", "#64748b", "#0f172a", depth);
     if (!norm.base.startsWith("back")) {
-      ctx.fillStyle = isAlly ? "#38bdf8" : "#ef4444";
-      ctx.fillRect(38 + shift, headY + 9, 6, 3.5);
-      ctx.fillRect(49 + shift, headY + 9, 6, 3.5);
-      if (fm) drawFemaleFaceDetail(ctx, 38 + shift, 49 + shift, headY + 9, norm.base);
       if (player.gasMaskOn) {
         drawBlock(ctx, 40 + shift, headY + 13, 12, 8, "#1e293b", "#334155", "#0f172a", 3.5);
         drawBlock(ctx, 49 + shift, headY + 15, 6, 6, "#4d7c0f", "#65a30d", "#365314", 2.5);
@@ -1591,7 +2001,7 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
   ctx.restore();
 }
 
-// 方塊體素風格背包紙娃娃預覽繪製（顯示性別/膚色/髮型/衣褲鞋 + 頭盔/防彈背心/包包插槽）
+// 像素動漫風格紙娃娃預覽繪製（顯示性別／膚色／髮型／髮色／表情／衣褲鞋 + 裝備）
 export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
@@ -1600,7 +2010,8 @@ export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   const ch = canvas.height;
   ctx.clearRect(0, 0, cw, ch);
 
-  const pal = resolveAppearancePalette(appearance || DEFAULT_APPEARANCE, false);
+  const srcApp = appearance || DEFAULT_APPEARANCE;
+  const pal = resolveAppearancePalette(srcApp, false);
   const fm = pal.isFemale ? 1 : 0;
   const scale = Math.min(cw / 96, ch / 120);
   const ox = (cw - 96 * scale) / 2;
@@ -1638,15 +2049,20 @@ export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   }
 
   drawBlock(ctx, 35, 16, 24, 24, pal.skin.f, pal.skin.t, pal.skin.s, 6);
+  ctx.save();
+  ctx.translate(35, 16);
+  drawPixelAnimeFace(ctx, 24, 24, {
+    isFemale: pal.isFemale,
+    skin: srcApp.skin ?? 1,
+    hairColor: srcApp.hairColor ?? 0,
+    expression: srcApp.expression ?? 0,
+  });
+  ctx.restore();
   drawHairBlock(ctx, pal.hair, 35, 16, 24, "front");
   if ((equip.helmetTier || 0) > 0) {
     const hCol = equip.helmetTier >= 3 ? ["#1e3a8a", "#3b82f6", "#172554"] : (equip.helmetTier === 2 ? ["#334155", "#64748b", "#0f172a"] : ["#3f6212", "#65a30d", "#1a2e05"]);
     drawBlock(ctx, 33, 13, 28, 11, hCol[0], hCol[1], hCol[2], 6.5);
   }
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(40, 26, 4.5, 4);
-  ctx.fillRect(50, 26, 4.5, 4);
-  if (fm) drawFemaleFaceDetail(ctx, 40, 50, 26, "front");
   if (equip.gasMaskOn) {
     drawBlock(ctx, 41, 31, 12, 8, "#1e293b", "#334155", "#0f172a", 3.5);
     drawBlock(ctx, 50, 33, 6, 6, "#4d7c0f", "#65a30d", "#365314", 2.5);
