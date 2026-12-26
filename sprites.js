@@ -1,11 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.0 - Unturned 純無框 8 方向方塊角色、玩家走跑動作同步、男女外觀紙娃娃、雙層 8 面載具與 NPC 模組 (sprites.js)
-// 增量更新：
-// 1. drawPlayerAvatar 支援玩家 moveState (idle / walk / run) 8 方向即時步伐與手臂擺動、跑步前傾與腳底揚塵
-// 2. 完整保留男性／女性體型區分（肩寬、手臂、五官細節）與高馬尾、鮑伯頭等髮型
-// 3. 保留無號右移 (>>>) 與正整數安全取餘防護，杜絕 undefined 屬性崩潰
+// GLOBAL AR HUNT V11.5 - 低多邊形純無框 8 方向方塊角色、玩家走跑動作同步、男女外觀紙娃娃、雙層 8 面載具與 NPC 模組 (sprites.js)
+// 1. 版本全面對齊 V11.5，移除未使用之 normDeg 匯入與非本專案第三方名稱字樣
+// 2. 修復 2D 備援喪屍渲染判定：完整支援 z_walker／z_runner／z_spitter／z_bloater／z_brute（startsWith("z_")）與喪屍首領判定
+// 3. 補齊 2D 備援玩家與紙娃娃防毒面具（gasMaskOn）戰術呼吸器／濾毒罐視覺細節，並加強座標有限性防呆
+// 4. 完整保留 8 方向走跑動作、男女體型與髮型、載具／NPC／戰利品箱與全部 10 項匯出介面
 // ==========================================================
-import { normDeg, diffDeg, bearingDeg } from "./utils.js?v=9.0";
+import { diffDeg, bearingDeg } from "./utils.js?v=11.5";
 
 const mobFxCache = new Map();
 let lastPruneMs = 0;
@@ -281,8 +281,9 @@ function drawBlock(ctx, x, y, w, h, cFront, cTop, cSide, depth = 5) {
 
 // 將世界方位角精準換算為 8 方位視角
 export function resolveViewDir8(worldDeg, vLat, vLng, playerLat, playerLng) {
-  if (typeof worldDeg !== "number" || Number.isNaN(worldDeg)) return "front";
-  if (typeof playerLat !== "number" || typeof playerLng !== "number") return "front";
+  if (!Number.isFinite(worldDeg)) return "front";
+  if (!Number.isFinite(vLat) || !Number.isFinite(vLng)) return "front";
+  if (!Number.isFinite(playerLat) || !Number.isFinite(playerLng)) return "front";
   const toPlayer = bearingDeg(vLat, vLng, playerLat, playerLng);
   const rel = diffDeg(worldDeg, toPlayer);
   const abs = Math.abs(rel);
@@ -1429,7 +1430,7 @@ export function drawFieldNPC(ctx, npc, x, y, w, h, now, viewDir = "front") {
   ctx.restore();
 }
 
-// 真人玩家／隊友 8 面立體人物模型（V10.0：即時同步站立 idle / 走路 walk / 跑步 run 動作）
+// 真人玩家／隊友 8 面立體人物模型（V11.5：即時同步站立 idle / 走路 walk / 跑步 run 與防毒面具狀態）
 function resolvePlayerMoveState(player) {
   if (player.moveState === "run" || player.moveState === "walk" || player.moveState === "idle") {
     return player.moveState;
@@ -1530,6 +1531,10 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
     drawHairBlock(ctx, pal.hair, 36, 15 + bob, 22, "right");
     if ((player.helmetTier || 0) > 0) drawBlock(ctx, 35, 13 + bob, 24, 9, "#334155", "#64748b", "#0f172a", 6);
     if (fm) drawFemaleFaceDetail(ctx, 52, 52, 24 + bob, "right");
+    if (player.gasMaskOn) {
+      drawBlock(ctx, 53, 27 + bob, 8, 8, "#1e293b", "#334155", "#0f172a", 3.5);
+      drawBlock(ctx, 58, 30 + bob, 5, 5, "#4d7c0f", "#65a30d", "#365314", 2.5);
+    }
 
     // 前側擺臂（未舉盾時隨步伐前後擺動）
     if (player.riotActive) {
@@ -1575,6 +1580,10 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
       ctx.fillRect(38 + shift, headY + 9, 6, 3.5);
       ctx.fillRect(49 + shift, headY + 9, 6, 3.5);
       if (fm) drawFemaleFaceDetail(ctx, 38 + shift, 49 + shift, headY + 9, norm.base);
+      if (player.gasMaskOn) {
+        drawBlock(ctx, 40 + shift, headY + 13, 12, 8, "#1e293b", "#334155", "#0f172a", 3.5);
+        drawBlock(ctx, 49 + shift, headY + 15, 6, 6, "#4d7c0f", "#65a30d", "#365314", 2.5);
+      }
       if (player.riotActive) drawBlock(ctx, 14 + shift, 30 + bob + leanY, 24, 50, "#0284c7", "#38bdf8", "#0369a1", 5);
     }
   }
@@ -1582,7 +1591,7 @@ export function drawPlayerAvatar(ctx, player, x, y, w, h, now, viewDir = "front"
   ctx.restore();
 }
 
-// Minecraft 風格背包紙娃娃預覽繪製（顯示性別/膚色/髮型/衣褲鞋 + 頭盔/防彈背心/包包插槽）
+// 方塊體素風格背包紙娃娃預覽繪製（顯示性別/膚色/髮型/衣褲鞋 + 頭盔/防彈背心/包包插槽）
 export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
@@ -1638,6 +1647,10 @@ export function drawPaperdollPreview(canvas, appearance, equip = {}) {
   ctx.fillRect(40, 26, 4.5, 4);
   ctx.fillRect(50, 26, 4.5, 4);
   if (fm) drawFemaleFaceDetail(ctx, 40, 50, 26, "front");
+  if (equip.gasMaskOn) {
+    drawBlock(ctx, 41, 31, 12, 8, "#1e293b", "#334155", "#0f172a", 3.5);
+    drawBlock(ctx, 50, 33, 6, 6, "#4d7c0f", "#65a30d", "#365314", 2.5);
+  }
 
   ctx.restore();
 }
@@ -1679,8 +1692,10 @@ export function drawLootCrate(ctx, crate, x, y, w, h, now) {
 // 四、統一渲染入口（完整支援 8 方位 viewDir + 男女多樣化外觀）
 // ==========================================================
 export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
-  const kind = mob.isBoss ? "boss" : (mob.kind || "rusher");
-  const isZombie = Boolean(mob.isZombie || String(kind).startsWith("zombie"));
+  if (!ctx || !mob) return;
+  const rawKind = String(mob.kind || "rusher");
+  const kind = mob.isBoss ? "boss" : rawKind;
+  const isZombie = Boolean(mob.isZombie || rawKind.startsWith("zombie") || rawKind.startsWith("z_"));
   const isStunned = now < (mob.stunUntil || 0);
   const isCharging = Boolean(mob.chargeEndAt && now < mob.chargeEndAt);
   const hasArmor = (mob.armor || 0) > 0;
@@ -1743,7 +1758,7 @@ export function drawPixelMob(ctx, mob, x, y, w, h, now, viewDir = "front") {
   }
 
   if (isZombie) {
-    if (mob.isBoss || kind === "zombie_boss") {
+    if (mob.isBoss || rawKind === "zombie_boss" || rawKind === "z_brute") {
       drawZombieBoss(ctx, t, hit, isStunned, isCharging, enraged, hasArmor, blink);
     } else {
       drawZombieRusher(ctx, t, hit, isStunned);
