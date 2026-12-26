@@ -538,9 +538,12 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     if (!rig || rig.kind !== kind) {
       if (rig && rig.root.parent === worldRoot) worldRoot.remove(rig.root);
       rig = createVehicleRigByKind(kind);
+      rig.hiddenAt = 0;
       worldRoot.add(rig.root);
       vehiclePool.set(key, rig);
     }
+    rig.root.visible = true;
+    rig.hiddenAt = 0;
 
     const floorDiff = (veh.floor || selfFloor) - selfFloor;
     const elevDiffM = hasSelfElev && Number.isFinite(veh.groundElev)
@@ -594,8 +597,12 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
 
   for (const [key, rig] of vehiclePool.entries()) {
     if (!activeVehKeys.has(key)) {
-      if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
-      vehiclePool.delete(key);
+      rig.root.visible = false;
+      if (!rig.hiddenAt) rig.hiddenAt = now;
+      if (now - rig.hiddenAt > 8500 || vehiclePool.size > 24) {
+        if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+        vehiclePool.delete(key);
+      }
     }
   }
 
@@ -616,9 +623,12 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     if (!rig || rig.sig !== sig) {
       if (rig && rig.root.parent === worldRoot) worldRoot.remove(rig.root);
       rig = createCrateRig(tier, isQuest);
+      rig.hiddenAt = 0;
       worldRoot.add(rig.root);
       cratePool.set(key, rig);
     }
+    rig.root.visible = true;
+    rig.hiddenAt = 0;
 
     const crateFloorDiff = (c.floor || selfFloor) - selfFloor;
     const crateElevDiffM = hasSelfElev && Number.isFinite(c.groundElev)
@@ -636,8 +646,12 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
 
   for (const [key, rig] of cratePool.entries()) {
     if (!activeCrateKeys.has(key)) {
-      if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
-      cratePool.delete(key);
+      rig.root.visible = false;
+      if (!rig.hiddenAt) rig.hiddenAt = now;
+      if (now - rig.hiddenAt > 8500 || cratePool.size > 28) {
+        if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+        cratePool.delete(key);
+      }
     }
   }
 
