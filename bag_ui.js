@@ -10,7 +10,10 @@ import {
   QUICK_THROWABLE_MAX, THROWABLE_SHOP_ITEMS, REVIVE_SYRINGE_QUOTA_MAX,
   getMonthKey, getLootBagSummary, SUPPLY_UNIT_WEIGHT, AMMO_UNIT_WEIGHT,
 } from "./shop.js?v=11.5";
-import { drawPaperdollPreview } from "./sprites.js?v=11.5";
+import {
+  APPEARANCE_OPTIONS, DEFAULT_APPEARANCE,
+  drawPaperdollPreview, drawPixelAnimeFace, drawHairStylePreview,
+} from "./sprites.js?v=11.5";
 import { grantRandomCraftParts } from "./dungeon.js?v=11.5";
 import { THREE } from "./scene3d.js?v=11.5";
 import {
@@ -247,7 +250,12 @@ export function ensureApparelState(st) {
     });
   }
 
-  if (!st.appearance || typeof st.appearance !== "object") st.appearance = {};
+  if (!st.appearance || typeof st.appearance !== "object") st.appearance = { ...DEFAULT_APPEARANCE };
+  if (st.appearance.gender == null) st.appearance.gender = DEFAULT_APPEARANCE.gender;
+  if (st.appearance.skin == null) st.appearance.skin = DEFAULT_APPEARANCE.skin;
+  if (st.appearance.hair == null) st.appearance.hair = DEFAULT_APPEARANCE.hair;
+  if (st.appearance.hairColor == null) st.appearance.hairColor = DEFAULT_APPEARANCE.hairColor;
+  if (st.appearance.expression == null) st.appearance.expression = DEFAULT_APPEARANCE.expression;
   st.appearance.apparel = { ...st.equippedApparel };
   return { owned: st.ownedApparel, equipped: st.equippedApparel };
 }
@@ -283,9 +291,9 @@ function equipApparelItem(st, item, isFreshCraft = false) {
   }
 }
 
-// ── 服飾頁 3D 角色展示台（鎖定 110x146px · 純手動左右拖曳旋轉 · 按需單幀繪製，不持續耗電空轉） ──
-const DOLL_W = 110;
-const DOLL_H = 146;
+// ── 服飾頁與個人化介面共用單一 3D 角色展示台（純手動左右拖曳旋轉 · 按需單幀繪製，不額外開第二個 WebGL） ──
+const DOLL_W = 120;
+const DOLL_H = 154;
 
 const doll3d = {
   ready: false,
@@ -295,11 +303,83 @@ const doll3d = {
   camera: null,
   rig: null,
   sig: "",
-  yaw: Math.PI + 0.25,
+  mode: "wardrobe",
+  closeup: true,
+  yaw: Math.PI + 0.22,
   dragging: false,
   dragX: 0,
   rafId: 0,
 };
+
+let activePersCat = "hair";
+let persUiBound = false;
+const persRailScroll = { hair: 0, hairColor: 0, expression: 0, skin: 0 };
+
+function safeOptIdx(val, list) {
+  const len = Array.isArray(list) ? list.length : 0;
+  if (!len) return 0;
+  const n = Math.floor(Number(val) || 0);
+  return ((n % len) + len) % len;
+}
+
+function getPersonalizeSummaryText(st) {
+  const app = st?.appearance || DEFAULT_APPEARANCE;
+  const g = APPEARANCE_OPTIONS.gender[safeOptIdx(app.gender, APPEARANCE_OPTIONS.gender)]?.label || "男特勤";
+  const h = APPEARANCE_OPTIONS.hair[safeOptIdx(app.hair, APPEARANCE_OPTIONS.hair)]?.label || "碎蓋短髮";
+  const hc = APPEARANCE_OPTIONS.hairColor[safeOptIdx(app.hairColor, APPEARANCE_OPTIONS.hairColor)]?.label || "墨黑";
+  const ex = APPEARANCE_OPTIONS.expression[safeOptIdx(app.expression, APPEARANCE_OPTIONS.expression)]?.label || "冷靜凝視";
+  return `${g} · ${h} · ${hc} · ${ex}`;
+}
+
+function updatePersonalizeSummaryLabels(st) {
+  const txt = getPersonalizeSummaryText(st);
+  const wSum = $("wardrobe-pers-summary");
+  if (wSum) wSum.textContent = txt;
+  const pSum = $("pers-head-summary");
+  if (pSum) pSum.textContent = txt;
+}
+
+function getDollTargetSize(mode) {
+  if (mode === "personalize") {
+    const compact = typeof window !== "undefined" && window.innerHeight < 520;
+    return compact ? { w: 152, h: 152 } : { w: 186, h: 198 };
+  }
+  return { w: DOLL_W, h: DOLL_H };
+}
+
+function applyDollCameraAndSize() {
+  const canvas = $("paperdoll-canvas");
+  const { w, h } = getDollTargetSize(doll3d.mode);
+  if (canvas) {
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+    if (doll3d.failed) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  }
+  if (!doll3d.ready || !doll3d.renderer || !doll3d.camera) return;
+  doll3d.renderer.setSize(w, h, false);
+  doll3d.camera.aspect = w / h;
+  if (doll3d.mode === "personalize" && doll3d.closeup) {
+    doll3d.camera.position.set(0, 1.50, 1.64);
+    doll3d.camera.lookAt(0, 1.46, 0);
+  } else {
+    doll3d.camera.position.set(0, 0.98, 3.85);
+    doll3d.camera.lookAt(0, 0.90, 0);
+  }
+  doll3d.camera.updateProjectionMatrix();
+}
+
+function mountPaperdollCanvas(mode = "wardrobe") {
+  doll3d.mode = mode;
+  const canvas = $("paperdoll-canvas");
+  const targetHost = mode === "personalize" ? $("pers-doll-host") : $("wardrobe-doll-host");
+  if (canvas && targetHost && canvas.parentElement !== targetHost) {
+    targetHost.appendChild(canvas);
+  }
+  applyDollCameraAndSize();
+}
 
 function resolveBagGunType(st) {
   if (st?.riotActive && (st?.riotHp || 0) > 0) return "pistol";
@@ -322,9 +402,14 @@ function renderPaperdollFrame() {
   const rig = doll3d.rig;
   rig.root.rotation.y = doll3d.yaw;
   rig.bodyPivot.position.y = 0;
-  rig.head.rotation.y = 0;
 
   applyLowReadyPose(rig, 0);
+  if (doll3d.mode === "personalize") {
+    rig.torso.rotation.y = 0;
+    rig.head.rotation.set(0, 0, 0);
+  } else {
+    rig.head.rotation.y = 0;
+  }
   rig.leftLeg.rotation.x = 0.04;
   rig.rightLeg.rotation.x = -0.04;
   rig.leftShin.rotation.x = -0.05;
@@ -345,8 +430,9 @@ function initPaperdoll3D(canvas) {
   if (doll3d.ready) return true;
   if (doll3d.failed || !canvas) return false;
   try {
-    canvas.style.width = `${DOLL_W}px`;
-    canvas.style.height = `${DOLL_H}px`;
+    const { w, h } = getDollTargetSize(doll3d.mode);
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
     canvas.style.display = "block";
 
     const renderer = new THREE.WebGLRenderer({
@@ -354,13 +440,13 @@ function initPaperdoll3D(canvas) {
     });
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(DOLL_W, DOLL_H, false);
+    renderer.setSize(w, h, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(34, DOLL_W / DOLL_H, 0.1, 20);
+    const camera = new THREE.PerspectiveCamera(34, w / h, 0.1, 20);
     camera.position.set(0, 0.98, 3.85);
     camera.lookAt(0, 0.90, 0);
 
@@ -411,6 +497,7 @@ function initPaperdoll3D(canvas) {
     doll3d.scene = scene;
     doll3d.camera = camera;
     doll3d.ready = true;
+    applyDollCameraAndSize();
     return true;
   } catch (_) {
     doll3d.failed = true;
@@ -421,10 +508,15 @@ function initPaperdoll3D(canvas) {
 function isPaperdollVisible() {
   const modal = $("modal-bag");
   const viewWardrobe = $("bag-view-wardrobe");
+  const viewPers = $("bag-view-personalize");
   const backdrop = $("modal-backdrop");
+  const subVisible = Boolean(
+    (viewWardrobe && !viewWardrobe.classList.contains("hidden"))
+    || (viewPers && !viewPers.classList.contains("hidden"))
+  );
   return Boolean(
     modal && !modal.classList.contains("hidden")
-    && viewWardrobe && !viewWardrobe.classList.contains("hidden")
+    && subVisible
     && backdrop && !backdrop.classList.contains("hidden")
   );
 }
@@ -443,6 +535,7 @@ function renderPaperdoll3D(st) {
     return;
   }
 
+  applyDollCameraAndSize();
   const profile = buildProfileForPlayer({ ...st, weaponModel: resolveBagGunType(st) }, true);
   if (!doll3d.rig || doll3d.sig !== profile.sig) {
     if (doll3d.rig && doll3d.rig.root.parent === doll3d.scene) {
@@ -457,9 +550,190 @@ function renderPaperdoll3D(st) {
   schedulePaperdollFrame();
 }
 
+function renderPersonalizeRail(ensureActiveVisible = false) {
+  const st = ctx.getState();
+  const rail = $("pers-options-rail");
+  if (!st || !rail) return;
+  ensureApparelState(st);
+
+  const app = st.appearance;
+  const cat = activePersCat;
+  const list = APPEARANCE_OPTIONS[cat] || [];
+  const curIdx = safeOptIdx(app[cat] ?? DEFAULT_APPEARANCE[cat] ?? 0, list);
+  const isFemale = Number(app.gender || 0) === 1;
+  const curSkin = safeOptIdx(app.skin, APPEARANCE_OPTIONS.skin);
+  const curHairCol = safeOptIdx(app.hairColor, APPEARANCE_OPTIONS.hairColor);
+
+  document.querySelectorAll("#pers-cat-tabs .pers-cat-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.persCat === cat);
+  });
+  document.querySelectorAll(".pers-gender-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.persGender) === (isFemale ? 1 : 0));
+  });
+  updatePersonalizeSummaryLabels(st);
+
+  rail.innerHTML = "";
+  list.forEach((opt, idx) => {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "pers-opt-card" + (idx === curIdx ? " active" : "");
+    card.dataset.optIdx = String(idx);
+
+    if (cat === "hair" || cat === "expression") {
+      const cv = document.createElement("canvas");
+      cv.className = "pers-opt-thumb";
+      cv.width = 64;
+      cv.height = 64;
+      const c2 = cv.getContext("2d");
+      if (c2) {
+        if (cat === "hair") {
+          drawHairStylePreview(c2, 64, 64, { hair: idx, hairColor: curHairCol, skin: curSkin, isFemale });
+        } else {
+          drawPixelAnimeFace(c2, 64, 64, { isFemale, skin: curSkin, hairColor: curHairCol, expression: idx });
+        }
+      }
+      card.appendChild(cv);
+    } else {
+      const sw = document.createElement("div");
+      sw.className = "pers-opt-swatch";
+      sw.style.background = `linear-gradient(135deg, ${opt.t || opt.f} 0%, ${opt.f} 55%, ${opt.s || opt.f} 100%)`;
+      card.appendChild(sw);
+    }
+
+    const lbl = document.createElement("span");
+    lbl.className = "pers-opt-lbl";
+    lbl.textContent = opt.label || opt.id;
+    card.appendChild(lbl);
+
+    card.addEventListener("click", () => {
+      if (st.customRoomId) {
+        ctx.showToast("[鎖定] 自訂對戰房進行中鎖定外觀切換", 1500);
+        return;
+      }
+      persRailScroll[cat] = rail.scrollLeft || 0;
+      st.appearance[cat] = idx;
+      rail.querySelectorAll(".pers-opt-card").forEach((el) => {
+        el.classList.toggle("active", Number(el.dataset.optIdx) === idx);
+      });
+      updatePersonalizeSummaryLabels(st);
+      renderPaperdoll3D(st);
+      ctx.playTone("hit");
+      ctx.syncSelf(true);
+    });
+
+    rail.appendChild(card);
+  });
+
+  const restoreScroll = () => {
+    rail.style.scrollBehavior = "auto";
+    rail.scrollLeft = Math.max(0, Number(persRailScroll[cat] || 0));
+    if (ensureActiveVisible && rail.clientWidth > 0) {
+      const act = rail.querySelector(".pers-opt-card.active");
+      if (act) {
+        const left = act.offsetLeft;
+        const right = left + act.offsetWidth;
+        if (left < rail.scrollLeft) rail.scrollLeft = Math.max(0, left - 12);
+        else if (right > rail.scrollLeft + rail.clientWidth) rail.scrollLeft = Math.max(0, right - rail.clientWidth + 12);
+        persRailScroll[cat] = rail.scrollLeft;
+      }
+    }
+  };
+  restoreScroll();
+  requestAnimationFrame(() => {
+    if (!rail.isConnected) return;
+    restoreScroll();
+    rail.style.scrollBehavior = "";
+  });
+}
+
+export function openPersonalizeView() {
+  const st = ctx.getState();
+  if (!st) return;
+  ensureApparelState(st);
+  bindPersonalizeUiOnce();
+
+  $("bag-view-wardrobe")?.classList.add("hidden");
+  $("bag-view-personalize")?.classList.remove("hidden");
+
+  const titleEl = $("bag-modal-title");
+  if (titleEl) titleEl.innerHTML = `${pxIconHtml("skin", 15)} 個人化外觀`;
+
+  doll3d.closeup = true;
+  doll3d.yaw = Math.PI;
+  const camBtn = $("btn-pers-cam");
+  if (camBtn) camBtn.textContent = "切至全身";
+
+  mountPaperdollCanvas("personalize");
+  renderPersonalizeRail(true);
+  renderPaperdoll3D(st);
+}
+
+function bindPersonalizeUiOnce() {
+  if (persUiBound) return;
+  persUiBound = true;
+
+  $("btn-open-personalize")?.addEventListener("click", () => {
+    ctx.playTone("hit");
+    openPersonalizeView();
+  });
+
+  $("btn-pers-back")?.addEventListener("click", () => {
+    ctx.playTone("hit");
+    openBagModal("wardrobe");
+  });
+
+  $("btn-pers-cam")?.addEventListener("click", () => {
+    const st = ctx.getState();
+    doll3d.closeup = !doll3d.closeup;
+    const camBtn = $("btn-pers-cam");
+    if (camBtn) camBtn.textContent = doll3d.closeup ? "切至全身" : "切至特寫";
+    applyDollCameraAndSize();
+    if (st) renderPaperdoll3D(st);
+    ctx.playTone("hit");
+  });
+
+  document.querySelectorAll(".pers-gender-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const st = ctx.getState();
+      if (!st) return;
+      if (st.customRoomId) {
+        ctx.showToast("[鎖定] 自訂對戰房進行中鎖定外觀切換", 1500);
+        return;
+      }
+      ensureApparelState(st);
+      const nextG = Number(btn.dataset.persGender) === 1 ? 1 : 0;
+      if (Number(st.appearance.gender || 0) === nextG) return;
+      st.appearance.gender = nextG;
+      renderPersonalizeRail(false);
+      renderPaperdoll3D(st);
+      ctx.playTone("hit");
+      ctx.syncSelf(true);
+    });
+  });
+
+  document.querySelectorAll("#pers-cat-tabs .pers-cat-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rail = $("pers-options-rail");
+      if (rail) persRailScroll[activePersCat] = rail.scrollLeft || 0;
+      activePersCat = btn.dataset.persCat || "hair";
+      renderPersonalizeRail(true);
+      ctx.playTone("hit");
+    });
+  });
+
+  const rail = $("pers-options-rail");
+  if (rail) {
+    rail.addEventListener("scroll", () => {
+      persRailScroll[activePersCat] = rail.scrollLeft || 0;
+    }, { passive: true });
+  }
+}
+
 function updateWardrobeStage(st) {
   if (!st) return;
   ensureApparelState(st);
+  bindPersonalizeUiOnce();
+  updatePersonalizeSummaryLabels(st);
 
   const db = window.ApparelDB;
   const eqHead = db?.getById?.(st.equippedApparel?.head);
@@ -483,13 +757,14 @@ function updateWardrobeStage(st) {
   if ($("slot-equip-vest") && eqVest) $("slot-equip-vest").title = eqVest.name.zh;
   if ($("slot-equip-pack") && eqBag) $("slot-equip-pack").title = eqBag.name.zh;
 
-  if (isPaperdollVisible()) {
+  if (isPaperdollVisible() && doll3d.mode === "wardrobe") {
     renderPaperdoll3D(st);
   }
 }
 
 export function initBagUi(options) {
   ctx = { ...ctx, ...options };
+  bindPersonalizeUiOnce();
 }
 
 export function setActiveBagCat(cat) {
@@ -558,9 +833,11 @@ export function openBagModal(view = "bag", subCat = null) {
   document.querySelectorAll(".bag-side-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.bagNav === view);
   });
+  $("bag-view-personalize")?.classList.add("hidden");
   ["bag", "quota", "wardrobe", "armory", "workbench", "stash"].forEach((v) => {
     $(`bag-view-${v}`)?.classList.toggle("hidden", view !== v);
   });
+  mountPaperdollCanvas("wardrobe");
 
   const titleEl = $("bag-modal-title");
   if (titleEl) {
