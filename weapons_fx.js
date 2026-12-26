@@ -1,17 +1,17 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - weapons_fx.js（BattleBit 風格 47 配件特效同步、零 shadowBlur 熱路徑、三換彈變體與 3D/2D 雙引擎）
-// 1. 移除 2D 備援熱路徑中的 ctx.shadowBlur，避免手機 WebGL 退回 2D 時觸發高耗電軟體模糊導致掉幀過熱
-// 2. 共用 weapons_3d_specs.js?v=10.5.3 規格與輔助函式，完整對齊 47 款配件（短/標準/重型消音、側傾雙瞄、雙聯/四排彈匣等）
-// 3. 同步動態後座回復曲線、三種換彈變體（含近戰側傾撞匣）、四發快裝、閒置觀賞、DP-12 兩發一拉與 VR 雙眼渲染
+// GLOBAL AR HUNT V11.5 - weapons_fx.js（47 款實體配件特效同步、防毒面具舉鏡減速透傳、VR 雙眼動作同步與 3D/2D 雙引擎）
+// 1. 全面對齊 ?v=11.5 匯入並透傳 adsSpeedMult 至 weapons_3d.js，同步支援全 9 大類真 3D 眼平機瞄與防毒面具開鏡 -15%
+// 2. 補齊 VR 雙眼第一人稱動作繪製（補板／針劑／穿脫防毒面具／換濾毒罐雙眼同步裁切）與 2D 備援三種換彈變體左手動作
+// 3. 移除 2D 備援熱路徑中的 ctx.shadowBlur 與冗餘未用匯入，完整保留四發快裝、閒置觀賞、DP-12 兩發一拉與 3D/2D 拋彈殼
 // ==========================================================
-import { drawFirstPersonActionFx } from "./action_fx.js?v=10.0";
-import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=10.5.5";
+import { drawFirstPersonActionFx } from "./action_fx.js?v=11.5";
+import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=11.5";
 import {
-  THROWABLE_IDS, SIDEARM_GL_IDS, REVOLVER_GL_IDS, BREAK_GL_IDS, PUMP_GL_IDS,
-  BELT_LMG_IDS, MAG_SHOTGUN_IDS, SILENCED_INTEGRAL_IDS,
+  THROWABLE_IDS, SIDEARM_GL_IDS, REVOLVER_GL_IDS,
+  MAG_SHOTGUN_IDS, SILENCED_INTEGRAL_IDS,
   getAttachment3DSpec, getWeaponRecoilProfile,
   resolveReloadType, isPumpShotgunId, makeModSignature,
-} from "./weapons_3d_specs.js?v=10.5.3";
+} from "./weapons_3d_specs.js?v=11.5";
 
 const W = 320;
 const H = 260;
@@ -20,7 +20,7 @@ const OY = 178;
 
 const GL_WEAPON_IDS = new Set(["P13", "P14", "R01", "R03", "R06", "R07", "R10"]);
 const DOUBLE_PUMP_IDS = new Set(["SG10"]);
-const BULLPUP_IDS = new Set(["A03", "A04", "A17", "B08"]);
+const BULLPUP_IDS = new Set(["A03", "A04", "A17", "B06", "B08"]);
 
 function hexToCss(hex, fallback = "#334155") {
   if (typeof hex !== "number" || !Number.isFinite(hex)) return fallback;
@@ -1290,7 +1290,34 @@ function drawDynamicLeftHandAndAction(
     const b = anchors.boltPos;
     const dir = anchors.topMag ? 1 : -1;
 
-    if (reloadVariant === 2) {
+    if (reloadVariant === 3) {
+      // 變體 3：近戰側傾撞匣快換（持新匣頂落舊匣 → 順勢插入 → 拉槍機）
+      if (p < 0.14) {
+        const t = p / 0.14;
+        hx = lerp(rest.x, m.x + 12, t);
+        hy = lerp(rest.y, m.y + dir * 32, t);
+      } else if (p < 0.38) {
+        const t = (p - 0.14) / 0.24;
+        hx = lerp(m.x + 12, m.x - 10, Math.sin(t * Math.PI));
+        hy = m.y + dir * lerp(32, 8, t);
+      } else if (p < 0.64) {
+        const t = (p - 0.38) / 0.26;
+        const ease = 1 - Math.pow(1 - t, 3);
+        hx = lerp(m.x + 8, m.x, ease);
+        hy = m.y + dir * (1 - ease) * 52;
+      } else if (p < 0.86) {
+        const t = Math.sin(((p - 0.64) / 0.22) * Math.PI);
+        boltSlide = t;
+        hx = lerp(m.x, b.x - 10, t);
+        hy = lerp(m.y, b.y + 2, t);
+        hz = -5;
+      } else {
+        const t = (p - 0.86) / 0.14;
+        hx = lerp(b.x - 6, rest.x, t);
+        hy = lerp(b.y + 2, rest.y, t);
+        hz = lerp(-5, 0, t);
+      }
+    } else if (reloadVariant === 2) {
       // 變體 2：戰術快換（快速甩匣＋俐落拍擊機匣釋放鈕）
       if (p < 0.24) {
         const t = p / 0.24;
@@ -1379,7 +1406,7 @@ function getWeaponCanvas(weaponId, rawWeaponId = "", equippedMods = null) {
   const rawUpper = String(rawWeaponId || "").toUpperCase();
   const modelId = (GL_WEAPON_IDS.has(rawUpper) || rawUpper.startsWith("GL")) ? "gl" : resolveWeaponModelId(weaponId);
   const uidKey = rawWeaponId || weaponId || modelId;
-  const cacheKey = `v11bb2d_${modelId}__${uidKey}__${makeModSignature(equippedMods)}`;
+  const cacheKey = `v115px2d_${modelId}__${uidKey}__${makeModSignature(equippedMods)}`;
 
   if (spriteCache.has(cacheKey)) return spriteCache.get(cacheKey);
   if (spriteCache.size >= MAX_CACHE_ENTRIES) {
@@ -1722,7 +1749,7 @@ function drawMuzzleFlash(ctx, x, y, style, seed) {
     ctx.fillStyle = "rgba(226, 232, 240, 0.72)";
     ctx.fillRect(-rIn * 0.6, -rIn * 0.6, rIn * 1.2, rIn * 1.2);
   } else {
-    // 無消音：BattleBit 風格利落多層十字火光＋熾白核心
+    // 無消音：低面數體素風格利落多層十字火光＋熾白核心
     ctx.fillStyle = "rgba(249, 115, 22, 0.42)";
     ctx.fillRect(-rOut * 1.25, -rIn * 0.65, rOut * 2.5, rIn * 1.3);
     ctx.fillRect(-rIn * 0.65, -rOut * 1.25, rIn * 1.3, rOut * 2.5);
@@ -1741,7 +1768,7 @@ export function stepAndDrawWeaponFx({
   ctx, cw, ch, dt, now, weaponId, rawWeaponId = "", reloadType = "",
   reloadVariant = 1, quadLoadActive = false, inspectUntil = 0, inspectStartAt = 0,
   equippedMods = null, zoom = 1,
-  ironSight = false, vrMode = false,
+  ironSight = false, adsSpeedMult = 1.0, vrMode = false,
   reloadingUntil = 0, reloadMs = 1500, reloadStartAt = 0,
   pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
   equipUntil = 0, equipMs = 600,
@@ -1750,6 +1777,7 @@ export function stepAndDrawWeaponFx({
 }) {
   if (!ctx || !Number.isFinite(cw) || !Number.isFinite(ch) || cw <= 0 || ch <= 0) return;
   const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0.016;
+  const safeAdsSpeedMult = Number.isFinite(adsSpeedMult) ? Math.max(0.4, Math.min(1.5, adsSpeedMult)) : 1.0;
   const rawUpper = String(rawWeaponId || "").toUpperCase();
   const modelId = (GL_WEAPON_IDS.has(rawUpper) || rawUpper.startsWith("GL")) ? "gl" : resolveWeaponModelId(weaponId);
   const uidKey = rawWeaponId || weaponId || modelId;
@@ -1793,9 +1821,26 @@ export function stepAndDrawWeaponFx({
   const recDecay = recProf?.recoverRate || 9.2;
   fxState.recoil = Math.max(0, fxState.recoil - safeDt * recDecay);
 
-  const actionHide = (!hidden && actionFx && actionFx.endAt > now)
-    ? drawFirstPersonActionFx(ctx, cw, ch, actionFx, now, leftHand)
-    : 0;
+  let actionHide = 0;
+  if (!hidden && actionFx && actionFx.endAt > now) {
+    if (vrMode) {
+      // V11.5：VR 雙眼同步繪製補板／針劑／防毒面具／換濾毒罐動作
+      const drawActionEye = (eyeOffsetX) => {
+        ctx.save();
+        ctx.translate(eyeOffsetX, 0);
+        ctx.beginPath();
+        ctx.rect(0, 0, cw, ch);
+        ctx.clip();
+        const hide = drawFirstPersonActionFx(ctx, cw, ch, actionFx, now, leftHand);
+        ctx.restore();
+        return hide;
+      };
+      actionHide = drawActionEye(0);
+      drawActionEye(cw);
+    } else {
+      actionHide = drawFirstPersonActionFx(ctx, cw, ch, actionFx, now, leftHand);
+    }
+  }
 
   const drawGun = !hidden && (zoom <= 1 || ironSight) && actionHide < 0.96;
   const isPumpSg = isPumpShotgunId(modelId, uidKey, rt);
@@ -1848,7 +1893,9 @@ export function stepAndDrawWeaponFx({
       quadLoadActive: Boolean(quadLoadActive),
       inspectUntil, inspectStartAt, inspectProg, isInspecting,
       equippedMods, zoom,
-      ironSight: Boolean(ironSight), vrMode: Boolean(vrMode),
+      ironSight: Boolean(ironSight),
+      adsSpeedMult: safeAdsSpeedMult,
+      vrMode: Boolean(vrMode),
       reloadingUntil, reloadMs, reloadStartAt,
       pumpReloadActive, pumpNextShellAt, pumpShellIntervalMs,
       equipUntil, equipMs,
