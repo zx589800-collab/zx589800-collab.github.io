@@ -1108,9 +1108,39 @@ body.vr-mode .vr-right-toast-clone {
   width: 100%;
   pointer-events: none;
 }
-.context-dock > button {
+.context-dock > button,
+.context-dock > .rz-prompt-wrap {
   pointer-events: auto;
   margin: 0;
+}
+.rz-prompt-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.rz-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid rgba(244, 114, 182, 0.85);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.55);
+  cursor: pointer;
+}
+.rz-dismiss-btn:active {
+  transform: scale(0.92);
+  background: rgba(190, 24, 93, 0.9);
 }
 
 #btn-pvp-floor-sync {
@@ -2444,6 +2474,11 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .dungeon-near-btn, .crate-near-btn, .extract-btn, .airdrop-loot-btn, .pickup-btn {
     padding: 4px 10px;
     font-size: 10.5px;
+  }
+  .rz-dismiss-btn {
+    width: 24px;
+    height: 24px;
+    font-size: 11px;
   }
 
   .ctrl-col { gap: 5px; }
