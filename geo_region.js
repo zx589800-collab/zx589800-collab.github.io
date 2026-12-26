@@ -1,11 +1,14 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 11km 九宮格地理分區、國家代碼與五大洲解析模組 (geo_region.js)
+// GLOBAL AR HUNT V11.5 - 11km 九宮格地理分區、國家代碼與五大洲解析模組 (geo_region.js)
+// 1. 移除系統旗幟與地球 Emoji：getCountryFlag 改回傳兩碼 ISO 國家代碼（無效時回傳 "GLB"），符合全站無 Emoji 規範
+// 2. 補齊 resolveGeoRegion 座標有限值檢查，避免無效經緯度送出無意義反查請求
+// 3. 完整保留 11.1km 九宮格分區、五大洲對應與 24 小時本機快取
 // ==========================================================
 
 export const GEO_CELL_DEG = 0.1; // 約 11.1 km
 export const CONTINENT_LIST = ["global", "asia", "europe", "americas", "africa", "oceania"];
 
-const REGION_CACHE_PREFIX = "ar_geo_reg_v11_";
+const REGION_CACHE_PREFIX = "ar_geo_reg_v115_";
 const REGION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const COUNTRY_TO_CONTINENT = {
@@ -75,10 +78,10 @@ export function mapCountryToContinent(countryCode, lat, lng) {
   return guessContinentByCoords(lat, lng);
 }
 
+// V11.5：全面去 Emoji，回傳大寫兩碼 ISO 國家代碼（如 "TW" / "JP"），未知時回傳 "GLB"
 export function getCountryFlag(countryCode) {
   const cc = String(countryCode || "").trim().toUpperCase();
-  if (!/^[A-Z]{2}$/.test(cc)) return "🌐";
-  return String.fromCodePoint(cc.charCodeAt(0) + 127397, cc.charCodeAt(1) + 127397);
+  return /^[A-Z]{2}$/.test(cc) ? cc : "GLB";
 }
 
 function readCachedRegion(cellKey) {
@@ -105,6 +108,7 @@ function writeCachedRegion(cellKey, info) {
 }
 
 export async function resolveGeoRegion(lat, lng, force = false) {
+  const validCoords = Number.isFinite(lat) && Number.isFinite(lng);
   const geoCell = calcGeoCell(lat, lng);
   const neighborCells = getNeighborGeoCells(lat, lng);
   const fallbackContinent = guessContinentByCoords(lat, lng);
@@ -124,19 +128,21 @@ export async function resolveGeoRegion(lat, lng, force = false) {
 
   let countryCode = "";
   let countryName = "";
-  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
-  try {
-    const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&localityLanguage=en`;
-    const res = await fetch(url, { signal: ctrl?.signal });
-    if (timer) clearTimeout(timer);
-    if (res.ok) {
-      const json = await res.json();
-      countryCode = String(json?.countryCode || "").trim().toUpperCase();
-      countryName = String(json?.countryName || countryCode || "").trim();
+  if (validCoords) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+    try {
+      const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&localityLanguage=en`;
+      const res = await fetch(url, { signal: ctrl?.signal });
+      if (timer) clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        countryCode = String(json?.countryCode || "").trim().toUpperCase();
+        countryName = String(json?.countryName || countryCode || "").trim();
+      }
+    } catch (_) {
+      if (timer) clearTimeout(timer);
     }
-  } catch (_) {
-    if (timer) clearTimeout(timer);
   }
 
   const continent = mapCountryToContinent(countryCode, lat, lng);
