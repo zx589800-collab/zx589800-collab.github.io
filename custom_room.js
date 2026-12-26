@@ -225,7 +225,7 @@ function applyMatchStartLocalSetup(code, data, isMidJoin = false) {
   enforceCustomRoomLegalLoadout();
   state.shieldOn = false;
   state.gasMaskOn = false;
-  state.infectionSeverity = "none";
+  state.infectionSeverity = null;
   state.hp = MAX_HP;
   state.armorHp = state.maxArmorHp || MAX_ARMOR_HP;
   state.deadUntil = 0;
