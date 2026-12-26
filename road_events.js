@@ -80,6 +80,17 @@ export function getV9SceneEntities() { return v9Scene; }
 export function isNpcSafeModeActive() { return Boolean(v9Scene.activeNpc || v9Scene.roadMission); }
 export function isSkirmishActive() { return Boolean(v9Scene.skirmish); }
 export function isZombieHordeActive() { return Boolean(v9Scene.zombieHorde); }
+export function getActiveActivityBlockReason(st, now = nowMs()) {
+  if (st?.inDungeon) return "目前已在副本作戰中，請先完成或撤離目前副本";
+  if (v9Scene.roadMission) return "目前有進行中的道路委託，請先完成或放棄任務";
+  if (v9Scene.bounty && now < (v9Scene.bounty.expiresAt || 0)) return "目前有進行中的載具懸賞，請先完成或結束懸賞";
+  if (v9Scene.skirmish) return "請先完成或撤出目前的遭遇戰";
+  if (v9Scene.zombieHorde) return "請先撤離目前的喪屍圍城";
+  return "";
+}
+export function isAnyMissionOrDungeonActive(st, now = nowMs()) {
+  return Boolean(getActiveActivityBlockReason(st, now));
+}
 export function hasActiveTestVehicle() { return v9Scene.vehicles.some((v) => v && v.isTestEntity && v.hp > 0); }
 export function clearTestVehicles() { v9Scene.vehicles = v9Scene.vehicles.filter((v) => !v?.isTestEntity); }
 export function getActiveExtractionPoint() {
@@ -1203,9 +1214,12 @@ export function stepRandomFieldEvents(state, now) {
     }
   }
 
+  const hasActiveActivity = Boolean(
+    rm || v9Scene.skirmish || v9Scene.zombieHorde || (v9Scene.bounty && now < (v9Scene.bounty.expiresAt || 0))
+  );
   if (!nextNpcSpawnMs) {
     nextNpcSpawnMs = now + 75 * 1000;
-  } else if (now >= nextNpcSpawnMs && v9Scene.npcs.length < NPC_MAX_ACTIVE) {
+  } else if (!hasActiveActivity && now >= nextNpcSpawnMs && v9Scene.npcs.length < NPC_MAX_ACTIVE) {
     nextNpcSpawnMs = now + NPC_SPAWN_MIN_INTERVAL_MS + Math.random() * (NPC_SPAWN_MAX_INTERVAL_MS - NPC_SPAWN_MIN_INTERVAL_MS);
     if (Math.random() < 0.55) spawnRoadNpcEvent(state.lat, state.lng, state.heading || 0, false);
     else {
@@ -1402,6 +1416,11 @@ export function openNPCDialog(npc) {
   const now = nowMs();
   if (st?.customRoomId) {
     ctx.showToast?.("[鎖定] 自訂對戰房進行中，無法與大世界 NPC 互動", 1800);
+    return;
+  }
+  const blockReason = getActiveActivityBlockReason(st, now);
+  if (blockReason) {
+    ctx.showToast?.(`${blockReason}，暫停接取其他 NPC 互動`, 2000);
     return;
   }
   if (st && now < (st.shieldLockUntil || 0)) {
