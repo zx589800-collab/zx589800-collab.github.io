@@ -1,12 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 日／週任務（50/100 進度值獎勵）、10 大階梯成就與勳章被動系統 (missions.js)
-// 1. 日任務／週任務採「戰備進度值 (0~100)」，達 50 與 100 可領取階段寶箱
-// 2. 每日簽到移至日任務置頂：簽到 +500 戰爭信用並直接增加日任務進度值 +25
-// 3. 10 大成就依 10→50→100→500→1000(初階勳章)→5000→10000→50000→100000(傳奇勳章) 發放階梯遊戲幣與勳章
-// 4. 20 枚勳章具專屬被動功能，支援衣櫃配戴、PvP 頭頂顯示與貓 Meme 擊殺嘲諷顯示
+// GLOBAL AR HUNT V11.5 - 日／週任務（50/100 進度值獎勵）、10 大階梯成就與勳章被動系統 (missions.js)
+// 1. 日任務／週任務採「戰備進度值 (0~100)」，達 50 與 100 可領取階段寶箱；每日簽到置頂 (+500 戰爭信用 / +25 進度)
+// 2. 修復高階成就獎金 (25,000~150,000 幣) 領取後未同步防篡改帳本 (captureAcLedger) 導致誤判回滾的潛在 Bug
+// 3. 全面移除系統 Emoji，20 枚勳章、10 大成就與日／週任務全數改採 px:* 原創像素圖示鍵並由 pixel_icons.js?v=11.5 繪製
+// 4. 完整保留 10 階梯成就、20 枚被動勳章 (computeMedalPerks)、本機備份與所有既有匯出介面
 // ==========================================================
-import { $, escHtml } from "./utils.js?v=9.0";
-import { ensureDailyReset } from "./shop.js?v=11.0";
+import { $, escHtml } from "./utils.js?v=11.5";
+import { ensureDailyReset } from "./shop.js?v=11.5";
+import { pxIconHtml } from "./pixel_icons.js?v=11.5";
 
 const TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const LOCAL_MISSIONS_KEY = "ar_missions_backup_v11";
@@ -15,78 +16,84 @@ export const DAILY_SIGNIN_REWARD_COINS = 500;
 export const ACHIEVEMENT_TIERS = [10, 50, 100, 500, 1000, 5000, 10000, 50000, 100000];
 export const ACHIEVEMENT_TIER_COINS = [150, 400, 800, 2000, 5000, 12000, 25000, 60000, 150000];
 
-// ── 20 枚專屬勳章圖鑑（1,000 階初階勳章 / 100,000 階傳奇勳章） ──
+function iconKey(raw, fallback = "medal") {
+  const s = String(raw || "").trim();
+  if (!s) return fallback;
+  return s.startsWith("px:") ? s.slice(3) : s;
+}
+
+// ── 20 枚專屬勳章圖鑑（1,000 階初階勳章 / 100,000 階傳奇勳章，全 px:* 圖示鍵） ──
 export const MEDAL_CATALOG = [
-  { id: "medal_pvp_1",   achId: "kill_pvp",            tier: 1, icon: "🎖️", name: "獵鷹之眼",   color: "#38bdf8", desc: "PvP 擊殺遊戲幣 +15%、換彈速度 +5%",      perk: { pvpCoinBonus: 0.15, reloadSpeedBonus: 0.05 } },
-  { id: "medal_pvp_2",   achId: "kill_pvp",            tier: 2, icon: "👑", name: "戰場死神",   color: "#fbbf24", desc: "PvP 擊殺遊戲幣 +40%、換彈速度 +12%",     perk: { pvpCoinBonus: 0.40, reloadSpeedBonus: 0.12 } },
+  { id: "medal_pvp_1",   achId: "kill_pvp",            tier: 1, icon: "px:medal",     name: "獵鷹之眼",   color: "#38bdf8", desc: "PvP 擊殺遊戲幣 +15%、換彈速度 +5%",      perk: { pvpCoinBonus: 0.15, reloadSpeedBonus: 0.05 } },
+  { id: "medal_pvp_2",   achId: "kill_pvp",            tier: 2, icon: "px:crown",     name: "戰場死神",   color: "#fbbf24", desc: "PvP 擊殺遊戲幣 +40%、換彈速度 +12%",     perk: { pvpCoinBonus: 0.40, reloadSpeedBonus: 0.12 } },
 
-  { id: "medal_zmb_1",   achId: "kill_zombie",         tier: 1, icon: "☣️", name: "屍潮清道夫", color: "#4ade80", desc: "對喪屍與母巢傷害 +8%、抗毒減傷 +10%",    perk: { zombieDmgBonus: 0.08, toxinResist: 0.10 } },
-  { id: "medal_zmb_2",   achId: "kill_zombie",         tier: 2, icon: "💀", name: "末日終結者", color: "#f97316", desc: "對喪屍與母巢傷害 +20%、抗毒減傷 +25%",   perk: { zombieDmgBonus: 0.20, toxinResist: 0.25 } },
+  { id: "medal_zmb_1",   achId: "kill_zombie",         tier: 1, icon: "px:biohazard", name: "屍潮清道夫", color: "#4ade80", desc: "對喪屍與母巢傷害 +8%、抗毒減傷 +10%",    perk: { zombieDmgBonus: 0.08, toxinResist: 0.10 } },
+  { id: "medal_zmb_2",   achId: "kill_zombie",         tier: 2, icon: "px:skull",     name: "末日終結者", color: "#f97316", desc: "對喪屍與母巢傷害 +20%、抗毒減傷 +25%",   perk: { zombieDmgBonus: 0.20, toxinResist: 0.25 } },
 
-  { id: "medal_mob_1",   achId: "kill_mob",            tier: 1, icon: "🎯", name: "特勤精英",   color: "#60a5fa", desc: "對副本 AI 士兵與載具傷害 +8%",          perk: { mobDmgBonus: 0.08 } },
-  { id: "medal_mob_2",   achId: "kill_mob",            tier: 2, icon: "🦅", name: "傳奇傭兵",   color: "#facc15", desc: "對副本 AI 士兵與載具傷害 +20%",         perk: { mobDmgBonus: 0.20 } },
+  { id: "medal_mob_1",   achId: "kill_mob",            tier: 1, icon: "px:optic",     name: "特勤精英",   color: "#60a5fa", desc: "對副本 AI 士兵與載具傷害 +8%",          perk: { mobDmgBonus: 0.08 } },
+  { id: "medal_mob_2",   achId: "kill_mob",            tier: 2, icon: "px:trophy",    name: "傳奇傭兵",   color: "#facc15", desc: "對副本 AI 士兵與載具傷害 +20%",         perk: { mobDmgBonus: 0.20 } },
 
-  { id: "medal_npc_1",   achId: "help_npc",            tier: 1, icon: "🤝", name: "戰地義工",   color: "#c084fc", desc: "NPC 交易售價 +10%、委託遊戲幣 +15%",    perk: { npcSellBonus: 0.10, npcQuestBonus: 0.15 } },
-  { id: "medal_npc_2",   achId: "help_npc",            tier: 2, icon: "🌟", name: "街頭傳奇",   color: "#f59e0b", desc: "NPC 交易售價 +25%、委託遊戲幣 +35%",    perk: { npcSellBonus: 0.25, npcQuestBonus: 0.35 } },
+  { id: "medal_npc_1",   achId: "help_npc",            tier: 1, icon: "px:party",     name: "戰地義工",   color: "#c084fc", desc: "NPC 交易售價 +10%、委託遊戲幣 +15%",    perk: { npcSellBonus: 0.10, npcQuestBonus: 0.15 } },
+  { id: "medal_npc_2",   achId: "help_npc",            tier: 2, icon: "px:sparkle",   name: "街頭傳奇",   color: "#f59e0b", desc: "NPC 交易售價 +25%、委託遊戲幣 +35%",    perk: { npcSellBonus: 0.25, npcQuestBonus: 0.35 } },
 
-  { id: "medal_twr_1",   achId: "clear_tower",         tier: 1, icon: "📡", name: "訊號衛士",   color: "#818cf8", desc: "防爆盾耐久上限 +15%",                   perk: { riotMaxHpBonus: 0.15 } },
-  { id: "medal_twr_2",   achId: "clear_tower",         tier: 2, icon: "⚡", name: "電磁主宰",   color: "#fbbf24", desc: "防爆盾耐久上限 +35%",                   perk: { riotMaxHpBonus: 0.35 } },
+  { id: "medal_twr_1",   achId: "clear_tower",         tier: 1, icon: "px:tower",     name: "訊號衛士",   color: "#818cf8", desc: "防爆盾耐久上限 +15%",                   perk: { riotMaxHpBonus: 0.15 } },
+  { id: "medal_twr_2",   achId: "clear_tower",         tier: 2, icon: "px:bolt",      name: "電磁主宰",   color: "#fbbf24", desc: "防爆盾耐久上限 +35%",                   perk: { riotMaxHpBonus: 0.35 } },
 
-  { id: "medal_bos_1",   achId: "clear_boss",          tier: 1, icon: "🐉", name: "破陣先鋒",   color: "#f472b6", desc: "對 Boss 首領傷害 +10%",                 perk: { bossDmgBonus: 0.10 } },
-  { id: "medal_bos_2",   achId: "clear_boss",          tier: 2, icon: "🔥", name: "屠龍統帥",   color: "#ef4444", desc: "對 Boss 首領傷害 +25%",                 perk: { bossDmgBonus: 0.25 } },
+  { id: "medal_bos_1",   achId: "clear_boss",          tier: 1, icon: "px:boss",      name: "破陣先鋒",   color: "#f472b6", desc: "對 Boss 首領傷害 +10%",                 perk: { bossDmgBonus: 0.10 } },
+  { id: "medal_bos_2",   achId: "clear_boss",          tier: 2, icon: "px:flame",     name: "屠龍統帥",   color: "#ef4444", desc: "對 Boss 首領傷害 +25%",                 perk: { bossDmgBonus: 0.25 } },
 
-  { id: "medal_air_1",   achId: "clear_airdrop",       tier: 1, icon: "📦", name: "空投獵人",   color: "#fb923c", desc: "寶箱與空投開出額外零件機率 +15%",       perk: { extraPartChance: 0.15 } },
-  { id: "medal_air_2",   achId: "clear_airdrop",       tier: 2, icon: "💎", name: "蒼穹掠奪者", color: "#38bdf8", desc: "寶箱與空投開出額外零件機率 +35%",       perk: { extraPartChance: 0.35 } },
+  { id: "medal_air_1",   achId: "clear_airdrop",       tier: 1, icon: "px:airdrop",   name: "空投獵人",   color: "#fb923c", desc: "寶箱與空投開出額外零件機率 +15%",       perk: { extraPartChance: 0.15 } },
+  { id: "medal_air_2",   achId: "clear_airdrop",       tier: 2, icon: "px:gem",       name: "蒼穹掠奪者", color: "#38bdf8", desc: "寶箱與空投開出額外零件機率 +35%",       perk: { extraPartChance: 0.35 } },
 
-  { id: "medal_ext_1",   achId: "enter_extraction",    tier: 1, icon: "🌲", name: "突圍老兵",   color: "#34d399", desc: "背包負重上限 +5 kg",                    perk: { bagWeightBonus: 5 } },
-  { id: "medal_ext_2",   achId: "enter_extraction",    tier: 2, icon: "🧭", name: "荒野之王",   color: "#fbbf24", desc: "背包負重上限 +15 kg",                   perk: { bagWeightBonus: 15 } },
+  { id: "medal_ext_1",   achId: "enter_extraction",    tier: 1, icon: "px:park",      name: "突圍老兵",   color: "#34d399", desc: "背包負重上限 +5 kg",                    perk: { bagWeightBonus: 5 } },
+  { id: "medal_ext_2",   achId: "enter_extraction",    tier: 2, icon: "px:compass",   name: "荒野之王",   color: "#fbbf24", desc: "背包負重上限 +15 kg",                   perk: { bagWeightBonus: 15 } },
 
-  { id: "medal_fxz_1",   achId: "enter_fixed_zombie",  tier: 1, icon: "🧬", name: "母巢剋星",   color: "#a855f7", desc: "母巢擊破保底獎勵 +15%",                 perk: { nestBonus: 0.15 } },
-  { id: "medal_fxz_2",   achId: "enter_fixed_zombie",  tier: 2, icon: "🌋", name: "淨化指揮官", color: "#ef4444", desc: "母巢擊破保底獎勵 +35%",                 perk: { nestBonus: 0.35 } },
+  { id: "medal_fxz_1",   achId: "enter_fixed_zombie",  tier: 1, icon: "px:zombie",    name: "母巢剋星",   color: "#a855f7", desc: "母巢擊破保底獎勵 +15%",                 perk: { nestBonus: 0.15 } },
+  { id: "medal_fxz_2",   achId: "enter_fixed_zombie",  tier: 2, icon: "px:fire",      name: "淨化指揮官", color: "#ef4444", desc: "母巢擊破保底獎勵 +35%",                 perk: { nestBonus: 0.35 } },
 
-  { id: "medal_rz_1",    achId: "random_zombie_clear", tier: 1, icon: "🛡️", name: "城市守護者", color: "#22c55e", desc: "12H 合作獎勵 +15%、醫療針回血 +10%",   perk: { randomZombieBonus: 0.15, medHealBonus: 0.10 } },
-  { id: "medal_rz_2",    achId: "random_zombie_clear", tier: 2, icon: "🏆", name: "區域英雄",   color: "#facc15", desc: "12H 合作獎勵 +35%、醫療針回血 +25%",   perk: { randomZombieBonus: 0.35, medHealBonus: 0.25 } },
+  { id: "medal_rz_1",    achId: "random_zombie_clear", tier: 1, icon: "px:shield",    name: "城市守護者", color: "#22c55e", desc: "12H 合作獎勵 +15%、醫療針回血 +10%",   perk: { randomZombieBonus: 0.15, medHealBonus: 0.10 } },
+  { id: "medal_rz_2",    achId: "random_zombie_clear", tier: 2, icon: "px:trophy",    name: "區域英雄",   color: "#facc15", desc: "12H 合作獎勵 +35%、醫療針回血 +25%",   perk: { randomZombieBonus: 0.35, medHealBonus: 0.25 } },
 ];
 
 export const MEDAL_MAP = new Map(MEDAL_CATALOG.map((m) => [m.id, m]));
 
 export const ACHIEVEMENT_DEFS = [
-  { id: "kill_pvp",            icon: "🎯", title: "真人獵殺者",       desc: "累計擊殺真人玩家次數",               medal1000: "medal_pvp_1", medal100k: "medal_pvp_2" },
-  { id: "kill_zombie",         icon: "🧟", title: "喪屍清剿專家",     desc: "累計擊殺喪屍次數",                   medal1000: "medal_zmb_1", medal100k: "medal_zmb_2" },
-  { id: "kill_mob",            icon: "⚔️", title: "戰術清場高手",     desc: "累計擊殺副本敵軍／載具次數",         medal1000: "medal_mob_1", medal100k: "medal_mob_2" },
-  { id: "help_npc",            icon: "🤝", title: "街頭好幫手",       desc: "累計協助野外 NPC 完成委託／救援次數", medal1000: "medal_npc_1", medal100k: "medal_npc_2" },
-  { id: "clear_tower",         icon: "📡", title: "訊號塔守護者",     desc: "累計通關訊號塔守護副本次數",         medal1000: "medal_twr_1", medal100k: "medal_twr_2" },
-  { id: "clear_boss",          icon: "🐉", title: "攻堅破陣師",       desc: "累計通關攻堅陣地 (Boss) 副本次數",   medal1000: "medal_bos_1", medal100k: "medal_bos_2" },
-  { id: "clear_airdrop",       icon: "📦", title: "高價值空投回收官", desc: "累計通關高價值空投副本次數",         medal1000: "medal_air_1", medal100k: "medal_air_2" },
-  { id: "enter_extraction",    icon: "🌲", title: "大型公園突圍者",   desc: "累計進入大型公園突圍副本次數",       medal1000: "medal_ext_1", medal100k: "medal_ext_2" },
-  { id: "enter_fixed_zombie",  icon: "🧬", title: "固定喪屍清剿先鋒", desc: "累計進入固定據點喪屍清剿副本次數",   medal1000: "medal_fxz_1", medal100k: "medal_fxz_2" },
-  { id: "random_zombie_clear", icon: "☣️", title: "12H 區域清剿英雄", desc: "完成隨機喪屍清剿並領取額外獎勵次數", medal1000: "medal_rz_1",  medal100k: "medal_rz_2" },
+  { id: "kill_pvp",            icon: "px:optic",     title: "真人獵殺者",       desc: "累計擊殺真人玩家次數",               medal1000: "medal_pvp_1", medal100k: "medal_pvp_2" },
+  { id: "kill_zombie",         icon: "px:zombie",    title: "喪屍清剿專家",     desc: "累計擊殺喪屍次數",                   medal1000: "medal_zmb_1", medal100k: "medal_zmb_2" },
+  { id: "kill_mob",            icon: "px:sword",     title: "戰術清場高手",     desc: "累計擊殺副本敵軍／載具次數",         medal1000: "medal_mob_1", medal100k: "medal_mob_2" },
+  { id: "help_npc",            icon: "px:npc",       title: "街頭好幫手",       desc: "累計協助野外 NPC 完成委託／救援次數", medal1000: "medal_npc_1", medal100k: "medal_npc_2" },
+  { id: "clear_tower",         icon: "px:tower",     title: "訊號塔守護者",     desc: "累計通關訊號塔守護副本次數",         medal1000: "medal_twr_1", medal100k: "medal_twr_2" },
+  { id: "clear_boss",          icon: "px:boss",      title: "攻堅破陣師",       desc: "累計通關攻堅陣地 (Boss) 副本次數",   medal1000: "medal_bos_1", medal100k: "medal_bos_2" },
+  { id: "clear_airdrop",       icon: "px:airdrop",   title: "高價值空投回收官", desc: "累計通關高價值空投副本次數",         medal1000: "medal_air_1", medal100k: "medal_air_2" },
+  { id: "enter_extraction",    icon: "px:park",      title: "大型公園突圍者",   desc: "累計進入大型公園突圍副本次數",       medal1000: "medal_ext_1", medal100k: "medal_ext_2" },
+  { id: "enter_fixed_zombie",  icon: "px:biohazard", title: "固定喪屍清剿先鋒", desc: "累計進入固定據點喪屍清剿副本次數",   medal1000: "medal_fxz_1", medal100k: "medal_fxz_2" },
+  { id: "random_zombie_clear", icon: "px:shield",    title: "12H 區域清剿英雄", desc: "完成隨機喪屍清剿並領取額外獎勵次數", medal1000: "medal_rz_1",  medal100k: "medal_rz_2" },
 ];
 
 export const DAILY_TASKS = [
-  { id: "d_signin",  icon: "📅", title: "每日作戰簽到",       eventKeys: ["daily_signin"],                                   goal: 1,  pts: 25, coins: DAILY_SIGNIN_REWARD_COINS, isSignIn: true },
-  { id: "d_kills",   icon: "🔫", title: "清剿 5 名喪屍或敵軍", eventKeys: ["kill_zombie", "kill_mob", "kill_pvp"],            goal: 5,  pts: 25, coins: 120 },
-  { id: "d_dungeon", icon: "🏰", title: "完成或投入 1 次副本", eventKeys: ["clear_tower", "clear_boss", "clear_airdrop", "enter_extraction", "enter_fixed_zombie", "random_zombie_clear"], goal: 1, pts: 25, coins: 150 },
-  { id: "d_loot",    icon: "📦", title: "拾取 2 個寶箱或醫療包", eventKeys: ["loot_crate", "pickup_med"],                     goal: 2,  pts: 25, coins: 100 },
-  { id: "d_npc",     icon: "🤝", title: "協助 1 次 NPC 或擊倒真人", eventKeys: ["help_npc", "kill_pvp"],                    goal: 1,  pts: 25, coins: 150 },
+  { id: "d_signin",  icon: "px:clock",   title: "每日作戰簽到",       eventKeys: ["daily_signin"],                                   goal: 1,  pts: 25, coins: DAILY_SIGNIN_REWARD_COINS, isSignIn: true },
+  { id: "d_kills",   icon: "px:gun",     title: "清剿 5 名喪屍或敵軍", eventKeys: ["kill_zombie", "kill_mob", "kill_pvp"],            goal: 5,  pts: 25, coins: 120 },
+  { id: "d_dungeon", icon: "px:tower",   title: "完成或投入 1 次副本", eventKeys: ["clear_tower", "clear_boss", "clear_airdrop", "enter_extraction", "enter_fixed_zombie", "random_zombie_clear"], goal: 1, pts: 25, coins: 150 },
+  { id: "d_loot",    icon: "px:box",     title: "拾取 2 個寶箱或醫療包", eventKeys: ["loot_crate", "pickup_med"],                     goal: 2,  pts: 25, coins: 100 },
+  { id: "d_npc",     icon: "px:npc",     title: "協助 1 次 NPC 或擊倒真人", eventKeys: ["help_npc", "kill_pvp"],                    goal: 1,  pts: 25, coins: 150 },
 ];
 
 export const WEEKLY_TASKS = [
-  { id: "w_signin",  icon: "📆", title: "本週累積簽到 5 天",     eventKeys: ["daily_signin"],                                  goal: 5,  pts: 25, coins: 400 },
-  { id: "w_kills",   icon: "💀", title: "本週擊殺 40 名目標",    eventKeys: ["kill_zombie", "kill_mob", "kill_pvp"],           goal: 40, pts: 25, coins: 500 },
-  { id: "w_dungeon", icon: "⚔️", title: "本週參與 5 次副本作戰", eventKeys: ["clear_tower", "clear_boss", "clear_airdrop", "enter_extraction", "enter_fixed_zombie", "random_zombie_clear"], goal: 5, pts: 25, coins: 600 },
-  { id: "w_zombie",  icon: "☣️", title: "本週參與 3 次喪屍據點", eventKeys: ["enter_fixed_zombie", "random_zombie_clear"],     goal: 3,  pts: 25, coins: 550 },
-  { id: "w_npc",     icon: "🌟", title: "本週協助 3 次野外 NPC", eventKeys: ["help_npc"],                                      goal: 3,  pts: 25, coins: 450 },
+  { id: "w_signin",  icon: "px:timer",     title: "本週累積簽到 5 天",     eventKeys: ["daily_signin"],                                  goal: 5,  pts: 25, coins: 400 },
+  { id: "w_kills",   icon: "px:skull",     title: "本週擊殺 40 名目標",    eventKeys: ["kill_zombie", "kill_mob", "kill_pvp"],           goal: 40, pts: 25, coins: 500 },
+  { id: "w_dungeon", icon: "px:sword",     title: "本週參與 5 次副本作戰", eventKeys: ["clear_tower", "clear_boss", "clear_airdrop", "enter_extraction", "enter_fixed_zombie", "random_zombie_clear"], goal: 5, pts: 25, coins: 600 },
+  { id: "w_zombie",  icon: "px:biohazard", title: "本週參與 3 次喪屍據點", eventKeys: ["enter_fixed_zombie", "random_zombie_clear"],     goal: 3,  pts: 25, coins: 550 },
+  { id: "w_npc",     icon: "px:sparkle",   title: "本週協助 3 次野外 NPC", eventKeys: ["help_npc"],                                      goal: 3,  pts: 25, coins: 450 },
 ];
 
 const DAILY_MILESTONES = {
-  50:  { coins: 300, items: [{ id: "med", qty: 1, label: "💉恢復針劑x1" }, { id: "plate", qty: 1, label: "🛡️抗彈板x1" }] },
-  100: { coins: 600, items: [{ id: "dungeonKey", qty: 1, label: "🔑初階鑰匙x1" }], parts: 2 },
+  50:  { coins: 300, items: [{ id: "med", qty: 1, label: "急救針劑x1" }, { id: "plate", qty: 1, label: "抗彈板x1" }] },
+  100: { coins: 600, items: [{ id: "dungeonKey", qty: 1, label: "初階鑰匙x1" }], parts: 2 },
 };
 
 const WEEKLY_MILESTONES = {
-  50:  { coins: 1200, items: [{ id: "hellKey", qty: 1, label: "🗝️高階鑰匙x1" }], bpTier: "t2" },
-  100: { coins: 2500, items: [{ id: "hellKey", qty: 2, label: "🗝️高階鑰匙x2" }], techStones: 2, bpTier: "t3" },
+  50:  { coins: 1200, items: [{ id: "hellKey", qty: 1, label: "高階鑰匙x1" }], bpTier: "t2" },
+  100: { coins: 2500, items: [{ id: "hellKey", qty: 2, label: "高階鑰匙x2" }], techStones: 2, bpTier: "t3" },
 };
 
 let deps = null;
@@ -244,7 +251,7 @@ export function claimDailySignIn(state = deps?.getState?.()) {
   const daily = ensureDailyReset(state);
   const m = ensureMissionsState(state, deps?.now?.() || Date.now());
   if (daily.signedIn && m.daily.claimedTasks.d_signin) {
-    deps?.showToast?.("📅 今日已完成簽到！", 1500);
+    deps?.showToast?.("今日已完成簽到！", 1500);
     return false;
   }
   daily.signedIn = true;
@@ -254,9 +261,10 @@ export function claimDailySignIn(state = deps?.getState?.()) {
   m.weekly.counts.w_signin = Math.min(5, Number(m.weekly.counts.w_signin || 0) + 1);
   if (!state.devTestMode) state.coins = (state.coins || 0) + DAILY_SIGNIN_REWARD_COINS;
 
+  deps?.captureAcLedger?.();
   saveMissionsBackup(state);
   deps?.playTone?.("loot");
-  deps?.showToast?.(`📅 每日簽到成功！＋${DAILY_SIGNIN_REWARD_COINS} 戰爭信用 · 日任務進度值 +25`, 2400);
+  deps?.showToast?.(`每日簽到成功！+${DAILY_SIGNIN_REWARD_COINS} 戰爭信用 · 日任務進度值 +25`, 2400);
   renderMissionsModal();
   updateMissionBadgeDom(state);
   deps?.updateHudDom?.();
@@ -275,16 +283,17 @@ function claimTaskReward(period, taskDef) {
   const bucket = period === "weekly" ? m.weekly : m.daily;
   if (bucket.claimedTasks[taskDef.id]) return;
   if (Number(bucket.counts[taskDef.id] || 0) < taskDef.goal) {
-    deps?.showToast?.("⚠️ 尚未達成任務條件", 1400);
+    deps?.showToast?.("尚未達成任務條件", 1400);
     return;
   }
   bucket.claimedTasks[taskDef.id] = true;
   bucket.progress = Math.min(100, Number(bucket.progress || 0) + taskDef.pts);
   if (!st.devTestMode && taskDef.coins > 0) st.coins = (st.coins || 0) + taskDef.coins;
 
+  deps?.captureAcLedger?.();
   saveMissionsBackup(st);
   deps?.playTone?.("loot");
-  deps?.showToast?.(`✅ 任務完成！＋${taskDef.coins} 幣 · ${period === "weekly" ? "週" : "日"}進度值 +${taskDef.pts}`, 2000);
+  deps?.showToast?.(`任務完成！+${taskDef.coins} 幣 · ${period === "weekly" ? "週" : "日"}進度值 +${taskDef.pts}`, 2000);
   renderMissionsModal();
   updateMissionBadgeDom(st);
   deps?.updateHudDom?.();
@@ -299,7 +308,7 @@ function claimMilestoneReward(period, threshold) {
   const flagKey = threshold === 100 ? "claimed100" : "claimed50";
   if (bucket[flagKey]) return;
   if (Number(bucket.progress || 0) < threshold) {
-    deps?.showToast?.(`⚠️ 進度值需達 ${threshold} 才可領取`, 1400);
+    deps?.showToast?.(`進度值需達 ${threshold} 才可領取`, 1400);
     return;
   }
   const reward = (period === "weekly" ? WEEKLY_MILESTONES : DAILY_MILESTONES)[threshold];
@@ -325,16 +334,17 @@ function claimMilestoneReward(period, threshold) {
   if (reward.bpTier) {
     st.tierBlueprints = st.tierBlueprints || { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 };
     st.tierBlueprints[reward.bpTier] = (st.tierBlueprints[reward.bpTier] || 0) + 1;
-    tags.push(`📜${reward.bpTier.toUpperCase()}藍圖x1`);
+    tags.push(`${reward.bpTier.toUpperCase()}藍圖x1`);
   }
   if (reward.techStones) {
     st.techStones = (st.techStones || 0) + reward.techStones;
-    tags.push(`💎祕石x${reward.techStones}`);
+    tags.push(`祕石x${reward.techStones}`);
   }
 
+  deps?.captureAcLedger?.();
   saveMissionsBackup(st);
   deps?.playTone?.("loot");
-  deps?.showToast?.(`🎁 領取 ${period === "weekly" ? "週" : "日"}進度 ${threshold} 寶箱：${tags.join(" · ")}`, 2800);
+  deps?.showToast?.(`領取 ${period === "weekly" ? "週" : "日"}進度 ${threshold} 寶箱：${tags.join(" · ")}`, 2800);
   renderMissionsModal();
   updateMissionBadgeDom(st);
   deps?.updateHudDom?.();
@@ -350,7 +360,7 @@ function claimAchievementTier(achDef) {
   if (nextIdx >= ACHIEVEMENT_TIERS.length) return;
   const targetCnt = ACHIEVEMENT_TIERS[nextIdx];
   if ((rec?.count || 0) < targetCnt) {
-    deps?.showToast?.(`⚠️ 尚未達成 ${targetCnt.toLocaleString()} 次條件`, 1400);
+    deps?.showToast?.(`尚未達成 ${targetCnt.toLocaleString()} 次條件`, 1400);
     return;
   }
 
@@ -372,12 +382,13 @@ function claimAchievementTier(achDef) {
     }
   }
 
+  deps?.captureAcLedger?.();
   saveMissionsBackup(st);
   deps?.playTone?.("loot");
   deps?.showToast?.(
     unlockedMedal
-      ? `🏅 達成【${achDef.title} ${targetCnt.toLocaleString()}】！＋${coinBonus}幣 ＋ 解鎖勳章「${unlockedMedal.icon}${unlockedMedal.name}」（可至衣櫃配戴）`
-      : `🏆 領取成就【${achDef.title} ${targetCnt.toLocaleString()}】：＋${coinBonus} 戰爭信用`,
+      ? `達成【${achDef.title} ${targetCnt.toLocaleString()}】！+${coinBonus.toLocaleString()} 幣 ＋ 解鎖勳章「${unlockedMedal.name}」（可至衣櫃配戴）`
+      : `領取成就【${achDef.title} ${targetCnt.toLocaleString()}】：+${coinBonus.toLocaleString()} 戰爭信用`,
     3200
   );
   renderMissionsModal();
@@ -409,10 +420,13 @@ function renderProgressCardHtml(period, bucket) {
   const label = period === "weekly" ? "週戰備進度值" : "日戰備進度值";
   const r50Txt = period === "weekly" ? "+1200幣 / 高階鑰匙 / T2藍圖" : "+300幣 / 急救針 / 抗彈板";
   const r100Txt = period === "weekly" ? "+2500幣 / 高階鑰匙x2 / 祕石x2" : "+600幣 / 初階鑰匙 / 零件x2";
+  const chkIc = pxIconHtml("check", 13);
+  const boxIc = pxIconHtml("box", 13);
+  const lockIc = pxIconHtml("lock", 13);
   return `
     <div class="stats-box" style="margin:0 0 10px 0;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <b>⚡ ${label}</b>
+        <b>${pxIconHtml("bolt", 14)} ${label}</b>
         <b style="color:#2ef2b8;">${prog} / 100</b>
       </div>
       <div style="height:9px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden;margin-bottom:8px;">
@@ -420,11 +434,11 @@ function renderProgressCardHtml(period, bucket) {
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
         <button type="button" class="btn-mini ${can50 ? "gold" : ""} js-ms-claim" data-period="${period}" data-th="50" ${bucket.claimed50 || prog < 50 ? "disabled" : ""} style="padding:7px 6px;">
-          ${bucket.claimed50 ? "✅ 50 進度已領" : (can50 ? "🎁 領取 50 進度" : "🔒 50 進度寶箱")}
+          ${bucket.claimed50 ? `${chkIc} 50 進度已領` : (can50 ? `${boxIc} 領取 50 進度` : `${lockIc} 50 進度寶箱`)}
           <div style="font-size:9.5px;opacity:0.85;margin-top:2px;">${r50Txt}</div>
         </button>
         <button type="button" class="btn-mini ${can100 ? "gold" : ""} js-ms-claim" data-period="${period}" data-th="100" ${bucket.claimed100 || prog < 100 ? "disabled" : ""} style="padding:7px 6px;">
-          ${bucket.claimed100 ? "✅ 100 進度已領" : (can100 ? "🎁 領取 100 進度" : "🔒 100 進度寶箱")}
+          ${bucket.claimed100 ? `${chkIc} 100 進度已領` : (can100 ? `${boxIc} 領取 100 進度` : `${lockIc} 100 進度寶箱`)}
           <div style="font-size:9.5px;opacity:0.85;margin-top:2px;">${r100Txt}</div>
         </button>
       </div>
@@ -442,6 +456,10 @@ export function renderMissionsModal() {
     b.classList.toggle("active", b.dataset.missionTab === activeTab);
   });
 
+  const coinIc = pxIconHtml("coin", 12);
+  const boltIc = pxIconHtml("bolt", 12);
+  const chkIc = pxIconHtml("check", 12);
+
   if (activeTab === "daily" || activeTab === "weekly") {
     const isWeekly = activeTab === "weekly";
     const tasks = isWeekly ? WEEKLY_TASKS : DAILY_TASKS;
@@ -453,14 +471,15 @@ export function renderMissionsModal() {
       const doneCnt = tk.isSignIn ? (dailyReset.signedIn ? 1 : 0) : Math.min(tk.goal, Number(bucket.counts[tk.id] || 0));
       const claimed = tk.isSignIn ? Boolean(dailyReset.signedIn && bucket.claimedTasks[tk.id]) : Boolean(bucket.claimedTasks[tk.id]);
       const ready = tk.isSignIn ? !claimed : (!claimed && doneCnt >= tk.goal);
+      const tkIc = pxIconHtml(iconKey(tk.icon, "flag"), 14);
       html += `
         <div class="shop-item" style="${ready ? "border-color:rgba(250,204,21,0.65);" : ""}">
           <div class="shop-item-info">
-            <b>${tk.icon} ${escHtml(tk.title)}</b>（${doneCnt}/${tk.goal}）
-            <div class="muted">獎勵：🪙 +${tk.coins} 戰爭信用 · ⚡ 進度值 +${tk.pts}</div>
+            <b>${tkIc} ${escHtml(tk.title)}</b>（${doneCnt}/${tk.goal}）
+            <div class="muted">獎勵：${coinIc} +${tk.coins} 戰爭信用 · ${boltIc} 進度值 +${tk.pts}</div>
           </div>
           <button type="button" class="btn-mini ${ready ? "gold" : ""} js-task-claim" data-idx="${idx}" ${!ready ? "disabled" : ""}>
-            ${claimed ? "✅ 已領取" : (tk.isSignIn ? "📅 立即簽到" : (ready ? "領取獎勵" : "進行中"))}
+            ${claimed ? `${chkIc} 已領取` : (tk.isSignIn ? `${pxIconHtml("clock", 12)} 立即簽到` : (ready ? "領取獎勵" : "進行中"))}
           </button>
         </div>`;
     });
@@ -478,9 +497,11 @@ export function renderMissionsModal() {
 
   // 成就分頁（10 大成就階梯 10 → 50 → 100 → 500 → 1000(勳章) → 5000 → 10000 → 50000 → 100000(傳奇勳章)）
   const eqMedal = getMedalMeta(st.equippedMedal);
+  const medalIc = pxIconHtml("medal", 14);
+  const crownIc = pxIconHtml("crown", 13);
   let html = `
     <div class="stats-box" style="margin:0 0 10px 0;">
-      <div>🏅 目前配戴勳章：<b>${eqMedal ? `${eqMedal.icon} ${escHtml(eqMedal.name)}（${escHtml(eqMedal.desc)}）` : "尚未配戴（請至包包 → 服飾衣櫃裝備）"}</b></div>
+      <div>${medalIc} 目前配戴勳章：<b>${eqMedal ? `${pxIconHtml(iconKey(eqMedal.icon, "medal"), 14)} ${escHtml(eqMedal.name)}（${escHtml(eqMedal.desc)}）` : "尚未配戴（請至包包 → 服飾衣櫃裝備）"}</b></div>
       <div class="muted" style="margin-top:3px;">達成 <b>1,000 次</b> 解鎖初階勳章，達成 <b>100,000 次</b> 解鎖傳奇勳章；勳章會顯示於 PvP 頭頂與擊殺嘲諷！</div>
     </div>
     <div class="shop-list">`;
@@ -495,20 +516,20 @@ export function renderMissionsModal() {
     const m1 = getMedalMeta(a.medal1000);
     const m2 = getMedalMeta(a.medal100k);
     const medalTag = target === 1000 && m1
-      ? ` ＋ 🏅${m1.icon}${m1.name}`
-      : (target === 100000 && m2 ? ` ＋ 🏅${m2.icon}${m2.name}` : "");
+      ? ` ＋ ${pxIconHtml(iconKey(m1.icon, "medal"), 12)} ${escHtml(m1.name)}`
+      : (target === 100000 && m2 ? ` ＋ ${pxIconHtml(iconKey(m2.icon, "medal"), 12)} ${escHtml(m2.name)}` : "");
 
     html += `
       <div class="shop-item" style="${ready ? "border-color:rgba(250,204,21,0.75);" : ""}">
         <div class="shop-item-info">
-          <b>${a.icon} ${escHtml(a.title)}</b>（${rec.count.toLocaleString()} / ${target.toLocaleString()}）
+          <b>${pxIconHtml(iconKey(a.icon, "trophy"), 14)} ${escHtml(a.title)}</b>（${rec.count.toLocaleString()} / ${target.toLocaleString()}）
           <div class="muted">${escHtml(a.desc)}</div>
           <div class="muted" style="color:${ready ? "#fde68a" : "#94a3b8"};">
-            ${allDone ? "👑 全階梯成就已完成！" : `本階獎勵：🪙 +${coins.toLocaleString()} 幣${medalTag}`}
+            ${allDone ? `${crownIc} 全階梯成就已完成！` : `本階獎勵：${coinIc} +${coins.toLocaleString()} 幣${medalTag}`}
           </div>
         </div>
         <button type="button" class="btn-mini ${ready ? "gold" : ""} js-ach-claim" data-idx="${idx}" ${!ready ? "disabled" : ""}>
-          ${allDone ? "👑 已滿階" : (ready ? "領取獎勵" : `${Math.min(99, Math.floor((rec.count / Math.max(1, target)) * 100))}%`)}
+          ${allDone ? `${crownIc} 已滿階` : (ready ? "領取獎勵" : `${Math.min(99, Math.floor((rec.count / Math.max(1, target)) * 100))}%`)}
         </button>
       </div>`;
   });
