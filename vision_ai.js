@@ -79,6 +79,10 @@ let envSampleCtx = null;
 let lastEnvSampleMs = 0;
 let lastCamEnvMetrics = {
   skyRatio: 0,
+  blueSkyRatio: 0,
+  overcastSkyRatio: 0,
+  topDarkRatio: 0,
+  topStd: 0,
   topMean: 110,
   fullMean: 110,
   edgeScore: 0,
@@ -122,6 +126,8 @@ let spaceScan = {
   accumDeg: 0,
   lastHeading: null,
   startedAt: 0,
+  startLat: null,
+  startLng: null,
   lastSampleAt: 0,
   indoorVotes: 0,
   outdoorVotes: 0,
@@ -452,7 +458,8 @@ function sampleEnvCameraMetrics(force = false) {
     envSampleCtx.drawImage(video, 0, 0, W, H);
     const data = envSampleCtx.getImageData(0, 0, W, H).data;
 
-    let topSum = 0, topCnt = 0, skyPixels = 0;
+    let topSum = 0, topSqSum = 0, topCnt = 0;
+    let blueSkyPixels = 0, overcastSkyPixels = 0, topDarkPixels = 0;
     let fullSum = 0, warmPixels = 0;
     const midColLums = new Float32Array(W);
     const botColLums = new Float32Array(W);
@@ -472,8 +479,9 @@ function sampleEnvCameraMetrics(force = false) {
         fullSum += lum;
         if (r > b + 12 && lum > 50 && lum < 235) warmPixels += 1;
 
-        const isBlueSky = b > r + 18 && b > 125 && lum > 100;
-        const isBrightOvercastSky = lum > 224 && b >= r + 3 && Math.abs(r - g) < 12;
+        // 嚴格區分「真實藍天（需具飽和藍色差，防白牆／冷白 LED 誤判）」與「高亮度陰天天光」
+        const isBlueSky = b > r + 22 && b > g + 4 && b > 115 && lum > 90 && ((b - r) / b) >= 0.14;
+        const isBrightOvercastSky = !isBlueSky && lum > 224 && b >= r + 3 && Math.abs(r - g) < 12;
 
         if (x >= 3 && x <= W - 4) {
           rowSum += lum;
@@ -490,8 +498,11 @@ function sampleEnvCameraMetrics(force = false) {
 
         if (y < 6) {
           topSum += lum;
+          topSqSum += lum * lum;
           topCnt += 1;
-          if (isBlueSky || isBrightOvercastSky) skyPixels += 1;
+          if (isBlueSky) blueSkyPixels += 1;
+          else if (isBrightOvercastSky) overcastSkyPixels += 1;
+          if (lum < 38) topDarkPixels += 1;
         }
       }
       rowMidLums[y] = rowCnt > 0 ? rowSum / rowCnt : 0;
@@ -551,9 +562,20 @@ function sampleEnvCameraMetrics(force = false) {
     const lowLight = fullMean < 58;
     state.aiLowLight = lowLight;
 
+    const topMean = topCnt > 0 ? topSum / topCnt : 110;
+    const topVar = topCnt > 0 ? Math.max(0, (topSqSum / topCnt) - topMean * topMean) : 0;
+    const topStd = Math.sqrt(topVar);
+    const blueSkyRatio = topCnt > 0 ? blueSkyPixels / topCnt : 0;
+    const overcastSkyRatio = topCnt > 0 ? overcastSkyPixels / topCnt : 0;
+    const topDarkRatio = topCnt > 0 ? topDarkPixels / topCnt : 0;
+
     lastCamEnvMetrics = {
-      skyRatio: topCnt > 0 ? skyPixels / topCnt : 0,
-      topMean: topCnt > 0 ? topSum / topCnt : 110,
+      skyRatio: blueSkyRatio + overcastSkyRatio,
+      blueSkyRatio,
+      overcastSkyRatio,
+      topDarkRatio,
+      topStd,
+      topMean,
       fullMean,
       warmRatio: warmPixels / total,
       edgeScore: maxDoorScore,
@@ -791,84 +813,188 @@ export function stepFloorTransitionDetection(now = nowMs()) {
   }
 }
 
-// ── 室內／戶外環境 AI 綜合判定（納入已掃描門框／樓梯加權，降低單純 GPS 精準度誤判） ──
-export function detectEnvironmentSuggestion(forceCamSample = false) {
-  if (spaceScan.active && spaceScan.completed && spaceScan.lockedSuggestion) {
-    state.aiEnvSuggestion = spaceScan.lockedSuggestion;
-    return spaceScan.lockedSuggestion;
+// ── 室內／戶外環境綜合評分核心（區分白天藍天、陰天天光、夜間夜空、室內白牆／白光與暖光） ──
+function evaluateEnvironmentScore({
+  hasGps, acc, inBuilding, cam, isNightTime,
+  scanDoorCount = 0, scanStairCount = 0,
+  scanActive = false, indoorVotes = 0, outdoorVotes = 0,
+  fallbackAmbientMean = 110,
+}) {
+  let indoorScore = 0;
+  let outdoorScore = 0;
+  const indoorReasons = [];
+  const outdoorReasons = [];
+
+  // 1. 空間幾何與 GPS 衛星品質（第一物理依據）
+  if (inBuilding) {
+    indoorScore += 44;
+    indoorReasons.push("位於建物輪廓內");
+    if (hasGps && acc > 12) indoorScore += 10;
   }
 
+  if (!hasGps) {
+    indoorScore += 38;
+    indoorReasons.push("無戶外 GPS");
+  } else if (acc > 24) {
+    indoorScore += acc > 34 ? 32 : 22;
+    indoorReasons.push(`GPS 誤差 ±${Math.round(acc)}m`);
+  } else if (!inBuilding) {
+    if (acc <= 6) {
+      outdoorScore += 36;
+      outdoorReasons.push(`GPS ±${Math.round(acc)}m`);
+    } else if (acc <= 10) {
+      outdoorScore += 26;
+      outdoorReasons.push(`GPS ±${Math.round(acc)}m`);
+    } else if (acc <= 16) {
+      outdoorScore += 16;
+      outdoorReasons.push(`GPS ±${Math.round(acc)}m`);
+    }
+  }
+
+  // 2. 僅採信 360° 掃描階段真實結構（不回讀 state.aiEntryPortals，切斷室內鎖死迴圈）
+  if (scanStairCount > 0) {
+    indoorScore += 22;
+    indoorReasons.push("已偵測樓梯結構");
+  } else if (scanDoorCount > 0 && (inBuilding || acc > 14)) {
+    indoorScore += 18;
+    indoorReasons.push("已偵測室內門框");
+  }
+
+  // 3. 鏡頭光學特徵（白天藍天 / 白天陰天 / 夜間開闊夜空 / 室內白牆白光 / 室內暖光）
+  if (cam && cam.valid) {
+    const blueSky = Number(cam.blueSkyRatio || 0);
+    const overcastSky = Number(cam.overcastSkyRatio || 0);
+    const topDark = Number(cam.topDarkRatio || 0);
+    const topStd = Number(cam.topStd || 0);
+    const topMean = Number(cam.topMean ?? 110);
+    const warmRatio = Number(cam.warmRatio || 0);
+    const lowLight = Boolean(cam.lowLight);
+    const fullMean = Number(cam.fullMean ?? 110);
+
+    // (A) 白天真實藍天（飽和藍色門檻，室內白牆／冷白 LED 不會誤中）
+    if (blueSky >= 0.16) {
+      outdoorScore += (inBuilding && hasGps && acc <= 8 && blueSky >= 0.22) ? 54 : 44;
+      outdoorReasons.push("鏡頭偵測藍天");
+    }
+    // (B) 白天陰天開闊天光（嚴格限定建物外＋高精 GPS，防止室內白牆／白光燈誤判室外）
+    else if (
+      !isNightTime
+      && overcastSky >= 0.30
+      && !inBuilding
+      && hasGps && acc <= 10
+      && (acc <= 6 || topStd >= 14)
+    ) {
+      outdoorScore += 24;
+      outdoorReasons.push("戶外開闊天光");
+    }
+    // (C) 夜間開闊夜空（上方漆黑夜空且非遮蔽鏡頭，不把室外黃色路燈誤判成室內暖光）
+    else if (
+      (isNightTime || lowLight)
+      && topDark >= 0.22
+      && (topStd >= 7 || fullMean >= 12)
+    ) {
+      if (!inBuilding && hasGps && acc <= 18) {
+        outdoorScore += 28;
+        outdoorReasons.push("夜間開闊夜空");
+      } else if (inBuilding && hasGps && acc <= 6 && topDark >= 0.45 && topStd >= 18) {
+        outdoorScore += 48;
+        outdoorReasons.push("夜間開闊夜空");
+      }
+    }
+    // (D) 室內天花板／白牆／室內光源（僅在非藍天且非開闊夜空時評分）
+    else if (blueSky < 0.06 && topDark < 0.15) {
+      const flatBrightCeilingOrWall = topMean >= 115 && topStd < 30;
+      const veryFlatWhiteSurface = topMean >= 120 && topStd < 22 && blueSky < 0.04;
+      if (flatBrightCeilingOrWall) {
+        indoorScore += (inBuilding || !hasGps || acc > 10) ? 30 : (veryFlatWhiteSurface ? 28 : 20);
+        indoorReasons.push("室內天花板／白牆特徵");
+        if (warmRatio >= 0.24 && !lowLight && (topStd < 34 || inBuilding || acc > 12)) {
+          indoorScore += 14;
+          indoorReasons.push("室內暖色光源");
+        }
+      } else if (warmRatio >= 0.24 && !lowLight && topMean >= 55 && (topStd < 34 || inBuilding || acc > 12)) {
+        indoorScore += 22;
+        indoorReasons.push("室內天花板與暖色光源");
+      } else if (topMean >= 36 && topMean < 115 && topStd < 28 && (inBuilding || !hasGps || acc > 12)) {
+        indoorScore += 18;
+        indoorReasons.push("室內封閉空間特徵");
+      }
+    }
+  } else if (!isNightTime && (inBuilding || !hasGps || acc > 14) && fallbackAmbientMean < 42) {
+    indoorScore += 18;
+    indoorReasons.push("室內環境偏暗");
+  }
+
+  if (scanActive && (indoorVotes + outdoorVotes) >= 4) {
+    if (indoorVotes >= outdoorVotes) indoorScore += 20;
+    else outdoorScore += 20;
+  }
+
+  const isIndoor = indoorScore > outdoorScore || (indoorScore === outdoorScore && (inBuilding || !hasGps || acc > 12));
+  const mode = isIndoor ? "indoor" : "outdoor";
+  const diff = Math.abs(indoorScore - outdoorScore);
+  const confidence = clamp(0.55 + diff / 100, 0.55, 0.96);
+  const winReasons = isIndoor ? indoorReasons : outdoorReasons;
+  const reason = winReasons.length > 0
+    ? winReasons.slice(0, 2).join(" · ")
+    : (isIndoor ? "室內環境特徵吻合" : "室外開闊環境特徵");
+
+  return { mode, confidence, reason, indoorScore, outdoorScore };
+}
+
+// ── 室內／戶外環境 AI 綜合判定（日夜通用、保留白牆室內防誤判、移位自動解鎖舊掃描結果） ──
+export function detectEnvironmentSuggestion(forceCamSample = false) {
+  const now = nowMs();
   const acc = Number(state.accuracy || 999);
   const hasGps = Boolean(state.hasGps);
   const inBuilding = Boolean(
     Number.isFinite(state.lat) && Number.isFinite(state.lng) && isPointInsideAnyBuilding(state.lat, state.lng)
   );
-  const cam = sampleEnvCameraMetrics(forceCamSample);
 
-  const scanPortalCnt = (spaceScan.doorCandidates?.length || 0) + (spaceScan.stairCandidates?.length || 0);
-  const statePortalCnt = (Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [])
-    .filter((p) => p && (p.kind === "door" || p.kind === "stairs")).length;
-  const hasIndoorStructures = scanPortalCnt > 0 || statePortalCnt > 0;
-
-  let indoorScore = 0;
-  let outdoorScore = 0;
-  const reasons = [];
-
-  if (inBuilding) {
-    indoorScore += 42;
-    reasons.push("位於建物輪廓內");
-  }
-  if (hasIndoorStructures) {
-    indoorScore += 26;
-    reasons.push("已偵測門框／樓梯結構");
-  }
-  if (!hasGps || acc > 26) {
-    indoorScore += !hasGps ? 36 : 26;
-    reasons.push(!hasGps ? "無戶外 GPS" : `GPS 誤差 ±${Math.round(acc)}m`);
-  } else if (acc <= 10 && !inBuilding) {
-    outdoorScore += 14;
-    reasons.push(`GPS ±${Math.round(acc)}m`);
-  }
-
-  if (cam.valid) {
-    if (cam.skyRatio >= 0.30) {
-      outdoorScore += 44;
-      reasons.push("鏡頭偵測戶外天空");
-    } else if (cam.skyRatio <= 0.06) {
-      indoorScore += 24;
-      if (cam.warmRatio >= 0.22) {
-        indoorScore += 16;
-        reasons.push("室內天花板與暖色光源");
-      } else if (cam.fullMean < 135) {
-        indoorScore += 14;
-        reasons.push(cam.lowLight ? "室內低光環境" : "室內亮度特徵");
-      }
+  // 若玩家已移動超過 12m、進出建築輪廓變化或鎖定逾 2 分鐘，自動解除舊 360° 掃描鎖定
+  if (spaceScan.lockedSuggestion) {
+    const movedFar = Number.isFinite(spaceScan.startLat) && Number.isFinite(spaceScan.startLng)
+      && Number.isFinite(state.lat) && Number.isFinite(state.lng)
+      && distMeters(spaceScan.startLat, spaceScan.startLng, state.lat, state.lng) > 12;
+    const bldgFlipped = inBuilding !== Boolean(spaceScan.lockedSuggestion.inBuilding);
+    const expired = (now - (spaceScan.lockedSuggestion.updatedAt || 0)) > 120000;
+    if (movedFar || bldgFlipped || expired) {
+      spaceScan.lockedSuggestion = null;
+      spaceScan.completed = false;
     }
-  } else if ((coverAmbientMean ?? 110) < 42) {
-    indoorScore += 18;
-    reasons.push("環境光線偏暗");
   }
 
-  if (spaceScan.active && (spaceScan.indoorVotes + spaceScan.outdoorVotes) >= 4) {
-    if (spaceScan.indoorVotes >= spaceScan.outdoorVotes) indoorScore += 20;
-    else outdoorScore += 20;
+  if (spaceScan.active && spaceScan.completed && spaceScan.lockedSuggestion) {
+    state.aiEnvSuggestion = spaceScan.lockedSuggestion;
+    return spaceScan.lockedSuggestion;
   }
 
-  const mode = indoorScore >= outdoorScore ? "indoor" : "outdoor";
-  const diff = Math.abs(indoorScore - outdoorScore);
-  const confidence = clamp(0.55 + diff / 105, 0.55, 0.96);
-  const reason = reasons.length > 0
-    ? reasons.slice(0, 2).join(" · ")
-    : (mode === "indoor" ? "室內環境特徵吻合" : "室外開闊環境特徵");
+  const cam = sampleEnvCameraMetrics(forceCamSample);
+  const hr = new Date().getHours();
+  const isNightTime = hr >= 18 || hr < 6;
+
+  const evalRes = evaluateEnvironmentScore({
+    hasGps,
+    acc,
+    inBuilding,
+    cam,
+    isNightTime,
+    scanDoorCount: spaceScan.active ? (spaceScan.doorCandidates?.length || 0) : 0,
+    scanStairCount: spaceScan.active ? (spaceScan.stairCandidates?.length || 0) : 0,
+    scanActive: spaceScan.active,
+    indoorVotes: spaceScan.indoorVotes || 0,
+    outdoorVotes: spaceScan.outdoorVotes || 0,
+    fallbackAmbientMean: coverAmbientMean ?? 110,
+  });
 
   state.aiEnvSuggestion = {
-    mode,
-    confidence: Number(confidence.toFixed(2)),
-    reason,
+    mode: evalRes.mode,
+    confidence: Number(evalRes.confidence.toFixed(2)),
+    reason: evalRes.reason,
     inBuilding,
     skyRatio: Number((cam.skyRatio || 0).toFixed(2)),
     lowLight: Boolean(cam.lowLight),
-    updatedAt: nowMs(),
+    updatedAt: now,
   };
   return state.aiEnvSuggestion;
 }
@@ -880,6 +1006,8 @@ export function startSpaceScan360() {
     accumDeg: 0,
     lastHeading: Number.isFinite(state.heading) ? state.heading : 0,
     startedAt: nowMs(),
+    startLat: Number.isFinite(state.lat) ? state.lat : null,
+    startLng: Number.isFinite(state.lng) ? state.lng : null,
     lastSampleAt: 0,
     indoorVotes: 0,
     outdoorVotes: 0,
@@ -913,7 +1041,8 @@ export function stepSpaceScan360(now = nowMs()) {
     if (sug.mode === "indoor") spaceScan.indoorVotes += 1;
     else spaceScan.outdoorVotes += 1;
 
-    if (spaceScan.accumDeg >= 15 && cam.valid) {
+    // 僅在當幀判定為室內時紀錄門框與樓梯候選，防止戶外路樹／號誌桿誤充室內門框
+    if (spaceScan.accumDeg >= 15 && cam.valid && sug.mode === "indoor") {
       if (cam.edgeScore >= 26) {
         const headingDeg = Math.round(normDeg(curH + ((cam.bestDoorX - 0.5) * 52)));
         const exists = spaceScan.doorCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 55);
@@ -930,7 +1059,7 @@ export function stepSpaceScan360(now = nowMs()) {
         if (spaceScan.doorCandidates.length > 3) spaceScan.doorCandidates.length = 3;
       }
 
-      if (cam.stairTransitions >= STAIR_MIN_EDGE_TRANSITIONS && cam.stairScore >= 5.6 && sug.mode === "indoor") {
+      if (cam.stairTransitions >= STAIR_MIN_EDGE_TRANSITIONS && cam.stairScore >= 5.6) {
         const headingDeg = Math.round(normDeg(curH));
         const existsStair = spaceScan.stairCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 60);
         if (existsStair) {
@@ -950,11 +1079,15 @@ export function stepSpaceScan360(now = nowMs()) {
   if (spaceScan.accumDeg >= 330 && !spaceScan.completed) {
     spaceScan.completed = true;
     spaceScan.accumDeg = 360;
-    commitScanPortalsToState(now);
 
     const totalVotes = Math.max(1, spaceScan.indoorVotes + spaceScan.outdoorVotes);
     const portalEvidence = (spaceScan.doorCandidates.length + spaceScan.stairCandidates.length) >= 2;
-    const finalIndoor = spaceScan.indoorVotes >= spaceScan.outdoorVotes || (portalEvidence && spaceScan.indoorVotes >= totalVotes * 0.4);
+    const finalIndoor = spaceScan.indoorVotes > spaceScan.outdoorVotes
+      || (spaceScan.indoorVotes === spaceScan.outdoorVotes && Boolean(state.aiEnvSuggestion?.inBuilding))
+      || (portalEvidence && spaceScan.indoorVotes >= totalVotes * 0.45);
+    if (finalIndoor) commitScanPortalsToState(now);
+    else state.aiEntryPortals = [];
+
     const winVotes = finalIndoor ? Math.max(spaceScan.indoorVotes, Math.ceil(totalVotes * 0.6)) : spaceScan.outdoorVotes;
     const lockedConf = Number(clamp(0.62 + (winVotes / totalVotes) * 0.32, 0.62, 0.96).toFixed(2));
     spaceScan.lockedSuggestion = {
@@ -1049,8 +1182,11 @@ function commitScanPortalsToState(now = nowMs()) {
 }
 
 export function stopSpaceScan360(commitPortals = true) {
-  if (commitPortals) commitScanPortalsToState(nowMs());
   const finalSug = spaceScan.lockedSuggestion || state.aiEnvSuggestion || detectEnvironmentSuggestion(false);
+  if (commitPortals) {
+    if (finalSug.mode === "indoor") commitScanPortalsToState(nowMs());
+    else state.aiEntryPortals = [];
+  }
   spaceScan.active = false;
   return {
     ...getSpaceScanState(),
@@ -1073,9 +1209,16 @@ export function getSpaceScanState() {
 }
 
 export async function applyAutoEnvMode(opts = {}) {
+  // 手動點擊或自動重判時清除過期掃描鎖定，強制即時重測 GPS＋鏡頭
+  if (!opts.forceMode) {
+    spaceScan.lockedSuggestion = null;
+    spaceScan.completed = false;
+  }
   const sug = detectEnvironmentSuggestion(true);
   const target = opts.forceMode || sug.mode;
   const silent = Boolean(opts.silent);
+  dynamicEnvStreakMode = "";
+  dynamicEnvStreakCount = 0;
 
   if (target === "indoor") {
     if (opts.floor != null) setSpaceFloor(opts.floor, true);
@@ -1092,6 +1235,11 @@ export async function applyAutoEnvMode(opts = {}) {
     }
     return { mode: "indoor", suggestion: sug };
   }
+
+  // 切換為室外時清除舊室內轉換點與掃描鎖定
+  state.aiEntryPortals = [];
+  spaceScan.lockedSuggestion = null;
+  spaceScan.completed = false;
 
   let autoCoverMsg = "";
   if (!state.coverUserDisabled) {
@@ -1118,11 +1266,16 @@ export function stepDynamicEnvCheck(now = nowMs()) {
 
   stepFloorTransitionDetection(now);
 
-  if (!isActivePveCombat() || isCameraInSwitchCooldown(now)) return;
+  if (spaceScan.active || isCameraInSwitchCooldown(now)) return;
   if (now - lastDynamicEnvCheckMs < 3500) return;
   lastDynamicEnvCheckMs = now;
 
   const sug = detectEnvironmentSuggestion(true);
+  const pveActive = isActivePveCombat();
+  const modeActive = state.aiMode === "indoor" || state.aiMode === "outdoor";
+  // 一般漫遊下若已啟用室內／室外模式，或處於 PvE 戰鬥中，皆持續自動進出建築切換
+  if (!pveActive && !modeActive) return;
+  if (!pveActive && now < (state.shieldLockUntil || 0)) return;
   if (sug.confidence < 0.72) return;
 
   const curIsIndoor = state.aiMode === "indoor";
@@ -1142,7 +1295,11 @@ export function stepDynamicEnvCheck(now = nowMs()) {
   if (dynamicEnvStreakCount >= 2) {
     dynamicEnvStreakMode = "";
     dynamicEnvStreakCount = 0;
-    applyAutoEnvMode({ forceMode: sug.mode, lightweight: true, silent: false });
+    applyAutoEnvMode({
+      forceMode: sug.mode,
+      lightweight: pveActive || !state.aiEnabled,
+      silent: false,
+    });
   }
 }
 
@@ -1751,9 +1908,11 @@ export async function setAiVisionMode(targetMode, opts = {}) {
     state.coverSystemEnabled = true;
     try { localStorage.setItem(COVER_DETECT_KEY, "1"); } catch (_) {}
     if ($("chk-cover-detect")) $("chk-cover-detect").checked = true;
+    state.aiEntryPortals = [];
     resetCoverSampleState();
     resetStairDetectorState(true);
   } else if (mode === "outdoor") {
+    state.aiEntryPortals = [];
     resetStairDetectorState(true);
   }
 
