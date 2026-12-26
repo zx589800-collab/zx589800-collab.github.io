@@ -1,16 +1,26 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 全域常數、武器目錄、地理分區、貓 Meme 嘲諷與勳章／冷卻狀態模組 (state.js)
-// 1. KILL_TAUNT_STICKERS 升級為 8 款網路梗貓 Meme GIF（內建 emoji 備援防斷圖）
-// 2. 補齊 missions、ownedMedals、equippedMedal、medalPerks、personalDungeonCd 與 dungeonDownOrigin 狀態欄位
-// 3. getComputedWeaponStats 自動套用勳章換彈加速被動 (reloadSpeedBonus)，並升級 shop.js 匯入至 v11.0
+// GLOBAL AR HUNT V11.5 - 全域常數、武器目錄、地理分區、防毒面具／樓道狀態與勳章冷卻模組 (state.js)
+// 1. 全面對齊 V11.5 模組版本查詢字串，並將標準復活時間常數 (RESPAWN_MS) 調整為 10 秒（配合取消廣告復活規則）
+// 2. 補齊 V11.5 喪屍感染區防毒面具狀態 (gasMaskOn / gasFilterPct / infectionSeverity / adsSpeedMult / radialWheelOpen) 與樓道戰鬥鎖定狀態 (combatFloorLockUntil / stairwellGraceUntil / onStairwell)
+// 3. 修復 indoorMatchMode 讀取 localStorage 時未保留 accessory / clothing_accessory 模式，以及 getCraftPartName 拼接圖示鍵問題
+// 4. KILL_TAUNT_STICKERS 全面改用原創像素圖示鍵 (px:*) 取代 Emoji 備援，並強化 Vitals 快照防毒狀態還原與配件穿甲／消音匯總
 // ==========================================================
-import { clamp, generateSessionId } from "./utils.js?v=9.0";
+import { clamp, generateSessionId } from "./utils.js?v=11.5";
 import {
   RIOT_BROKEN_RESET_MS, createDefaultInv, createDefaultQuickSupplies, createDefaultCd,
-} from "./shop.js?v=11.0";
-import { DEFAULT_APPEARANCE } from "./sprites.js?v=10.0";
-import { ensureQuickSupplies } from "./bag_ui.js?v=10.5";
-import { I18N_DICT, detectBrowserLang, normalizeLang } from "./i18n.js?v=11.0";
+} from "./shop.js?v=11.5";
+import { DEFAULT_APPEARANCE } from "./sprites.js?v=11.5";
+import { ensureQuickSupplies } from "./bag_ui.js?v=11.5";
+import { I18N_DICT, detectBrowserLang, normalizeLang } from "./i18n.js?v=11.5";
+
+function readLs(key, fallback = "") {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch (_) {
+    return fallback;
+  }
+}
 
 export const I18N = I18N_DICT;
 
@@ -53,7 +63,7 @@ export const STASH_MAX_SLOTS = 150;
 export const VEHICLE_SHIELD_MIN_KMH = 40;
 export const TELEPORT_VIOLATION_KMH = 180;
 export const MAX_AC_VIOLATIONS = 3;
-export const RESPAWN_MS = 5 * 60 * 1000;
+export const RESPAWN_MS = 10 * 1000;
 export const DEVICE_LOCK_MS = 60 * 60 * 1000;
 
 export const DEVICE_LOCK_KEY = "ar_device_login_lock_v1";
@@ -73,16 +83,16 @@ export const GP_VIB_KEY = "ar_gp_vib_v1";
 export const INDOOR_MATCH_KEY = "ar_indoor_match_v1";
 export const KILL_TAUNT_KEY = "ar_kill_taunt_v1";
 
-// ── 網路梗貓 Meme GIF 死亡嘲諷貼圖清單（附 emoji 備援） ──
+// ── 網路梗貓 Meme GIF 死亡嘲諷貼圖清單（附原創像素圖示備援） ──
 export const KILL_TAUNT_STICKERS = [
-  { id: "cat_vibe",  icon: "😼", name: "搖頭貓", label: "太輕鬆了",     gif: "https://media.giphy.com/media/GeimqsH0TLDt4tScGw/giphy.gif" },
-  { id: "cat_smug",  icon: "😎", name: "得意貓", label: "晚安瑪卡巴卡", gif: "https://media.giphy.com/media/mlvseq9yvZhba/giphy.gif" },
-  { id: "cat_stare", icon: "👁️", name: "凝視貓", label: "就這實力？",   gif: "https://media.giphy.com/media/VbnUQpnihPSIgIXuZv/giphy.gif" },
-  { id: "cat_type",  icon: "⌨️", name: "鍵盤貓", label: "手速太慢囉",   gif: "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif" },
-  { id: "cat_kiss",  icon: "😽", name: "飛吻貓", label: "感謝送頭",     gif: "https://media.giphy.com/media/MDJ9IbxxvDUQM/giphy.gif" },
-  { id: "cat_shock", icon: "🙀", name: "震驚貓", label: "眉心正中",     gif: "https://media.giphy.com/media/ICOgUNjpvO0PC/giphy.gif" },
-  { id: "cat_dance", icon: "😹", name: "快樂貓", label: "大吉大利",     gif: "https://media.giphy.com/media/C9x8gX02SnMIoAClXa/giphy.gif" },
-  { id: "cat_wave",  icon: "🐾", name: "掰掰貓", label: "下去領便當",   gif: "https://media.giphy.com/media/3oriO0OEd9QIDdllqo/giphy.gif" },
+  { id: "cat_vibe",  icon: "px:sparkle", name: "搖頭貓", label: "太輕鬆了",     gif: "https://media.giphy.com/media/GeimqsH0TLDt4tScGw/giphy.gif" },
+  { id: "cat_smug",  icon: "px:crown",   name: "得意貓", label: "晚安瑪卡巴卡", gif: "https://media.giphy.com/media/mlvseq9yvZhba/giphy.gif" },
+  { id: "cat_stare", icon: "px:search",  name: "凝視貓", label: "就這實力？",   gif: "https://media.giphy.com/media/VbnUQpnihPSIgIXuZv/giphy.gif" },
+  { id: "cat_type",  icon: "px:gamepad", name: "鍵盤貓", label: "手速太慢囉",   gif: "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif" },
+  { id: "cat_kiss",  icon: "px:flame",   name: "飛吻貓", label: "感謝送頭",     gif: "https://media.giphy.com/media/MDJ9IbxxvDUQM/giphy.gif" },
+  { id: "cat_shock", icon: "px:bolt",    name: "震驚貓", label: "眉心正中",     gif: "https://media.giphy.com/media/ICOgUNjpvO0PC/giphy.gif" },
+  { id: "cat_dance", icon: "px:trophy",  name: "快樂貓", label: "大吉大利",     gif: "https://media.giphy.com/media/C9x8gX02SnMIoAClXa/giphy.gif" },
+  { id: "cat_wave",  icon: "px:skull",   name: "掰掰貓", label: "下去領便當",   gif: "https://media.giphy.com/media/3oriO0OEd9QIDdllqo/giphy.gif" },
 ];
 
 export const HELMET_TIERS = {
@@ -91,6 +101,7 @@ export const HELMET_TIERS = {
   3: { tier: 3, name: "T3 特勤防爆盔", maxHp: 150, reduce: 0.70 },
 };
 
+const VALID_INDOOR_MODES = new Set(["generic", "clothing", "accessory", "clothing_accessory"]);
 const HEAVY_CATS = new Set(["lmg", "sniper", "launcher"]);
 const MAG_SHOTGUN_IDS = new Set(["SG05", "SG06", "SG07", "SG08", "SG11"]);
 const AUTO_OVERRIDE_IDS = new Set(["P07", "P17", "SG07", "SG08", "SG11"]);
@@ -115,7 +126,7 @@ export const DEFAULT_WEAPONS = [
 ];
 
 function buildWeaponCatalog() {
-  const rawList = Array.isArray(window.WEAPONS_DATA) ? window.WEAPONS_DATA : [];
+  const rawList = (typeof window !== "undefined" && Array.isArray(window.WEAPONS_DATA)) ? window.WEAPONS_DATA : [];
   if (rawList.length === 0) return DEFAULT_WEAPONS.slice();
   return rawList.map((r) => {
     const meta = CAT_META[r.cat] || CAT_META.ar;
@@ -153,7 +164,7 @@ export const STARTER_LOADOUT_IDS = ["A01", "S01", "P01"].map((id, idx) =>
 
 export function loadSavedKillTaunt() {
   try {
-    const raw = localStorage.getItem(KILL_TAUNT_KEY);
+    const raw = readLs(KILL_TAUNT_KEY, "");
     if (raw) {
       const p = JSON.parse(raw);
       if (p && p.stickerId) {
@@ -227,26 +238,38 @@ export function sanitizeForFirestore(val, depth = 0) {
   return null;
 }
 
+const savedIndoorMode = readLs(INDOOR_MATCH_KEY, "generic");
+
 export const state = {
   uid: "", sessionId: generateSessionId(), isGoogle: false, codename: "獵鷹-01", boundCodename: "",
+  guildName: "", guildIcon: "",
   isDevChen: false, devTestMode: false, devGodMode: false, devBackupSnapshot: null,
   inGame: false, loginTs: 0,
-  lang: normalizeLang(localStorage.getItem(LANG_KEY) || detectBrowserLang()),
-  orientationMode: localStorage.getItem(ORIENTATION_MODE_KEY) || "auto",
+  lang: normalizeLang(readLs(LANG_KEY, "") || detectBrowserLang()),
+  orientationMode: readLs(ORIENTATION_MODE_KEY, "auto") || "auto",
 
   lat: 23.9739, lng: 121.6015, accuracy: 15, hasGps: false,
   groundElev: null,
   heading: 0, pitch: 0, smoothHeading: null, smoothPitch: null,
-  compassOffset: Number(localStorage.getItem(COMPASS_OFFSET_KEY) || 0) || 0,
+  compassOffset: Number(readLs(COMPASS_OFFSET_KEY, "0") || 0) || 0,
   pendingCompassNudge: 0,
   sensorSrc: "待機中",
+  cameraFacing: "environment",
+  cameraLensType: "main",
+  cameraSwitching: false,
+  cameraSwitchCoolUntil: 0,
+  vrPreferWideCam: false,
+  vrHudDragMode: false,
+
+  // 室內樓層、樓道轉場與戰鬥鎖層狀態 (V11.5)
   floor: 1, maxFloor: 1, minBasement: 0,
   floorTransitionDir: "", floorTransitionUntil: 0,
+  onStairwell: false, stairwellGraceUntil: 0, combatFloorLockUntil: 0,
   lastManualFloorCalibAt: 0, manualFloorBurstUntil: 0,
   pvpFloorDesyncCandidate: null, pveOffFloorSince: 0,
   lastSyncErr: "",
 
-  // V11 11km 九宮格地理分區、國家與洲際資訊
+  // 11km 九宮格地理分區、國家與洲際資訊
   geoCell: "",
   geoNeighborCells: [],
   countryCode: "",
@@ -257,7 +280,13 @@ export const state = {
   countryPlayers: new Map(),
   countryDungeonSlots: [],
 
-  // V11 積分造型、任務／成就、勳章與個人 30 分鐘冷卻狀態
+  // 自訂對戰房位面隔離狀態
+  customRoomId: "",
+  customRoom: null,
+  customRoomTeam: "",
+  customRoomOobUntil: 0,
+
+  // 積分造型、任務／成就、勳章與個人 30 分鐘冷卻狀態
   ownedSkins: [],
   equippedSkin: "",
   missions: null,
@@ -267,18 +296,26 @@ export const state = {
   personalDungeonCd: {},
   dungeonDownOrigin: null,
 
+  // V11.5 喪屍感染區毒霧、防毒面具、濾毒罐與 HUD 輪盤禮讓狀態
+  gasMaskOn: false,
+  gasFilterPct: 100,
+  infectionSeverity: null,
+  adsSpeedMult: 1.0,
+  radialWheelOpen: false,
+
   vrMode: false,
-  vrIpdMm: clamp(Number(localStorage.getItem(VR_IPD_KEY) || 64) || 64, 52, 76),
+  vrIpdMm: clamp(Number(readLs(VR_IPD_KEY, "64") || 64) || 64, 52, 76),
   gamepadConnected: false,
-  aimSplitEnabled: localStorage.getItem(AIM_SPLIT_KEY) === "1",
-  aimStickSide: localStorage.getItem(AIM_STICK_KEY) === "left" ? "left" : "right",
-  aimSplitSens: clamp(Number(localStorage.getItem(AIM_SENS_KEY) || 1.0) || 1.0, 0.5, 2.0),
-  gamepadVibrate: localStorage.getItem(GP_VIB_KEY) !== "0",
+  aimSplitEnabled: readLs(AIM_SPLIT_KEY, "0") === "1",
+  aimStickSide: readLs(AIM_STICK_KEY, "right") === "left" ? "left" : "right",
+  aimSplitSens: clamp(Number(readLs(AIM_SENS_KEY, "1.0") || 1.0) || 1.0, 0.5, 2.0),
+  gamepadVibrate: readLs(GP_VIB_KEY, "1") !== "0",
   aimOffsetX: 0,
   aimOffsetY: 0,
   splitAimSpreadDeg: 0,
 
-  indoorMatchMode: localStorage.getItem(INDOOR_MATCH_KEY) === "clothing" ? "clothing" : "generic",
+  indoorMatchMode: VALID_INDOOR_MODES.has(savedIndoorMode) ? savedIndoorMode : "generic",
+  accessoryScanZone: "arm",
   clothingSig: null,
 
   killTaunt: loadSavedKillTaunt(),
@@ -300,13 +337,13 @@ export const state = {
   quickSupplies: createDefaultQuickSupplies(),
   shieldOn: false, forcedShieldUntil: 0, shieldLockUntil: 0, deadUntil: 0,
   manualRevivePending: false, reviveSyringeCdUntil: 0,
-  coverSystemEnabled: localStorage.getItem(COVER_DETECT_KEY) !== "0",
-  coverUserDisabled: localStorage.getItem("ar_cover_user_off_v11") === "1",
-  hapticEnabled: localStorage.getItem(HAPTIC_KEY) !== "0",
+  coverSystemEnabled: readLs(COVER_DETECT_KEY, "1") !== "0",
+  coverUserDisabled: readLs("ar_cover_user_off_v11", "0") === "1",
+  hapticEnabled: readLs(HAPTIC_KEY, "1") !== "0",
   inCover: false, peeking: false, peekUntil: 0,
 
-  leftHand: localStorage.getItem(LEFT_HAND_KEY) === "1",
-  swapRadials: localStorage.getItem(SWAP_RADIALS_KEY) === "1",
+  leftHand: readLs(LEFT_HAND_KEY, "0") === "1",
+  swapRadials: readLs(SWAP_RADIALS_KEY, "0") === "1",
   swayMult: 1, sedativeUntil: 0, apAmmoUntil: 0,
   appearance: { ...DEFAULT_APPEARANCE },
   ownedApparel: [], equippedApparel: {},
@@ -320,7 +357,8 @@ export const state = {
   weaponIdx: 0, ammo: STARTER_LOADOUT_IDS.map((id) => (WEAPON_MAP.get(id)?.mag || 30)),
   reloadingUntil: 0, reloadStartAt: 0, reloadTotalMs: 1500, reloadVariant: 1, quadLoadActive: false,
   inspectStartAt: 0, inspectUntil: 0,
-  pumpReloadActive: false, pumpNextShellAt: 0, pumpShellIntervalMs: PUMP_SHELL_RELOAD_MS,
+  pumpReloadActive: false, pumpNextShellAt: 0,
+  pumpShellIntervalMs: PUMP_SHELL_RELOAD_MS, pumpBaseShellMs: PUMP_SHELL_RELOAD_MS,
   equipUntil: 0, equipMs: 600, actionFx: null, scopeIdx: 0, ironSightActive: false, spreadDeg: 1.9,
   firing: false, lastShotMs: 0, lastFireAt: 0, fireSeq: 0,
   lastFireToLat: null, lastFireToLng: null, lastFireToFloor: 1,
@@ -341,7 +379,7 @@ export const state = {
   enemies: new Map(), targetsEnabled: false, targets: [], medkits: [], smokes: [],
   flyingGrenades: [], flyingRockets: [], explosions: [], tracers: [],
   flashBlindUntil: 0, hurtUntil: 0,
-  aiMode: "off", aiEnabled: false, aiBoxes: [], aiCrowdWarn: false,
+  aiMode: "off", aiEnabled: false, aiBoxes: [], aiEntryPortals: [], aiCrowdWarn: false,
   inDungeon: false, dungeon: null, dungeonEnemies: [],
   tutorial: { active: false, step: 0, highlightedEl: null },
 };
@@ -357,8 +395,9 @@ export function canUseIronSight(w) {
 export function getComputedWeaponStats(weaponId) {
   const base = WEAPON_MAP.get(weaponId) || DEFAULT_WEAPONS[0];
   const modsMap = state.equippedMods?.[weaponId] || {};
-  const list = Array.isArray(window.ATTACHMENTS_DATA) ? window.ATTACHMENTS_DATA : [];
-  let dmgMult = 1, spreadMult = 1, recoilMult = 1, reloadMult = 1, magMult = 1, rangeMult = 1, extraZoom = 1, extraWeight = 0;
+  const list = (typeof window !== "undefined" && Array.isArray(window.ATTACHMENTS_DATA)) ? window.ATTACHMENTS_DATA : [];
+  let dmgMult = 1, spreadMult = 1, recoilMult = 1, reloadMult = 1, magMult = 1, rangeMult = 1;
+  let extraZoom = 1, extraWeight = 0, armorPenBonus = 0, silenced = false;
 
   Object.keys(modsMap).forEach((slotKey) => {
     const attId = modsMap[slotKey];
@@ -372,6 +411,8 @@ export function getComputedWeaponStats(weaponId) {
     if (att.mods.reloadMult) reloadMult *= att.mods.reloadMult;
     if (att.mods.magMult) magMult *= att.mods.magMult;
     if (att.mods.rangeMult) rangeMult *= att.mods.rangeMult;
+    if (att.mods.armorPenBonus) armorPenBonus += Number(att.mods.armorPenBonus || 0);
+    if (att.mods.silenced) silenced = true;
     if (att.mods.zoom && att.mods.zoom > extraZoom) extraZoom = att.mods.zoom;
   });
 
@@ -384,7 +425,10 @@ export function getComputedWeaponStats(weaponId) {
     dmg: Math.round(base.dmg * dmgMult), mag: Math.max(1, Math.round(base.mag * magMult)),
     reloadMs: clamp(Math.round(base.reloadMs * reloadMult * medalReloadMult), 650, 5600),
     spread: Number((base.spread * spreadMult).toFixed(2)), recoil: Number((base.recoil * recoilMult).toFixed(2)),
-    range: Math.round(base.range * rangeMult), weight: Number(Math.max(0.5, base.weight + extraWeight).toFixed(2)), scopes,
+    range: Math.round(base.range * rangeMult), weight: Number(Math.max(0.5, base.weight + extraWeight).toFixed(2)),
+    armorPenBonus: Number(clamp(armorPenBonus, 0, 0.5).toFixed(3)),
+    silenced,
+    scopes,
   };
 }
 
@@ -421,6 +465,9 @@ export function createVitalsSnapshot() {
     hp: state.hp, armorHp: state.armorHp, maxArmorHp: state.maxArmorHp,
     helmetTier: state.helmetTier, helmetHp: state.helmetHp, helmetMaxHp: state.helmetMaxHp,
     riotHp: state.riotHp, riotBrokenUntil: state.riotBrokenUntil,
+    gasMaskOn: Boolean(state.gasMaskOn),
+    gasFilterPct: clamp(Number(state.gasFilterPct ?? 100), 0, 100),
+    infectionSeverity: state.infectionSeverity || null,
     loadoutIds: state.loadoutIds.slice(),
     ammo: state.ammo.slice(), ammoReserve: { ...state.ammoReserve },
     rockets: state.rockets, inv: { ...state.inv },
@@ -434,6 +481,10 @@ export function applyVitalsSnapshot(snap) {
   state.hp = snap.hp; state.armorHp = snap.armorHp; state.maxArmorHp = snap.maxArmorHp || MAX_ARMOR_HP;
   state.helmetTier = snap.helmetTier; state.helmetHp = snap.helmetHp; state.helmetMaxHp = snap.helmetMaxHp;
   state.riotHp = snap.riotHp; state.riotBrokenUntil = snap.riotBrokenUntil;
+  state.gasMaskOn = Boolean(snap.gasMaskOn);
+  state.gasFilterPct = Number.isFinite(Number(snap.gasFilterPct)) ? clamp(Number(snap.gasFilterPct), 0, 100) : 100;
+  state.infectionSeverity = snap.infectionSeverity || null;
+  state.adsSpeedMult = state.gasMaskOn ? 0.85 : 1.0;
 
   const nextAmmo = [0, 0, 0];
   for (let i = 0; i < 3; i++) {
@@ -461,7 +512,7 @@ export function applyVitalsSnapshot(snap) {
 
 export function ensureCraftPartsObj() {
   if (!state.craftParts || typeof state.craftParts !== "object") state.craftParts = {};
-  (Array.isArray(window.CRAFT_PARTS_DATA) ? window.CRAFT_PARTS_DATA : []).forEach((pt) => {
+  (typeof window !== "undefined" && Array.isArray(window.CRAFT_PARTS_DATA) ? window.CRAFT_PARTS_DATA : []).forEach((pt) => {
     state.craftParts[pt.id] = Math.max(0, Math.floor(Number(state.craftParts[pt.id] || 0)));
   });
   return state.craftParts;
@@ -484,20 +535,20 @@ export function ensureTierBlueprints() {
 }
 
 export function getWeaponCraftRecipe(w) {
-  return window.ItemDB?.getWeaponPartRecipe
+  return (typeof window !== "undefined" && window.ItemDB?.getWeaponPartRecipe)
     ? window.ItemDB.getWeaponPartRecipe(w.tier || 1, isHeavyWeapon(w), w.id)
     : [{ partId: "p1_screw", count: 2 }];
 }
 
 export function getAttachmentCraftRecipe(tier, attId = "") {
-  return window.ItemDB?.getAttachmentPartRecipe
+  return (typeof window !== "undefined" && window.ItemDB?.getAttachmentPartRecipe)
     ? window.ItemDB.getAttachmentPartRecipe(tier || 1, attId)
     : [{ partId: "p1_steel", count: 1 }];
 }
 
 export function getCraftPartName(partId) {
-  const pt = window.ItemDB?.getCraftPart?.(partId);
-  return pt ? `${pt.icon}[T${pt.tier}]${pt.name?.zh || partId}` : partId;
+  const pt = typeof window !== "undefined" ? window.ItemDB?.getCraftPart?.(partId) : null;
+  return pt ? `[T${pt.tier}]${pt.name?.zh || partId}` : partId;
 }
 
 export function findAvailableBlueprint(w) {
