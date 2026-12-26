@@ -366,7 +366,10 @@
     <footer class="hud-bottom">
       <div class="context-dock">
         <button id="btn-pvp-floor-sync" type="button" class="dungeon-near-btn hidden"><span data-px="warn" data-px-size="14"></span> 疑似同層樓層誤差 · 點此對齊</button>
-        <button id="btn-join-random-zombie" type="button" class="dungeon-near-btn hidden"><span data-px="biohazard" data-px-size="14"></span> 投入區域喪屍清剿 (1.5km 合作 PvE)</button>
+        <div id="rz-prompt-wrap" class="rz-prompt-wrap hidden">
+          <button id="btn-dismiss-random-zombie" type="button" class="rz-dismiss-btn" title="關閉此提示（離開 1.5km 圈外再入內或重新登入後顯示）" aria-label="關閉區域喪屍清剿提示">X</button>
+          <button id="btn-join-random-zombie" type="button" class="dungeon-near-btn hidden"><span data-px="biohazard" data-px-size="14"></span> 投入區域喪屍清剿 (1.5km 合作 PvE)</button>
+        </div>
         <button id="btn-extract-now" type="button" class="extract-btn hidden"><span data-px="door" data-px-size="14"></span> 安全撤離</button>
         <button id="btn-near-dungeon" type="button" class="dungeon-near-btn hidden"><span data-px="park" data-px-size="14"></span> 進入副本據點</button>
         <button id="btn-open-airdrop" type="button" class="airdrop-loot-btn hidden"><span data-px="airdrop" data-px-size="14"></span> 開啟空投寶箱</button>
