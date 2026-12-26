@@ -8,7 +8,7 @@
 import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=11.5";
 import { playTone } from "./audio.js?v=11.5";
 import { getMedalMeta } from "./missions.js?v=11.5";
-import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE } from "./sprites.js?v=11.5";
+import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE, drawPixelAnimeFace } from "./sprites.js?v=11.5";
 import {
   state, nowMs, MAX_HP, MAX_ARMOR_HP, INDOOR_MATCH_KEY,
   WEAPON_MAP, isHeavyWeapon, isLauncherWeapon, getComputedWeaponStats,
@@ -971,7 +971,7 @@ export function copyCustomRoomInvite() {
   }
 }
 
-// ── 繪製角色頭像（從玩家 appearance 擷取膚色／髮型／陣營色） ──
+// ── 繪製角色頭像（同步像素動漫五官／髮色／性別／表情／陣營色） ──
 function drawPlayerPortraitCanvas(canvas, appearance = null, team = "ffa") {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
@@ -980,49 +980,57 @@ function drawPlayerPortraitCanvas(canvas, appearance = null, team = "ffa") {
   const h = canvas.height || 40;
   const app = { ...DEFAULT_APPEARANCE, ...(appearance || {}) };
 
-  const skinList = APPEARANCE_OPTIONS?.skin || ["#f1c27d", "#e0ac69", "#c68642", "#8d5524"];
-  const hairList = APPEARANCE_OPTIONS?.hair || ["#1e293b", "#451a03", "#92400e", "#eab308", "#94a3b8"];
-  const pickColor = (arr, idx, fbCol) => {
-    const item = arr[Math.abs(Number(idx) || 0) % arr.length];
-    return typeof item === "string" ? item : (item?.color || item?.hex || fbCol);
-  };
-  const skinCol = pickColor(skinList, app.skin, "#f1c27d");
-  const hairCol = pickColor(hairList, app.hair, "#1e293b");
+  const skinList = APPEARANCE_OPTIONS?.skin || [];
+  const hairColList = APPEARANCE_OPTIONS?.hairColor || [];
+  const skinItem = skinList[Math.abs(Number(app.skin ?? 1)) % Math.max(1, skinList.length)];
+  const hairColItem = hairColList[Math.abs(Number(app.hairColor ?? 0)) % Math.max(1, hairColList.length)];
+  const skinCol = skinItem?.f || "#ecc0a0";
+  const hairCol = hairColItem?.f || "#1a1f2c";
+  const isFemale = Number(app.gender || 0) === 1;
   const vestCol = team === "blue" ? "#1d4ed8" : (team === "red" ? "#b91c1c" : "#334155");
   const bgCol = team === "blue" ? "#0c1e3a" : (team === "red" ? "#341016" : "#0f172a");
 
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = bgCol;
   ctx.fillRect(0, 0, w, h);
 
-  // 肩膀與背心
+  // 肩膀與戰術背心
   ctx.fillStyle = vestCol;
-  ctx.beginPath();
-  ctx.ellipse(w * 0.5, h * 0.96, w * 0.42, h * 0.28, 0, Math.PI, Math.PI * 2);
-  ctx.fill();
+  const shW = isFemale ? w * 0.64 : w * 0.76;
+  ctx.fillRect(Math.round((w - shW) * 0.5), Math.round(h * 0.74), Math.round(shW), Math.round(h * 0.26));
 
   // 脖子
   ctx.fillStyle = skinCol;
-  ctx.fillRect(w * 0.42, h * 0.62, w * 0.16, h * 0.14);
+  ctx.fillRect(Math.round(w * 0.42), Math.round(h * 0.64), Math.round(w * 0.16), Math.round(h * 0.12));
 
-  // 頭部
-  ctx.beginPath();
-  ctx.arc(w * 0.5, h * 0.44, w * 0.24, 0, Math.PI * 2);
-  ctx.fill();
+  // 後髮剪影（女角或長髮型）
+  const hairIdx = Math.abs(Number(app.hair ?? 2)) % Math.max(1, (APPEARANCE_OPTIONS?.hair || []).length);
+  const hairStyle = APPEARANCE_OPTIONS?.hair?.[hairIdx]?.style || "textured";
+  if (hairStyle === "long_str" || hairStyle === "bob" || hairStyle === "ponytail" || hairStyle === "wolf_m" || hairStyle === "wolf_f") {
+    ctx.fillStyle = hairColItem?.s || hairCol;
+    ctx.fillRect(Math.round(w * 0.18), Math.round(h * 0.24), Math.round(w * 0.64), Math.round(h * 0.50));
+  }
 
-  // 頭髮
+  // 像素動漫臉部（32x32 映射）
+  const faceSz = Math.round(Math.min(w, h) * 0.50);
+  const fx = Math.round((w - faceSz) * 0.5);
+  const fy = Math.round(h * 0.20);
+  ctx.save();
+  ctx.translate(fx, fy);
+  drawPixelAnimeFace(ctx, faceSz, faceSz, {
+    isFemale,
+    skin: app.skin ?? 1,
+    hairColor: app.hairColor ?? 0,
+    expression: app.expression ?? 0,
+  });
+  ctx.restore();
+
+  // 頂部髮冠
   ctx.fillStyle = hairCol;
-  ctx.beginPath();
-  ctx.arc(w * 0.5, h * 0.39, w * 0.25, Math.PI * 0.95, Math.PI * 2.05);
-  ctx.fill();
-
-  // 戰術護目鏡／雙眼
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(w * 0.34, h * 0.42, w * 0.12, h * 0.07);
-  ctx.fillRect(w * 0.54, h * 0.42, w * 0.12, h * 0.07);
-  ctx.fillStyle = team === "blue" ? "#60a5fa" : (team === "red" ? "#f87171" : "#2ef2b8");
-  ctx.fillRect(w * 0.36, h * 0.44, w * 0.08, h * 0.03);
-  ctx.fillRect(w * 0.56, h * 0.44, w * 0.08, h * 0.03);
+  ctx.fillRect(fx - 2, Math.max(0, fy - Math.round(faceSz * 0.24)), faceSz + 4, Math.round(faceSz * 0.34));
+  ctx.restore();
 }
 
 // ── 共用個人頭像顯示卡（等候大廳＆勝利結算共用：頭像＋預留工會圖案＋工會名／勳章／名字自動置中） ──
