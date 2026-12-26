@@ -147,16 +147,16 @@ export function getDungeonDeathSalvageCoins(st) {
   return Math.max(1, Math.floor(totalValue * DUNGEON_SALVAGE_AD_RATE));
 }
 
-// ── V11.5 喪屍模式感染區強度判定（固定據點＝重度 heavy／隨機據點與圍城＝輕度 light／其他＝none） ──
+// ── V11.5 喪屍模式感染區強度判定（僅於進入固定喪屍副本＝heavy／隨機喪屍副本與喪屍圍城＝light，其餘回傳 null） ──
 export function getActiveInfectionSeverity(playerState = ctx.getState?.()) {
   const st = playerState;
-  if (!st) return "none";
+  if (!st) return null;
   if (st.inDungeon && st.dungeon) {
     if (st.dungeon.modeId === "zombie" || st.dungeon.site?.isZombieClearSite) return "heavy";
     if (st.dungeon.modeId === "random_zombie" || st.dungeon.site?.isRandomZombieZone) return "light";
   }
   if (v9Scene.zombieHorde) return v9Scene.zombieHorde.infectionSeverity || "light";
-  return "none";
+  return null;
 }
 
 // ── 個人 30 分鐘冷卻工具（大型突圍／固定喪屍／隨機喪屍專用，防隊長繞過帶入） ──
