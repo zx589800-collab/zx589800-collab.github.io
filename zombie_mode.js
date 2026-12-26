@@ -1,11 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 喪屍模式：5 大喪屍、母巢 3 型態、同層防穿牆毒爆與鄉鎮 12H 1.5km 固定隨機據點 (zombie_mode.js)
-// 1. 修正 12H 隨機喪屍據點不再以玩家為中心：改以 0.06°（約 6.5km 市／區／鄉鎮尺度）固定地理格中心＋時段種子隨機生成
-// 2. 室內模式嚴格限定同樓層觸發自爆毒屍毒爆與母巢毒霧，徹底封堵跨樓層傷害
-// 3. createZombieMob／buildZombieWaveMobs 支援外部指定道路／門口 ±1 樓座標與 lastAttackAt 初始化
+// GLOBAL AR HUNT V11.5 - 喪屍模式：5 大喪屍、母巢 3 型態、輕／重度感染區定義、同層防穿牆毒爆與鄉鎮 12H 1.5km 固定隨機據點 (zombie_mode.js)
+// 1. 補齊 V11.5 輕／重度感染區規格 (ZOMBIE_INFECTION_LEVELS)：12H 隨機據點／喪屍潮為輕度 (180秒濾毒罐、-3 HP/s)，26 處固定據點為重度 (90秒濾毒罐、-6 HP/s)
+// 2. 母巢階段圖示全面改為原創像素鍵值 (px:shield / px:biohazard / px:flame)，通知文字移除 Emoji 維持純淨繁中
+// 3. 保留 0.06° 鄉鎮市區固定地理格 12H 隨機據點、室內嚴格同樓層毒爆／毒霧封堵與道路／門口 ±1 樓座標接口
 // ==========================================================
-import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=9.0";
-import { getEquippedSkinMeta } from "./skins_data.js?v=11.0";
+import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=11.5";
+import { getEquippedSkinMeta } from "./skins_data.js?v=11.5";
 
 const TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const HALF_DAY_MS = 12 * 60 * 60 * 1000;
@@ -16,10 +16,29 @@ export const RANDOM_ZOMBIE_RADIUS_M = 1500;       // 12H 隨機喪屍據點半�
 export const RANDOM_ZOMBIE_CLEAR_GOAL = 30;       // 12H 隨機據點合作清剿目標擊殺數
 export const RANDOM_ZOMBIE_AVOID_SITE_M = 300;    // 隨機中心點與公園／固定據點最小避讓距離
 
+export const ZOMBIE_INFECTION_LEVELS = {
+  light: {
+    id: "light",
+    label: "輕度感染區",
+    filterDurationSec: 180,
+    filterDrainPctPerSec: 100 / 180,
+    unmaskedDps: 3,
+    fogColor: "#22c55e",
+  },
+  heavy: {
+    id: "heavy",
+    label: "重度感染區",
+    filterDurationSec: 90,
+    filterDrainPctPerSec: 100 / 90,
+    unmaskedDps: 6,
+    fogColor: "#a855f7",
+  },
+};
+
 export const NEST_PHASE_META = {
   dormant: {
     id: "dormant",
-    icon: "🥚",
+    icon: "px:shield",
     label: "休眠孵化期",
     shortLabel: "護膜無敵",
     color: "#a855f7",
@@ -30,7 +49,7 @@ export const NEST_PHASE_META = {
   },
   awakened: {
     id: "awakened",
-    icon: "🦠",
+    icon: "px:biohazard",
     label: "覺醒防禦期",
     shortLabel: "覺醒毒霧",
     color: "#22c55e",
@@ -41,7 +60,7 @@ export const NEST_PHASE_META = {
   },
   enraged: {
     id: "enraged",
-    icon: "🔥",
+    icon: "px:flame",
     label: "狂暴核心暴露期",
     shortLabel: "核心外露",
     color: "#ef4444",
@@ -95,7 +114,8 @@ function hashStr(str) {
 
 // ── 12H 隨機喪屍據點時段資訊（00:00~12:00 / 12:00~00:00，台灣時區 UTC+8） ──
 export function getRandomZombieWindowInfo(now = Date.now()) {
-  const localMs = now + TZ_OFFSET_MS;
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const localMs = safeNow + TZ_OFFSET_MS;
   const dayIdx = Math.floor(localMs / 86400000);
   const posInDay = ((localMs % 86400000) + 86400000) % 86400000;
   const slotIdx = posInDay < HALF_DAY_MS ? 0 : 1;
@@ -109,7 +129,7 @@ export function getRandomZombieWindowInfo(now = Date.now()) {
   const endLocalMs = startLocalMs + HALF_DAY_MS;
   const startAt = startLocalMs - TZ_OFFSET_MS;
   const expiresAt = endLocalMs - TZ_OFFSET_MS;
-  const remainMs = Math.max(0, expiresAt - now);
+  const remainMs = Math.max(0, expiresAt - safeNow);
   const label = slotIdx === 0 ? "00:00–12:00" : "12:00–00:00";
 
   return { windowKey, dayIdx, slotIdx, startAt, expiresAt, remainMs, label };
@@ -130,7 +150,7 @@ export function buildRandomZombieZone(playerLat, playerLng, opts = {}) {
   const now = Number(opts.now || Date.now());
   const win = getRandomZombieWindowInfo(now);
   const grid = getTownshipGridInfo(playerLat, playerLng);
-  const seed = hashStr(`rz_v11_township_${grid.key}_${win.windowKey}`);
+  const seed = hashStr(`rz_v11_5_township_${grid.key}_${win.windowKey}`);
   const avoidSites = Array.isArray(opts.avoidSites) ? opts.avoidSites : [];
 
   const isTooCloseToAvoid = (lat, lng) => {
@@ -163,9 +183,10 @@ export function buildRandomZombieZone(playerLat, playerLng, opts = {}) {
     id: zoneDocId,
     zoneId: zoneDocId,
     zoneType: "random_zombie",
+    infectionSeverity: "light",
     townshipKey: grid.key,
     name: `區域喪屍清剿 (${win.label})`,
-    category: "12H 隨機據點 · 1.5km 合作 PvE（禁 PvP）",
+    category: "12H 輕度感染 · 1.5km 合作 PvE（禁 PvP）",
     lat: Number(pickedLat.toFixed(6)),
     lng: Number(pickedLng.toFixed(6)),
     radiusM: RANDOM_ZOMBIE_RADIUS_M,
@@ -193,6 +214,9 @@ export function createZombieNestMob(siteLat, siteLng, teamCount = 1, floor = 1, 
   const scale = 1 + Math.max(0, Math.floor(Number(teamCount || 1)) - 1) * 0.35;
   const maxHp = Math.round(cfg.hp * scale);
   const maxArmor = Math.round(cfg.armor * scale);
+  const safeLat = Number.isFinite(siteLat) ? siteLat : 23.9739;
+  const safeLng = Number.isFinite(siteLng) ? siteLng : 121.6015;
+  const safeFloor = Number.isFinite(floor) ? Math.round(floor) : 1;
 
   return {
     id: `znest_${Date.now().toString(36)}_${zSeq++}`,
@@ -206,11 +230,11 @@ export function createZombieNestMob(siteLat, siteLng, teamCount = 1, floor = 1, 
     name: cfg.name,
     nestPhase: "dormant",
     unlockKills,
-    lat: siteLat,
-    lng: siteLng,
-    dispLat: siteLat,
-    dispLng: siteLng,
-    floor,
+    lat: safeLat,
+    lng: safeLng,
+    dispLat: safeLat,
+    dispLng: safeLng,
+    floor: safeFloor,
     heading: 0,
     facing: 0,
     hp: maxHp,
@@ -258,10 +282,12 @@ export function createZombieMob(kind, centerLat, centerLng, wave = 1, floor = 1,
   const tier = clamp(Math.ceil(wave / 2) + (cfg.isBoss ? 1 : 0), 1, 7);
   const bear = normDeg(Math.random() * 360);
   const dist = cfg.kind === "z_spitter" ? (16 + Math.random() * 10) : (14 + Math.random() * 14);
+  const safeLat = Number.isFinite(centerLat) ? centerLat : 23.9739;
+  const safeLng = Number.isFinite(centerLng) ? centerLng : 121.6015;
   const pos = (opts?.fixedPos && Number.isFinite(opts.fixedPos.lat) && Number.isFinite(opts.fixedPos.lng))
     ? { lat: opts.fixedPos.lat, lng: opts.fixedPos.lng }
-    : offsetLatLng(centerLat, centerLng, dist, bear);
-  const spawnFloor = Number.isFinite(opts?.floor) ? Math.round(opts.floor) : floor;
+    : offsetLatLng(safeLat, safeLng, dist, bear);
+  const spawnFloor = Number.isFinite(opts?.floor) ? Math.round(opts.floor) : (Number.isFinite(floor) ? Math.round(floor) : 1);
 
   const maxHp = Math.round(cfg.hp * waveScale);
   const maxArmor = Math.round((cfg.armor || 0) * waveScale);
@@ -338,6 +364,7 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
   const sharedKills = Number(callbacks.sharedKills ?? state.dungeon?.sharedKills ?? 0);
   const isIndoor = state.aiMode === "indoor";
   const playerFloor = Math.round(Number(state.floor || 1));
+  const playerPosOk = Number.isFinite(state.lat) && Number.isFinite(state.lng);
   const spawnList = [];
 
   for (const mob of state.dungeonEnemies) {
@@ -356,21 +383,22 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
       if (prevPhase !== nextMeta.id) {
         if (nextMeta.id === "awakened") {
           callbacks.playTone?.("npc");
-          callbacks.showToast?.("🦠 喪屍母巢護膜已破裂！進入【覺醒防禦期】，可開始集火母巢！", 3200);
+          callbacks.showToast?.("喪屍母巢護膜已破裂！進入【覺醒防禦期】，可開始集火母巢！", 3200);
         } else if (nextMeta.id === "enraged") {
           callbacks.playTone?.("explosion");
-          callbacks.showToast?.("🔥 喪屍母巢進入【狂暴核心暴露期】！弱點外露（傷害 +35%），小心高頻毒霧！", 3200);
+          callbacks.showToast?.("喪屍母巢進入【狂暴核心暴露期】！弱點外露（傷害 +35%），小心高頻毒霧！", 3200);
         }
       }
 
       if (nextMeta.id !== "dormant") {
         const mobLat = mob.dispLat ?? mob.lat;
         const mobLng = mob.dispLng ?? mob.lng;
-        const dist = distMeters(state.lat, state.lng, mobLat, mobLng);
+        const mobPosOk = Number.isFinite(mobLat) && Number.isFinite(mobLng);
+        const dist = (playerPosOk && mobPosOk) ? distMeters(state.lat, state.lng, mobLat, mobLng) : Infinity;
 
         if (now >= (mob.nextToxicAt || 0)) {
           mob.nextToxicAt = now + nextMeta.toxicIntervalMs;
-          if (Array.isArray(state.smokes)) {
+          if (mobPosOk && Array.isArray(state.smokes)) {
             state.smokes.push({ lat: mobLat, lng: mobLng, endAt: now + 6500 });
           }
           if (sameFloor && dist <= 24 && now >= (state.deadUntil || 0)) {
@@ -379,15 +407,15 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
             callbacks.onPlayerHit?.(finalDmg, "喪屍母巢毒霧", "torso", { isExplosive: true, isPve: true });
             callbacks.showToast?.(
               toxinResist > 0
-                ? `☣️ 母巢釋放毒霧！抗毒減傷 -${Math.round(toxinResist * 100)}%`
-                : "☣️ 喪屍母巢噴發劇毒孢子霧！",
+                ? `母巢釋放毒霧！抗毒減傷 -${Math.round(toxinResist * 100)}%`
+                : "喪屍母巢噴發劇毒孢子霧！",
               1800
             );
           }
         }
 
         const aliveNormal = state.dungeonEnemies.filter((m) => m && m.hp > 0 && !m.isNest).length;
-        if (now >= (mob.nextSummonAt || 0) && aliveNormal < 7) {
+        if (mobPosOk && now >= (mob.nextSummonAt || 0) && aliveNormal < 7) {
           mob.nextSummonAt = now + nextMeta.summonIntervalMs;
           const cnt = nextMeta.id === "enraged" ? 2 : 1;
           for (let i = 0; i < cnt; i++) {
@@ -404,7 +432,8 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
     if (!mob.isBloater || mob.exploded) continue;
     const mobLat = mob.dispLat ?? mob.lat;
     const mobLng = mob.dispLng ?? mob.lng;
-    const dist = distMeters(state.lat, state.lng, mobLat, mobLng);
+    const mobPosOk = Number.isFinite(mobLat) && Number.isFinite(mobLng);
+    const dist = (playerPosOk && mobPosOk) ? distMeters(state.lat, state.lng, mobLat, mobLng) : Infinity;
     const proximityTrigger = sameFloor && mob.hp > 0 && now >= (mob.stunUntil || 0) && dist <= 4.2;
     const shouldExplode = mob.hp <= 0 || proximityTrigger;
     if (!shouldExplode) continue;
@@ -413,7 +442,7 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
     mob.hp = 0;
     callbacks.playTone?.("explosion");
 
-    if (Array.isArray(state.explosions)) {
+    if (mobPosOk && Array.isArray(state.explosions)) {
       state.explosions.push({ lat: mobLat, lng: mobLng, startMs: now, endMs: now + 560 });
     }
 
@@ -422,9 +451,9 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
       const finalDmg = Math.max(1, Math.round(raw * (1 - toxinResist)));
       callbacks.onPlayerHit?.(finalDmg, "自爆毒屍毒爆", "torso", { isExplosive: true, isPve: true });
       if (toxinResist > 0) {
-        callbacks.showToast?.(`☣️ 抗毒防護減免毒爆傷害 -${Math.round(toxinResist * 100)}%！`, 1600);
+        callbacks.showToast?.(`抗毒防護減免毒爆傷害 -${Math.round(toxinResist * 100)}%！`, 1600);
       } else if (proximityTrigger) {
-        callbacks.showToast?.("💥 自爆毒屍近身引爆毒霧！", 1600);
+        callbacks.showToast?.("自爆毒屍近身引爆毒霧！", 1600);
       }
     }
   }
