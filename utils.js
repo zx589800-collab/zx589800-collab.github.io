@@ -1,9 +1,11 @@
 // ==========================================================
-// utils.js v9.0
-// 共用 DOM 工具、數學／地理座標計算、時間格式化與 V9.0 8方向／插值工具
+// GLOBAL AR HUNT V11.5 - 共用 DOM 工具、數學／地理座標計算、時間格式化與 8 方向插值工具 (utils.js)
+// 1. 版本對齊 V11.5，強化地理距離、座標偏移、爆炸衰減與時間格式化之非有限數值／極端邊界防呆
+// 2. 完整保留全部 19 項共用匯出介面，確保全專案模組零相容斷裂
 // ==========================================================
 
-export const $ = (id) => document.getElementById(id);
+export const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
+
 export const on = (id, ev, fn, opts) => {
   const el = $(id);
   if (el) el.addEventListener(ev, fn, opts);
@@ -15,8 +17,14 @@ export const generateSessionId = () =>
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const toRad = (d) => (d * Math.PI) / 180;
 export const toDeg = (r) => (r * 180) / Math.PI;
-export const normDeg = (d) => ((d % 360) + 360) % 360;
+
+export const normDeg = (d) => {
+  if (!Number.isFinite(d)) return 0;
+  return ((d % 360) + 360) % 360;
+};
+
 export const diffDeg = (a, b) => {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   const d = ((a - b + 540) % 360) - 180;
   return d < -180 ? d + 360 : d;
 };
@@ -26,7 +34,7 @@ export const lerp = (a, b, t) => a + (b - a) * clamp(t, 0, 1);
 export const lerpAngle = (fromDeg, toDegVal, t) =>
   normDeg(fromDeg + diffDeg(toDegVal, fromDeg) * clamp(t, 0, 1));
 
-// V9.0：將相對角度 (-180~180) 轉為 0~7 的 8 方向索引（0=正面, 順時針每 45° 一格）
+// 將相對角度 (-180~180) 轉為 0~7 的 8 方向索引（0=正面, 順時針每 45° 一格）
 export function getDir8Index(relDeg) {
   return Math.round(normDeg(relDeg) / 45) % 8;
 }
@@ -42,16 +50,31 @@ export function escHtml(str) {
 }
 
 export function distMeters(lat1, lng1, lat2, lng2) {
+  if (
+    !Number.isFinite(lat1) || !Number.isFinite(lng1)
+    || !Number.isFinite(lat2) || !Number.isFinite(lng2)
+  ) {
+    return 0;
+  }
   const R = 6371000;
   const dLat = toRad(lat2 - lat1);
   const dLng = toRad(lng2 - lng1);
-  const s =
+  const s = clamp(
     Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2,
+    0,
+    1
+  );
   return 2 * R * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
 }
 
 export function bearingDeg(lat1, lng1, lat2, lng2) {
+  if (
+    !Number.isFinite(lat1) || !Number.isFinite(lng1)
+    || !Number.isFinite(lat2) || !Number.isFinite(lng2)
+  ) {
+    return 0;
+  }
   const y = Math.sin(toRad(lng2 - lng1)) * Math.cos(toRad(lat2));
   const x =
     Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
@@ -60,27 +83,31 @@ export function bearingDeg(lat1, lng1, lat2, lng2) {
 }
 
 export function offsetLatLng(lat, lng, distM, bearDeg) {
-  if (distM <= 0) return { lat, lng };
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { lat: 0, lng: 0 };
+  if (!Number.isFinite(distM) || distM <= 0 || !Number.isFinite(bearDeg)) return { lat, lng };
   const R = 6371000;
   const br = toRad(bearDeg);
+  const cosLat = Math.max(1e-6, Math.cos(toRad(lat)));
   return {
     lat: lat + toDeg((distM * Math.cos(br)) / R),
-    lng: lng + toDeg((distM * Math.sin(br)) / (R * Math.cos(toRad(lat)))),
+    lng: lng + toDeg((distM * Math.sin(br)) / (R * cosLat)),
   };
 }
 
 export function calcRocketDamage(distM, blastM = 15, maxDmg = 90, minSplash = 35) {
-  if (distM > blastM) return 0;
+  if (!Number.isFinite(distM) || !Number.isFinite(blastM) || blastM <= 0 || distM > blastM) return 0;
   return Math.round(minSplash + (maxDmg - minSplash) * clamp(1 - distM / blastM, 0, 1));
 }
 
 export function fmtMMSS(ms) {
-  const s = Math.max(0, Math.ceil(ms / 1000));
+  const safe = Number.isFinite(ms) ? ms : 0;
+  const s = Math.max(0, Math.ceil(safe / 1000));
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
 export function fmtDuration(ms) {
-  const s = Math.max(0, Math.ceil(ms / 1000));
+  const safe = Number.isFinite(ms) ? ms : 0;
+  const s = Math.max(0, Math.ceil(safe / 1000));
   if (s >= 3600) {
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
