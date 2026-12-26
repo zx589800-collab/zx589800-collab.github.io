@@ -1,10 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 組隊、一鍵開房邀請連結、隊長交接與左側名冊模組 (party.js)
-// 1. 一鍵開房組隊邀請連結（buildPartyInviteUrl / copyPartyInviteLink / applyPartyInviteFromUrl）
-// 2. 左側與 VR 雷達正下方組隊名冊同步顯示隊員名字、血量條與護甲值／護甲條
-// 3. 完整保留 6 人小隊、隊長交接、室內穿著主色塊核對與退隊 30 秒保護
+// GLOBAL AR HUNT V11.5 - 組隊、一鍵開房邀請連結、隊長交接與左側名冊模組 (party.js)
+// 1. 全版本對齊 V11.5，全面以像素圖示 (pxIconHtml) 取代 Emoji，提示文字保持純文字
+// 2. 補齊 HUD 隊伍標籤與彈窗按鈕髒檢查，避免高頻輪詢重複重寫 innerHTML，並防護重複綁定監聽器
+// 3. 完整保留 6 人小隊、一鍵開房邀請連結、隊長交接、室內穿著色塊核對、血甲雙條名冊與退隊 30 秒保護
 // ==========================================================
-import { $, escHtml } from "./utils.js?v=9.0";
+import { $, escHtml } from "./utils.js?v=11.5";
+import { pxIconHtml } from "./pixel_icons.js?v=11.5";
 
 export const PARTY_MAX_MEMBERS = 6;
 export const PARTY_COLORS = {
@@ -18,8 +19,10 @@ export const PARTY_COLORS = {
 };
 
 let deps = null;
+let partyUiBound = false;
 let lastRosterSig = "";
 let lastModalSig = "";
+let lastHudTagSig = "";
 
 const nowMs = () => (typeof deps?.now === "function" ? deps.now() : Date.now());
 
@@ -76,12 +79,12 @@ export async function copyPartyInviteLink(partyCode, partyPass, isIndoorCqb = fa
 
   const url = buildPartyInviteUrl(code, pass, isIndoorCqb);
   const modeTag = isIndoorCqb ? "【室內 CQB 團戰】" : "【實境 AR 小隊】";
-  const text = `加入我的 GLOBAL AR HUNT V11 ${modeTag}！\n隊號：${code}｜密碼：${pass}\n點此直接帶入組隊：${url}`;
+  const text = `加入我的 GLOBAL AR HUNT V11.5 ${modeTag}！\n隊號：${code}｜密碼：${pass}\n點此直接帶入組隊：${url}`;
 
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
-      toast?.("🔗 已複製組隊邀請連結！貼到 LINE 好友點開即同房", 2200);
+      toast?.("已複製組隊邀請連結！貼到 LINE 好友點開即同房", 2200);
       return true;
     }
   } catch (_) {}
@@ -95,7 +98,7 @@ export async function copyPartyInviteLink(partyCode, partyPass, isIndoorCqb = fa
     ta.select();
     document.execCommand("copy");
     document.body.removeChild(ta);
-    toast?.("🔗 已複製組隊邀請連結！貼到 LINE 好友點開即同房", 2200);
+    toast?.("已複製組隊邀請連結！貼到 LINE 好友點開即同房", 2200);
     return true;
   } catch (_) {
     toast?.(`隊號 ${code} · 密碼 ${pass}`, 2600);
@@ -132,7 +135,8 @@ export async function buildPartyKey(partyCode, partyPass) {
       return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
     }
   } catch (_) {}
-  let h1 = 2166136261, h2 = 33554467;
+  let h1 = 2166136261;
+  let h2 = 33554467;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw.charCodeAt(i);
     h1 = Math.imul(h1 ^ ch, 16777619);
@@ -273,10 +277,13 @@ export function getOrderedPartyMembers(state, activeWindowMs, now = nowMs()) {
     partyJoinedAt: Number(state.partyJoinedAt || state.loginTs || 0),
   };
 
+  const hasSelfCoord = Number.isFinite(state.lat) && Number.isFinite(state.lng);
   const allyEntries = allies.map((a) => {
     const lat = a.dispLat ?? a.lat;
     const lng = a.dispLng ?? a.lng;
-    const d = deps?.distMeters ? Math.round(deps.distMeters(state.lat, state.lng, lat, lng)) : 0;
+    const d = (deps?.distMeters && hasSelfCoord && Number.isFinite(lat) && Number.isFinite(lng))
+      ? Math.round(deps.distMeters(state.lat, state.lng, lat, lng))
+      : 0;
     const rawArm = Math.max(0, Math.round(Number(a.armorHp ?? 0)));
     const maxArm = Math.max(1, Math.round(Number(a.maxArmorHp || (rawArm > 200 ? rawArm : 200))));
     return {
@@ -313,6 +320,10 @@ export function initPartyUi(options) {
   deps = options || null;
   lastRosterSig = "";
   lastModalSig = "";
+  lastHudTagSig = "";
+
+  if (partyUiBound) return;
+  partyUiBound = true;
 
   $("btn-party")?.addEventListener("click", () => {
     const st = deps?.getState?.();
@@ -386,8 +397,10 @@ function renderLeftHudRoster(state, members) {
       m.isSelf ? "is-self" : "",
       m.dead ? "is-dead" : "",
     ].filter(Boolean).join(" ");
-    const icon = m.isLeader ? "👑" : (m.isSelf ? "★" : "●");
-    const statusIcons = `${m.shielded ? "🛡️" : ""}${m.peeking ? "👀" : ""}`;
+    const icon = m.isLeader
+      ? pxIconHtml("crown", 12)
+      : (m.isSelf ? pxIconHtml("sparkle", 12) : pxIconHtml("team_blue", 11));
+    const statusIcons = `${m.shielded ? pxIconHtml("shield", 11) : ""}${m.peeking ? pxIconHtml("optic", 11) : ""}`;
     const nameHtml = escHtml(m.codename);
     const hpText = m.dead ? "倒地" : String(m.hp);
     const hpPct = m.dead ? 0 : m.hp;
@@ -399,7 +412,7 @@ function renderLeftHudRoster(state, members) {
           <span class="hpr-name">${icon} ${nameHtml}${statusIcons ? ` ${statusIcons}` : ""}</span>
           <span class="hpr-stats">
             <span class="hpr-hp-txt${m.dead ? " down" : ""}">${hpText}</span>
-            <span class="hpr-arm-txt">🛡️${armVal}</span>
+            <span class="hpr-arm-txt">${pxIconHtml("armor", 11)}${armVal}</span>
           </span>
         </div>
         <div class="hpr-bars">
@@ -435,8 +448,8 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
       listEl.innerHTML = `
         <div class="party-member-row is-self">
           <div class="pm-top">
-            <span class="pm-name">★ ${escHtml(state?.codename || "自己")}${floorTag}${escHtml(clothTag)}</span>
-            <span class="pm-meta">自己 · HP ${hp} · 🛡️${armVal}</span>
+            <span class="pm-name">${pxIconHtml("sparkle", 13)} ${escHtml(state?.codename || "自己")}${floorTag}${escHtml(clothTag)}</span>
+            <span class="pm-meta">自己 · HP ${hp} · ${pxIconHtml("armor", 12)}${armVal}</span>
           </div>
           <div class="pm-hp-track"><div class="pm-hp-fill" style="width:${hp}%"></div></div>
         </div>`;
@@ -449,23 +462,24 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
 
   if (codeEl) codeEl.textContent = state.partyCode;
   if (countEl) countEl.textContent = `${members.length} / ${PARTY_MAX_MEMBERS} 人`;
-  if (copyBtn) {
-    copyBtn.classList.remove("hidden");
-    copyBtn.textContent = "🔗 複製邀請連結";
-  }
-  leaveBtn?.classList.remove("hidden");
-  if (leaveBtn) {
-    leaveBtn.disabled = Boolean(state.inDungeon);
-    leaveBtn.textContent = state.inDungeon
-      ? "🔒 副本進行中無法退出組隊"
-      : "🚪 退出組隊（強制保護 30 秒）";
-  }
 
-  const sig = `${selfIsLeader ? 1 : 0}:${isIndoorMode ? 1 : 0}::` + members
+  const sig = `${selfIsLeader ? 1 : 0}:${isIndoorMode ? 1 : 0}:${state.inDungeon ? 1 : 0}::` + members
     .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.armorHp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.distM}:${m.isLeader ? 1 : 0}:${m.clothingSummary || ""}`)
     .join("|");
   if (sig === lastModalSig) return;
   lastModalSig = sig;
+
+  if (copyBtn) {
+    copyBtn.classList.remove("hidden");
+    copyBtn.innerHTML = `${pxIconHtml("link", 13)} 複製邀請連結`;
+  }
+  leaveBtn?.classList.remove("hidden");
+  if (leaveBtn) {
+    leaveBtn.disabled = Boolean(state.inDungeon);
+    leaveBtn.innerHTML = state.inDungeon
+      ? `${pxIconHtml("lock", 13)} 副本進行中無法退出組隊`
+      : `${pxIconHtml("door", 13)} 退出組隊（強制保護 30 秒）`;
+  }
 
   listEl.innerHTML = members.map((m) => {
     const cls = [
@@ -474,17 +488,21 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
       m.isLeader ? "is-leader" : "",
       m.dead ? "is-dead" : "",
     ].filter(Boolean).join(" ");
-    const icon = m.isLeader ? "👑" : (m.isSelf ? "★" : "🔵");
+    const icon = m.isLeader
+      ? pxIconHtml("crown", 13)
+      : (m.isSelf ? pxIconHtml("sparkle", 13) : pxIconHtml("team_blue", 12));
     const leaderChip = m.isLeader ? `<span class="pm-leader-badge">隊長</span>` : "";
     const floorTag = isIndoorMode ? ` [${m.floor}F]` : "";
     const clothChip = isIndoorMode && m.clothingSummary
       ? ` <span class="pm-cloth-chip">${escHtml(m.clothingSummary)}</span>`
       : "";
-    const stateTag = `${m.shielded ? " 🛡️" : ""}${m.peeking ? " 👀" : ""}`;
+    const stateTag = `${m.shielded ? ` ${pxIconHtml("shield", 12)}` : ""}${m.peeking ? ` ${pxIconHtml("optic", 12)}` : ""}`;
     const distLabel = m.isSelf ? "自己" : `${m.distM}m`;
-    const hpLabel = m.dead ? "💀 倒地" : `HP ${m.hp} · 🛡️${m.armorHp}`;
+    const hpLabel = m.dead
+      ? `${pxIconHtml("skull", 12)} 倒地`
+      : `HP ${m.hp} · ${pxIconHtml("armor", 12)}${m.armorHp}`;
     const transferBtn = selfIsLeader && !m.isSelf
-      ? `<button type="button" class="btn-mini gold pm-transfer-btn js-transfer-leader" data-uid="${escHtml(m.uid)}" data-name="${escHtml(m.codename)}">👑 交接隊長</button>`
+      ? `<button type="button" class="btn-mini gold pm-transfer-btn js-transfer-leader" data-uid="${escHtml(m.uid)}" data-name="${escHtml(m.codename)}">${pxIconHtml("crown", 12)} 交接隊長</button>`
       : "";
 
     return `
@@ -510,6 +528,7 @@ export function updatePartyHud(state, activeWindowMs, now = nowMs()) {
     tagEl?.classList.add("hidden");
     badgeEl?.classList.add("hidden");
     btnEl?.classList.remove("in-party");
+    lastHudTagSig = "";
     renderLeftHudRoster(state, []);
     const modal = $("modal-party");
     if (modal && !modal.classList.contains("hidden")) {
@@ -523,7 +542,11 @@ export function updatePartyHud(state, activeWindowMs, now = nowMs()) {
 
   if (tagEl) {
     tagEl.classList.remove("hidden");
-    tagEl.textContent = `👥${state.partyCode} ${total}/${PARTY_MAX_MEMBERS}`;
+    const tagSig = `${state.partyCode}:${total}`;
+    if (tagSig !== lastHudTagSig) {
+      lastHudTagSig = tagSig;
+      tagEl.innerHTML = `${pxIconHtml("party", 12)}${escHtml(state.partyCode)} ${total}/${PARTY_MAX_MEMBERS}`;
+    }
   }
   if (badgeEl) {
     badgeEl.classList.remove("hidden");
