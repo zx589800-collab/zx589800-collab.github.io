@@ -21,7 +21,7 @@ import {
   getReviveSyringeCandidates, getDungeonStats, getNextRotationMs, getSiteVariant,
   getRequiredKeyMeta, getSiteStatus, canJoinActiveSlot, getModeReward,
   getDistanceToLargeParkBoundary, getExtractionCycleInfo, isNpcSafeModeActive,
-  getActiveMissionTracker, getDungeonDeathSalvageCoins, getActiveActivityBlockReason,
+  getActiveMissionTracker, getDungeonDeathSalvageCoins, getV9SceneEntities,
 } from "./dungeon.js?v=11.5";
 import {
   isCustomRoomActive, isCustomRoomItemBanned, isCustomRoomWeaponBanned,
@@ -682,6 +682,16 @@ export function renderSpaceScanUi(scanSt = getSpaceScanState()) {
   if ($("scan-floor-val")) $("scan-floor-val").textContent = formatFloorLabel(scanFloorVal);
   if ($("scan-max-floor-val")) $("scan-max-floor-val").textContent = `${scanMaxFloorVal}F`;
   if ($("scan-min-floor-val")) $("scan-min-floor-val").textContent = scanMinBasementVal > 0 ? `B${scanMinBasementVal}F` : "無";
+}
+
+function getActiveActivityBlockReason(st, now = nowMs()) {
+  const v9 = getV9SceneEntities?.();
+  if (st?.inDungeon) return "目前已在副本作戰中，請先完成或撤離目前副本";
+  if (v9?.roadMission) return "目前有進行中的道路委託，請先完成或放棄任務";
+  if (v9?.bounty && now < (v9.bounty.expiresAt || 0)) return "目前有進行中的載具懸賞，請先完成或結束懸賞";
+  if (v9?.skirmish || isSkirmishActive()) return "請先完成或撤出目前的遭遇戰";
+  if (v9?.zombieHorde || isZombieHordeActive()) return "請先撤離目前的喪屍圍城";
+  return "";
 }
 
 export function openSpaceScanModal(launchConfig) {
