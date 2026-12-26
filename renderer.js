@@ -14,7 +14,7 @@ import {
   FIXED_NEST_UNLOCK_KILLS, NEST_PHASE_META,
   getAllDungeonSites, getSiteVariant, canJoinActiveSlot, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint,
-  isPlayerInRandomZombieRange,
+  isPlayerInRandomZombieRange, isAnyMissionOrDungeonActive,
 } from "./dungeon.js?v=11.5";
 import { getMedalMeta } from "./missions.js?v=11.5";
 import {
@@ -1156,7 +1156,8 @@ export function renderArFrame({
     }
   }
 
-  // 2) 寶箱與 NPC 可見清單（對戰房內徹底隱藏外界寶箱與 NPC）
+  // 2) 寶箱與 NPC 可見清單（對戰房／進行中副本或任務時徹底屏蔽無關街道 NPC 與無關寶箱）
+  const busyInActivity = isAnyMissionOrDungeonActive(state, now);
   const visibleCrates = [];
   const visibleNpcs = [];
   let nearestNpc = null;
@@ -1166,7 +1167,12 @@ export function renderArFrame({
       if (!isTestDg) {
         (v9.crates || []).forEach((c) => {
           if (!c || c.opened) return;
-          if (state.inDungeon && !c.isExtractionDrop && !c.isNestLoot && isHiddenByDungeon(state, c.lat, c.lng)) return;
+          // 副本中僅保留本場突圍／母巢戰利品箱；道路委託／遭遇戰／圍城中僅保留委託任務箱，避免無關寶箱干擾
+          if (state.inDungeon) {
+            if (!c.isExtractionDrop && !c.isNestLoot) return;
+          } else if (busyInActivity) {
+            if (!c.isRoadQuestItem) return;
+          }
           const p = projectGeo(state, c.lat, c.lng, 0, viewW, ch, zoom, 0);
           const interactR = Math.max(INTERACT_RANGE_CRATE_M, 5);
           if (p.dist <= interactR && (!nearestCrate || p.dist < nearestCrate.dist)) {
@@ -1187,26 +1193,29 @@ export function renderArFrame({
         });
       }
 
-      (v9.npcs || []).forEach((npc) => {
-        if (!npc) return;
-        if (state.inDungeon && isHiddenByDungeon(state, npc.lat, npc.lng)) return;
-        const p = projectGeo(state, npc.lat, npc.lng, 0, viewW, ch, zoom, 0);
-        const interactR = Math.max(INTERACT_RANGE_NPC_M, 5);
-        if (p.dist <= interactR && (!nearestNpc || p.dist < nearestNpc.dist)) {
-          nearestNpc = {
-            type: "npc", target: npc, dist: p.dist, iconKey: "npc",
-            label: `與 ${npc.name} 對話 (${p.dist.toFixed(1)}m)`,
-          };
-        }
-        const inRange = checkHysteresisVisible(npc.id, p.dist, NPC_AR_VISIBLE_M, NPC_AR_HIDE_M);
-        if (!inRange) return;
-        const box3d = projectEntityBox3D(state, npc.lat, npc.lng, 0, 1.84, 0.52, viewW, ch, 26, 140, 36, 220, 0, 0);
-        if (box3d) {
-          if (box3d.visible) visibleNpcs.push({ raw: npc, p: { ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true }, interactR, dist: p.dist });
-        } else if (p.visible) {
-          visibleNpcs.push({ raw: npc, p, interactR, dist: p.dist });
-        }
-      });
+      // 正在進行任意副本、道路委託、載具懸賞、遭遇戰或喪屍圍城時，不跳出任何無關街道 NPC 對話／任務選項
+      if (!busyInActivity) {
+        (v9.npcs || []).forEach((npc) => {
+          if (!npc) return;
+          if (state.inDungeon && isHiddenByDungeon(state, npc.lat, npc.lng)) return;
+          const p = projectGeo(state, npc.lat, npc.lng, 0, viewW, ch, zoom, 0);
+          const interactR = Math.max(INTERACT_RANGE_NPC_M, 5);
+          if (p.dist <= interactR && (!nearestNpc || p.dist < nearestNpc.dist)) {
+            nearestNpc = {
+              type: "npc", target: npc, dist: p.dist, iconKey: "npc",
+              label: `與 ${npc.name} 對話 (${p.dist.toFixed(1)}m)`,
+            };
+          }
+          const inRange = checkHysteresisVisible(npc.id, p.dist, NPC_AR_VISIBLE_M, NPC_AR_HIDE_M);
+          if (!inRange) return;
+          const box3d = projectEntityBox3D(state, npc.lat, npc.lng, 0, 1.84, 0.52, viewW, ch, 26, 140, 36, 220, 0, 0);
+          if (box3d) {
+            if (box3d.visible) visibleNpcs.push({ raw: npc, p: { ...p, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true }, interactR, dist: p.dist });
+          } else if (p.visible) {
+            visibleNpcs.push({ raw: npc, p, interactR, dist: p.dist });
+          }
+        });
+      }
     }
 
     v9.activeNpcTarget = nearestNpc ? nearestNpc.target : null;
@@ -1228,25 +1237,37 @@ export function renderArFrame({
     }
   }
 
-  // 4) 更新互動 DOM 按鈕狀態＋收集 VR 精簡互動提示清單（對戰房內全面隱藏大世界據點與醫療包按鈕）
+  // 4) 更新互動 DOM 按鈕狀態＋收集 VR 精簡互動提示清單（對戰房／進行中副本與任務全面隱藏其他據點入場按鈕）
   const sitesList = inCustomRoom ? [] : (Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites());
   const vrInteractLabels = [];
 
   if (nearExtract) vrInteractLabels.push(`撤離 (${nearExtract.dist.toFixed(0)}m)`);
 
+  const rzWrap = $("rz-prompt-wrap");
   const rzBtn = $("btn-join-random-zombie");
   if (rzBtn) {
-    if (!inCustomRoom && !state.inDungeon && !isSpectating && now >= state.deadUntil) {
-      const rzInfo = isPlayerInRandomZombieRange(state, now);
-      if (rzInfo.inRange && rzInfo.zone && rzInfo.zone.status !== "cleared") {
-        rzBtn.classList.remove("hidden");
-        rzBtn.classList.toggle("locked", acLock.locked);
-        setBtnHtml(rzBtn, `${pxIconHtml("biohazard", 13)} 投入區域喪屍清剿 (${escHtml(rzInfo.zone.progressText)} · 1.5km 輕度感染)`);
-        vrInteractLabels.push("區域喪屍清剿");
-      } else {
-        rzBtn.classList.add("hidden");
-      }
+    // 隨時追蹤是否離開 1.5km 隨機喪屍圈：一旦出圈或換區，立即重置關閉紀錄，確保出圈再入內會重新顯示
+    const rzInfo = (!inCustomRoom && state.hasGps)
+      ? isPlayerInRandomZombieRange(state, now)
+      : { inRange: false, zone: null };
+    if (!rzInfo.inRange || !rzInfo.zone || rzInfo.zone.status === "cleared") {
+      if (state.rzPromptDismissedZoneId) state.rzPromptDismissedZoneId = "";
+    } else if (state.rzPromptDismissedZoneId && state.rzPromptDismissedZoneId !== rzInfo.zone.id) {
+      state.rzPromptDismissedZoneId = "";
+    }
+
+    const canShowRzPrompt = !inCustomRoom && !busyInActivity && !isSpectating && now >= state.deadUntil
+      && rzInfo.inRange && rzInfo.zone && rzInfo.zone.status !== "cleared"
+      && state.rzPromptDismissedZoneId !== rzInfo.zone.id;
+
+    if (canShowRzPrompt) {
+      rzWrap?.classList.remove("hidden");
+      rzBtn.classList.remove("hidden");
+      rzBtn.classList.toggle("locked", acLock.locked);
+      setBtnHtml(rzBtn, `${pxIconHtml("biohazard", 13)} 投入區域喪屍清剿 (${escHtml(rzInfo.zone.progressText)} · 1.5km 輕度感染)`);
+      vrInteractLabels.push("區域喪屍清剿");
     } else {
+      rzWrap?.classList.add("hidden");
       rzBtn.classList.add("hidden");
     }
   }
@@ -1271,7 +1292,7 @@ export function renderArFrame({
   }
 
   if (nearBtn) {
-    if (!inCustomRoom && !state.inDungeon && now >= state.deadUntil) {
+    if (!inCustomRoom && !busyInActivity && !isSpectating && now >= state.deadUntil) {
       let nearest = null;
       const nearbySites = [];
       for (const s of sitesList) {
