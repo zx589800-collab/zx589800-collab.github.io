@@ -1,11 +1,12 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 藍牙手把控制、雙輪盤（含復活針）、Switch + 開任務鍵與全彈窗游標導航 (gamepad.js)
-// 1. 長壓 LB + 推蘑菇頭選擇 + 按下 L3/R3 使用：8 格戰術用品輪盤（含副本復活針）；放開取消；短按 LB 快速補血
+// GLOBAL AR HUNT V11.5 - 藍牙手把控制、雙輪盤（含復活針與濾毒罐）、Switch + 開任務鍵與全彈窗游標導航 (gamepad.js)
+// 1. 長壓 LB + 推蘑菇頭選擇 + 按下 L3/R3 使用：9 格戰術用品輪盤（含副本復活針與喪屍模式濾毒罐）；放開取消；短按 LB 快速補血
 // 2. 長壓 B  + 推蘑菇頭選擇 + 按下 L3/R3 裝備：4 格投擲物輪盤；放開取消；短按 B 快速切換/收起
-// 3. Switch 手把配置：右手 + 鍵開啟「任務（日／週／成就）」、左手 - 鍵退出副本／快速戰鬥
-// 4. 功能快捷列擴充為 9 格 3x3（納入任務），LB/RB 支援切換任務分頁；十字鍵固定右包包／左地圖／上快捷列／下商店
+// 3. 輪盤開啟期間自動通知濾毒罐 HUD 禮讓顯示優先權 (radialWheelOpen)，確保輪盤始終置頂不被遮擋
+// 4. 全面移除系統 Emoji，改採 pixel_icons.js?v=11.5 繪製原創像素圖示；完整保留 3x3 快捷列、Switch +／- 與全彈窗游標導航
 // ==========================================================
-import { clamp, normDeg } from "./utils.js?v=9.0";
+import { clamp, normDeg } from "./utils.js?v=11.5";
+import { pxIconHtml } from "./pixel_icons.js?v=11.5";
 
 const STICK_DEADZONE = 0.16;
 const TRIGGER_THRESHOLD = 0.35;
@@ -18,33 +19,34 @@ const UI_NAV_REPEAT_MS = 175;
 const HUD_BAR_COLS = 3;
 
 const SUPPLY_WHEEL_ITEMS = [
-  { id: "med",           icon: "💉", label: "急救針" },
-  { id: "plate",         icon: "🛡️", label: "抗彈板" },
-  { id: "sedative",      icon: "🧪", label: "鎮靜劑" },
-  { id: "apAmmo",        icon: "🔥", label: "穿甲彈" },
-  { id: "adrA",          icon: "🔴", label: "腎上腺A" },
-  { id: "adrB",          icon: "🟡", label: "腎上腺B" },
-  { id: "adrC",          icon: "🔵", label: "腎上腺C" },
-  { id: "reviveSyringe", icon: "🩺", label: "復活針" },
+  { id: "med",           icon: "med",            label: "急救針" },
+  { id: "plate",         icon: "plate",          label: "抗彈板" },
+  { id: "sedative",      icon: "sedative",       label: "鎮靜劑" },
+  { id: "apAmmo",        icon: "ap_ammo",        label: "穿甲彈" },
+  { id: "adrA",          icon: "adr_a",          label: "腎上腺A" },
+  { id: "adrB",          icon: "adr_b",          label: "腎上腺B" },
+  { id: "adrC",          icon: "adr_c",          label: "腎上腺C" },
+  { id: "reviveSyringe", icon: "revive_syringe", label: "復活針" },
+  { id: "gasFilter",     icon: "gas_filter",     label: "濾毒罐" },
 ];
 
 const THROW_WHEEL_ITEMS = [
-  { id: "frag",   icon: "💣", label: "手榴彈" },
-  { id: "flash",  icon: "⚡", label: "閃光彈" },
-  { id: "cancel", icon: "🔫", label: "收起回槍" },
-  { id: "smoke",  icon: "💨", label: "煙霧彈" },
+  { id: "frag",   icon: "frag",  label: "手榴彈" },
+  { id: "flash",  icon: "flash", label: "閃光彈" },
+  { id: "cancel", icon: "gun",   label: "收起回槍" },
+  { id: "smoke",  icon: "smoke", label: "煙霧彈" },
 ];
 
 const HUD_BAR_ITEMS = [
-  { id: "missions", icon: "📋", label: "任務成就" },
-  { id: "bag",      icon: "🎒", label: "包包換槍" },
-  { id: "map",      icon: "🗺️", label: "戰術地圖" },
-  { id: "shop",     icon: "🛒", label: "補給商店" },
-  { id: "skirmish", icon: "⚡", label: "快速戰鬥" },
-  { id: "party",    icon: "👥", label: "小隊管理" },
-  { id: "rank",     icon: "🏆", label: "全球排名" },
-  { id: "calib",    icon: "🧭", label: "羅盤校準" },
-  { id: "settings", icon: "⚙️", label: "系統設定" },
+  { id: "missions", icon: "flag",     label: "任務成就" },
+  { id: "bag",      icon: "bag",      label: "包包換槍" },
+  { id: "map",      icon: "map",      label: "戰術地圖" },
+  { id: "shop",     icon: "shop",     label: "補給商店" },
+  { id: "skirmish", icon: "bolt",     label: "快速戰鬥" },
+  { id: "party",    icon: "party",    label: "小隊管理" },
+  { id: "rank",     icon: "trophy",   label: "全球排名" },
+  { id: "calib",    icon: "compass",  label: "羅盤校準" },
+  { id: "settings", icon: "settings", label: "系統設定" },
 ];
 
 let deps = {
@@ -129,6 +131,13 @@ function getConnectedGamepads() {
   return list;
 }
 
+function syncWheelHudPriority(isOpen) {
+  const st = deps.getState?.();
+  if (st) st.radialWheelOpen = Boolean(isOpen);
+  const filterWrap = document.getElementById("hud-filter-wrap");
+  if (filterWrap) filterWrap.classList.toggle("yield-hidden", Boolean(isOpen));
+}
+
 function refreshConnectionSummary(pads, silent = false) {
   const count = pads.length;
   const connected = count > 0;
@@ -158,12 +167,12 @@ function refreshConnectionSummary(pads, silent = false) {
         const modeNote = isSplitDual
           ? "（雙分離手把已自動合併）"
           : (isMiniPad ? "（單手精簡模式）" : "");
-        deps.showToast?.(`🎮 手把已連線：${names[0]}${modeNote} · + 任務 / - 撤退 / 長壓LB,B輪盤`, 2800);
+        deps.showToast?.(`手把已連線：${names[0]}${modeNote} · + 任務 / - 撤退 / 長壓LB,B輪盤`, 2800);
       } else {
         closeWheelDom();
         closeHudBar();
         clearUiFocus();
-        deps.showToast?.("🎮 藍牙手把已中斷連線", 1800);
+        deps.showToast?.("藍牙手把已中斷連線", 1800);
       }
     }
   }
@@ -194,7 +203,12 @@ function ensureWheelDom() {
 function getWheelItemCount(state, type, itemId) {
   if (!state) return "";
   if (state.devTestMode) return "∞";
-  if (type === "supply") return String(Number(state.quickSupplies?.[itemId] || 0));
+  if (type === "supply") {
+    if (itemId === "gasFilter") {
+      return String(Number(state.quickSupplies?.gasFilter || 0) + Number(state.inv?.gasFilter || 0));
+    }
+    return String(Number(state.quickSupplies?.[itemId] || 0));
+  }
   if (itemId === "cancel") return "";
   return String(Number(state.quickThrowables?.[itemId] || 0));
 }
@@ -208,11 +222,17 @@ function openWheel(type, state) {
 
   padRuntime.activeWheel = type;
   padRuntime.wheelSelectedIdx = -1;
-  if (titleEl) titleEl.textContent = type === "supply" ? "💉 戰術用品輪盤" : "💣 投擲物輪盤";
+  syncWheelHudPriority(true);
+
+  if (titleEl) {
+    titleEl.innerHTML = type === "supply"
+      ? `${pxIconHtml("med", 15)} 戰術用品輪盤`
+      : `${pxIconHtml("frag", 15)} 投擲物輪盤`;
+  }
   if (selEl) selEl.textContent = "推蘑菇頭選擇";
 
   if (slotsWrap) {
-    const radius = type === "supply" ? 106 : 92;
+    const radius = type === "supply" ? 112 : 92;
     slotsWrap.innerHTML = items.map((it, idx) => {
       const ang = -Math.PI / 2 + (idx / items.length) * Math.PI * 2;
       const x = Math.round(Math.cos(ang) * radius);
@@ -221,7 +241,7 @@ function openWheel(type, state) {
       const emptyCls = cnt === "0" ? " is-empty" : "";
       return `
         <div class="gp-wheel-item${emptyCls}" data-widx="${idx}" style="--wx:${x}px;--wy:${y}px;">
-          <span class="gwi-ic">${it.icon}</span>
+          <span class="gwi-ic">${pxIconHtml(it.icon, 18)}</span>
           <span class="gwi-tx">${it.label}</span>
           ${cnt !== "" ? `<b class="gwi-cnt">${cnt}</b>` : ""}
         </div>`;
@@ -248,7 +268,7 @@ function updateWheelSelection(stickX, stickY) {
     slots.forEach((el, idx) => el.classList.toggle("active", idx === nextIdx));
     const selEl = wheelDom.querySelector("#gp-wheel-sel");
     if (selEl) {
-      selEl.textContent = `${items[nextIdx].icon} ${items[nextIdx].label}`;
+      selEl.innerHTML = `${pxIconHtml(items[nextIdx].icon, 15)} ${items[nextIdx].label}`;
     }
     triggerGamepadRumble("tick");
   }
@@ -281,6 +301,7 @@ function closeWheelDom() {
   padRuntime.activeWheel = null;
   padRuntime.wheelSelectedIdx = -1;
   wheelDom?.classList.add("hidden");
+  syncWheelHudPriority(false);
 }
 
 // ==========================================================
@@ -292,11 +313,11 @@ function ensureHudBarDom() {
   bar.id = "gp-hud-bar";
   bar.className = "gp-hud-bar hidden";
   bar.innerHTML = `
-    <div class="gp-hud-bar-head">🎮 戰術功能快捷列（方向鍵選擇 · A 開啟 · B 關閉）</div>
+    <div class="gp-hud-bar-head">${pxIconHtml("gamepad", 15)} 戰術功能快捷列（方向鍵選擇 · A 開啟 · B 關閉）</div>
     <div class="gp-hud-bar-grid" style="grid-template-columns:repeat(${HUD_BAR_COLS},minmax(0,1fr));">
       ${HUD_BAR_ITEMS.map((it, idx) => `
         <div class="gp-hud-bar-item" data-hidx="${idx}">
-          <span>${it.icon}</span><b>${it.label}</b>
+          <span>${pxIconHtml(it.icon, 18)}</span><b>${it.label}</b>
         </div>`).join("")}
     </div>`;
   document.body.appendChild(bar);
@@ -760,7 +781,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
   if (justPressed(8)) {
     const exited = deps.onExitDungeon?.();
     if (!exited) {
-      deps.showToast?.("ℹ️ 目前不在副本或快速戰鬥中", 1400);
+      deps.showToast?.("目前不在副本、對戰房或快速戰鬥中", 1400);
     }
     padRuntime.prevButtons = btns;
     return;
@@ -829,7 +850,7 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     if (splitEnabled && (Math.abs(state.aimOffsetX || 0) > 0.01 || Math.abs(state.aimOffsetY || 0) > 0.01)) {
       resetSplitAim(state);
       deps.playTone?.("hit");
-      deps.showToast?.("🎯 槍口準心已歸中對齊視線", 1100);
+      deps.showToast?.("槍口準心已歸中對齊視線", 1100);
     }
   }
 
