@@ -1,17 +1,17 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 戰術圓形雷達、自訂房位面隔離與邊界圈、異層灰黑／灰紅顯示、OSM 圖磚快取與物理拋射計算 (radar.js)
-// 1. 新增自訂對戰房 (customRoomId) 完全位面隔離：房內自動隱藏大世界玩家、副本據點、野外怪、載具、NPC、寶箱與醫療包
-// 2. 小雷達即時繪製自訂對戰房圓形作戰範圍圈（出界自動轉紅警示），並支援 FFA / TDM 敵我箭頭與點位切換
-// 3. 保留室內異層灰黑／灰紅顯示、同層置頂、OSM 圖磚快取與完整物理拋射演算法
+// GLOBAL AR HUNT V11.5 - 戰術圓形雷達、自訂房位面隔離與邊界圈、喪屍毒霧區顯示、異層灰黑／灰紅、OSM 圖磚快取與物理拋射計算 (radar.js)
+// 1. 全版本對齊 V11.5，THROW_META 與發射器圖示全面改為語意像素鍵 (px:*)，零 Emoji 與零外部遊戲名稱
+// 2. 喪屍副本邊界圈依重度／輕度感染區自動著色（出界仍維持紅框警示），同步強化 GPS 與實體座標有限性防呆
+// 3. 完整保留自訂對戰房位面隔離與邊界圈、FFA/TDM 敵我切換、室內異層灰黑／灰紅置底、OSM 圖磚／建物樓層與完整物理拋射演算法
 // ==========================================================
-import { $, clamp, toRad, normDeg, distMeters, bearingDeg } from "./utils.js?v=9.0";
-import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=9.0";
+import { $, clamp, toRad, normDeg, distMeters, bearingDeg } from "./utils.js?v=11.5";
+import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=11.5";
 import {
   SITE_TRIGGER_M, AIRDROP_TRIGGER_M,
   getAllDungeonSites, getSiteVariant, getSiteStatus, getV9SceneEntities,
   getActiveExtractionPoint, isPointInPolygon,
-} from "./dungeon.js?v=11.0";
-import { getCachedBuildings } from "./buildings.js?v=11.0";
+} from "./dungeon.js?v=11.5";
+import { getCachedBuildings } from "./buildings.js?v=11.5";
 
 export const RADAR_RANGE_M = 150;
 export const RADAR_PLAYER_RANGE_M = 1200;
@@ -50,9 +50,9 @@ export const CRATE_RADAR_COLORS = {
 };
 
 export const THROW_META = {
-  frag:  { icon: "💣", name: "破片手榴彈", color: "#fb923c", blastM: FRAG_BLAST_M, v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
-  smoke: { icon: "💨", name: "煙霧彈",     color: "#cbd5e1", blastM: 8,            v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
-  flash: { icon: "⚡", name: "閃光彈",     color: "#fde047", blastM: 8,            v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
+  frag:  { icon: "px:frag",  name: "破片手榴彈", color: "#fb923c", blastM: FRAG_BLAST_M, v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
+  smoke: { icon: "px:smoke", name: "煙霧彈",     color: "#cbd5e1", blastM: 8,            v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
+  flash: { icon: "px:flash", name: "閃光彈",     color: "#fde047", blastM: 8,            v0: 16.8, errBaseM: 0.8, errRate: 0.04, flightSpeedMps: 18 },
 };
 
 function isOffFloorEntity(state, ent) {
@@ -163,7 +163,7 @@ export function getLauncherRangeMeta(weapon) {
     return {
       isGrenadeLauncher: true, minDist: 10, maxDist, midDist, blastM: 10,
       v0, errBaseM: 1.5, errRate: 0.05, flightSpeedMps: 42,
-      icon: "💥", label: "40mm 榴彈",
+      icon: "px:ammo_40mm", label: "40mm 榴彈",
     };
   }
   const maxDist = Math.max(80, Number(weapon?.range) || 300);
@@ -172,7 +172,7 @@ export function getLauncherRangeMeta(weapon) {
   return {
     isGrenadeLauncher: false, minDist: 15, maxDist, midDist, blastM: 15,
     v0, errBaseM: 1.2, errRate: 0.035, flightSpeedMps: 75,
-    icon: "🚀", label: "反裝甲火箭",
+    icon: "px:rocket", label: "反裝甲火箭",
   };
 }
 
@@ -353,7 +353,10 @@ function drawRadarBuildings(ctx, lat, lng, heading, cx, cy, R, compact) {
 
 // ── 共用圓形雷達繪製器（一般左上角雷達與 VR 雙眼圓形雷達共用） ──
 export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, dungeonSites = null, weapon = null, compact = false) {
-  const inCustomRoom = Boolean(state?.customRoomId);
+  if (!state) return;
+  const inCustomRoom = Boolean(state.customRoomId);
+  const hasGps = Number.isFinite(state.lat) && Number.isFinite(state.lng);
+  const selfHeading = Number(state.heading) || 0;
 
   ctx.save();
   ctx.beginPath();
@@ -362,8 +365,10 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.fill();
   ctx.restore();
 
-  drawRadarStreetTiles(ctx, state.lat, state.lng, state.heading, cx, cy, R);
-  drawRadarBuildings(ctx, state.lat, state.lng, state.heading, cx, cy, R, compact);
+  if (hasGps) {
+    drawRadarStreetTiles(ctx, state.lat, state.lng, selfHeading, cx, cy, R);
+    drawRadarBuildings(ctx, state.lat, state.lng, selfHeading, cx, cy, R, compact);
+  }
 
   ctx.save();
   ctx.strokeStyle = "rgba(15, 23, 42, 0.34)";
@@ -380,7 +385,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.lineTo(cx + R, cy);
   ctx.stroke();
 
-  const radarFovH = state?.vrMode ? 62 : (window.innerWidth > window.innerHeight ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG);
+  const radarFovH = state.vrMode ? 62 : (window.innerWidth > window.innerHeight ? FOV_H_LANDSCAPE_DEG : FOV_H_DEG);
   ctx.fillStyle = "rgba(16, 185, 129, 0.26)";
   ctx.beginPath();
   ctx.moveTo(cx, cy);
@@ -388,7 +393,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.closePath();
   ctx.fill();
 
-  const nAng = toRad(-state.heading - 90);
+  const nAng = toRad(-selfHeading - 90);
   const nx = cx + Math.cos(nAng) * (R - (compact ? 7 : 9));
   const ny = cy + Math.sin(nAng) * (R - (compact ? 7 : 9)) + 3;
   ctx.font = compact ? "bold 8px sans-serif" : "bold 9.5px sans-serif";
@@ -400,11 +405,11 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.fillText("N", nx, ny);
 
   // 自訂對戰房圓形作戰範圍邊界圈（出界自動轉紅）
-  if (inCustomRoom && state.customRoom && Number.isFinite(state.customRoom.centerLat) && Number.isFinite(state.customRoom.centerLng)) {
+  if (hasGps && inCustomRoom && state.customRoom && Number.isFinite(state.customRoom.centerLat) && Number.isFinite(state.customRoom.centerLng)) {
     const rm = state.customRoom;
     const maxR = Number(rm.radiusM || 80);
     const d = distMeters(state.lat, state.lng, rm.centerLat, rm.centerLng);
-    const a = toRad(bearingDeg(state.lat, state.lng, rm.centerLat, rm.centerLng) - state.heading - 90);
+    const a = toRad(bearingDeg(state.lat, state.lng, rm.centerLat, rm.centerLng) - selfHeading - 90);
     const rr = (d / RADAR_RANGE_M) * R;
     const sx = cx + Math.cos(a) * rr;
     const sy = cy + Math.sin(a) * rr;
@@ -423,29 +428,38 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-  } else if (state.inDungeon && state.dungeon?.site) {
+  } else if (hasGps && state.inDungeon && state.dungeon?.site) {
     const s = state.dungeon.site;
     const refLat = s.centerLat ?? s.lat;
     const refLng = s.centerLng ?? s.lng;
-    const maxR = s.isAirdrop ? AIRDROP_TRIGGER_M : (s.radiusM || SITE_TRIGGER_M);
-    const d = distMeters(state.lat, state.lng, refLat, refLng);
-    const a = toRad(bearingDeg(state.lat, state.lng, refLat, refLng) - state.heading - 90);
-    const rr = (d / RADAR_RANGE_M) * R;
-    const sx = cx + Math.cos(a) * rr;
-    const sy = cy + Math.sin(a) * rr;
-    const zoneR = (maxR / RADAR_RANGE_M) * R;
-    const isOob = Boolean(state.dungeon.oobUntil);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.strokeStyle = isOob ? "rgba(220, 38, 38, 0.95)" : "rgba(217, 119, 6, 0.85)";
-    ctx.lineWidth = isOob ? 2.0 : 1.4;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.arc(sx, sy, zoneR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    if (Number.isFinite(refLat) && Number.isFinite(refLng)) {
+      const maxR = s.isAirdrop ? AIRDROP_TRIGGER_M : (s.radiusM || SITE_TRIGGER_M);
+      const d = distMeters(state.lat, state.lng, refLat, refLng);
+      const a = toRad(bearingDeg(state.lat, state.lng, refLat, refLng) - selfHeading - 90);
+      const rr = (d / RADAR_RANGE_M) * R;
+      const sx = cx + Math.cos(a) * rr;
+      const sy = cy + Math.sin(a) * rr;
+      const zoneR = (maxR / RADAR_RANGE_M) * R;
+      const isOob = Boolean(state.dungeon.oobUntil);
+      const infSev = state.infectionSeverity || (s.isZombieClearSite ? "heavy" : (s.isRandomZombieZone ? "light" : null));
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, R, 0, Math.PI * 2);
+      ctx.clip();
+      if (infSev && !isOob) {
+        ctx.fillStyle = infSev === "heavy" ? "rgba(168, 85, 247, 0.12)" : "rgba(132, 204, 22, 0.10)";
+        ctx.strokeStyle = infSev === "heavy" ? "rgba(192, 132, 252, 0.92)" : "rgba(132, 204, 22, 0.90)";
+      } else {
+        ctx.strokeStyle = isOob ? "rgba(220, 38, 38, 0.95)" : "rgba(217, 119, 6, 0.85)";
+      }
+      ctx.lineWidth = isOob ? 2.0 : 1.5;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, zoneR, 0, Math.PI * 2);
+      if (infSev && !isOob) ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   const heldThrow = state.heldThrowable || (state.fragEquipped ? "frag" : null);
@@ -458,7 +472,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
       ? clamp(state.throwPreviewDist ?? calcPitchThrowDist(aim.effPitch), 2, 30)
       : clamp(state.launcherPreviewDist ?? state.rocketDist ?? calcPitchLauncherDist(aim.effPitch, weapon), lMeta.minDist, lMeta.maxDist);
     const aimBlast = heldThrow ? tMeta.blastM : (lMeta?.blastM || rocketBlastM);
-    const aimAng = toRad(aim.effHeading - (state.heading || 0) - 90);
+    const aimAng = toRad(aim.effHeading - selfHeading - 90);
     const aimR = mapRadarRadius(aimDist, R);
     const rx = cx + Math.cos(aimAng) * aimR;
     const ry = cy + Math.sin(aimAng) * aimR;
@@ -485,9 +499,10 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   const dotScale = compact ? 0.78 : 1.0;
 
   const plotDot = (lat, lng, color, size, strokeCol = "#ffffff", lineW = 1.3, maxDistM = RADAR_RANGE_M, alpha = 1) => {
+    if (!hasGps || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
     const d = distMeters(state.lat, state.lng, lat, lng);
     if (d > maxDistM) return;
-    const a = toRad(bearingDeg(state.lat, state.lng, lat, lng) - state.heading - 90);
+    const a = toRad(bearingDeg(state.lat, state.lng, lat, lng) - selfHeading - 90);
     const r = d <= RADAR_RANGE_M ? (d / RADAR_RANGE_M) * R : (R - 2.8);
     const px = cx + Math.cos(a) * r;
     const py = cy + Math.sin(a) * r;
@@ -506,15 +521,16 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   };
 
   const plotEnemyArrow = (lat, lng, color, size, strokeCol = "#ffffff", maxDistM = RADAR_PLAYER_RANGE_M, entityHeading = null, alpha = 1) => {
+    if (!hasGps || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
     const d = distMeters(state.lat, state.lng, lat, lng);
     if (d > maxDistM) return;
-    const bearRad = toRad(bearingDeg(state.lat, state.lng, lat, lng) - state.heading - 90);
+    const bearRad = toRad(bearingDeg(state.lat, state.lng, lat, lng) - selfHeading - 90);
     const inside = d <= RADAR_RANGE_M;
     const r = inside ? (d / RADAR_RANGE_M) * R : (R - 2.8);
     const px = cx + Math.cos(bearRad) * r;
     const py = cy + Math.sin(bearRad) * r;
     const rot = (inside && typeof entityHeading === "number" && !Number.isNaN(entityHeading))
-      ? toRad(entityHeading - state.heading - 90)
+      ? toRad(entityHeading - selfHeading - 90)
       : bearRad;
     const sz = clamp(size + 0.8, 3.8, 5.2) * dotScale;
 
@@ -538,12 +554,12 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
     ctx.restore();
   };
 
-  if (!inCustomRoom) {
+  if (hasGps && !inCustomRoom) {
     if (state.inDungeon && state.dungeon?.modeId === "extraction") {
       const ex = getActiveExtractionPoint();
-      if (ex) {
+      if (ex && Number.isFinite(ex.lat) && Number.isFinite(ex.lng)) {
         const d = distMeters(state.lat, state.lng, ex.lat, ex.lng);
-        const a = toRad(bearingDeg(state.lat, state.lng, ex.lat, ex.lng) - state.heading - 90);
+        const a = toRad(bearingDeg(state.lat, state.lng, ex.lat, ex.lng) - selfHeading - 90);
         const inside = d <= RADAR_RANGE_M;
         const r = inside ? (d / RADAR_RANGE_M) * R : (R - 3.5);
         const px = cx + Math.cos(a) * r;
@@ -586,6 +602,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
 
     const sites = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
     sites.forEach((s) => {
+      if (!s) return;
       if (s.isAirdrop) {
         plotDot(s.lat, s.lng, s.difficulty === "hard" ? SITE_COLORS.airdropHard : SITE_COLORS.airdropNormal, 3.4, "#ffffff", 1.3, RADAR_PLAYER_RANGE_M);
         return;
@@ -644,73 +661,77 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
       }
     }
 
-    state.medkits.forEach((m) => plotDot(m.lat, m.lng, "#10b981", 2.6, "#ffffff", 1.1, RADAR_RANGE_M));
+    (state.medkits || []).forEach((m) => {
+      if (m) plotDot(m.lat, m.lng, "#10b981", 2.6, "#ffffff", 1.1, RADAR_RANGE_M);
+    });
   }
 
   // 真人玩家：套用自訂對戰房位面隔離＋FFA/TDM 敵我判定，先畫異層（灰紅），再畫同層置頂
-  const selfInRz = Boolean(state?.inDungeon && state.dungeon?.modeId === "random_zombie");
-  const offPlayers = [];
-  const samePlayers = [];
-  state.enemies.forEach((e) => {
-    if ((e.deadUntil || 0) > now) return;
-    if (!isSameCustomRoomPlane(state, e)) return;
-    const ally = isCustomRoomAlly(state, e);
-    if (!inCustomRoom) {
-      if (!ally && Boolean(e.inRandomZombie) !== selfInRz) return;
-      if (!ally && !isSameExtractionPlane(state, e)) return;
-    }
-    if (!ally && !isSameIndoorCqbPlane(state, e)) return;
-    if (!ally && state.aiMode !== "indoor" && e.inCover && !e.peeking) return;
-    const item = { e, ally, offFloor: isOffFloorEntity(state, e) };
-    if (item.offFloor) offPlayers.push(item);
-    else samePlayers.push(item);
-  });
+  if (hasGps && state.enemies?.forEach) {
+    const selfInRz = Boolean(state.inDungeon && state.dungeon?.modeId === "random_zombie");
+    const offPlayers = [];
+    const samePlayers = [];
+    state.enemies.forEach((e) => {
+      if (!e || (e.deadUntil || 0) > now) return;
+      if (!isSameCustomRoomPlane(state, e)) return;
+      const ally = isCustomRoomAlly(state, e);
+      if (!inCustomRoom) {
+        if (!ally && Boolean(e.inRandomZombie) !== selfInRz) return;
+        if (!ally && !isSameExtractionPlane(state, e)) return;
+      }
+      if (!ally && !isSameIndoorCqbPlane(state, e)) return;
+      if (!ally && state.aiMode !== "indoor" && e.inCover && !e.peeking) return;
+      const item = { e, ally, offFloor: isOffFloorEntity(state, e) };
+      if (item.offFloor) offPlayers.push(item);
+      else samePlayers.push(item);
+    });
 
-  const drawPlayerItem = ({ e, ally, offFloor }) => {
-    const lat = e.dispLat ?? e.lat;
-    const lng = e.dispLng ?? e.lng;
-    const shielded = Boolean(e.shieldOn || e.npcSafe || (e.riotActive && (e.riotHp || 0) > 0));
-    if (ally) {
-      plotDot(
-        lat, lng,
-        PARTY_COLORS.ally,
-        offFloor ? 3.5 : 3.8,
-        shielded ? PARTY_COLORS.shield : (offFloor ? "#cbd5e1" : "#ffffff"),
-        1.4,
-        RADAR_PLAYER_RANGE_M,
-        offFloor ? 0.68 : 1
-      );
-    } else if (offFloor) {
-      plotEnemyArrow(
-        lat, lng,
-        OFF_FLOOR_COLORS.enemy,
-        3.6,
-        shielded ? PARTY_COLORS.shield : OFF_FLOOR_COLORS.enemyStroke,
-        RADAR_PLAYER_RANGE_M,
-        typeof e.heading === "number" ? e.heading : null,
-        OFF_FLOOR_COLORS.alpha
-      );
-    } else {
-      plotEnemyArrow(
-        lat, lng,
-        shielded ? PARTY_COLORS.shield : PARTY_COLORS.enemy,
-        3.8,
-        shielded ? PARTY_COLORS.enemy : "#ffffff",
-        RADAR_PLAYER_RANGE_M,
-        typeof e.heading === "number" ? e.heading : null,
-        1
-      );
-    }
-  };
-  offPlayers.forEach(drawPlayerItem);
-  samePlayers.forEach(drawPlayerItem);
+    const drawPlayerItem = ({ e, ally, offFloor }) => {
+      const lat = e.dispLat ?? e.lat;
+      const lng = e.dispLng ?? e.lng;
+      const shielded = Boolean(e.shieldOn || e.npcSafe || (e.riotActive && (e.riotHp || 0) > 0));
+      if (ally) {
+        plotDot(
+          lat, lng,
+          PARTY_COLORS.ally,
+          offFloor ? 3.5 : 3.8,
+          shielded ? PARTY_COLORS.shield : (offFloor ? "#cbd5e1" : "#ffffff"),
+          1.4,
+          RADAR_PLAYER_RANGE_M,
+          offFloor ? 0.68 : 1
+        );
+      } else if (offFloor) {
+        plotEnemyArrow(
+          lat, lng,
+          OFF_FLOOR_COLORS.enemy,
+          3.6,
+          shielded ? PARTY_COLORS.shield : OFF_FLOOR_COLORS.enemyStroke,
+          RADAR_PLAYER_RANGE_M,
+          typeof e.heading === "number" ? e.heading : null,
+          OFF_FLOOR_COLORS.alpha
+        );
+      } else {
+        plotEnemyArrow(
+          lat, lng,
+          shielded ? PARTY_COLORS.shield : PARTY_COLORS.enemy,
+          3.8,
+          shielded ? PARTY_COLORS.enemy : "#ffffff",
+          RADAR_PLAYER_RANGE_M,
+          typeof e.heading === "number" ? e.heading : null,
+          1
+        );
+      }
+    };
+    offPlayers.forEach(drawPlayerItem);
+    samePlayers.forEach(drawPlayerItem);
+  }
 
   // 副本與野外敵方生物（自訂對戰房內隱藏）
-  if (!inCustomRoom && Array.isArray(state.dungeonEnemies)) {
+  if (hasGps && !inCustomRoom && Array.isArray(state.dungeonEnemies)) {
     const offMobs = [];
     const sameMobs = [];
     state.dungeonEnemies.forEach((mob) => {
-      if ((mob.hp ?? 1) <= 0) return;
+      if (!mob || (mob.hp ?? 1) <= 0) return;
       if (isOffFloorEntity(state, mob)) offMobs.push(mob);
       else sameMobs.push(mob);
     });
@@ -742,8 +763,9 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
     });
   }
 
-  if (!inCustomRoom && state.targetsEnabled) {
+  if (hasGps && !inCustomRoom && state.targetsEnabled && Array.isArray(state.targets)) {
     state.targets.forEach((t) => {
+      if (!t) return;
       const offFloor = isOffFloorEntity(state, t);
       const sh = Boolean(t.riotActive && (t.riotHp || 0) > 0);
       plotEnemyArrow(
@@ -758,8 +780,9 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
     });
   }
 
-  if (Math.floor(now / 150) % 2 === 0) {
-    state.flyingGrenades.forEach((g) => {
+  if (hasGps && Math.floor(now / 150) % 2 === 0) {
+    (state.flyingGrenades || []).forEach((g) => {
+      if (!g) return;
       const offFloor = g.floor != null && isOffFloorEntity(state, g);
       plotDot(
         g.lat, g.lng,
@@ -771,7 +794,8 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
         offFloor ? 0.62 : 1
       );
     });
-    state.flyingRockets.forEach((rk) => {
+    (state.flyingRockets || []).forEach((rk) => {
+      if (!rk) return;
       const offFloor = rk.floor != null && isOffFloorEntity(state, rk);
       plotDot(
         rk.lat, rk.lng,
