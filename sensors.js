@@ -1,15 +1,16 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - GPS 追蹤、DEM 背景高程、前後鏡頭切換、陀螺儀與方向感測模組 (sensors.js)
-// 1. 新增前／後鏡頭切換 (switchCameraFacing) 與戰場鏡頭還原 (restoreBattleCamera)，供自拍建檔與即時預覽使用
-// 2. 方案一 DEM 隱藏等高線查詢與 100m 網格快取 (refreshGroundElevation)
-// 3. GPS 反假造檢測、精度加權濾波／毛刺抑制、載具 40~180 km/h 自動保護與精準跳點防作弊偵測
-// 4. 降溫解析度鎖定、曝光／對焦容錯、VR 廣角切鏡與退回主鏡頭防呆、iOS/Android 3D 羅盤融合
+// GLOBAL AR HUNT V11.5 - GPS 追蹤、DEM 背景高程、前後鏡頭切換、陀螺儀／步態感測與方向模組 (sensors.js)
+// 1. 全版本對齊 V11.5，移除所有 Emoji（大廳定位狀態列改用 pxIconHtml，提示訊息保持純文字）
+// 2. devicemotion 內新增低耗電垂直步態辨識與手部晃動過濾 (getStepTelemetry)，供 vision_ai.js V11.5 室內樓梯四階段判定使用
+// 3. DEM 高程查詢補上 4.5s AbortController 逾時保護，並於行動端輸入框聚焦時略過 resize 引發的 HUD 重繪
+// 4. 完整保留前後鏡頭切換、VR 廣角防呆、GPS 反假造與精度加權濾波、載具 40~180 km/h 保護與 iOS/Android 3D 羅盤融合
 // ==========================================================
-import { $, clamp, normDeg, diffDeg, distMeters } from "./utils.js?v=9.0";
-import { refreshNearbyParkSites } from "./dungeon.js?v=11.0";
+import { $, clamp, normDeg, diffDeg, distMeters, escHtml } from "./utils.js?v=11.5";
+import { refreshNearbyParkSites } from "./dungeon.js?v=11.5";
 import {
   state, nowMs, ORIENTATION_MODE_KEY, VEHICLE_SHIELD_MIN_KMH, TELEPORT_VIOLATION_KMH,
-} from "./state.js?v=10.5.3";
+} from "./state.js?v=11.5";
+import { pxIconHtml } from "./pixel_icons.js?v=11.5";
 
 let deps = {
   showToast: () => {},
@@ -35,11 +36,23 @@ const demCache = new Map();
 let lastDemFetchMs = 0;
 let demFetchBusy = false;
 
-// ── 陀螺儀／羅盤監聽狀態 ──
+// ── 陀螺儀／羅盤與步態監聽狀態 ──
 let orientationListenersAttached = false;
 let motionAndTouchBound = false;
 let hasAbsoluteOrientation = false;
 let iosOrientationPerm = "unknown";
+
+// V11.5 步態與手部甩動感測狀態（區分真實邁步與原地晃動手機）
+const stepTelemetry = {
+  count: 0,
+  lastPeakAt: 0,
+  lastStepAt: 0,
+  lastIntervalMs: 0,
+  cadenceHz: 0,
+  recentSteps: [],
+  shakeUntil: 0,
+  verticalAmp: 0,
+};
 
 export function initSensors(options = {}) {
   deps = { ...deps, ...options };
@@ -64,6 +77,24 @@ export function getCameraMeta() {
   };
 }
 
+export function getStepTelemetry(now = nowMs()) {
+  while (stepTelemetry.recentSteps.length > 0 && now - stepTelemetry.recentSteps[0] > 4500) {
+    stepTelemetry.recentSteps.shift();
+  }
+  const recentCount = stepTelemetry.recentSteps.length;
+  const isWalkingGait = recentCount >= 2 && (now - stepTelemetry.lastStepAt) <= 1300 && now >= stepTelemetry.shakeUntil;
+  return {
+    count: stepTelemetry.count,
+    recentCount,
+    lastStepAt: stepTelemetry.lastStepAt,
+    lastIntervalMs: stepTelemetry.lastIntervalMs,
+    cadenceHz: stepTelemetry.cadenceHz,
+    verticalAmp: stepTelemetry.verticalAmp,
+    isWalkingGait,
+    isShaking: now < stepTelemetry.shakeUntil,
+  };
+}
+
 // ── 方案一：背景隱藏等高線 (DEM) 查詢與 100m 網格快取 ──
 export async function refreshGroundElevation(lat, lng, force = false) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
@@ -76,9 +107,11 @@ export async function refreshGroundElevation(lat, lng, force = false) {
   if (!force && (demFetchBusy || now - lastDemFetchMs < 25000)) return;
   demFetchBusy = true;
   lastDemFetchMs = now;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const tid = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
   try {
     const url = `https://api.open-meteo.com/v1/elevation?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}`;
-    const res = await fetch(url, { mode: "cors" });
+    const res = await fetch(url, { mode: "cors", signal: ctrl?.signal });
     if (res.ok) {
       const data = await res.json();
       const elev = Array.isArray(data?.elevation) ? Number(data.elevation[0]) : Number(data?.elevation);
@@ -93,6 +126,7 @@ export async function refreshGroundElevation(lat, lng, force = false) {
       }
     }
   } catch (_) {} finally {
+    if (tid) clearTimeout(tid);
     demFetchBusy = false;
   }
 }
@@ -111,7 +145,7 @@ export async function applyOrientationMode(mode, userTriggered = false) {
 
   if (valid === "auto") {
     try { screen.orientation?.unlock?.(); } catch (_) {}
-    if (userTriggered) deps.showToast("📱 畫面方向：自動旋轉（手機直拿／橫拿皆可）", 1800);
+    if (userTriggered) deps.showToast("畫面方向：自動旋轉（手機直拿／橫拿皆可）", 1800);
     return;
   }
 
@@ -125,26 +159,29 @@ export async function applyOrientationMode(mode, userTriggered = false) {
   if (screen.orientation?.lock) {
     try {
       await screen.orientation.lock(valid);
-      if (userTriggered) deps.showToast(valid === "landscape" ? "📱 已鎖定為橫向模式" : "📱 已鎖定為直向模式", 1800);
+      if (userTriggered) deps.showToast(valid === "landscape" ? "已鎖定為橫向模式" : "已鎖定為直向模式", 1800);
       return;
     } catch (_) {}
   }
   if (userTriggered) {
-    deps.showToast(`📱 瀏覽器未開放強制鎖定，請直接${valid === "landscape" ? "橫拿" : "直拿"}手機即可自動切換排版`, 2600);
+    deps.showToast(`瀏覽器未開放強制鎖定，請直接${valid === "landscape" ? "橫拿" : "直拿"}手機即可自動切換排版`, 2600);
   }
 }
 
 export function runGpsMockCheck() {
   const box = $("mock-box"), title = $("mock-title"), sub = $("mock-sub");
   const btnGuest = $("btn-guest-login"), btnGoogle = $("btn-google-login");
+  const setMockTitle = (txt) => {
+    if (title) title.innerHTML = `${pxIconHtml("shield", 14)} ${escHtml(txt)}`;
+  };
   if (box) box.className = "mock-box checking";
-  if (title) title.textContent = "🛡️ 反假造定位檢測：偵測中…";
+  setMockTitle("反假造定位檢測：偵測中…");
   if (sub) sub.textContent = "正在驗證裝置真實 GPS 訊號（最慢 4 秒完成）";
 
   const unlockLogin = (msgTitle, msgSub) => {
     state.mockChecked = true;
     if (box) box.className = "mock-box safe";
-    if (title) title.textContent = msgTitle;
+    setMockTitle(msgTitle);
     if (sub) sub.textContent = msgSub;
     if (btnGuest) btnGuest.disabled = false;
     if (btnGoogle) btnGoogle.disabled = !deps.isAuthReady();
@@ -153,12 +190,12 @@ export function runGpsMockCheck() {
   let settled = false;
   const fallbackTimer = setTimeout(() => {
     if (settled) return; settled = true;
-    unlockLogin("🛡️ 定位檢測完成（室內預設座標）", "尚未取得戶外 GPS 鎖定，可直接部署體驗快速戰鬥或室內模式。");
+    unlockLogin("定位檢測完成（室內預設座標）", "尚未取得戶外 GPS 鎖定，可直接部署體驗快速戰鬥或室內模式。");
   }, 3500);
 
   if (!navigator.geolocation) {
     clearTimeout(fallbackTimer); settled = true;
-    unlockLogin("🛡️ 裝置未支援 GPS（室內模式）", "將使用預設座標進行室內訓練與快速戰鬥。");
+    unlockLogin("裝置未支援 GPS（室內模式）", "將使用預設座標進行室內訓練與快速戰鬥。");
     return;
   }
 
@@ -168,11 +205,11 @@ export function runGpsMockCheck() {
       state.lat = pos.coords.latitude; state.lng = pos.coords.longitude;
       state.accuracy = Math.max(3, pos.coords.accuracy || 15); state.hasGps = true;
       refreshGroundElevation(state.lat, state.lng, true);
-      unlockLogin("🛡️ 反假造定位檢測：通過", `已鎖定真實定位（誤差 ±${Math.round(state.accuracy)}m）`);
+      unlockLogin("反假造定位檢測：通過", `已鎖定真實定位（誤差 ±${Math.round(state.accuracy)}m）`);
     },
     () => {
       if (settled) return; settled = true; clearTimeout(fallbackTimer);
-      unlockLogin("🛡️ 定位未授權（室內預設座標）", "可先以預設座標進入體驗，於戶外開啟定位即可參與公園副本。");
+      unlockLogin("定位未授權（室內預設座標）", "可先以預設座標進入體驗，於戶外開啟定位即可參與公園副本。");
     },
     { enableHighAccuracy: true, timeout: 3200, maximumAge: 10000 }
   );
@@ -254,7 +291,7 @@ export function startGpsWatch() {
         const inVehicleRange = state.speedKmh >= VEHICLE_SHIELD_MIN_KMH && state.speedKmh <= TELEPORT_VIOLATION_KMH;
         if (inVehicleRange && !state.vehicleShieldOn) {
           state.vehicleShieldOn = true;
-          deps.showToast(`🚗 偵測載具移動 (${Math.round(state.speedKmh)} km/h)：已自動開啟保護裝置`, 2200);
+          deps.showToast(`偵測載具移動 (${Math.round(state.speedKmh)} km/h)：已自動開啟保護裝置`, 2200);
         } else if (!inVehicleRange && state.vehicleShieldOn) {
           state.vehicleShieldOn = false;
         }
@@ -432,13 +469,13 @@ export async function startCamera(options = {}) {
 
     if (options.notifySwitch) {
       if (cameraFacing === "user") {
-        deps.showToast("🤳 已切換前鏡頭（自拍建檔預覽）", 1500);
+        deps.showToast("已切換前鏡頭（自拍建檔預覽）", 1500);
       } else if (preferWide && cameraLensType === "wide") {
-        deps.showToast("📷 VR 已切換廣角鏡頭（降溫 30fps）", 1800);
+        deps.showToast("VR 已切換廣角鏡頭（降溫 30fps）", 1800);
       } else if (preferWide && cameraLensType === "main") {
-        deps.showToast("📷 裝置無獨立廣角鏡頭，已自動使用一般主鏡頭", 2000);
+        deps.showToast("裝置無獨立廣角鏡頭，已自動使用一般主鏡頭", 2000);
       } else {
-        deps.showToast("📷 已切回後置戰場鏡頭", 1500);
+        deps.showToast("已切回後置戰場鏡頭", 1500);
       }
     }
     return true;
@@ -447,7 +484,7 @@ export async function startCamera(options = {}) {
     cameraLensType = "main";
     state.cameraFacing = "environment";
     state.cameraLensType = "main";
-    deps.showToast("📷 未開啟相機權限，已切換暗黑戰術背景", 2200);
+    deps.showToast("未開啟相機權限，已切換暗黑戰術背景", 2200);
     return false;
   } finally {
     state.cameraSwitching = false;
@@ -578,14 +615,14 @@ export function requestIosSensorPermissionsSync(fromInGameTap = false) {
             iosOrientationPerm = res;
             if (res === "granted") {
               attachOrientationListeners();
-              if (fromInGameTap) deps.showToast("🧭 iPhone 陀螺儀與羅盤已啟用！", 1800);
+              if (fromInGameTap) deps.showToast("iPhone 陀螺儀與羅盤已啟用！", 1800);
             } else {
               state.sensorSrc = "iOS 未授權（點羅盤重試）";
-              deps.showToast("⚠️ iPhone 動作與方向權限被拒，請點上方羅盤重試或重開 Safari", 3000);
+              deps.showToast("iPhone 動作與方向權限被拒，請點上方羅盤重試或重開 Safari", 3000);
             }
           })
           .catch(() => {
-            if (fromInGameTap) deps.showToast("⚠️ 無法請求陀螺儀權限，請確認使用 Safari 並允許動作感測", 2800);
+            if (fromInGameTap) deps.showToast("無法請求陀螺儀權限，請確認使用 Safari 並允許動作感測", 2800);
           });
       } else {
         attachOrientationListeners();
@@ -595,6 +632,48 @@ export function requestIosSensorPermissionsSync(fromInGameTap = false) {
       DeviceMotionEvent.requestPermission().catch(() => {});
     }
   } catch (_) {}
+}
+
+function updateStepGaitFromMotion(ev, now) {
+  const a = ev.acceleration;
+  const rot = ev.rotationRate;
+  const rotMag = rot
+    ? Math.hypot(rot.alpha || 0, rot.beta || 0, rot.gamma || 0)
+    : 0;
+
+  // 偵測快速甩動／搖晃手機：高角速度或劇烈瞬時衝擊標記為 shake，禁止誤當真實上下樓步伐
+  const ax = a?.x || 0;
+  const ay = a?.y || 0;
+  const az = a?.z || 0;
+  const mag = Math.hypot(ax, ay, az);
+  if (rotMag > 165 || mag > 8.5) {
+    stepTelemetry.shakeUntil = Math.max(stepTelemetry.shakeUntil, now + 900);
+  }
+
+  // 垂直步伐主軸估算（直握以 y 為主、橫握以 x/y 混合，過濾高頻手抖）
+  const screenAngle = Math.abs(getScreenOrientationAngle());
+  const isLand = screenAngle === 90 || screenAngle === 270;
+  const vertAxis = Math.abs(isLand ? ax : ay);
+  const crossAxis = Math.abs(isLand ? ay : ax);
+  const vAmp = Math.max(vertAxis, mag * 0.65);
+  stepTelemetry.verticalAmp = stepTelemetry.verticalAmp * 0.72 + vAmp * 0.28;
+
+  // 真實步伐節律門檻：垂直加速度 1.15~6.2 m/s²、非橫向劇烈甩動、步距 280~950ms
+  const isStepImpulse = vAmp >= 1.15 && vAmp <= 6.2 && crossAxis < 5.5 && rotMag < 135 && now >= stepTelemetry.shakeUntil;
+  if (isStepImpulse) {
+    const dtPeak = now - stepTelemetry.lastPeakAt;
+    if (dtPeak >= 280) {
+      stepTelemetry.lastPeakAt = now;
+      if (dtPeak <= 950) {
+        stepTelemetry.count += 1;
+        stepTelemetry.lastStepAt = now;
+        stepTelemetry.lastIntervalMs = dtPeak;
+        stepTelemetry.cadenceHz = Number((1000 / dtPeak).toFixed(2));
+        stepTelemetry.recentSteps.push(now);
+        while (stepTelemetry.recentSteps.length > 16) stepTelemetry.recentSteps.shift();
+      }
+    }
+  }
 }
 
 export function startOrientationSensors() {
@@ -613,6 +692,7 @@ export function startOrientationSensors() {
     if (!a) return;
     const mag = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
     const now = nowMs();
+    updateStepGaitFromMotion(ev, now);
     if (mag >= 3.8) {
       state.accelRunUntil = Math.max(state.accelRunUntil, now + 1100);
       state.movingUntil = Math.max(state.movingUntil, now + 1100);
@@ -623,11 +703,15 @@ export function startOrientationSensors() {
   }, { passive: true });
 
   let lastViewportAngle = getScreenOrientationAngle();
-  const onViewportRotate = () => {
+  const onViewportRotate = (ev) => {
     const curAngle = getScreenOrientationAngle();
     if (curAngle !== lastViewportAngle) {
       lastViewportAngle = curAngle;
       if (state.sensorSrc.includes("iOS")) state.smoothHeading = null;
+    }
+    const activeTag = document.activeElement?.tagName;
+    if (ev?.type === "resize" && (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT")) {
+      return;
     }
     if (state.inGame) deps.updateHudDom();
   };
