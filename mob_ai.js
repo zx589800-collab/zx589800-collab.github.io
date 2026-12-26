@@ -1,24 +1,25 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 敵軍規格、生成、防貼臉走位、同層自爆判定與建築掩護 AI 模組 (mob_ai.js)
-// 1. 全體敵軍補齊 lastAttackAt 初始化與射程下限保護，確保 rusher／flanker 與所有近遠程兵種皆正常攻擊與顯示火光
-// 2. 修復 stepSpecialMobBehaviors 室內跨樓層自爆與連鎖殉爆漏洞，嚴格限定同樓層觸發
-// 3. 修復 window.state 未定義導致室內仍被建築多邊形阻擋的問題（stepMobMovement 支援 opts.isIndoor），並移除會算出 0F 的樓層衝突寫入
+// GLOBAL AR HUNT V11.5 - 敵軍規格、生成、防貼臉走位、同層自爆判定與建築掩護 AI 模組 (mob_ai.js)
+// 1. 全版本對齊 V11.5，掉落池圖示改採語意像素鍵 (px:*)，提示文字零 Emoji
+// 2. 全體敵軍補齊 lastAttackAt / nextHealAt 初始化與射程下限保護，確保近遠程兵種皆正常攻擊與顯示火光
+// 3. 修復 stepSpecialMobBehaviors 室內跨樓層自爆與連鎖殉爆漏洞，並加入座標有限性防呆
+// 4. 強化 deserializeMobs：協同隊友端自動從原型表還原飛行／低矮／隱匿／巨無霸／喪屍旗標與外觀種子，不增加同步流量
 // ==========================================================
-import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
-import { generateAppearanceFromSeed } from "./sprites.js?v=10.0";
-import { isPointInPolygon } from "./parks_data.js?v=10.0";
-import { computeBuildingRearCoverPoint, isPointInsideAnyBuilding } from "./buildings.js?v=11.0";
+import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=11.5";
+import { generateAppearanceFromSeed } from "./sprites.js?v=11.5";
+import { isPointInPolygon } from "./parks_data.js?v=11.5";
+import { computeBuildingRearCoverPoint, isPointInsideAnyBuilding } from "./buildings.js?v=11.5";
 
 const MIN_MOB_STANDOFF_M = 3.8;
 const SUICIDE_STANDOFF_M = 3.2;
 const ZOMBIE_MELEE_STANDOFF_M = 2.6;
 
 export const DUNGEON_DROP_POOL = [
-  { id: "med", name: "恢復針劑", icon: "💉", weight: 28 },
-  { id: "plate", name: "抗彈板", icon: "🛡️", weight: 26 },
-  { id: "adrA", name: "腎上腺素 A 型", icon: "🔴", weight: 16 },
-  { id: "adrB", name: "腎上腺素 B 型", icon: "🟡", weight: 15 },
-  { id: "adrC", name: "腎上腺素 C 型", icon: "🔵", weight: 15 },
+  { id: "med",   name: "恢復針劑",     icon: "px:med",   weight: 28 },
+  { id: "plate", name: "抗彈板",       icon: "px:plate", weight: 26 },
+  { id: "adrA",  name: "腎上腺素 A 型", icon: "px:adr_a", weight: 16 },
+  { id: "adrB",  name: "腎上腺素 B 型", icon: "px:adr_b", weight: 15 },
+  { id: "adrC",  name: "腎上腺素 C 型", icon: "px:adr_c", weight: 15 },
 ];
 
 export const ENEMY_TIER_MULT = {
@@ -40,24 +41,24 @@ export const DIFFICULTY_TIER_RANGES = {
 };
 
 export const MOB_ARCHETYPES = {
-  grunt:      { kind: "grunt",      code: "突擊", name: "突擊步槍兵",   hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3,  range: 65,  attackMs: 1450, riot: false, preferredRange: 24, minTier: 1, maxTier: 4 },
-  rusher:     { kind: "rusher",     code: "衝鋒", name: "衝鋒突擊手",   hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6,  range: 26,  attackMs: 1050, riot: false, preferredRange: 8,  minTier: 1, maxTier: 4 },
-  drone:      { kind: "drone",      code: "飛蜂", name: "偵察無人機",   hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4,  range: 55,  attackMs: 1150, riot: false, preferredRange: 22, minTier: 1, maxTier: 4, isFlying: true },
-  flanker:    { kind: "flanker",    code: "側襲", name: "側翼獵手",     hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1,  range: 35,  attackMs: 1200, riot: false, preferredRange: 14, minTier: 2, maxTier: 5 },
-  medic:      { kind: "medic",      code: "醫護", name: "戰地醫護兵",   hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1,  range: 40,  attackMs: 1600, riot: false, preferredRange: 22, minTier: 2, maxTier: 5, nextHealAt: 0 },
-  berserker:  { kind: "berserker",  code: "狂戰", name: "雙持狂戰士",   hp: 105, armor: 25,  dmg: 17, speedMps: 4.1,  range: 18,  attackMs: 850,  riot: false, preferredRange: 6,  minTier: 2, maxTier: 5 },
-  wardog:     { kind: "wardog",     code: "戰犬", name: "機械戰犬",     hp: 75,  armor: 35,  dmg: 15, speedMps: 4.6,  range: 12,  attackMs: 820,  riot: false, preferredRange: 5,  minTier: 2, maxTier: 5, isLow: true, isZigzag: true },
-  bomber:     { kind: "bomber",     code: "爆衝", name: "爆裂衝鋒兵",   hp: 88,  armor: 15,  dmg: 42, speedMps: 4.2,  range: 6,   attackMs: 900,  riot: false, preferredRange: 4,  minTier: 2, maxTier: 5, isSuicide: true, chainBlastM: 8 },
-  shield:     { kind: "shield",     code: "盾衛", name: "重裝盾衛",     hp: 120, armor: 85,  dmg: 10, speedMps: 1.7,  range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,  minTier: 3, maxTier: 6 },
-  grenadier:  { kind: "grenadier",  code: "擲彈", name: "擲彈兵",       hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9,  range: 55,  attackMs: 2400, riot: false, preferredRange: 30, minTier: 3, maxTier: 6, splashM: 9 },
-  jammer:     { kind: "jammer",     code: "干擾", name: "電磁干擾兵",   hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2,  range: 48,  attackMs: 1750, riot: false, preferredRange: 24, minTier: 3, maxTier: 6, isJammer: true },
-  fpv_drone:  { kind: "fpv_drone",  code: "自爆機", name: "FPV 自殺無人機", hp: 42, armor: 5, dmg: 38, speedMps: 5.8, range: 5.5, attackMs: 800, riot: false, preferredRange: 3.5, minTier: 2, maxTier: 6, isFlying: true, isSuicide: true, splashM: 6 },
-  stealth:    { kind: "stealth",    code: "隱匿", name: "光學迷彩特勤", hp: 82,  armor: 25,  dmg: 19, speedMps: 3.4,  range: 42,  attackMs: 1150, riot: false, preferredRange: 14, minTier: 3, maxTier: 6, isStealth: true },
-  flamer:     { kind: "flamer",     code: "噴火", name: "噴火重裝兵",   hp: 135, armor: 95,  dmg: 20, speedMps: 1.85, range: 20,  attackMs: 1100, riot: false, preferredRange: 8,  minTier: 4, maxTier: 7, isFlamer: true },
-  sniper:     { kind: "sniper",     code: "狙擊", name: "戰術狙擊手",   hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4,  range: 110, attackMs: 2600, riot: false, preferredRange: 52, minTier: 4, maxTier: 7 },
-  heavy_mg:   { kind: "heavy_mg",   code: "重機", name: "重型機槍兵",   hp: 155, armor: 120, dmg: 13, speedMps: 1.35, range: 68,  attackMs: 780,  riot: false, preferredRange: 28, minTier: 4, maxTier: 7 },
-  commando:   { kind: "commando",   code: "精銳", name: "精銳突擊兵",   hp: 110, armor: 55,  dmg: 14, speedMps: 2.6,  range: 55,  attackMs: 1300, riot: false, preferredRange: 18, minTier: 4, maxTier: 7 },
-  juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸", hp: 260, armor: 240, dmg: 16, speedMps: 1.15, range: 52,  attackMs: 680,  riot: false, preferredRange: 16, minTier: 5, maxTier: 7, isJuggernaut: true },
+  grunt:      { kind: "grunt",      code: "突擊",   name: "突擊步槍兵",     hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3,  range: 65,  attackMs: 1450, riot: false, preferredRange: 24,  minTier: 1, maxTier: 4 },
+  rusher:     { kind: "rusher",     code: "衝鋒",   name: "衝鋒突擊手",     hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6,  range: 26,  attackMs: 1050, riot: false, preferredRange: 8,   minTier: 1, maxTier: 4 },
+  drone:      { kind: "drone",      code: "飛蜂",   name: "偵察無人機",     hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4,  range: 55,  attackMs: 1150, riot: false, preferredRange: 22,  minTier: 1, maxTier: 4, isFlying: true },
+  flanker:    { kind: "flanker",    code: "側襲",   name: "側翼獵手",       hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1,  range: 35,  attackMs: 1200, riot: false, preferredRange: 14,  minTier: 2, maxTier: 5 },
+  medic:      { kind: "medic",      code: "醫護",   name: "戰地醫護兵",     hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1,  range: 40,  attackMs: 1600, riot: false, preferredRange: 22,  minTier: 2, maxTier: 5, nextHealAt: 0 },
+  berserker:  { kind: "berserker",  code: "狂戰",   name: "雙持狂戰士",     hp: 105, armor: 25,  dmg: 17, speedMps: 4.1,  range: 18,  attackMs: 850,  riot: false, preferredRange: 6,   minTier: 2, maxTier: 5 },
+  wardog:     { kind: "wardog",     code: "戰犬",   name: "機械戰犬",       hp: 75,  armor: 35,  dmg: 15, speedMps: 4.6,  range: 12,  attackMs: 820,  riot: false, preferredRange: 5,   minTier: 2, maxTier: 5, isLow: true, isZigzag: true },
+  bomber:     { kind: "bomber",     code: "爆衝",   name: "爆裂衝鋒兵",     hp: 88,  armor: 15,  dmg: 42, speedMps: 4.2,  range: 6,   attackMs: 900,  riot: false, preferredRange: 4,   minTier: 2, maxTier: 5, isSuicide: true, chainBlastM: 8 },
+  shield:     { kind: "shield",     code: "盾衛",   name: "重裝盾衛",       hp: 120, armor: 85,  dmg: 10, speedMps: 1.7,  range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,   minTier: 3, maxTier: 6 },
+  grenadier:  { kind: "grenadier",  code: "擲彈",   name: "擲彈兵",         hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9,  range: 55,  attackMs: 2400, riot: false, preferredRange: 30,  minTier: 3, maxTier: 6, splashM: 9 },
+  jammer:     { kind: "jammer",     code: "干擾",   name: "電磁干擾兵",     hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2,  range: 48,  attackMs: 1750, riot: false, preferredRange: 24,  minTier: 3, maxTier: 6, isJammer: true },
+  fpv_drone:  { kind: "fpv_drone",  code: "自爆機", name: "FPV 自殺無人機", hp: 42,  armor: 5,   dmg: 38, speedMps: 5.8,  range: 5.5, attackMs: 800,  riot: false, preferredRange: 3.5, minTier: 2, maxTier: 6, isFlying: true, isSuicide: true, splashM: 6 },
+  stealth:    { kind: "stealth",    code: "隱匿",   name: "光學迷彩特勤",   hp: 82,  armor: 25,  dmg: 19, speedMps: 3.4,  range: 42,  attackMs: 1150, riot: false, preferredRange: 14,  minTier: 3, maxTier: 6, isStealth: true },
+  flamer:     { kind: "flamer",     code: "噴火",   name: "噴火重裝兵",     hp: 135, armor: 95,  dmg: 20, speedMps: 1.85, range: 20,  attackMs: 1100, riot: false, preferredRange: 8,   minTier: 4, maxTier: 7, isFlamer: true },
+  sniper:     { kind: "sniper",     code: "狙擊",   name: "戰術狙擊手",     hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4,  range: 110, attackMs: 2600, riot: false, preferredRange: 52,  minTier: 4, maxTier: 7 },
+  heavy_mg:   { kind: "heavy_mg",   code: "重機",   name: "重型機槍兵",     hp: 155, armor: 120, dmg: 13, speedMps: 1.35, range: 68,  attackMs: 780,  riot: false, preferredRange: 28,  minTier: 4, maxTier: 7 },
+  commando:   { kind: "commando",   code: "精銳",   name: "精銳突擊兵",     hp: 110, armor: 55,  dmg: 14, speedMps: 2.6,  range: 55,  attackMs: 1300, riot: false, preferredRange: 18,  minTier: 4, maxTier: 7 },
+  juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸",     hp: 260, armor: 240, dmg: 16, speedMps: 1.15, range: 52,  attackMs: 680,  riot: false, preferredRange: 16,  minTier: 5, maxTier: 7, isJuggernaut: true },
 };
 
 export function rollTierInRange(lo, hi, decay = 0.58) {
@@ -120,14 +121,18 @@ export function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, tea
     isLow: Boolean(base.isLow), isZigzag: Boolean(base.isZigzag),
     isSuicide: Boolean(base.isSuicide), chainBlastM: base.chainBlastM || 0,
     isStealth: Boolean(base.isStealth), isJuggernaut: Boolean(base.isJuggernaut),
-    strafeDir: Math.random() < 0.5 ? 1 : -1, nextStrafeAt: now + (base.isZigzag ? 1200 : 2200) + Math.random() * 1400,
-    nextAttackAt: now + 1200 + Math.random() * 1000, lastAttackAt: 0, splashM: base.splashM || 0,
+    nextHealAt: 0,
+    strafeDir: Math.random() < 0.5 ? 1 : -1,
+    nextStrafeAt: now + (base.isZigzag ? 1200 : 2200) + Math.random() * 1400,
+    nextAttackAt: now + 1200 + Math.random() * 1000,
+    lastAttackAt: 0, splashM: base.splashM || 0,
     stunUntil: 0, aggroUid: "", aggroUntil: 0, isBoss: false,
   };
 }
 
 export function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now) {
-  const isHell = difficulty === "hell", isHard = difficulty === "hard";
+  const isHell = difficulty === "hell";
+  const isHard = difficulty === "hard";
   const tier = isHell ? rollTierInRange(6, 7, 0.55) : (isHard ? rollTierInRange(5, 7, 0.55) : rollTierInRange(5, 6, 0.40));
   const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[5];
   const refTm = ENEMY_TIER_MULT[5];
@@ -220,13 +225,17 @@ export function rescaleMobsForTeamCount(mobs, oldCount, newCount) {
     if (!m || m.hp <= 0) return;
     m.maxHp = Math.round((m.maxHp || m.hp) * ratio);
     m.hp = Math.min(m.maxHp, Math.round(m.hp * ratio));
-    if (m.maxArmor > 0) { m.maxArmor = Math.round(m.maxArmor * ratio); m.armor = Math.min(m.maxArmor, Math.round((m.armor || 0) * ratio)); }
+    if (m.maxArmor > 0) {
+      m.maxArmor = Math.round(m.maxArmor * ratio);
+      m.armor = Math.min(m.maxArmor, Math.round((m.armor || 0) * ratio));
+    }
   });
 }
 
 export function recordMobAggro(mob, attackerUid, now = Date.now()) {
   if (!mob || !attackerUid) return;
-  mob.aggroUid = attackerUid; mob.aggroUntil = now + 7000;
+  mob.aggroUid = attackerUid;
+  mob.aggroUntil = now + 7000;
 }
 
 export function selectMobTarget(mob, aliveTargets, now = Date.now()) {
@@ -235,21 +244,29 @@ export function selectMobTarget(mob, aliveTargets, now = Date.now()) {
     const aggroTgt = aliveTargets.find((t) => t.uid === mob.aggroUid);
     if (aggroTgt) return { target: aggroTgt, dist: distMeters(mob.lat, mob.lng, aggroTgt.lat, aggroTgt.lng) };
   }
-  let best = null, bestDist = Infinity;
+  let best = null;
+  let bestDist = Infinity;
   for (const t of aliveTargets) {
     const d = distMeters(mob.lat, mob.lng, t.lat, t.lng);
-    if (d < bestDist) { bestDist = d; best = t; }
+    if (d < bestDist) {
+      bestDist = d;
+      best = t;
+    }
   }
   return best ? { target: best, dist: bestDist } : null;
 }
 
 export function stepMedicHeal(mob, allMobs, now = Date.now()) {
   if (!mob || mob.kind !== "medic" || now < (mob.nextHealAt || 0)) return null;
-  let target = null, lowestRatio = 0.85;
+  let target = null;
+  let lowestRatio = 0.85;
   for (const m of allMobs) {
     if (!m || m.hp <= 0 || m.id === mob.id) continue;
     const ratio = m.hp / Math.max(1, m.maxHp || 100);
-    if (ratio < lowestRatio) { lowestRatio = ratio; target = m; }
+    if (ratio < lowestRatio) {
+      lowestRatio = ratio;
+      target = m;
+    }
   }
   if (!target) return null;
   const rawAmt = Math.round(Math.max(18, (target.maxHp || 100) * 0.16));
@@ -269,7 +286,7 @@ function isInsideSiteBounds(pos, site, airdropTriggerM = 50, siteTriggerM = 80) 
   return distMeters(site.lat, site.lng, pos.lat, pos.lng) <= maxR - 4;
 }
 
-// ── V11 戶外建築後方掩護點解析（室內爬樓梯統一交由 dungeon.js 控制，不在此處覆寫 floor） ──
+// ── 戶外建築後方掩護點解析（室內爬樓梯統一交由 dungeon.js 控制，不在此處覆寫 floor） ──
 function resolveNavGoal(mob, tgt, curDist, now, isIndoorMode) {
   if (!isIndoorMode) {
     const lowHp = (mob.hp || 100) < (mob.maxHp || 100) * 0.35;
@@ -300,9 +317,10 @@ function resolveNavGoal(mob, tgt, curDist, now, isIndoorMode) {
   return { lat: tgt.lat, lng: tgt.lng, dist: curDist, usingCover: false };
 }
 
-// ── V11 強化版敵軍移動：支援 opts.isIndoor、射程保底防卡死、近距防左搖右晃 ──
+// ── 強化版敵軍移動：支援 opts.isIndoor、射程保底防卡死、近距防左搖右晃 ──
 export function stepMobMovement(mob, tgt, dist, site, now, dt, opts = null) {
   if (!mob || !tgt) return;
+  if (!Number.isFinite(mob.lat) || !Number.isFinite(mob.lng) || !Number.isFinite(tgt.lat) || !Number.isFinite(tgt.lng)) return;
   const safeDt = clamp(Number(dt) || 0.016, 0.001, 0.12);
 
   if (!Number.isFinite(mob.nextAttackAt) || mob.nextAttackAt > now + 15000) {
@@ -443,6 +461,7 @@ export function stepSpecialMobBehaviors(state, now, hooks = {}) {
   const playerProtected = Boolean(state.shieldOn || state.vehicleShieldOn || now < (state.forcedShieldUntil || 0));
   const isIndoor = state?.aiMode === "indoor";
   const playerFloor = Math.round(Number(state?.floor ?? 1));
+  const hasPlayerCoord = Number.isFinite(state?.lat) && Number.isFinite(state?.lng);
 
   for (const mob of mobs) {
     if (!mob) continue;
@@ -452,21 +471,25 @@ export function stepSpecialMobBehaviors(state, now, hooks = {}) {
       mob._chainBlasted = true;
       hooks.playTone?.("explosion");
       let hitCount = 0;
-      mobs.forEach((other) => {
-        if (!other || other.id === mob.id || other.hp <= 0) return;
-        if (isIndoor && Math.round(Number(other.floor ?? 1)) !== mobFloor) return;
-        const d = distMeters(mob.lat, mob.lng, other.lat, other.lng);
-        if (d <= mob.chainBlastM) {
-          other.hp = Math.max(0, other.hp - 65);
-          hitCount += 1;
-        }
-      });
-      if (hitCount > 0) hooks.showToast?.(`💥 爆裂衝鋒兵殉爆！連鎖重創周圍 ${hitCount} 名敵軍！`, 2000);
+      if (Number.isFinite(mob.lat) && Number.isFinite(mob.lng)) {
+        mobs.forEach((other) => {
+          if (!other || other.id === mob.id || other.hp <= 0) return;
+          if (!Number.isFinite(other.lat) || !Number.isFinite(other.lng)) return;
+          if (isIndoor && Math.round(Number(other.floor ?? 1)) !== mobFloor) return;
+          const d = distMeters(mob.lat, mob.lng, other.lat, other.lng);
+          if (d <= mob.chainBlastM) {
+            other.hp = Math.max(0, other.hp - 65);
+            hitCount += 1;
+          }
+        });
+      }
+      if (hitCount > 0) hooks.showToast?.(`爆裂衝鋒兵殉爆！連鎖重創周圍 ${hitCount} 名敵軍！`, 2000);
       continue;
     }
 
     // 自爆毒屍 (isBloater) 由 zombie_mode.js 的 stepZombieBehaviors 專屬處理；室內嚴格限定同樓層觸發自爆
-    if (mob.hp > 0 && mob.isSuicide && !mob.isBloater && playerAlive && !playerProtected && now >= (mob.stunUntil || 0)) {
+    if (mob.hp > 0 && mob.isSuicide && !mob.isBloater && playerAlive && !playerProtected && hasPlayerCoord && now >= (mob.stunUntil || 0)) {
+      if (!Number.isFinite(mob.lat) || !Number.isFinite(mob.lng)) continue;
       if (isIndoor && mobFloor !== playerFloor) continue;
       const d = distMeters(mob.lat, mob.lng, state.lat, state.lng);
       const triggerR = Math.max(mob.range || 5.5, 4.5);
@@ -483,11 +506,19 @@ export function stepSpecialMobBehaviors(state, now, hooks = {}) {
 export function serializeMobs(mobs) {
   return (mobs || []).filter((m) => m && m.hp > 0).map((m) => ({
     id: m.id, kind: m.kind, code: m.code, name: m.name, tier: m.tier || 1,
-    lat: Number(m.lat.toFixed(6)), lng: Number(m.lng.toFixed(6)), floor: m.floor || 1,
-    heading: Math.round(m.heading || 0), hp: Math.round(m.hp), maxHp: Math.round(m.maxHp || m.hp),
-    armor: Math.round(m.armor || 0), maxArmor: Math.round(m.maxArmor || 0),
-    riot: Boolean(m.riot), isBoss: Boolean(m.isBoss), enraged: Boolean(m.enraged),
-    chargeEndAt: m.chargeEndAt || 0, stunUntil: m.stunUntil || 0,
+    lat: Number((Number(m.lat) || 0).toFixed(6)),
+    lng: Number((Number(m.lng) || 0).toFixed(6)),
+    floor: m.floor || 1,
+    heading: Math.round(m.heading || 0),
+    hp: Math.round(m.hp),
+    maxHp: Math.round(m.maxHp || m.hp),
+    armor: Math.round(m.armor || 0),
+    maxArmor: Math.round(m.maxArmor || 0),
+    riot: Boolean(m.riot),
+    isBoss: Boolean(m.isBoss),
+    enraged: Boolean(m.enraged),
+    chargeEndAt: m.chargeEndAt || 0,
+    stunUntil: m.stunUntil || 0,
   }));
 }
 
@@ -495,7 +526,26 @@ export function deserializeMobs(rawList, prevList = []) {
   const prevMap = new Map((prevList || []).map((m) => [m.id, m]));
   return (rawList || []).map((r) => {
     const prev = prevMap.get(r.id);
-    return { ...r, facing: typeof r.heading === "number" ? r.heading : 0, riotActive: Boolean(r.riot), lastAttackAt: prev?.lastAttackAt || 0, dispLat: prev ? prev.dispLat : r.lat, dispLng: prev ? prev.dispLng : r.lng };
+    const arch = MOB_ARCHETYPES[r.kind] || null;
+    const isZombie = Boolean(prev?.isZombie || String(r.kind || "").startsWith("z_"));
+    return {
+      ...r,
+      appearance: prev?.appearance || (!r.isBoss && !isZombie ? generateAppearanceFromSeed(r.id) : undefined),
+      facing: typeof r.heading === "number" ? r.heading : 0,
+      riotActive: Boolean(r.riot),
+      isFlying: Boolean(prev?.isFlying ?? arch?.isFlying),
+      isLow: Boolean(prev?.isLow ?? arch?.isLow),
+      isStealth: Boolean(prev?.isStealth ?? arch?.isStealth),
+      isJuggernaut: Boolean(prev?.isJuggernaut ?? arch?.isJuggernaut),
+      isJammer: Boolean(prev?.isJammer ?? arch?.isJammer),
+      isFlamer: Boolean(prev?.isFlamer ?? arch?.isFlamer),
+      isSuicide: Boolean(prev?.isSuicide ?? arch?.isSuicide),
+      isZombie,
+      isBloater: Boolean(prev?.isBloater || r.kind === "z_bloater"),
+      lastAttackAt: prev?.lastAttackAt || 0,
+      dispLat: prev ? prev.dispLat : r.lat,
+      dispLng: prev ? prev.dispLng : r.lng,
+    };
   });
 }
 
@@ -504,8 +554,15 @@ export function rollRandomDropItems(minCount = 1, maxCount = 2) {
   const count = minCount + Math.floor(Math.random() * Math.max(1, maxCount - minCount + 1));
   const out = [];
   for (let i = 0; i < count; i++) {
-    let roll = Math.random() * totalW, picked = DUNGEON_DROP_POOL[0];
-    for (const item of DUNGEON_DROP_POOL) { roll -= item.weight; if (roll <= 0) { picked = item; break; } }
+    let roll = Math.random() * totalW;
+    let picked = DUNGEON_DROP_POOL[0];
+    for (const item of DUNGEON_DROP_POOL) {
+      roll -= item.weight;
+      if (roll <= 0) {
+        picked = item;
+        break;
+      }
+    }
     out.push({ id: picked.id, name: picked.name, icon: picked.icon });
   }
   return out;
