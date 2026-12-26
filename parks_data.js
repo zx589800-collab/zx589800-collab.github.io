@@ -1,28 +1,33 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 全台 33 大公園、外層公園優先 OSM 貼邊、5 處座標校正與恆春石牌公園 (parks_data.js)
-// 更新：
-// 1. 升級 fetchOneSiteExactPolygon：體育館／廣場位於公園內時，強制優先包覆外層整座公園多邊形
-// 2. 校正中正紀念堂園區、新莊運動公園、苗栗經國路體育場、宜蘭中興文創與恆春石牌公園（猴洞山）5 處座標
-// 3. 升級快取鍵（fixed7 / v11_4 / v11_3）自動清掉舊的自由廣場小框與棒球場子區塊快取
+// GLOBAL AR HUNT V11.5 - 全台 33 大公園、外層公園優先 OSM 貼邊、都市鋪裝道路取點與軍區／水域／山區排除模組 (parks_data.js)
+// 1. 全版本對齊 V11.5，快取鍵升級至 v11_5，零 Emoji 與零外部遊戲名稱
+// 2. 強化 refreshNearbyRoads 與 pickRoadsidePoint：
+//    - Overpass 嚴格限定都市鋪裝道路（排除步道／泥土路／山路／隧道／橋樑／私人或軍區管制道路）
+//    - 同步掃描並快取軍事管制區、水域／海岸線／河川與山區／懸崖／採石場排除區 (isUnsafeTerrain)
+//    - OSRM 備援改用 driving 路徑且距離門檻 ≤ 90m，避免將點位吸往登山步道或海上
+//    - pickRoadsidePoint(..., { requireRoad: true }) 無已驗證都市道路點時嚴格回傳 null，杜絕登入盲刷與不安全地形生成
+// 3. 完整保留全台 33 大公園、外層公園優先包覆、5 處座標校正、固定喪屍／視窗多邊形快取與 Photon 備援
 // ==========================================================
-import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=9.0";
+import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=11.5";
 
-const OSM_CACHE_KEY = "ar_osm_parks_cache_v11_parks_fixed7";
-const ZOMBIE_POLY_CACHE_KEY = "ar_osm_zombie_polys_v11_4";
-const LARGE_POLY_CACHE_KEY = "ar_osm_large_polys_v11_3";
+const OSM_CACHE_KEY = "ar_osm_parks_cache_v11_5";
+const ZOMBIE_POLY_CACHE_KEY = "ar_osm_zombie_polys_v11_5";
+const LARGE_POLY_CACHE_KEY = "ar_osm_large_polys_v11_5";
 const OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const POLY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const POLY_RETRY_COOLDOWN_MS = 120 * 1000;
 const OSM_RESCAN_MOVE_M = 350;
 const FAIL_COOLDOWN_MS = 60 * 1000;
+const ROAD_FAIL_COOLDOWN_MS = 30 * 1000;
 const SMALL_PARK_SCAN_M = 2000;
 const LARGE_PARK_SCAN_M = 10000;
 const SMALL_DEDUP_M = 140;
 const MILITARY_EXCLUSION_M = 280;
 
-const ROAD_SCAN_M = 220;
+const ROAD_SCAN_M = 280;
 const ROAD_RESCAN_MOVE_M = 120;
 const ROAD_CACHE_TTL_MS = 5 * 60 * 1000;
+const OSRM_MAX_SNAP_DIST_M = 90;
 
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
@@ -32,26 +37,39 @@ const OVERPASS_ENDPOINTS = [
 ];
 const PHOTON_SEARCH_ENDPOINT = "https://photon.komoot.io/api/";
 const PHOTON_REVERSE_ENDPOINT = "https://photon.komoot.io/reverse";
-const OSRM_NEAREST_ENDPOINT = "https://router.project-osrm.org/nearest/v1/foot/";
+const OSRM_DRIVING_NEAREST_ENDPOINT = "https://router.project-osrm.org/nearest/v1/driving/";
 
 const MOUNTAIN_PARK_RE = /國家公園|山脈|登山|步道|森林遊樂區|保護區|國家風景區|national\s*park|mountain/i;
 const MILITARY_RE = /營區|軍營|軍事|基地|部隊|指揮部|憲兵|空軍|海軍|陸軍|聯勤|彈藥庫|military|barracks|airfield/i;
 const COMMUNITY_HALL_RE = /活動中心|聚會所|集會所|里民|社區中心|文化館|體育館/i;
 const PHOTON_NOISE_RE = /停車場|停車|公車|客運|車站|轉運站|站$|路$|街$|巷$|弄$|號$|診所|藥局|超商|飯店|旅館|民宿|餐廳|咖啡|銀行|郵局|國小|國中|高中|大學|幼稚園|幼兒園/i;
 
+const URBAN_PAVED_HIGHWAYS = new Set([
+  "residential",
+  "tertiary",
+  "secondary",
+  "primary",
+  "unclassified",
+  "living_street",
+  "pedestrian",
+  "service",
+]);
+const UNPAVED_SURFACE_RE = /^(unpaved|dirt|gravel|grass|mud|sand|ground|earth|woodchips|rock|pebblestone|compacted|fine_gravel)$/i;
+const RESTRICTED_ACCESS_RE = /^(private|no|military|forestry|agricultural)$/i;
+
 // 固定喪屍清剿據點排除清單（已校正中正紀念堂／新莊運動公園／苗栗體育場／中興文創／恆春石牌公園）
 const FIXED_ZOMBIE_SITE_RE = /德興運動場|德興運動公園|德興體育場|花蓮縣立體育場|花蓮縣文化局|文化局廣場|東大門夜市|自由廣場|中正紀念堂|台北流行音樂中心|新北市市民廣場|新莊體育|新莊運動公園|桃園藝文廣場|桃園市立田徑場|新竹市立體育場|新竹縣體育場|苗栗縣立體育場|台中市民廣場|文心森林公園|彰化縣立體育場|南投縣立體育場|斗六體育場|膨鼠森林公園|嘉義市立體育場|台南市立體育場|高雄市文化中心|高雄國家體育場|世運主場館|屏東縣立體育場|恆春古城|石牌公園|猴洞山|中興文化創意園區|鐵花村/i;
 const FIXED_ZOMBIE_EXCLUSION_ZONES = [
   { lat: 25.1306, lng: 121.7443, radiusM: 180 }, // 基隆文化／海洋廣場
-  { lat: 25.0357, lng: 121.5202, radiusM: 320 }, // 中正紀念堂園區（已校正至整座園區中心）
+  { lat: 25.0357, lng: 121.5202, radiusM: 320 }, // 中正紀念堂園區
   { lat: 25.0525, lng: 121.5987, radiusM: 200 }, // 台北流行音樂中心
   { lat: 25.0135, lng: 121.4648, radiusM: 180 }, // 新北市市民廣場（板橋）
-  { lat: 25.0414, lng: 121.4488, radiusM: 320 }, // 新莊運動公園（已校正至整座公園中心）
+  { lat: 25.0414, lng: 121.4488, radiusM: 320 }, // 新莊運動公園
   { lat: 25.0165, lng: 121.3005, radiusM: 200 }, // 桃園藝文廣場
   { lat: 24.9935, lng: 121.3248, radiusM: 220 }, // 桃園市立田徑場
   { lat: 24.8010, lng: 120.9818, radiusM: 160 }, // 新竹市立體育場
   { lat: 24.8211, lng: 121.0185, radiusM: 220 }, // 新竹縣體育場
-  { lat: 24.5772, lng: 120.8414, radiusM: 240 }, // 苗栗縣立體育場（經國路正址・已校正）
+  { lat: 24.5772, lng: 120.8414, radiusM: 240 }, // 苗栗縣立體育場（經國路正址）
   { lat: 24.1501, lng: 120.6636, radiusM: 190 }, // 台中市民廣場
   { lat: 24.1458, lng: 120.6443, radiusM: 220 }, // 台中文心森林公園
   { lat: 24.0694, lng: 120.5567, radiusM: 220 }, // 彰化縣立體育場
@@ -62,8 +80,8 @@ const FIXED_ZOMBIE_EXCLUSION_ZONES = [
   { lat: 22.6270, lng: 120.3175, radiusM: 200 }, // 高雄市文化中心
   { lat: 22.7029, lng: 120.2949, radiusM: 260 }, // 高雄國家體育場
   { lat: 22.6752, lng: 120.4932, radiusM: 220 }, // 屏東縣立體育場／屏東公園
-  { lat: 22.0042, lng: 120.7428, radiusM: 180 }, // 恆春石牌公園／猴洞山（已校正）
-  { lat: 24.6943, lng: 121.7715, radiusM: 240 }, // 宜蘭中興文創園區（已校正）
+  { lat: 22.0042, lng: 120.7428, radiusM: 180 }, // 恆春石牌公園／猴洞山
+  { lat: 24.6943, lng: 121.7715, radiusM: 240 }, // 宜蘭中興文創園區
   { lat: 22.7517, lng: 121.1466, radiusM: 190 }, // 台東鐵花村草坪
   { lat: 23.9888, lng: 121.6296, radiusM: 200 }, // 花蓮縣文化局廣場
   { lat: 24.0033, lng: 121.5835, radiusM: 380 }, // 花蓮德興運動場／運動公園
@@ -149,7 +167,8 @@ function makeApproxPolyFromBounds(cLat, cLng, bounds, fallbackRadiusM = 240) {
 
 function calcPolygonAreaM2(ring) {
   if (!Array.isArray(ring) || ring.length < 3) return 0;
-  const lat0 = ring[0][0], lng0 = ring[0][1];
+  const lat0 = ring[0][0];
+  const lng0 = ring[0][1];
   const cosLat = Math.cos((lat0 * Math.PI) / 180);
   let sum = 0;
   for (let i = 0; i < ring.length; i++) {
@@ -162,6 +181,32 @@ function calcPolygonAreaM2(ring) {
     sum += x1 * y2 - x2 * y1;
   }
   return Math.abs(sum) * 0.5;
+}
+
+function distPointToSegmentM(lat, lng, aLat, aLng, bLat, bLng) {
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  const ax = (aLng - lng) * 111320 * cosLat;
+  const ay = (aLat - lat) * 111320;
+  const bx = (bLng - lng) * 111320 * cosLat;
+  const by = (bLat - lat) * 111320;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq > 1e-6 ? clamp(-(ax * dx + ay * dy) / lenSq, 0, 1) : 0;
+  return Math.hypot(ax + t * dx, ay + t * dy);
+}
+
+function isPointNearPolyline(lat, lng, pts, maxDistM, closed = false) {
+  if (!Array.isArray(pts) || pts.length < 2) return false;
+  const count = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < count; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    if (distPointToSegmentM(lat, lng, a[0], a[1], b[0], b[1]) <= maxDistM) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isPointInPolygon(lat, lng, ring) {
@@ -181,22 +226,11 @@ export function getDistanceToLargeParkBoundary(lat, lng, site) {
   const ring = site.polygon;
   if (Array.isArray(ring) && ring.length >= 3) {
     if (isPointInPolygon(lat, lng, ring)) return 0;
-    const cosLat = Math.cos((lat * Math.PI) / 180);
     let minD = Infinity;
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
       const b = ring[(i + 1) % ring.length];
-      const ax = (a[1] - lng) * 111320 * cosLat;
-      const ay = (a[0] - lat) * 111320;
-      const bx = (b[1] - lng) * 111320 * cosLat;
-      const by = (b[0] - lat) * 111320;
-      const dx = bx - ax;
-      const dy = by - ay;
-      const lenSq = dx * dx + dy * dy;
-      const t = lenSq > 1e-6 ? clamp(-(ax * dx + ay * dy) / lenSq, 0, 1) : 0;
-      const px = ax + t * dx;
-      const py = ay + t * dy;
-      const d = Math.hypot(px, py);
+      const d = distPointToSegmentM(lat, lng, a[0], a[1], b[0], b[1]);
       if (d < minD) minD = d;
     }
     return minD;
@@ -268,6 +302,13 @@ function extractElementPolygon(el) {
   return raw.length >= 3 ? simplifyRing(raw, 48) : [];
 }
 
+function isClosedGeometry(geom) {
+  if (!Array.isArray(geom) || geom.length < 4) return false;
+  const first = geom[0];
+  const last = geom[geom.length - 1];
+  return Math.abs(first.lat - last.lat) < 1e-5 && Math.abs(first.lon - last.lon) < 1e-5;
+}
+
 function mkLargePark(id, name, cLat, cLng, areaHa, rxM, ryM, rotDeg = 0) {
   const poly = makeApproxPoly(cLat, cLng, rxM, ryM, rotDeg);
   return {
@@ -326,8 +367,12 @@ export const FALLBACK_PARKS = [
 
 let osmSites = [];
 let militaryZones = [];
+// V11.5 地形排除區快取（水域／河川／海岸線／山區／懸崖／採石場）
+// 支援三種項目：{ type: "poly", ring, bufferM } | { type: "line", pts, bufferM } | { type: "point", lat, lng, radiusM }
+let terrainHazards = [];
 let lastOsmFetchMs = 0;
 let lastFailMs = 0;
+let lastRoadFailMs = 0;
 let lastOsmLat = null;
 let lastOsmLng = null;
 let osmFetching = false;
@@ -345,15 +390,43 @@ let roadPoints = [];
 let lastRoadFetchMs = 0;
 let lastRoadLat = null;
 let lastRoadLng = null;
-let roadFetching = false;
+let roadFetchPromise = null;
 
 export function getOsmSites() { return osmSites; }
 export function getOsmStatus() { return osmStatus; }
 export function getMilitaryZonesCount() { return militaryZones.length; }
 
 export function isNearMilitaryZone(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
   if (!Array.isArray(militaryZones) || militaryZones.length === 0) return false;
   return militaryZones.some((mz) => distMeters(lat, lng, mz.lat, mz.lng) <= MILITARY_EXCLUSION_M);
+}
+
+export function isUnsafeTerrain(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
+  if (isNearMilitaryZone(lat, lng)) return true;
+  if (!Array.isArray(terrainHazards) || terrainHazards.length === 0) return false;
+  for (const hz of terrainHazards) {
+    if (!hz) continue;
+    if (hz.type === "point") {
+      if (distMeters(lat, lng, hz.lat, hz.lng) <= (hz.radiusM || 60)) return true;
+    } else if (hz.type === "poly" && Array.isArray(hz.ring) && hz.ring.length >= 3) {
+      if (isPointInPolygon(lat, lng, hz.ring)) return true;
+      if ((hz.bufferM || 0) > 0 && isPointNearPolyline(lat, lng, hz.ring, hz.bufferM, true)) return true;
+    } else if (hz.type === "line" && Array.isArray(hz.pts) && hz.pts.length >= 2) {
+      if (isPointNearPolyline(lat, lng, hz.pts, hz.bufferM || 18, false)) return true;
+    }
+  }
+  return false;
+}
+
+export function hasVerifiedRoads(lat = null, lng = null) {
+  if (roadPoints.length === 0) return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
+  if (lastRoadLat != null && lastRoadLng != null && distMeters(lat, lng, lastRoadLat, lastRoadLng) > ROAD_SCAN_M * 1.4) {
+    return false;
+  }
+  return roadPoints.some((rp) => !isUnsafeTerrain(rp.lat, rp.lng));
 }
 
 function loadPolyMapCache(storageKey, targetMap) {
@@ -387,7 +460,6 @@ export function applyFixedZombiePolygons(sites) {
     if (cached && Array.isArray(cached.polygon) && cached.polygon.length >= 3) {
       s.polygon = cached.polygon;
       s.hasExactPoly = true;
-      // 若原座標不在多邊形內，對齊至多邊形幾何中心，避免圖釘落在外圍
       if (
         Number.isFinite(cached.lat) && Number.isFinite(cached.lng)
         && !isPointInPolygon(s.lat, s.lng, cached.polygon)
@@ -502,7 +574,6 @@ async function fetchOneSiteExactPolygon(site, isLargePark = false) {
 
   if (candidates.length === 0) return false;
 
-  // 固定喪屍據點：若存在包覆該座標且面積 >= 1.5 公頃的外層整座公園／園區，直接從外層公園候選中擇優，杜絕只包裡面的單一體育館或小廣場
   let pool = candidates;
   if (!isLargePark) {
     const enclosingOuterParks = candidates.filter((c) => c.containsPoint && c.isOuter && c.areaM2 >= 15000);
@@ -562,7 +633,7 @@ async function fetchOneSiteExactPolygon(site, isLargePark = false) {
 }
 
 export async function refreshFixedZombiePolygons(sites, lat, lng, onUpdated = null) {
-  if (!Array.isArray(sites) || typeof lat !== "number" || typeof lng !== "number") return;
+  if (!Array.isArray(sites) || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
   applyFixedZombiePolygons(sites);
   if (fixedZombiePolyFetching || viewportPolyFetching) return;
   if (Date.now() - lastFailMs < FAIL_COOLDOWN_MS) return;
@@ -654,6 +725,7 @@ export function loadOsmCache() {
     const mergedLarges = mergeLargeWithFallbacks(cachedLarges);
     osmSites = [...mergedLarges, ...cachedSmalls];
     militaryZones = Array.isArray(parsed.militaryZones) ? parsed.militaryZones : [];
+    terrainHazards = Array.isArray(parsed.terrainHazards) ? parsed.terrainHazards : [];
     lastOsmFetchMs = parsed.ts;
     lastOsmLat = parsed.lat;
     lastOsmLng = parsed.lng;
@@ -663,47 +735,50 @@ export function loadOsmCache() {
 
 function saveOsmCache(lat, lng, sites, milZones) {
   try {
-    localStorage.setItem(OSM_CACHE_KEY, JSON.stringify({ ts: Date.now(), lat, lng, sites, militaryZones: milZones }));
+    const compactHazards = terrainHazards.slice(0, 60);
+    localStorage.setItem(OSM_CACHE_KEY, JSON.stringify({
+      ts: Date.now(),
+      lat,
+      lng,
+      sites,
+      militaryZones: milZones,
+      terrainHazards: compactHazards,
+    }));
   } catch (_) {}
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { method: "GET", signal: ctrl.signal });
+    if (!resp.ok) return { ok: false, status: resp.status, data: null };
+    const data = await resp.json();
+    return { ok: true, status: resp.status, data };
+  } catch (e) {
+    return { ok: false, status: 0, err: e?.name === "AbortError" ? "逾時" : "限流/斷線", data: null };
+  } finally {
+    clearTimeout(tid);
+  }
 }
 
 async function fetchOverpassJson(query, timeoutMs = 10000) {
   lastHttpErr = "";
   const encoded = encodeURIComponent(query);
   for (const url of OVERPASS_ENDPOINTS) {
-    try {
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), timeoutMs);
-      const resp = await fetch(`${url}?data=${encoded}`, {
-        method: "GET",
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      if (!resp.ok) {
-        lastHttpErr = `HTTP ${resp.status}`;
-        continue;
-      }
-      const data = await resp.json();
-      if (data && Array.isArray(data.elements)) return data;
-    } catch (e) {
-      lastHttpErr = e?.name === "AbortError" ? "逾時" : "限流/斷線";
+    const res = await fetchJsonWithTimeout(`${url}?data=${encoded}`, timeoutMs);
+    if (!res.ok) {
+      lastHttpErr = res.status ? `HTTP ${res.status}` : (res.err || "限流/斷線");
+      continue;
     }
+    if (res.data && Array.isArray(res.data.elements)) return res.data;
   }
   return null;
 }
 
 async function fetchPhotonUrl(url) {
-  try {
-    const ctrl = new AbortController();
-    const tid = setTimeout(() => ctrl.abort(), 7500);
-    const resp = await fetch(url, { method: "GET", signal: ctrl.signal });
-    clearTimeout(tid);
-    if (!resp.ok) return [];
-    const data = await resp.json();
-    return Array.isArray(data?.features) ? data.features : [];
-  } catch (_) {
-    return [];
-  }
+  const res = await fetchJsonWithTimeout(url, 7500);
+  return res.ok && Array.isArray(res.data?.features) ? res.data.features : [];
 }
 
 async function fetchPhotonFallbackSites(lat, lng, initialLarge) {
@@ -777,125 +852,241 @@ async function fetchPhotonFallbackSites(lat, lng, initialLarge) {
   return rawSmall.slice(0, 28);
 }
 
+// ── V11.5 OSRM 備援改用 driving 路徑並嚴控吸附距離，防止吸往登山步道／河岸／海面 ──
 async function fetchOsrmRoadSamples(lat, lng) {
   const dirs = [0, 45, 90, 135, 180, 225, 270, 315];
   const jobs = dirs.map(async (deg) => {
-    const sampleDist = 28 + (deg % 90 === 0 ? 18 : 34);
+    const sampleDist = 34 + (deg % 90 === 0 ? 24 : 52);
     const pt = offsetLatLng(lat, lng, sampleDist, deg);
-    const ctrl = new AbortController();
-    const tid = setTimeout(() => ctrl.abort(), 4500);
-    try {
-      const resp = await fetch(`${OSRM_NEAREST_ENDPOINT}${pt.lng.toFixed(6)},${pt.lat.toFixed(6)}?number=1`, {
-        method: "GET",
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      if (!resp.ok) return null;
-      const data = await resp.json();
-      const loc = data?.waypoints?.[0]?.location;
-      if (!Array.isArray(loc) || loc.length < 2) return null;
-      const rLng = Number(loc[0]), rLat = Number(loc[1]);
-      if (distMeters(lat, lng, rLat, rLng) > 160) return null;
-      const pt2 = offsetLatLng(rLat, rLng, 12, normDeg(deg + 90));
-      let roadBear = normDeg(deg + 90);
-      try {
-        const resp2 = await fetch(`${OSRM_NEAREST_ENDPOINT}${pt2.lng.toFixed(6)},${pt2.lat.toFixed(6)}?number=1`);
-        if (resp2.ok) {
-          const d2 = await resp2.json();
-          const loc2 = d2?.waypoints?.[0]?.location;
-          if (Array.isArray(loc2) && distMeters(rLat, rLng, loc2[1], loc2[0]) >= 3) {
-            roadBear = bearingDeg(rLat, rLng, loc2[1], loc2[0]);
-          }
-        }
-      } catch (_) {}
-      return { lat: rLat, lng: rLng, bearing: roadBear };
-    } catch (_) {
-      clearTimeout(tid);
-      return null;
+    const res = await fetchJsonWithTimeout(
+      `${OSRM_DRIVING_NEAREST_ENDPOINT}${pt.lng.toFixed(6)},${pt.lat.toFixed(6)}?number=1`,
+      4200
+    );
+    if (!res.ok) return null;
+    const wp = res.data?.waypoints?.[0];
+    const loc = wp?.location;
+    if (!Array.isArray(loc) || loc.length < 2) return null;
+    if (Number.isFinite(wp.distance) && wp.distance > OSRM_MAX_SNAP_DIST_M) return null;
+    const rLng = Number(loc[0]);
+    const rLat = Number(loc[1]);
+    if (!Number.isFinite(rLat) || !Number.isFinite(rLng)) return null;
+    if (distMeters(lat, lng, rLat, rLng) > ROAD_SCAN_M) return null;
+    if (isUnsafeTerrain(rLat, rLng)) return null;
+
+    const pt2 = offsetLatLng(rLat, rLng, 14, normDeg(deg + 90));
+    let roadBear = normDeg(deg + 90);
+    const res2 = await fetchJsonWithTimeout(
+      `${OSRM_DRIVING_NEAREST_ENDPOINT}${pt2.lng.toFixed(6)},${pt2.lat.toFixed(6)}?number=1`,
+      3200
+    );
+    const loc2 = res2.ok ? res2.data?.waypoints?.[0]?.location : null;
+    if (Array.isArray(loc2) && distMeters(rLat, rLng, loc2[1], loc2[0]) >= 3) {
+      roadBear = bearingDeg(rLat, rLng, loc2[1], loc2[0]);
     }
+    return { lat: rLat, lng: rLng, bearing: roadBear, source: "osrm" };
   });
 
   const settled = await Promise.all(jobs);
   const out = [];
   for (const item of settled) {
     if (!item) continue;
-    if (out.some((p) => distMeters(p.lat, p.lng, item.lat, item.lng) < 10)) continue;
+    if (out.some((p) => distMeters(p.lat, p.lng, item.lat, item.lng) < 12)) continue;
     out.push(item);
   }
   return out;
 }
 
-export async function refreshNearbyRoads(lat, lng, force = false) {
-  if (typeof lat !== "number" || typeof lng !== "number") return roadPoints;
-  if (roadFetching) return roadPoints;
-  const now = Date.now();
-  if (!force && lastRoadLat != null && lastRoadLng != null && roadPoints.length >= 6) {
-    if (distMeters(lastRoadLat, lastRoadLng, lat, lng) < ROAD_RESCAN_MOVE_M && now - lastRoadFetchMs < ROAD_CACHE_TTL_MS) {
-      return roadPoints;
+function registerTerrainHazardFromElement(el, nextHazards, nextMilZones) {
+  const tags = el.tags || {};
+  const rawName = String(tags.name || tags["name:zh"] || "").trim();
+  const nat = String(tags.natural || "");
+  const ww = String(tags.waterway || "");
+  const lu = String(tags.landuse || "");
+
+  // 軍事區同步併入 militaryZones
+  if (lu === "military" || tags.military || MILITARY_RE.test(rawName)) {
+    const c = getElementCenter(el);
+    if (c && !nextMilZones.some((m) => distMeters(m.lat, m.lng, c.lat, c.lng) < 80)) {
+      nextMilZones.push({ lat: c.lat, lng: c.lng, name: rawName || "軍事管制區" });
     }
+    return;
   }
 
-  roadFetching = true;
-  try {
-    let collected = await fetchOsrmRoadSamples(lat, lng);
-
-    if (Date.now() - lastFailMs > FAIL_COOLDOWN_MS) {
-      const roadBbox = makeBboxStr(lat, lng, ROAD_SCAN_M);
-      const q = `[out:json][timeout:7][bbox:${roadBbox}];way["highway"~"^(residential|tertiary|secondary|primary|unclassified|living_street|service|pedestrian|footway)$"];out geom 40;`;
-      const data = await fetchOverpassJson(q, 6500);
-      if (data?.elements?.length) {
-        const segPts = [];
-        for (const el of data.elements) {
-          const geom = el.geometry;
-          if (!Array.isArray(geom) || geom.length < 2) continue;
-          for (let i = 0; i < geom.length - 1; i++) {
-            const a = geom[i], b = geom[i + 1];
-            const segLen = distMeters(a.lat, a.lon, b.lat, b.lon);
-            if (segLen < 6) continue;
-            const mLat = (a.lat + b.lat) / 2;
-            const mLng = (a.lon + b.lon) / 2;
-            const bear = bearingDeg(a.lat, a.lon, b.lat, b.lon);
-            segPts.push({ lat: mLat, lng: mLng, bearing: bear });
-            if (segPts.length >= 80) break;
-          }
-          if (segPts.length >= 80) break;
-        }
-        if (segPts.length >= 4) collected = segPts;
-      }
+  // 山峰／鞍部／火山等點狀地貌
+  if (el.type === "node" && /^(peak|saddle|cliff|volcano)$/.test(nat)) {
+    if (Number.isFinite(el.lat) && Number.isFinite(el.lon)) {
+      nextHazards.push({ type: "point", lat: el.lat, lng: el.lon, radiusM: nat === "cliff" ? 50 : 120 });
     }
+    return;
+  }
 
-    if (collected.length > 0) {
-      roadPoints = collected;
-      lastRoadFetchMs = Date.now();
-      lastRoadLat = lat;
-      lastRoadLng = lng;
+  // 水域／濕地／森林／採石場多邊形與海岸線／河川／懸崖線段
+  const isWater = /^(water|bay|wetland|mud|beach|sand)$/.test(nat) || lu === "reservoir" || lu === "basin";
+  const isCoastOrCliff = nat === "coastline" || nat === "cliff" || nat === "ridge" || nat === "scree";
+  const isWaterway = /^(river|canal|stream|dock|dam)$/.test(ww);
+  const isMountainLanduse = lu === "forest" || lu === "quarry";
+
+  if (!isWater && !isCoastOrCliff && !isWaterway && !isMountainLanduse) return;
+
+  if (el.type === "relation" || (Array.isArray(el.geometry) && isClosedGeometry(el.geometry) && !isWaterway && !isCoastOrCliff)) {
+    const poly = extractElementPolygon(el);
+    if (poly.length >= 3) {
+      nextHazards.push({
+        type: "poly",
+        ring: simplifyRing(poly, 32),
+        bufferM: isWater ? 14 : 10,
+      });
     }
-    return roadPoints;
-  } finally {
-    roadFetching = false;
+    return;
+  }
+
+  if (Array.isArray(el.geometry) && el.geometry.length >= 2) {
+    const pts = simplifyRing(
+      el.geometry.map((g) => [Number(g.lat.toFixed(6)), Number(g.lon.toFixed(6))]),
+      32
+    );
+    if (pts.length >= 2) {
+      nextHazards.push({
+        type: "line",
+        pts,
+        bufferM: isCoastOrCliff ? 36 : (ww === "river" || ww === "canal" ? 24 : 16),
+      });
+    }
   }
 }
 
-export function pickRoadsidePoint(lat, lng, minM = 20, maxM = 65, preferredHeading = null) {
+function isUrbanPavedRoadElement(el) {
+  if (!el || el.type !== "way" || !Array.isArray(el.geometry) || el.geometry.length < 2) return false;
+  const tags = el.tags || {};
+  const hw = String(tags.highway || "");
+  if (!URBAN_PAVED_HIGHWAYS.has(hw)) return false;
+  if (tags.access && RESTRICTED_ACCESS_RE.test(String(tags.access))) return false;
+  if (tags.surface && UNPAVED_SURFACE_RE.test(String(tags.surface))) return false;
+  if (tags.tunnel === "yes" || tags.bridge === "yes" || tags.indoor === "yes") return false;
+  if (tags.service === "parking_aisle" || tags.service === "driveway") return false;
+  const name = String(tags.name || "");
+  if (name && (MILITARY_RE.test(name) || MOUNTAIN_PARK_RE.test(name))) return false;
+  return true;
+}
+
+export function refreshNearbyRoads(lat, lng, force = false) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return Promise.resolve(roadPoints);
+  if (roadFetchPromise) return roadFetchPromise;
+  const now = Date.now();
+  if (!force && lastRoadLat != null && lastRoadLng != null && roadPoints.length >= 6) {
+    if (distMeters(lastRoadLat, lastRoadLng, lat, lng) < ROAD_RESCAN_MOVE_M && now - lastRoadFetchMs < ROAD_CACHE_TTL_MS) {
+      return Promise.resolve(roadPoints);
+    }
+  }
+
+  roadFetchPromise = (async () => {
+    try {
+      let overpassPts = [];
+
+      if (force || Date.now() - lastRoadFailMs > ROAD_FAIL_COOLDOWN_MS) {
+        const roadBbox = makeBboxStr(lat, lng, ROAD_SCAN_M);
+        const q = `[out:json][timeout:8][bbox:${roadBbox}];(`
+          + `way["highway"~"^(residential|tertiary|secondary|primary|unclassified|living_street|pedestrian|service)$"]["access"!~"^(private|no|military)$"]["surface"!~"^(unpaved|dirt|gravel|grass|mud|sand|ground|earth|woodchips)$"]["tunnel"!="yes"]["bridge"!="yes"];`
+          + `way["natural"~"^(water|coastline|bay|wetland|cliff|ridge|scree)$"];`
+          + `relation["natural"~"^(water|bay|wetland)$"];`
+          + `way["waterway"~"^(river|canal|stream|dock|dam)$"];`
+          + `node["natural"~"^(peak|saddle|cliff|volcano)$"];`
+          + `way["landuse"~"^(forest|quarry|military)$"];`
+          + `nwr["military"];`
+          + `);out geom 110;`;
+        const data = await fetchOverpassJson(q, 7500);
+        if (data?.elements?.length) {
+          lastRoadFailMs = 0;
+          const nextHazards = [];
+          const nextMil = militaryZones.slice();
+          const roadWays = [];
+
+          for (const el of data.elements) {
+            if (isUrbanPavedRoadElement(el)) {
+              roadWays.push(el);
+            } else {
+              registerTerrainHazardFromElement(el, nextHazards, nextMil);
+            }
+          }
+
+          if (nextHazards.length > 0 || roadWays.length > 0) {
+            terrainHazards = nextHazards.slice(0, 80);
+            militaryZones = nextMil;
+          }
+
+          const segPts = [];
+          for (const el of roadWays) {
+            const geom = el.geometry;
+            for (let i = 0; i < geom.length - 1; i++) {
+              const a = geom[i];
+              const b = geom[i + 1];
+              const segLen = distMeters(a.lat, a.lon, b.lat, b.lon);
+              if (segLen < 6) continue;
+              const mLat = (a.lat + b.lat) / 2;
+              const mLng = (a.lon + b.lon) / 2;
+              if (isUnsafeTerrain(mLat, mLng)) continue;
+              const bear = bearingDeg(a.lat, a.lon, b.lat, b.lon);
+              segPts.push({ lat: mLat, lng: mLng, bearing: bear, source: "overpass" });
+              if (segPts.length >= 100) break;
+            }
+            if (segPts.length >= 100) break;
+          }
+          overpassPts = segPts;
+        } else {
+          lastRoadFailMs = Date.now();
+        }
+      }
+
+      let collected = overpassPts;
+      if (collected.length < 4) {
+        const osrmPts = await fetchOsrmRoadSamples(lat, lng);
+        if (osrmPts.length > 0) {
+          collected = collected.length > 0 ? [...collected, ...osrmPts] : osrmPts;
+        }
+      }
+
+      if (collected.length > 0) {
+        roadPoints = collected;
+        lastRoadFetchMs = Date.now();
+        lastRoadLat = lat;
+        lastRoadLng = lng;
+      } else if (lastRoadLat != null && distMeters(lastRoadLat, lastRoadLng, lat, lng) > ROAD_SCAN_M * 1.5) {
+        // 玩家已遠離舊道路快取且新位置無任何合法都市鋪裝道路（如深山／海上／軍區），清空舊點避免誤用
+        roadPoints = [];
+        lastRoadFetchMs = Date.now();
+        lastRoadLat = lat;
+        lastRoadLng = lng;
+      }
+      return roadPoints;
+    } finally {
+      roadFetchPromise = null;
+    }
+  })();
+
+  return roadFetchPromise;
+}
+
+export function pickRoadsidePoint(lat, lng, minM = 20, maxM = 65, preferredHeading = null, opts = null) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const requireRoad = Boolean(opts && opts.requireRoad);
+
   if (roadPoints.length < 4 || (lastRoadLat != null && distMeters(lat, lng, lastRoadLat, lastRoadLng) > ROAD_RESCAN_MOVE_M)) {
     refreshNearbyRoads(lat, lng, false);
   }
 
-  let candidates = roadPoints.filter((rp) => {
+  const filterSafe = (lo, hi) => roadPoints.filter((rp) => {
     const d = distMeters(lat, lng, rp.lat, rp.lng);
-    return d >= minM && d <= maxM && !isNearMilitaryZone(rp.lat, rp.lng);
+    return d >= lo && d <= hi && !isUnsafeTerrain(rp.lat, rp.lng);
   });
 
+  let candidates = filterSafe(minM, maxM);
   if (candidates.length === 0) {
-    candidates = roadPoints.filter((rp) => {
-      const d = distMeters(lat, lng, rp.lat, rp.lng);
-      return d >= Math.max(10, minM * 0.5) && d <= maxM + 40 && !isNearMilitaryZone(rp.lat, rp.lng);
-    });
+    candidates = filterSafe(Math.max(10, minM * 0.5), maxM + 40);
   }
 
   if (candidates.length > 0) {
     let picked = null;
-    if (typeof preferredHeading === "number" && !Number.isNaN(preferredHeading) && Math.random() < 0.7) {
+    if (typeof preferredHeading === "number" && !Number.isNaN(preferredHeading) && Math.random() < 0.72) {
       candidates.sort((a, b) => {
         const da = Math.abs(((bearingDeg(lat, lng, a.lat, a.lng) - preferredHeading + 540) % 360) - 180);
         const db = Math.abs(((bearingDeg(lat, lng, b.lat, b.lng) - preferredHeading + 540) % 360) - 180);
@@ -909,26 +1100,45 @@ export function pickRoadsidePoint(lat, lng, minM = 20, maxM = 65, preferredHeadi
 
     const side = Math.random() < 0.5 ? "right" : "left";
     const curbBear = normDeg((picked.bearing || 0) + (side === "right" ? 90 : -90));
-    const curbPos = offsetLatLng(picked.lat, picked.lng, 2.5, curbBear);
+    const curbPos = offsetLatLng(picked.lat, picked.lng, 2.2, curbBear);
+    const finalPos = isUnsafeTerrain(curbPos.lat, curbPos.lng) ? { lat: picked.lat, lng: picked.lng } : curbPos;
     return {
-      lat: curbPos.lat,
-      lng: curbPos.lng,
+      lat: finalPos.lat,
+      lng: finalPos.lng,
       roadBearing: picked.bearing || 0,
       side,
       onRoad: true,
+      roadVerified: true,
     };
   }
 
+  // V11.5：要求都市鋪裝道路時（醫療包／隨機 NPC／野外寶箱／空投），無合法道路點一律回傳 null，絕不盲刷
+  if (requireRoad) return null;
+
   const fallbackDist = clamp(minM + Math.random() * Math.max(8, (maxM - minM) * 0.6), 12, maxM);
-  const bear = typeof preferredHeading === "number" ? preferredHeading : Math.random() * 360;
-  const pos = offsetLatLng(lat, lng, fallbackDist, bear);
-  return { lat: pos.lat, lng: pos.lng, roadBearing: bear, side: "right", onRoad: false };
+  const baseBear = typeof preferredHeading === "number" && !Number.isNaN(preferredHeading)
+    ? preferredHeading
+    : Math.random() * 360;
+  for (let i = 0; i < 6; i++) {
+    const bear = normDeg(baseBear + i * 60);
+    const pos = offsetLatLng(lat, lng, fallbackDist, bear);
+    if (!isUnsafeTerrain(pos.lat, pos.lng)) {
+      return { lat: pos.lat, lng: pos.lng, roadBearing: bear, side: "right", onRoad: false, roadVerified: false };
+    }
+  }
+  const pos = offsetLatLng(lat, lng, fallbackDist, baseBear);
+  return { lat: pos.lat, lng: pos.lng, roadBearing: baseBear, side: "right", onRoad: false, roadVerified: false };
 }
 
 function getElementCenter(el) {
   if (typeof el.lat === "number" && typeof el.lon === "number") return { lat: el.lat, lng: el.lon };
   if (el.center && typeof el.center.lat === "number" && typeof el.center.lon === "number") return { lat: el.center.lat, lng: el.center.lon };
   if (el.bounds) return { lat: (el.bounds.minlat + el.bounds.maxlat) / 2, lng: (el.bounds.minlon + el.bounds.maxlon) / 2 };
+  if (Array.isArray(el.geometry) && el.geometry.length > 0) {
+    let sLat = 0, sLng = 0;
+    for (const g of el.geometry) { sLat += g.lat; sLng += g.lon; }
+    return { lat: sLat / el.geometry.length, lng: sLng / el.geometry.length };
+  }
   return null;
 }
 
@@ -1026,7 +1236,7 @@ function mergeLargeWithFallbacks(osmLargeList) {
 }
 
 export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated = null) {
-  if (typeof lat !== "number" || typeof lng !== "number") return osmSites;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return osmSites;
   if (osmFetching) return osmSites;
 
   refreshNearbyRoads(lat, lng, force);
@@ -1046,7 +1256,7 @@ export async function refreshNearbyParkSites(lat, lng, force = false, onUpdated 
 
   try {
     const smallBbox = makeBboxStr(lat, lng, SMALL_PARK_SCAN_M);
-    const smallQuery = `[out:json][timeout:10][bbox:${smallBbox}];(nwr["leisure"="park"];nwr["leisure"="garden"];nwr["landuse"="recreation_ground"];nwr["amenity"="community_centre"];nwr["amenity"="townhall"];nwr["landuse"="military"];);out tags bb 160;`;
+    const smallQuery = `[out:json][timeout:10][bbox:${smallBbox}];(nwr["leisure"="park"];nwr["leisure"="garden"];nwr["landuse"="recreation_ground"];nwr["amenity"="community_centre"];nwr["amenity"="townhall"];nwr["landuse"="military"];nwr["military"];);out tags bb 160;`;
     const smallData = await fetchOverpassJson(smallQuery, 10500);
 
     if (!smallData) {
