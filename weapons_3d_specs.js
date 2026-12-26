@@ -1,7 +1,7 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 全 110 支實槍與 47 款戰術配件 3D 外觀規格表與構型判定 (weapons_3d_specs.js)
+// GLOBAL AR HUNT V11.5 - 全 110 支實槍與 47 款戰術配件 3D 外觀規格表與構型判定 (weapons_3d_specs.js)
 // 1. 集中管理 9 大類共 110 支槍械真實配色、槍管長度偏移 (L) 與構型樣式 (style)
-// 2. 新增 BattleBit 風格全 47 款配件 3D 外觀規格表 (ATTACHMENT_3D_SPECS / getAttachment3DSpec) 與動態後座力／槍機反衝參數 (getWeaponRecoilProfile)
+// 2. 集中管理寫實低面數體素風格全 47 款配件 3D 外觀規格表 (ATTACHMENT_3D_SPECS / getAttachment3DSpec) 與動態後座力／槍機反衝參數 (getWeaponRecoilProfile)
 // 3. 完整保留換彈類型判定 (resolveReloadType)、泵動判定 (isPumpShotgunId) 與配件快取簽章 (makeModSignature)
 // ==========================================================
 export const THROWABLE_IDS = new Set(["frag", "smoke", "flash"]);
@@ -145,7 +145,7 @@ export const REAL_WEAPON_SPECS = {
   R10: { b: 0x334155, d: 0x475569, f: 0x4b5563, m: 0xeab308, a: 0xfacc15, L: 0.00, style: "gm94" },
 };
 
-// ── BattleBit 風格全 47 款實體配件 3D 外觀規格表（零額外貼圖、共用材質低耗電） ──
+// ── 寫實低面數體素風格全 47 款實體配件 3D 外觀規格表（零額外貼圖、共用材質低耗電） ──
 export const ATTACHMENT_3D_SPECS = {
   // 瞄準鏡 (10)
   opt_rds:       { slot: "optic",  shape: "rds",       color: 0x1e293b, accent: 0xef4444, len: 0.075, height: 0.042 },
@@ -214,7 +214,7 @@ export function getAttachment3DSpec(attId) {
   return ATTACHMENT_3D_SPECS[String(attId)] || null;
 }
 
-// ── BattleBit 風格動態後座與槍機反衝動畫曲線（隨槍種與已裝備配件即時微調） ──
+// ── 動態後座與槍機反衝動畫曲線（隨槍種與已裝備配件即時微調） ──
 export function getWeaponRecoilProfile(modelId = "rifle", rawWeaponId = "", equippedMods = null) {
   const up = String(rawWeaponId || "").toUpperCase();
   const baseByModel = {
@@ -237,12 +237,16 @@ export function getWeaponRecoilProfile(modelId = "rifle", rawWeaponId = "", equi
   const mods = equippedMods && typeof equippedMods === "object" ? equippedMods : null;
   if (mods) {
     let mult = 1.0;
+    const dbGetAtt = typeof window !== "undefined" ? window.WeaponDB?.getAttachment : null;
     const allAtts = typeof window !== "undefined" && Array.isArray(window.ATTACHMENTS_DATA) ? window.ATTACHMENTS_DATA : null;
-    if (allAtts) {
+    if (typeof dbGetAtt === "function" || allAtts) {
       Object.values(mods).forEach((id) => {
         if (!id) return;
-        const a = allAtts.find((x) => x.id === id);
-        if (a?.mods?.recoilMult) mult *= Number(a.mods.recoilMult);
+        const a = typeof dbGetAtt === "function"
+          ? dbGetAtt(id)
+          : allAtts.find((x) => x.id === id);
+        const rm = Number(a?.mods?.recoilMult);
+        if (Number.isFinite(rm) && rm > 0) mult *= rm;
       });
     } else {
       if (mods.muzzle) mult *= 0.88;
