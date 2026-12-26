@@ -1,12 +1,13 @@
 // ==========================================================
-// GLOBAL AR HUNT v10.5.5 - 第一人稱真 3D 體素拋彈殼與彈鏈節物理池 (shells_3d.js)
-// 1. 直接從 weapons_3d.js 的 rig.ejectAnchor 3D 座標拋出，直屏／橫屏／機瞄／VR 雙眼零偏移
-// 2. 依槍種建立專屬 3D 彈殼：黃銅瓶頸彈、12G 紅殼銅底、40mm 粗短彈筒、LMG 可散彈鏈節、火箭尾煙
-// 3. 上限 20 顆動態回收，維持手機 60fps 流暢度
+// GLOBAL AR HUNT V11.5 - 第一人稱真 3D 體素拋彈殼與彈鏈節物理池 (shells_3d.js)
+// 1. 全版本對齊 V11.5，直接從 weapons_3d.js 的 rig.ejectAnchor 3D 座標拋出，直屏／橫屏／機瞄／VR 雙眼零偏移
+// 2. 新增分型物件回收池 (recyclePool)，連發射擊時複用既有 THREE.Group/Mesh，顯著降低行動端 GC 負擔與發熱
+// 3. 完整保留黃銅瓶頸彈、12G 紅殼銅底、40mm 粗短彈筒、LMG 可散彈鏈節、火箭尾煙與上限 20 顆動態回收
 // ==========================================================
-import { THREE, getVoxelMaterial } from "./scene3d.js?v=10.0";
+import { THREE, getVoxelMaterial } from "./scene3d.js?v=11.5";
 
 const MAX_ACTIVE_SHELLS = 20;
+const MAX_RECYCLE_PER_KEY = 8;
 const GRAVITY_MPS2 = -5.8;
 
 const _tmpLocalPos = new THREE.Vector3();
@@ -15,8 +16,9 @@ const _tmpWorldPos = new THREE.Vector3();
 let shellRoot = null;
 const activeItems = [];
 
-// ── 共用幾何體快取（避免每次開火重複配置 GPU 記憶體） ──
+// ── 共用幾何體快取與物件回收池（避免連發開火重複配置 GPU／JS 記憶體） ──
 const geomCache = new Map();
+const recyclePool = new Map();
 
 function getCylGeom(rTop, rBot, len, segs = 8) {
   const key = `c_${rTop}_${rBot}_${len}_${segs}`;
@@ -33,6 +35,14 @@ function getBoxGeom(w, h, d) {
   const g = new THREE.BoxGeometry(w, h, d);
   geomCache.set(key, g);
   return g;
+}
+
+function getPoolKey(modelId, isBeltLink, isSmokePuff) {
+  if (isSmokePuff) return "smoke";
+  if (isBeltLink) return "link";
+  if (modelId === "shotgun" || modelId === "gl" || modelId === "sniper" || modelId === "lmg") return modelId;
+  if (modelId === "pistol" || modelId === "smg") return "pistol";
+  return "rifle";
 }
 
 function buildShellMesh(modelId, isBeltLink = false, isSmokePuff = false) {
@@ -117,6 +127,33 @@ function buildShellMesh(modelId, isBeltLink = false, isSmokePuff = false) {
   return group;
 }
 
+function acquireShellMesh(modelId, isBeltLink = false, isSmokePuff = false) {
+  const poolKey = getPoolKey(modelId, isBeltLink, isSmokePuff);
+  const bucket = recyclePool.get(poolKey);
+  if (bucket && bucket.length > 0) {
+    const mesh = bucket.pop();
+    mesh.scale.set(1, 1, 1);
+    mesh.rotation.set(0, 0, 0);
+    return { mesh, poolKey };
+  }
+  return { mesh: buildShellMesh(modelId, isBeltLink, isSmokePuff), poolKey };
+}
+
+function releaseShellItem(item) {
+  if (!item?.mesh) return;
+  if (item.mesh.parent) item.mesh.parent.remove(item.mesh);
+  const key = item.poolKey;
+  if (!key) return;
+  let bucket = recyclePool.get(key);
+  if (!bucket) {
+    bucket = [];
+    recyclePool.set(key, bucket);
+  }
+  if (bucket.length < MAX_RECYCLE_PER_KEY) {
+    bucket.push(item.mesh);
+  }
+}
+
 function ensureShellRoot(vmRoot) {
   const host = vmRoot?.parent || vmRoot;
   if (!host) return null;
@@ -134,7 +171,7 @@ function pushPoolItem(item) {
   if (!shellRoot) return;
   while (activeItems.length >= MAX_ACTIVE_SHELLS) {
     const old = activeItems.shift();
-    if (old?.mesh?.parent) old.mesh.parent.remove(old.mesh);
+    releaseShellItem(old);
   }
   shellRoot.add(item.mesh);
   activeItems.push(item);
@@ -174,7 +211,7 @@ export function spawnShell3D({
   // 火箭筒：拋出 3D 尾焰硝煙塊
   if (modelId === "rocket") {
     for (let i = 0; i < 4; i++) {
-      const mesh = buildShellMesh("rocket", false, true);
+      const { mesh, poolKey } = acquireShellMesh("rocket", false, true);
       mesh.position.set(
         _tmpLocalPos.x + (Math.random() - 0.5) * 0.04,
         _tmpLocalPos.y + (Math.random() - 0.5) * 0.04,
@@ -184,6 +221,7 @@ export function spawnShell3D({
       mesh.scale.set(baseSc, baseSc, baseSc);
       pushPoolItem({
         mesh,
+        poolKey,
         isSmoke: true,
         vx: dirSign * (0.18 + Math.random() * 0.35),
         vy: 0.12 + Math.random() * 0.25,
@@ -200,7 +238,7 @@ export function spawnShell3D({
 
   const n = Math.max(1, Math.min(2, Number(count) || 1));
   for (let k = 0; k < n; k++) {
-    const mesh = buildShellMesh(modelId, false, false);
+    const { mesh, poolKey } = acquireShellMesh(modelId, false, false);
     const sc = vrMode ? 0.92 : 1.0;
     mesh.scale.set(sc, sc, sc);
     mesh.position.set(
@@ -217,6 +255,7 @@ export function spawnShell3D({
     const speedBoost = modelId === "shotgun" ? 0.88 : (modelId === "sniper" ? 0.82 : 1.0);
     pushPoolItem({
       mesh,
+      poolKey,
       isSmoke: false,
       vx: dirSign * (0.95 + Math.random() * 0.55 + k * 0.18) * speedBoost * vrDamp,
       vy: (0.72 + Math.random() * 0.45 + k * 0.12) * speedBoost * vrDamp,
@@ -231,7 +270,7 @@ export function spawnShell3D({
 
   // 彈鏈機槍：伴隨拋出一枚深灰金屬可散彈鏈節
   if (withBeltLink) {
-    const linkMesh = buildShellMesh(modelId, true, false);
+    const { mesh: linkMesh, poolKey } = acquireShellMesh(modelId, true, false);
     linkMesh.position.set(
       _tmpLocalPos.x + dirSign * 0.012,
       _tmpLocalPos.y + 0.006,
@@ -239,6 +278,7 @@ export function spawnShell3D({
     );
     pushPoolItem({
       mesh: linkMesh,
+      poolKey,
       isSmoke: false,
       vx: dirSign * (0.68 + Math.random() * 0.38) * vrDamp,
       vy: (0.48 + Math.random() * 0.34) * vrDamp,
@@ -260,7 +300,7 @@ export function stepShells3D(dt) {
     const it = activeItems[i];
     it.life += safeDt;
     if (it.life >= it.maxLife || it.mesh.position.y < -1.25) {
-      if (it.mesh.parent) it.mesh.parent.remove(it.mesh);
+      releaseShellItem(it);
       activeItems.splice(i, 1);
       continue;
     }
@@ -287,8 +327,7 @@ export function stepShells3D(dt) {
 
 export function clearShells3D() {
   for (let i = activeItems.length - 1; i >= 0; i--) {
-    const it = activeItems[i];
-    if (it?.mesh?.parent) it.mesh.parent.remove(it.mesh);
+    releaseShellItem(activeItems[i]);
   }
   activeItems.length = 0;
 }
