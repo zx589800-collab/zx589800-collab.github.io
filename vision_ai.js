@@ -82,6 +82,9 @@ let lastCamEnvMetrics = {
   blueSkyRatio: 0,
   overcastSkyRatio: 0,
   topDarkRatio: 0,
+  topCeilingRatio: 0,
+  topLampRatio: 0,
+  topGreenRatio: 0,
   topStd: 0,
   topMean: 110,
   fullMean: 110,
@@ -460,6 +463,7 @@ function sampleEnvCameraMetrics(force = false) {
 
     let topSum = 0, topSqSum = 0, topCnt = 0;
     let blueSkyPixels = 0, overcastSkyPixels = 0, topDarkPixels = 0;
+    let topCeilingPixels = 0, topLampPixels = 0, topGreenPixels = 0;
     let fullSum = 0, warmPixels = 0;
     const midColLums = new Float32Array(W);
     const botColLums = new Float32Array(W);
@@ -503,6 +507,18 @@ function sampleEnvCameraMetrics(force = false) {
           if (isBlueSky) blueSkyPixels += 1;
           else if (isBrightOvercastSky) overcastSkyPixels += 1;
           if (lum < 38) topDarkPixels += 1;
+
+          const sat = Math.max(r, g, b) - Math.min(r, g, b);
+          const isGreenLeaf = g > r + 10 && g > b + 8 && lum >= 28;
+          if (isGreenLeaf) topGreenPixels += 1;
+          // 室內天花板／白牆／輕鋼架反光像素（低飽和中性或微暖，排除藍天、綠葉、漆黑夜空與過曝燈面）
+          if (!isBlueSky && !isGreenLeaf && lum >= 62 && lum <= 218 && sat < 42 && !(b > r + 14)) {
+            topCeilingPixels += 1;
+          }
+          // 室內平板燈／日光燈管高亮區塊
+          if (lum >= 222 && sat < 35) {
+            topLampPixels += 1;
+          }
         }
       }
       rowMidLums[y] = rowCnt > 0 ? rowSum / rowCnt : 0;
@@ -568,12 +584,18 @@ function sampleEnvCameraMetrics(force = false) {
     const blueSkyRatio = topCnt > 0 ? blueSkyPixels / topCnt : 0;
     const overcastSkyRatio = topCnt > 0 ? overcastSkyPixels / topCnt : 0;
     const topDarkRatio = topCnt > 0 ? topDarkPixels / topCnt : 0;
+    const topCeilingRatio = topCnt > 0 ? topCeilingPixels / topCnt : 0;
+    const topLampRatio = topCnt > 0 ? topLampPixels / topCnt : 0;
+    const topGreenRatio = topCnt > 0 ? topGreenPixels / topCnt : 0;
 
     lastCamEnvMetrics = {
       skyRatio: blueSkyRatio + overcastSkyRatio,
       blueSkyRatio,
       overcastSkyRatio,
       topDarkRatio,
+      topCeilingRatio,
+      topLampRatio,
+      topGreenRatio,
       topStd,
       topMean,
       fullMean,
@@ -813,9 +835,10 @@ export function stepFloorTransitionDetection(now = nowMs()) {
   }
 }
 
-// ── 室內／戶外環境綜合評分核心（區分白天藍天、陰天天光、夜間夜空、室內白牆／白光與暖光） ──
+// ── 室內／戶外環境綜合評分核心（區分白天藍天、陰天天光、夜間夜空、輕鋼架天花板＋平板燈、白牆白光與暖光） ──
 function evaluateEnvironmentScore({
   hasGps, acc, inBuilding, cam, isNightTime,
+  pitch = 0,
   scanDoorCount = 0, scanStairCount = 0,
   scanActive = false, indoorVotes = 0, outdoorVotes = 0,
   fallbackAmbientMean = 110,
@@ -825,7 +848,7 @@ function evaluateEnvironmentScore({
   const indoorReasons = [];
   const outdoorReasons = [];
 
-  // 1. 空間幾何與 GPS 衛星品質（第一物理依據）
+  // 1. 空間幾何與 GPS 衛星品質（現代手機室內 Wi-Fi 輔助定位常見 ±5m，建物外高精度 GPS 僅作適度加分，不壓過鏡頭天花板實證）
   if (inBuilding) {
     indoorScore += 44;
     indoorReasons.push("位於建物輪廓內");
@@ -840,13 +863,13 @@ function evaluateEnvironmentScore({
     indoorReasons.push(`GPS 誤差 ±${Math.round(acc)}m`);
   } else if (!inBuilding) {
     if (acc <= 6) {
-      outdoorScore += 36;
+      outdoorScore += 20;
       outdoorReasons.push(`GPS ±${Math.round(acc)}m`);
     } else if (acc <= 10) {
-      outdoorScore += 26;
+      outdoorScore += 15;
       outdoorReasons.push(`GPS ±${Math.round(acc)}m`);
     } else if (acc <= 16) {
-      outdoorScore += 16;
+      outdoorScore += 10;
       outdoorReasons.push(`GPS ±${Math.round(acc)}m`);
     }
   }
@@ -860,31 +883,37 @@ function evaluateEnvironmentScore({
     indoorReasons.push("已偵測室內門框");
   }
 
-  // 3. 鏡頭光學特徵（白天藍天 / 白天陰天 / 夜間開闊夜空 / 室內白牆白光 / 室內暖光）
+  // 3. 鏡頭光學特徵（白天藍天 / 白天陰天 / 夜間開闊夜空 / 室內天花板＋燈具／白牆／暖光）
   if (cam && cam.valid) {
     const blueSky = Number(cam.blueSkyRatio || 0);
     const overcastSky = Number(cam.overcastSkyRatio || 0);
     const topDark = Number(cam.topDarkRatio || 0);
+    const topCeiling = Number(cam.topCeilingRatio || 0);
+    const topLamp = Number(cam.topLampRatio || 0);
+    const topGreen = Number(cam.topGreenRatio || 0);
     const topStd = Number(cam.topStd || 0);
     const topMean = Number(cam.topMean ?? 110);
     const warmRatio = Number(cam.warmRatio || 0);
     const lowLight = Boolean(cam.lowLight);
     const fullMean = Number(cam.fullMean ?? 110);
+    const lookingSteepDown = Number.isFinite(pitch) && pitch < -38;
 
     // (A) 白天真實藍天（飽和藍色門檻，室內白牆／冷白 LED 不會誤中）
     if (blueSky >= 0.16) {
       outdoorScore += (inBuilding && hasGps && acc <= 8 && blueSky >= 0.22) ? 54 : 44;
       outdoorReasons.push("鏡頭偵測藍天");
     }
-    // (B) 白天陰天開闊天光（嚴格限定建物外＋高精 GPS，防止室內白牆／白光燈誤判室外）
+    // (B) 白天陰天開闊天光（嚴格限定建物外＋高精 GPS＋非輕鋼架天花板＋高均勻亮天）
     else if (
       !isNightTime
       && overcastSky >= 0.30
+      && topMean >= 205
+      && topCeiling < 0.35
       && !inBuilding
       && hasGps && acc <= 10
       && (acc <= 6 || topStd >= 14)
     ) {
-      outdoorScore += 24;
+      outdoorScore += 28;
       outdoorReasons.push("戶外開闊天光");
     }
     // (C) 夜間開闊夜空（上方漆黑夜空且非遮蔽鏡頭，不把室外黃色路燈誤判成室內暖光）
@@ -894,31 +923,58 @@ function evaluateEnvironmentScore({
       && (topStd >= 7 || fullMean >= 12)
     ) {
       if (!inBuilding && hasGps && acc <= 18) {
-        outdoorScore += 28;
+        outdoorScore += 32;
         outdoorReasons.push("夜間開闊夜空");
       } else if (inBuilding && hasGps && acc <= 6 && topDark >= 0.45 && topStd >= 18) {
         outdoorScore += 48;
         outdoorReasons.push("夜間開闊夜空");
       }
     }
-    // (D) 室內天花板／白牆／室內光源（僅在非藍天且非開闊夜空時評分）
-    else if (blueSky < 0.06 && topDark < 0.15) {
-      const flatBrightCeilingOrWall = topMean >= 115 && topStd < 30;
-      const veryFlatWhiteSurface = topMean >= 120 && topStd < 22 && blueSky < 0.04;
-      if (flatBrightCeilingOrWall) {
-        indoorScore += (inBuilding || !hasGps || acc > 10) ? 30 : (veryFlatWhiteSurface ? 28 : 20);
+    // (D) 室內天花板／平板燈／白牆／室內光源（僅在非藍天、非開闊夜空且非垂直朝下拍地面時評分）
+    else if (blueSky < 0.08 && topDark < 0.14 && !lookingSteepDown) {
+      const hasCeilingTilesAndLamps = topCeiling >= 0.42 && topLamp >= 0.02 && topLamp <= 0.42;
+      const nightLitCeiling = isNightTime && topDark < 0.10 && topMean >= 72 && fullMean >= 58 && topCeiling >= 0.32;
+      const flatBrightCeilingOrWall = topMean >= 105 && topStd < 30 && (topCeiling >= 0.45 || (topMean >= 120 && topStd < 22 && blueSky < 0.04));
+      const broadNeutralCeiling = topCeiling >= 0.55 && topMean >= 68 && topMean <= 198 && topGreen < 0.14 && (topStd < 46 || warmRatio >= 0.18);
+
+      if (nightLitCeiling) {
+        // 夜間上方呈明亮室內天花板／牆面且無夜空（餐廳、住宅、商場等，即便 Wi-Fi GPS 報 ±5m 亦準確判室內）
+        indoorScore += 40;
+        indoorReasons.push("夜間室內照明天花板");
+        if ((topLamp >= 0.02 && topLamp <= 0.42) || warmRatio >= 0.20) {
+          indoorScore += 8;
+          indoorReasons.push(topLamp >= 0.02 ? "室內天花板燈具" : "室內暖色光源");
+        }
+      } else if (hasCeilingTilesAndLamps) {
+        // 白天／一般輕鋼架或粉刷天花板＋平板燈／日光燈管（含風扇等高對比紋理亦能準確識別）
+        indoorScore += 38;
+        indoorReasons.push("室內天花板與照明燈具");
+        if (warmRatio >= 0.18 || topCeiling >= 0.55) indoorScore += 6;
+      } else if (flatBrightCeilingOrWall) {
+        // 室內白牆／平坦粉刷天花板＋白光燈保護
+        indoorScore += (inBuilding || !hasGps || acc > 10) ? 34 : 32;
         indoorReasons.push("室內天花板／白牆特徵");
-        if (warmRatio >= 0.24 && !lowLight && (topStd < 34 || inBuilding || acc > 12)) {
-          indoorScore += 14;
+        if (warmRatio >= 0.22 && !lowLight) {
+          indoorScore += 12;
           indoorReasons.push("室內暖色光源");
         }
-      } else if (warmRatio >= 0.24 && !lowLight && topMean >= 55 && (topStd < 34 || inBuilding || acc > 12)) {
-        indoorScore += 22;
+      } else if (broadNeutralCeiling) {
+        // 鏡頭未正對燈具但上方大面積為中性／米白室內天花板與牆面
+        indoorScore += 36;
+        indoorReasons.push("室內天花板／牆面特徵");
+      } else if (warmRatio >= 0.24 && !lowLight && topMean >= 55 && (topStd < 36 || inBuilding || acc > 12)) {
+        indoorScore += 26;
         indoorReasons.push("室內天花板與暖色光源");
       } else if (topMean >= 36 && topMean < 115 && topStd < 28 && (inBuilding || !hasGps || acc > 12)) {
-        indoorScore += 18;
+        indoorScore += 20;
         indoorReasons.push("室內封閉空間特徵");
       }
+    }
+
+    // (E) 白天戶外綠樹林蔭／開闊街景補強（避免樹蔭下未拍到藍天時分數偏低）
+    if (!isNightTime && !inBuilding && hasGps && acc <= 12 && topGreen >= 0.18 && topCeiling < 0.35) {
+      outdoorScore += 18;
+      outdoorReasons.push("戶外植栽與開闊光線");
     }
   } else if (!isNightTime && (inBuilding || !hasGps || acc > 14) && fallbackAmbientMean < 42) {
     indoorScore += 18;
@@ -942,7 +998,7 @@ function evaluateEnvironmentScore({
   return { mode, confidence, reason, indoorScore, outdoorScore };
 }
 
-// ── 室內／戶外環境 AI 綜合判定（日夜通用、保留白牆室內防誤判、移位自動解鎖舊掃描結果） ──
+// ── 室內／戶外環境 AI 綜合判定（日夜通用、保留白牆與輕鋼架室內防護、移位自動解鎖舊掃描結果） ──
 export function detectEnvironmentSuggestion(forceCamSample = false) {
   const now = nowMs();
   const acc = Number(state.accuracy || 999);
@@ -979,6 +1035,7 @@ export function detectEnvironmentSuggestion(forceCamSample = false) {
     inBuilding,
     cam,
     isNightTime,
+    pitch: Number.isFinite(state.pitch) ? state.pitch : 0,
     scanDoorCount: spaceScan.active ? (spaceScan.doorCandidates?.length || 0) : 0,
     scanStairCount: spaceScan.active ? (spaceScan.stairCandidates?.length || 0) : 0,
     scanActive: spaceScan.active,
