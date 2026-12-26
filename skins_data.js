@@ -1,15 +1,16 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 - 積分造型商店資料庫 (skins_data.js)
-// 1. 區分「純外觀造型 (cosmetic)」與「戰術造型 (tactical)」兩大類
-// 2. 所有造型僅覆蓋 3D 人物外觀，100% 保留玩家原有頭盔、防彈衣與背包負重數值
+// GLOBAL AR HUNT V11.5 - 積分造型商店資料庫 (skins_data.js)
+// 1. 全版本對齊 V11.5，8 款造型圖示改用原創像素語意鍵 (px:*)，被動標籤零 Emoji
+// 2. 區分「純外觀造型 (cosmetic)」與「戰術造型 (tactical)」兩大類，生化防疫官同步標明喪屍毒霧抗性
+// 3. 所有造型僅覆蓋 3D 人物外觀，100% 保留玩家原有頭盔、防彈衣與背包負重數值
 // ==========================================================
-import { getCurrentLang } from "./i18n.js?v=11.0";
+import { getCurrentLang } from "./i18n.js?v=11.5";
 
 export const SKINS_CATALOG = [
   {
     id: "skin_desert_ghost",
     category: "cosmetic",
-    icon: "🏜️",
+    icon: "px:boonie",
     pricePts: 180,
     rarity: "精良",
     rarityColor: "#4ade80",
@@ -34,7 +35,7 @@ export const SKINS_CATALOG = [
   {
     id: "skin_arctic_wolf",
     category: "cosmetic",
-    icon: "❄️",
+    icon: "px:helmet",
     pricePts: 220,
     rarity: "精良",
     rarityColor: "#38bdf8",
@@ -59,7 +60,7 @@ export const SKINS_CATALOG = [
   {
     id: "skin_neon_cyber",
     category: "cosmetic",
-    icon: "💠",
+    icon: "px:exo_helm",
     pricePts: 320,
     rarity: "史詩",
     rarityColor: "#22d3ee",
@@ -84,7 +85,7 @@ export const SKINS_CATALOG = [
   {
     id: "skin_crimson_reaper",
     category: "cosmetic",
-    icon: "🩸",
+    icon: "px:altyn",
     pricePts: 380,
     rarity: "史詩",
     rarityColor: "#f43f5e",
@@ -109,7 +110,7 @@ export const SKINS_CATALOG = [
   {
     id: "skin_shadow_ops",
     category: "tactical",
-    icon: "🥷",
+    icon: "px:skin",
     pricePts: 520,
     rarity: "戰術",
     rarityColor: "#a855f7",
@@ -119,7 +120,7 @@ export const SKINS_CATALOG = [
       en: "Low-vis matte black FAST helmet & rig tuned for rapid reloads.",
       ja: "漆黒のFASTヘルメットと軽量装備。高速リロードに特化。",
     },
-    perkLabel: "⚡ 戰術被動：換彈速度 +5%",
+    perkLabel: "戰術被動：換彈速度 +5%",
     perk: { reloadSpeedBonus: 0.05 },
     visual: {
       headStyle: "fast", headCol: 0x0f172a, headAcc: 0x334155,
@@ -134,17 +135,17 @@ export const SKINS_CATALOG = [
   {
     id: "skin_biohazard",
     category: "tactical",
-    icon: "☣️",
+    icon: "px:biohazard",
     pricePts: 620,
     rarity: "戰術",
     rarityColor: "#eab308",
     name: { zh: "生化防疫官", "zh-CN": "生化防疫官", en: "Biohazard Unit", ja: "バイオハザード隊", ko: "바이오하자드 대원" },
     desc: {
-      zh: "全封閉防化黃黑光學面罩，抗閃光濾鏡可減緩致盲（亦適用後續喪屍毒霧）。",
+      zh: "全封閉防化黃黑光學面罩，抗閃光濾鏡可減緩致盲並強化喪屍毒霧抗性。",
       en: "Sealed yellow/black hazmat exo suit with anti-flash & toxin visor.",
       ja: "密閉型防護スーツ。閃光軽減と毒霧耐性を備えた対バイオ仕様。",
     },
-    perkLabel: "⚡ 戰術被動：閃光致盲時間 -20%",
+    perkLabel: "戰術被動：閃光致盲 -20% · 毒霧濾毒抗性 +25%",
     perk: { flashResist: 0.20, toxinResist: 0.25 },
     visual: {
       headStyle: "exo", headCol: 0xca8a04, headAcc: 0x4ade80,
@@ -159,7 +160,7 @@ export const SKINS_CATALOG = [
   {
     id: "skin_gold_commander",
     category: "tactical",
-    icon: "👑",
+    icon: "px:crown",
     pricePts: 780,
     rarity: "傳說",
     rarityColor: "#facc15",
@@ -169,7 +170,7 @@ export const SKINS_CATALOG = [
       en: "Commander beret with obsidian-and-gold tactical plate armor.",
       ja: "指揮官ベレーと黒金プレートアーマー。戦場の最高栄誉の証。",
     },
-    perkLabel: "⚡ 戰術被動：戰利品變現與獎勵金幣 +10%",
+    perkLabel: "戰術被動：戰利品變現與獎勵金幣 +10%",
     perk: { coinBonus: 0.10 },
     visual: {
       headStyle: "beret", headCol: 0x7f1d1d, headAcc: 0xfacc15,
@@ -184,7 +185,7 @@ export const SKINS_CATALOG = [
   {
     id: "skin_titan_exo",
     category: "tactical",
-    icon: "🤖",
+    icon: "px:exo_suit",
     pricePts: 950,
     rarity: "傳說",
     rarityColor: "#fb923c",
@@ -194,7 +195,7 @@ export const SKINS_CATALOG = [
       en: "Heavy powered exoskeleton with molten-orange core stabilizer.",
       ja: "重装甲パワードスーツ。射撃時のブレを抑えるスタビライザー搭載。",
     },
-    perkLabel: "⚡ 戰術被動：槍身晃動 -10%",
+    perkLabel: "戰術被動：槍身晃動 -10%",
     perk: { swayReduce: 0.10 },
     visual: {
       headStyle: "exo", headCol: 0x334155, headAcc: 0xf97316,
