@@ -1,29 +1,30 @@
 // ==========================================================
-// GLOBAL AR HUNT V11 (獨立戰術地圖模組 map.js)
-// 更新：
-// 1. 新增自訂對戰房 (customRoomId) 完全位面隔離：房內自動隱藏外界玩家、副本據點、1.5km 喪屍圈、NPC、寶箱、載具與醫療包
-// 2. 大地圖即時繪製對戰房圓形作戰範圍圈（出界自動轉紅警示），並支援 FFA / TDM 敵我標記切換
-// 3. 保留視窗拖曳自動補抓全台 OSM 多邊形、室內嚴格同層顯示、國家視野與建築樓層標記
+// GLOBAL AR HUNT V11.5 (獨立戰術地圖模組 map.js)
+// 1. 區分喪屍據點感染等級：26 處固定據點標示「重度感染·PvPvE」，12H 1.5km 隨機據點標示「輕度感染·合作 PvE」
+// 2. 全面移除系統 Emoji，改採 pixel_icons.js?v=11.5 繪製原創像素圖示並對動態名稱進行 escHtml 防護
+// 3. 完整保留自訂對戰房位面隔離與圓形範圍圈、OSM 建物樓層標記、國家視野、視窗拖曳補抓多邊形與 8 秒事件氣泡
 // ==========================================================
+import { clamp, escHtml } from "./utils.js?v=11.5";
 import {
   getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
   isPointInPolygon, INTERACT_RANGE_EXTRACT_M, refreshViewportPolygons,
-} from "./dungeon.js?v=11.0";
+} from "./dungeon.js?v=11.5";
 import {
   getCachedBuildings, subscribeBuildingsUpdated, refreshNearbyBuildings,
-} from "./buildings.js?v=11.0";
-import { getCountryFlag } from "./geo_region.js?v=11.0";
+} from "./buildings.js?v=11.5";
+import { getCountryFlag } from "./geo_region.js?v=11.5";
+import { pxIconHtml } from "./pixel_icons.js?v=11.5";
 
 const TILE_URLS = {
   dark: {
     url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
     attr: "&copy; OpenStreetMap &copy; CARTO",
-    label: "🌙 暗黑",
+    label: "暗黑",
   },
   street: {
     url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     attr: "&copy; OpenStreetMap",
-    label: "☀️ 街道",
+    label: "街道",
   },
 };
 
@@ -56,9 +57,9 @@ const NEST_PHASE_COLORS = {
 };
 
 const NEST_PHASE_LABELS = {
-  dormant: "🥚 休眠孵化期（護膜無敵）",
-  awakened: "🦠 覺醒防禦期（毒霧＋增援）",
-  enraged: "🔥 狂暴核心暴露期（弱點外露）",
+  dormant: "休眠孵化期（護膜無敵）",
+  awakened: "覺醒防禦期（毒霧＋增援）",
+  enraged: "狂暴核心暴露期（弱點外露）",
 };
 
 const CRATE_COLORS = {
@@ -81,7 +82,10 @@ const VIEWPORT_POLY_MIN_ZOOM = 14;
 
 let mapInst = null;
 let tileLayer = null;
-let tileMode = localStorage.getItem("ar_map_style") === "street" ? "street" : "dark";
+let tileMode = "dark";
+try {
+  tileMode = localStorage.getItem("ar_map_style") === "street" ? "street" : "dark";
+} catch (_) {}
 let isOpen = false;
 let autoFollow = true;
 let lastUpdateMs = 0;
@@ -114,8 +118,10 @@ let deps = null;
 
 const $ = (id) => document.getElementById(id);
 
-function clamp(v, a, b) {
-  return Math.max(a, Math.min(b, v));
+function iconKey(raw, fallback = "box") {
+  const s = String(raw || "").trim();
+  if (!s) return fallback;
+  return s.startsWith("px:") ? s.slice(3) : s;
 }
 
 function nowMs() {
@@ -204,8 +210,8 @@ function clearTimedMapTip() {
   activeTipLayer = null;
 }
 
-function showTimedMapTip(lat, lng, text, durationMs = EVENT_TIP_DURATION_MS) {
-  if (!mapInst || !window.L || !text) return;
+function showTimedMapTip(lat, lng, htmlContent, durationMs = EVENT_TIP_DURATION_MS) {
+  if (!mapInst || !window.L || !htmlContent) return;
   clearTimedMapTip();
   const L = window.L;
   activeTipLayer = L.tooltip({
@@ -215,7 +221,7 @@ function showTimedMapTip(lat, lng, text, durationMs = EVENT_TIP_DURATION_MS) {
     interactive: false,
   })
     .setLatLng([lat, lng])
-    .setContent(text)
+    .setContent(htmlContent)
     .addTo(mapInst);
 
   activeTipTimer = setTimeout(() => {
@@ -312,7 +318,7 @@ function renderBuildingOverlay() {
       const fg = b.levelsEstimated ? "#fde68a" : "#bae6fd";
       const icon = L.divIcon({
         className: "map-bldg-floor-icon",
-        html: `<div style="display:inline-block;transform:translate(-50%,-50%);padding:1px 4px;border-radius:4px;background:${bg};border:1px solid ${bd};color:${fg};font-size:9px;font-weight:800;line-height:1.15;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;pointer-events:none;">${b.floorLabel}</div>`,
+        html: `<div style="display:inline-block;transform:translate(-50%,-50%);padding:1px 4px;border-radius:4px;background:${bg};border:1px solid ${bd};color:${fg};font-size:9px;font-weight:800;line-height:1.15;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;pointer-events:none;">${escHtml(b.floorLabel)}</div>`,
         iconSize: [0, 0],
         iconAnchor: [0, 0],
       });
@@ -338,7 +344,9 @@ function applyTileLayer() {
     subdomains: "abcd",
   }).addTo(mapInst);
   const btn = $("btn-map-style");
-  if (btn) btn.textContent = tileMode === "dark" ? "☀️ 街道" : "🌙 暗黑";
+  if (btn) {
+    btn.innerHTML = `${pxIconHtml("map", 13)} ${tileMode === "dark" ? "街道" : "暗黑"}`;
+  }
   renderBuildingOverlay();
 }
 
@@ -346,15 +354,15 @@ function updateCountryBtn(st = deps?.getState?.()) {
   const btn = $("btn-map-country");
   if (!btn || !st) return;
   const on = Boolean(st.mapCountryView);
-  const flag = getCountryFlag(st.countryCode);
+  const code = getCountryFlag(st.countryCode);
   btn.classList.toggle("active", on);
-  btn.textContent = on ? `${flag} 國家：開` : "🌐 國家：關";
+  btn.innerHTML = `${pxIconHtml("globe", 13)} ${on ? `[${escHtml(code)}] 國家：開` : "國家：關"}`;
 }
 
 function ensureMapInstance(state) {
   if (mapInst) return true;
   if (!window.L) {
-    deps?.showToast?.("⚠️ 地圖套件載入失敗，請確認網路連線");
+    deps?.showToast?.("地圖套件載入失敗，請確認網路連線");
     return false;
   }
   const container = $("tac-map");
@@ -409,7 +417,7 @@ function ensureMapInstance(state) {
     if (st.rocketEquipped) {
       const clampedDist = clamp(rounded, 0, RADAR_RANGE_M);
       deps.onSetRocketDist?.(clampedDist);
-      deps.showToast?.(`🚀 已依地圖點選設定射距 ${clampedDist}m（方位 ${br}°）`, 1800);
+      deps.showToast?.(`已依地圖點選設定射距 ${clampedDist}m（方位 ${br}°）`, 1800);
       updateTacMap(st, true);
     }
   });
@@ -481,7 +489,7 @@ function updateFollowBtn() {
   const btn = $("btn-map-follow");
   if (!btn) return;
   btn.classList.toggle("active", autoFollow);
-  btn.textContent = autoFollow ? "🔒 跟隨：開" : "🔓 跟隨：關";
+  btn.innerHTML = `${pxIconHtml("lock", 13)} ${autoFollow ? "跟隨：開" : "跟隨：關"}`;
 }
 
 function renderDungeonMarkers() {
@@ -503,7 +511,7 @@ function renderDungeonMarkers() {
     const isFixedZombie = Boolean(item.isZombieClearSite);
     const col = resolveDungeonMarkerColor(item);
 
-    // 0) 12H 隨機喪屍據點（半徑 1.5km 合作 PvE）：外圈放最底層不擋公園點擊，中心放 ☣️ 標記
+    // 0) 12H 隨機喪屍據點（半徑 1.5km 輕度感染·合作 PvE）
     if (isRandomZombie) {
       const isCleared = item.status === "cleared";
       const zCol = isCleared ? "#64748b" : "#22c55e";
@@ -529,41 +537,41 @@ function renderDungeonMarkers() {
       }).addTo(dungeonGroup);
 
       const remTxt = item.expiresAt ? fmtRemainMMSS(item.expiresAt - now) : "12H";
-      const progTxt = item.progressText ? ` · ${item.progressText}` : "";
-      const tipText = isCleared
-        ? `☣️ ${item.name} · 本時段已清剿完畢（下輪倒數 ${remTxt}）`
-        : `☣️ ${item.name} [1.5km 合作 PvE·禁 PvP] · 剩 ${remTxt}${progTxt}`;
+      const progTxt = item.progressText ? ` · ${escHtml(item.progressText)}` : "";
+      const tipHtml = isCleared
+        ? `${pxIconHtml("biohazard", 13)} ${escHtml(item.name)} · 本時段已清剿完畢（下輪倒數 ${remTxt}）`
+        : `${pxIconHtml("biohazard", 13)} ${escHtml(item.name)} [1.5km 輕度感染·合作 PvE·禁 PvP] · 剩 ${remTxt}${progTxt}`;
 
       m.on("click", (ev) => {
         L.DomEvent.stopPropagation(ev);
-        showTimedMapTip(item.lat, item.lng, tipText, EVENT_TIP_DURATION_MS);
+        showTimedMapTip(item.lat, item.lng, tipHtml, EVENT_TIP_DURATION_MS);
         if (typeof item.onClick === "function") item.onClick(item);
       });
       return;
     }
 
-    // 1) 固定喪屍清剿據點（PvPvE ＋ 喪屍母巢 3 型態 ＋ OSM 真實多邊形貼合）
+    // 1) 固定喪屍清剿據點（重度感染·PvPvE ＋ 喪屍母巢 3 型態 ＋ OSM 多邊形貼合）
     if (isFixedZombie) {
       const phaseKey = item.nestPhase || "dormant";
       const phaseCol = NEST_PHASE_COLORS[phaseKey] || "#22c55e";
-      const phaseLbl = item.nestPhaseLabel || NEST_PHASE_LABELS[phaseKey] || "🥚 休眠孵化期";
+      const phaseLbl = item.nestPhaseLabel || NEST_PHASE_LABELS[phaseKey] || "休眠孵化期";
       if (Array.isArray(item.polygon) && item.polygon.length >= 3) {
         L.polygon(item.polygon, {
           color: phaseCol,
-          weight: 2.2,
+          weight: 2.4,
           dashArray: "5 4",
           fillColor: phaseCol,
-          fillOpacity: 0.16,
+          fillOpacity: 0.20,
           interactive: false,
         }).addTo(dungeonGroup);
       } else {
         L.circle([item.lat, item.lng], {
           radius: item.radiusM || 120,
           color: phaseCol,
-          weight: 2.2,
+          weight: 2.4,
           dashArray: "5 4",
           fillColor: phaseCol,
-          fillOpacity: 0.16,
+          fillOpacity: 0.20,
           interactive: false,
         }).addTo(dungeonGroup);
       }
@@ -576,10 +584,10 @@ function renderDungeonMarkers() {
         fillOpacity: 0.98,
       }).addTo(dungeonGroup);
 
-      const tipText = `🧟 ${item.name} [固定清剿·PvPvE] · 母巢：${phaseLbl}`;
+      const tipHtml = `${pxIconHtml("zombie", 13)} ${escHtml(item.name)} [重度感染·PvPvE] · 母巢：${escHtml(phaseLbl)}`;
       m.on("click", (ev) => {
         L.DomEvent.stopPropagation(ev);
-        showTimedMapTip(item.lat, item.lng, tipText, EVENT_TIP_DURATION_MS);
+        showTimedMapTip(item.lat, item.lng, tipHtml, EVENT_TIP_DURATION_MS);
         if (typeof item.onClick === "function") item.onClick(item);
       });
       return;
@@ -610,10 +618,10 @@ function renderDungeonMarkers() {
 
       const areaTxt = item.areaHa ? ` · ${item.areaHa}公頃` : "";
       const diffTxt = extCyc.isHard ? "困難 T5~T7" : "普通 T1~T4";
-      const tipText = `🌲 ${item.name} [突圍·${diffTxt}]${areaTxt} · 任一邊界 3m 開啟（${extCyc.remainMin}分後換難度）`;
+      const tipHtml = `${pxIconHtml("park", 13)} ${escHtml(item.name)} [突圍·${diffTxt}]${areaTxt} · 任一邊界 3m 開啟（${extCyc.remainMin}分後換難度）`;
       m.on("click", (ev) => {
         L.DomEvent.stopPropagation(ev);
-        showTimedMapTip(pinLat, pinLng, tipText, EVENT_TIP_DURATION_MS);
+        showTimedMapTip(pinLat, pinLng, tipHtml, EVENT_TIP_DURATION_MS);
         if (typeof item.onClick === "function") item.onClick(item);
       });
       return;
@@ -641,13 +649,14 @@ function renderDungeonMarkers() {
       fillOpacity: 0.96,
     }).addTo(dungeonGroup);
 
-    const tipText = isAirdrop && item.expiresAt
-      ? `${item.icon || "📦"} ${item.name} · 剩 ${fmtRemainMMSS(item.expiresAt - now)}`
-      : (item.label || item.name || "");
+    const kIc = iconKey(item.icon, isAirdrop ? "airdrop" : "tower");
+    const tipHtml = isAirdrop && item.expiresAt
+      ? `${pxIconHtml(kIc, 13)} ${escHtml(item.name)} · 剩 ${fmtRemainMMSS(item.expiresAt - now)}`
+      : `${pxIconHtml(kIc, 13)} ${escHtml(item.label || item.name || "")}`;
 
     m.on("click", (ev) => {
       L.DomEvent.stopPropagation(ev);
-      if (tipText) showTimedMapTip(item.lat, item.lng, tipText, EVENT_TIP_DURATION_MS);
+      if (tipHtml) showTimedMapTip(item.lat, item.lng, tipHtml, EVENT_TIP_DURATION_MS);
       if (typeof item.onClick === "function") {
         item.onClick(item);
       }
@@ -689,23 +698,23 @@ export function initTacMap(options) {
     const st = deps.getState();
     if (!st) return;
     if (st.customRoomId) {
-      deps.showToast?.("⚔️ 自訂對戰房獨立位面中，已隔離大世界國家視野", 1600);
+      deps.showToast?.("自訂對戰房獨立位面中，已隔離大世界國家視野", 1600);
       return;
     }
     st.mapCountryView = !st.mapCountryView;
     updateCountryBtn(st);
     if (st.mapCountryView) {
       deps.onRefreshCountryView?.(true);
-      deps.showToast?.(`${getCountryFlag(st.countryCode)} 已開啟國家視野：可縮放檢視同國在線敵人與活躍副本`, 2000);
+      deps.showToast?.(`[${getCountryFlag(st.countryCode)}] 已開啟國家視野：可縮放檢視同國在線敵人與活躍副本`, 2000);
     } else {
-      deps.showToast?.("📍 已切換為 11km 鄰近區域視野", 1500);
+      deps.showToast?.("已切換為 11km 鄰近區域視野", 1500);
     }
     updateTacMap(st, true);
   });
 
   $("btn-map-style")?.addEventListener("click", () => {
     tileMode = tileMode === "dark" ? "street" : "dark";
-    localStorage.setItem("ar_map_style", tileMode);
+    try { localStorage.setItem("ar_map_style", tileMode); } catch (_) {}
     applyTileLayer();
   });
 
@@ -759,7 +768,7 @@ export function showMapAlert(text) {
   if (!isOpen) return;
   const banner = $("map-alert-banner");
   if (!banner) return;
-  banner.textContent = text || "⚠️ 遭受攻擊！點此立即返回戰場";
+  banner.innerHTML = `${pxIconHtml("warn", 14)} ${escHtml(text || "遭受攻擊！點此立即返回戰場")}`;
   banner.classList.remove("hidden");
   if (alertTimer) clearTimeout(alertTimer);
   alertTimer = setTimeout(() => banner.classList.add("hidden"), 4500);
@@ -801,10 +810,10 @@ export function updateTacMap(state, force = false) {
   entityGroup.clearLayers();
   if (countryGroup) countryGroup.clearLayers();
 
-  const bindClickTip = (marker, lat, lng, text) => {
+  const bindClickTip = (marker, lat, lng, htmlContent) => {
     marker.on("click", (ev) => {
       L.DomEvent.stopPropagation(ev);
-      showTimedMapTip(lat, lng, text, EVENT_TIP_DURATION_MS);
+      showTimedMapTip(lat, lng, htmlContent, EVENT_TIP_DURATION_MS);
     });
   };
 
@@ -816,7 +825,7 @@ export function updateTacMap(state, force = false) {
     const dCenter = Math.round(deps.distMeters(state.lat, state.lng, rm.centerLat, rm.centerLng));
     const isOob = Boolean(state.customRoomOobUntil && now < state.customRoomOobUntil);
     const col = isOob ? COLORS.customRoomOob : COLORS.customRoom;
-    roomHudTxt = isOob ? ` · ⚠️出界(${dCenter}/${maxR}m)` : ` · 範圍 ${dCenter}/${maxR}m`;
+    roomHudTxt = isOob ? ` · 出界(${dCenter}/${maxR}m)` : ` · 範圍 ${dCenter}/${maxR}m`;
 
     L.circle([rm.centerLat, rm.centerLng], {
       radius: maxR,
@@ -836,7 +845,12 @@ export function updateTacMap(state, force = false) {
       fillOpacity: 0.95,
     }).addTo(entityGroup);
     const modeLbl = rm.mode === "tdm" ? "紅藍隊死鬥" : "個人大亂鬥";
-    bindClickTip(centerMk, rm.centerLat, rm.centerLng, `⚔️ 對戰房 #${rm.code || state.customRoomId} (${modeLbl}) · 半徑 ${maxR}m · 距中心 ${dCenter}m`);
+    bindClickTip(
+      centerMk,
+      rm.centerLat,
+      rm.centerLng,
+      `${pxIconHtml("sword", 13)} 對戰房 #${escHtml(rm.code || state.customRoomId)} (${modeLbl}) · 半徑 ${maxR}m · 距中心 ${dCenter}m`
+    );
   }
 
   // 0) 突圍模式：每 10 分鐘輪換的公園內動態撤出口標示（對戰房內停用）
@@ -846,7 +860,7 @@ export function updateTacMap(state, force = false) {
     if (ex) {
       const d = Math.round(deps.distMeters(state.lat, state.lng, ex.lat, ex.lng));
       const remTxt = fmtRemainMMSS((ex.expiresAt || now) - now);
-      extractHudTxt = ` · 🚪撤離 ${d}m(${remTxt})`;
+      extractHudTxt = ` · 撤離 ${d}m(${remTxt})`;
 
       L.circle([ex.lat, ex.lng], {
         radius: INTERACT_RANGE_EXTRACT_M,
@@ -865,7 +879,7 @@ export function updateTacMap(state, force = false) {
         fillColor: COLORS.extract,
         fillOpacity: 1,
       }).addTo(entityGroup);
-      bindClickTip(exMk, ex.lat, ex.lng, `🚪 公園撤離點 · ${d}m · 剩 ${remTxt} 更換地點（靠近 ${INTERACT_RANGE_EXTRACT_M}m 撤離）`);
+      bindClickTip(exMk, ex.lat, ex.lng, `${pxIconHtml("door", 13)} 公園撤離點 · ${d}m · 剩 ${remTxt} 更換地點（靠近 ${INTERACT_RANGE_EXTRACT_M}m 撤離）`);
     }
   }
 
@@ -885,10 +899,10 @@ export function updateTacMap(state, force = false) {
         fillOpacity: 0.88,
       }).addTo(countryGroup);
       const statusTxt = slot.status === "active"
-        ? `挑戰中 (${slot.ownerName || "特勤"})`
+        ? `挑戰中 (${escHtml(slot.ownerName || "特勤")})`
         : "冷卻中";
-      const flag = getCountryFlag(slot.countryCode || state.countryCode);
-      bindClickTip(mk, slot.lat, slot.lng, `${flag} 🏰 ${slot.siteName || "副本據點"} [${slot.difficulty || "normal"}] · ${statusTxt} · ${fmtDistLabel(d)}`);
+      const code = getCountryFlag(slot.countryCode || state.countryCode);
+      bindClickTip(mk, slot.lat, slot.lng, `[${escHtml(code)}] ${pxIconHtml("tower", 13)} ${escHtml(slot.siteName || "副本據點")} [${escHtml(slot.difficulty || "normal")}] · ${statusTxt} · ${fmtDistLabel(d)}`);
     });
   }
 
@@ -908,7 +922,14 @@ export function updateTacMap(state, force = false) {
           fillColor: cCol,
           fillOpacity: 0.96,
         }).addTo(entityGroup);
-        bindClickTip(mk, c.lat, c.lng, c.isNestLoot ? `👑 母巢高階戰利品箱（可 PvP 爭奪）· ${d}m` : `📦 T${c.tier || 1} 寶箱 · ${d}m`);
+        bindClickTip(
+          mk,
+          c.lat,
+          c.lng,
+          c.isNestLoot
+            ? `${pxIconHtml("crown", 13)} 母巢高階戰利品箱（可 PvP 爭奪）· ${d}m`
+            : `${pxIconHtml("box", 13)} T${c.tier || 1} 寶箱 · ${d}m`
+        );
       });
 
       (v9.npcs || []).forEach((npc) => {
@@ -923,7 +944,7 @@ export function updateTacMap(state, force = false) {
           fillColor: COLORS.npc,
           fillOpacity: 0.98,
         }).addTo(entityGroup);
-        bindClickTip(mk, npc.lat, npc.lng, `💬 ${npc.name} · ${d}m${remTxt}`);
+        bindClickTip(mk, npc.lat, npc.lng, `${pxIconHtml("npc", 13)} ${escHtml(npc.name)} · ${d}m${remTxt}`);
       });
 
       (v9.vehicles || []).forEach((veh) => {
@@ -933,10 +954,10 @@ export function updateTacMap(state, force = false) {
         const vLng = veh.dispLng ?? veh.lng;
         const d = Math.round(deps.distMeters(state.lat, state.lng, vLat, vLng));
         const k = String(veh.kind || "");
-        const iconMap = {
-          pickup: "🛻", ugv: "🤖", humvee: "🚙", apc: "🚜", ifv: "🚜", tank: "🛡️", heli: "🚁",
+        const iconKeyMap = {
+          pickup: "vehicle", ugv: "ugv", humvee: "vehicle", apc: "apc", ifv: "apc", tank: "tank", heli: "heli",
         };
-        const vIcon = iconMap[k] || (veh.isHumvee ? "🚙" : (veh.isTank ? "🛡️" : "🚜"));
+        const vIconKey = iconKeyMap[k] || (veh.isTank ? "tank" : "vehicle");
         const fillCol = k === "heli" ? COLORS.heli : ((k === "humvee" || k === "pickup") ? COLORS.humvee : COLORS.vehicle);
         const rad = (veh.isTank || k === "heli") ? 9.5 : ((k === "humvee" || k === "pickup" || k === "ugv") ? 7.5 : 8.5);
         const mk = L.circleMarker([vLat, vLng], {
@@ -946,7 +967,7 @@ export function updateTacMap(state, force = false) {
           fillColor: fillCol,
           fillOpacity: 0.98,
         }).addTo(entityGroup);
-        bindClickTip(mk, vLat, vLng, `${vIcon} [T${veh.tier || 3}] ${veh.name} · ${d}m`);
+        bindClickTip(mk, vLat, vLng, `${pxIconHtml(vIconKey, 13)} [T${veh.tier || 3}] ${escHtml(veh.name)} · ${d}m`);
       });
     }
 
@@ -959,7 +980,7 @@ export function updateTacMap(state, force = false) {
         fillColor: COLORS.medkit,
         fillOpacity: 0.95,
       }).addTo(entityGroup);
-      bindClickTip(mk, m.lat, m.lng, `💚 醫療包 · ${d}m`);
+      bindClickTip(mk, m.lat, m.lng, `${pxIconHtml("med", 13)} 醫療包 · ${d}m`);
     });
   }
 
@@ -992,9 +1013,9 @@ export function updateTacMap(state, force = false) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     const d = deps.distMeters(state.lat, state.lng, lat, lng);
     const shielded = Boolean(e.shieldOn || (e.riotActive && (e.riotHp || 0) > 0));
-    const shieldTag = shielded ? " 🛡️" : "";
-    const peekTag = e.peeking ? " 👀" : "";
-    const flagTag = !inCustomRoom && !e._isLocalCell && e.countryCode ? `${getCountryFlag(e.countryCode)} ` : "";
+    const shieldTag = shielded ? ` ${pxIconHtml("shield", 12)}` : "";
+    const peekTag = e.peeking ? " [露頭]" : "";
+    const codeTag = !inCustomRoom && !e._isLocalCell && e.countryCode ? `[${escHtml(getCountryFlag(e.countryCode))}] ` : "";
     const roomPrefix = inCustomRoom
       ? (state.customRoom?.mode === "tdm" ? (e.customRoomTeam === "red" ? "[紅] " : "[藍] ") : "[FFA] ")
       : (isAlly ? "[隊] " : "");
@@ -1007,7 +1028,7 @@ export function updateTacMap(state, force = false) {
         fillColor: COLORS.ally,
         fillOpacity: 0.98,
       }).addTo(entityGroup);
-      bindClickTip(mk, lat, lng, `${flagTag}${roomPrefix}${e.codename || "隊友"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
+      bindClickTip(mk, lat, lng, `${codeTag}${roomPrefix}${escHtml(e.codename || "隊友")} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
     } else {
       const mk = L.circleMarker([lat, lng], {
         radius: e._isLocalCell ? 7 : 6,
@@ -1016,7 +1037,7 @@ export function updateTacMap(state, force = false) {
         fillColor: shielded ? COLORS.shield : (e._isLocalCell ? COLORS.enemy : COLORS.countryEnemy),
         fillOpacity: e._isLocalCell ? 0.95 : 0.85,
       }).addTo(entityGroup);
-      bindClickTip(mk, lat, lng, `${flagTag}${roomPrefix}${e.codename || "敵人"} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
+      bindClickTip(mk, lat, lng, `${codeTag}${roomPrefix}${escHtml(e.codename || "敵人")} [${e.floor || 1}F]${shieldTag}${peekTag} · ${fmtDistLabel(d)}`);
     }
   });
 
@@ -1026,12 +1047,12 @@ export function updateTacMap(state, force = false) {
     const accStr = state.hasGps ? `±${Math.round(state.accuracy)}m` : "--";
     const allyStr = allyCount > 0 ? ` · 隊友 ${allyCount}` : "";
     if (inCustomRoom) {
-      gpsEl.textContent = `GPS ${accStr} · ⚔️ 房 #${state.customRoomId} (${visibleOnlineCount}人)${allyStr}${roomHudTxt}`;
+      gpsEl.textContent = `GPS ${accStr} · 房 #${state.customRoomId} (${visibleOnlineCount}人)${allyStr}${roomHudTxt}`;
     } else {
       const hasAirdrop = pendingDungeonItems.some((it) => it.isAirdrop && (!it.expiresAt || now < it.expiresAt));
-      const dropStr = hasAirdrop ? " · 📦空投中" : "";
+      const dropStr = hasAirdrop ? " · 空投中" : "";
       const regionTag = state.mapCountryView
-        ? `${getCountryFlag(state.countryCode)} ${state.countryCode || "全國"} ${visibleOnlineCount}人`
+        ? `[${getCountryFlag(state.countryCode)}] ${state.countryCode || "全國"} ${visibleOnlineCount}人`
         : `附近 ${state.enemies.size + 1}人`;
       gpsEl.textContent = `GPS ${accStr} · ${String(Math.round(state.heading)).padStart(3, "0")}° · ${regionTag}${allyStr}${dropStr}${extractHudTxt}`;
     }
@@ -1046,7 +1067,7 @@ export function updateTacMap(state, force = false) {
         const d = Math.round(deps.distMeters(state.lat, state.lng, mob.lat, mob.lng));
         if (mob.isNest) {
           const pCol = NEST_PHASE_COLORS[mob.nestPhase] || "#a855f7";
-          const pLbl = NEST_PHASE_LABELS[mob.nestPhase] || "🥚 休眠孵化期";
+          const pLbl = NEST_PHASE_LABELS[mob.nestPhase] || "休眠孵化期";
           const mk = L.circleMarker([mob.lat, mob.lng], {
             radius: 11,
             color: "#fde047",
@@ -1054,7 +1075,7 @@ export function updateTacMap(state, force = false) {
             fillColor: pCol,
             fillOpacity: 0.98,
           }).addTo(entityGroup);
-          bindClickTip(mk, mob.lat, mob.lng, `🧬 喪屍母巢 [${pLbl}] · HP ${Math.round(mob.hp)}/${Math.round(mob.maxHp || 1)} · ${d}m`);
+          bindClickTip(mk, mob.lat, mob.lng, `${pxIconHtml("biohazard", 13)} 喪屍母巢 [${pLbl}] · HP ${Math.round(mob.hp)}/${Math.round(mob.maxHp || 1)} · ${d}m`);
           return;
         }
         const mk = L.circleMarker([mob.lat, mob.lng], {
@@ -1064,7 +1085,7 @@ export function updateTacMap(state, force = false) {
           fillColor: COLORS.dungeonEnemy,
           fillOpacity: 0.96,
         }).addTo(entityGroup);
-        bindClickTip(mk, mob.lat, mob.lng, `[T${mob.tier || 1}] ${mob.name || "副本敵人"} · ${d}m`);
+        bindClickTip(mk, mob.lat, mob.lng, `[T${mob.tier || 1}] ${escHtml(mob.name || "副本敵人")} · ${d}m`);
       });
     }
 
@@ -1079,7 +1100,7 @@ export function updateTacMap(state, force = false) {
           fillColor: shielded ? COLORS.shield : COLORS.target,
           fillOpacity: 0.9,
         }).addTo(entityGroup);
-        bindClickTip(mk, t.lat, t.lng, `${t.codename}${shielded ? " 🛡️" : ""} · ${d}m`);
+        bindClickTip(mk, t.lat, t.lng, `${escHtml(t.codename)}${shielded ? ` ${pxIconHtml("shield", 12)}` : ""} · ${d}m`);
       });
     }
   }
