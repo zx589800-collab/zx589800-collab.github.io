@@ -318,7 +318,8 @@ export function useGasFilterCanister(now = nowMs()) {
 
 export function stepInfectionAndGasMask(now, dt) {
   const inCustomRoom = isCustomRoomActive(state);
-  const sev = inCustomRoom ? null : getActiveInfectionSeverity(state, now);
+  const rawSev = inCustomRoom ? null : getActiveInfectionSeverity(state, now);
+  const sev = (rawSev === "heavy" || rawSev === "light") ? rawSev : null;
   state.infectionSeverity = sev;
   const alive = !state.manualRevivePending && now >= (state.deadUntil || 0) && !(state.inDungeon && state.dungeon?.spectating);
 
@@ -640,8 +641,64 @@ export function triggerSupplyAction(itemId) {
   }
 }
 
+// ── V11.5 統一換彈結算（主迴圈、開火與換彈前共用，徹底杜絕換彈尾聲按射擊誤判彈匣為 0 重複換彈） ──
+export function finishReloadIfReady(now = nowMs()) {
+  if (!state.reloadingUntil || state.reloadingUntil <= 0) return false;
+  const w = getCurrentWeapon();
+  if (!w) return false;
+
+  if (state.pumpReloadActive) {
+    if (now < (state.pumpNextShellAt || 0)) return false;
+    const cur = state.ammo[state.weaponIdx] || 0;
+    const avail = state.devTestMode ? 9999 : Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
+    const isGlShell = w.reloadType === "revolver_gl" || w.reloadType === "pump_gl";
+    const wasQuad = Boolean(state.quadLoadActive);
+    const batch = wasQuad ? Math.min(4, w.mag - cur, avail) : 1;
+    if (batch > 0 && cur < w.mag && avail > 0) {
+      state.ammo[state.weaponIdx] = cur + batch;
+      if (!state.devTestMode) state.ammoReserve[w.ammo] = avail - batch;
+      if (!wasQuad) playReloadStage(isGlShell ? "gl_shell_in" : "shell_in");
+    }
+    state.quadLoadActive = false;
+    const singleInterval = Math.max(180, state.pumpBaseShellMs || (isGlShell ? GL_SHELL_RELOAD_MS : PUMP_SHELL_RELOAD_MS));
+    if (wasQuad) state.pumpShellIntervalMs = singleInterval;
+
+    const nextCur = state.ammo[state.weaponIdx] || 0;
+    const nextAvail = state.devTestMode ? 9999 : Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
+    if (nextCur >= w.mag || nextAvail <= 0) {
+      clearReloadState();
+      playReloadStage(w.reloadType === "revolver_gl" ? "gl_close" : "pump_rack");
+      triggerHaptic("reload_done");
+    } else {
+      state.pumpNextShellAt = now + state.pumpShellIntervalMs;
+      state.reloadingUntil = now + state.pumpShellIntervalMs * Math.min(w.mag - nextCur, nextAvail);
+    }
+    deps.requestHudUpdate();
+    return true;
+  }
+
+  if (now < state.reloadingUntil) return false;
+  clearReloadState();
+  triggerHaptic("reload_done");
+  if (state.devTestMode) {
+    state.ammo[state.weaponIdx] = w.mag;
+  } else if (w.ammo === "rocket") {
+    const cur = state.ammo[state.weaponIdx] || 0;
+    const take = Math.min(Math.max(0, w.mag - cur), Math.max(0, state.rockets || 0));
+    state.rockets -= take; state.ammo[state.weaponIdx] = cur + take;
+  } else {
+    const cur = state.ammo[state.weaponIdx] || 0;
+    const avail = Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
+    const take = Math.min(Math.max(0, w.mag - cur), avail);
+    state.ammoReserve[w.ammo] = avail - take; state.ammo[state.weaponIdx] = cur + take;
+  }
+  deps.requestHudUpdate();
+  return true;
+}
+
 export function startReload() {
   const now = nowMs();
+  finishReloadIfReady(now);
   if (state.heldThrowable || state.reloadingUntil > now) return;
   if (now < (state.equipUntil || 0) || now < (state.actionFx?.endAt || 0)) return;
   const w = getCurrentWeapon();
@@ -838,6 +895,7 @@ function getMedalMobDmgMult(mob) {
 
 export function fireOneShot() {
   const now = nowMs();
+  finishReloadIfReady(now);
   const ac = getAcLockState();
   const inCustomRoom = isCustomRoomActive(state);
   if (ac.locked) { deps.showToast(ac.reason, 1600); state.firing = false; return; }
