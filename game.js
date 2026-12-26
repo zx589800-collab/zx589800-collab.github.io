@@ -28,7 +28,7 @@ import {
   buildDungeonMapMarkers, buildWaveMobs, rollRandomDropItems, getModeReward,
   grantRandomCraftParts, stepV9Scene, openLootCrate, clearV9Scene, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint, abandonActiveMission,
-  getDungeonDeathSalvageCoins, getActiveActivityBlockReason, isAnyMissionOrDungeonActive,
+  getDungeonDeathSalvageCoins,
 } from "./dungeon.js?v=11.5";
 import {
   initCustomRoom, openCustomRoomModal, joinCustomRoom, leaveCustomRoom,
@@ -404,6 +404,20 @@ function spawnTestTargets() {
     { id: "tgt_2", codename: "舉盾標靶", kind: "shield", lat: p2.lat, lng: p2.lng, floor: state.floor, hp: 100, armorHp: 200, helmetTier: 2, helmetHp: 100, riotActive: true, riotHp: 180 },
     { id: "tgt_3", codename: "遠距標靶", kind: "sniper", lat: p3.lat, lng: p3.lng, floor: state.floor, hp: 100, armorHp: 80,  helmetTier: 1, helmetHp: 60,  riotActive: false, riotHp: 0 },
   ];
+}
+
+function getActiveActivityBlockReason(st, now = nowMs()) {
+  const v9 = getV9SceneEntities?.();
+  if (st?.inDungeon) return "目前已在副本作戰中，請先完成或撤離目前副本";
+  if (v9?.roadMission) return "目前有進行中的道路委託，請先完成或放棄任務";
+  if (v9?.bounty && now < (v9.bounty.expiresAt || 0)) return "目前有進行中的載具懸賞，請先完成或結束懸賞";
+  if (v9?.skirmish || isSkirmishActive()) return "請先完成或撤出目前的遭遇戰";
+  if (v9?.zombieHorde || isZombieHordeActive()) return "請先撤離目前的喪屍圍城";
+  return "";
+}
+
+function isAnyMissionOrDungeonActive(st, now = nowMs()) {
+  return Boolean(getActiveActivityBlockReason(st, now));
 }
 
 // ── 副本進出、撤離與死亡 30% 純遊戲幣廣告領回 ──
