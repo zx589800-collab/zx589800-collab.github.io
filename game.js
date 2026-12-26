@@ -112,7 +112,7 @@ import {
   BLAST_BASE_SEC, initCombatPvp, getLastSyncMs, getSelfFloor, getDungeonTeamCount,
   triggerHaptic, startWeaponEquip, getCurrentZoom, syncDistanceWheelPanel, setActiveWheelDist,
   useGasFilterCanister, stepInfectionAndGasMask, applyPlayerDamage, triggerSupplyAction,
-  startReload, equipThrowable, computeThrowSolution, computeLauncherSolution,
+  finishReloadIfReady, startReload, equipThrowable, computeThrowSolution, computeLauncherSolution,
   fireOneShot, stepProjectiles, stepDungeonAi, stepPvpFloorDesyncCheck,
   syncSelf, attachPlayersListener, detachPlayersListener,
   attachHitEventsListener, detachHitEventsListener,
@@ -836,50 +836,8 @@ function mainLoop(ts) {
     state.pendingCompassNudge = 0;
   }
 
+  finishReloadIfReady(now);
   const w = getCurrentWeapon();
-  if (state.pumpReloadActive && state.reloadingUntil > 0) {
-    if (now >= state.pumpNextShellAt) {
-      const cur = state.ammo[state.weaponIdx] || 0;
-      const avail = state.devTestMode ? 9999 : Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
-      const isGlShell = w.reloadType === "revolver_gl" || w.reloadType === "pump_gl";
-      const wasQuad = Boolean(state.quadLoadActive);
-      const batch = wasQuad ? Math.min(4, w.mag - cur, avail) : 1;
-      if (batch > 0 && cur < w.mag && avail > 0) {
-        state.ammo[state.weaponIdx] = cur + batch;
-        if (!state.devTestMode) state.ammoReserve[w.ammo] = avail - batch;
-        if (!wasQuad) playReloadStage(isGlShell ? "gl_shell_in" : "shell_in");
-      }
-      state.quadLoadActive = false;
-      const singleInterval = Math.max(180, state.pumpBaseShellMs || (isGlShell ? GL_SHELL_RELOAD_MS : PUMP_SHELL_RELOAD_MS));
-      if (wasQuad) state.pumpShellIntervalMs = singleInterval;
-
-      const nextCur = state.ammo[state.weaponIdx] || 0;
-      const nextAvail = state.devTestMode ? 9999 : Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
-      if (nextCur >= w.mag || nextAvail <= 0) {
-        clearReloadState();
-        playReloadStage(w.reloadType === "revolver_gl" ? "gl_close" : "pump_rack");
-        triggerHaptic("reload_done");
-      } else {
-        state.pumpNextShellAt = now + state.pumpShellIntervalMs;
-        state.reloadingUntil = now + state.pumpShellIntervalMs * Math.min(w.mag - nextCur, nextAvail);
-      }
-    }
-  } else if (state.reloadingUntil > 0 && now >= state.reloadingUntil) {
-    clearReloadState();
-    triggerHaptic("reload_done");
-    if (state.devTestMode) {
-      state.ammo[state.weaponIdx] = w.mag;
-    } else if (w.ammo === "rocket") {
-      const cur = state.ammo[state.weaponIdx] || 0;
-      const take = Math.min(Math.max(0, w.mag - cur), Math.max(0, state.rockets || 0));
-      state.rockets -= take; state.ammo[state.weaponIdx] = cur + take;
-    } else {
-      const cur = state.ammo[state.weaponIdx] || 0;
-      const avail = Math.max(0, Number(state.ammoReserve?.[w.ammo] || 0));
-      const take = Math.min(Math.max(0, w.mag - cur), avail);
-      state.ammoReserve[w.ammo] = avail - take; state.ammo[state.weaponIdx] = cur + take;
-    }
-  }
 
   const canIdleInspect = !state.firing && !state.heldThrowable && !state.riotActive
     && state.moveState === "idle" && getCurrentZoom() <= 1 && !state.ironSightActive
