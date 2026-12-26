@@ -1175,9 +1175,11 @@ export function updateHudDom() {
       const portals = Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [];
       const sug = detectEnvironmentSuggestion(false);
       const sugLabel = sug.mode === "indoor" ? "室內" : "室外";
-      if (portals.length > 0) {
+      if (sug.mode === "indoor" && portals.length > 0) {
         const pTxt = portals.map((p) => `${p.label}(${formatFloorLabel(p.floor || state.floor || 1)})`).join("、");
         $("ai-portal-summary").textContent = `AI 統一判定：${sugLabel}（${sug.reason}） · 轉換點：${pTxt}`;
+      } else if (sug.mode === "outdoor") {
+        $("ai-portal-summary").textContent = `AI 統一判定：${sugLabel}（${sug.reason}） · 室外開闊空間`;
       } else {
         $("ai-portal-summary").textContent = `AI 統一判定：${sugLabel}（${sug.reason}） · 門框／樓梯轉換點待掃描`;
       }
