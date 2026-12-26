@@ -14,7 +14,7 @@ import {
   FIXED_NEST_UNLOCK_KILLS, NEST_PHASE_META,
   getAllDungeonSites, getSiteVariant, canJoinActiveSlot, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint,
-  isPlayerInRandomZombieRange, isAnyMissionOrDungeonActive,
+  isPlayerInRandomZombieRange,
 } from "./dungeon.js?v=11.5";
 import { getMedalMeta } from "./missions.js?v=11.5";
 import {
@@ -1157,7 +1157,13 @@ export function renderArFrame({
   }
 
   // 2) 寶箱與 NPC 可見清單（對戰房／進行中副本或任務時徹底屏蔽無關街道 NPC 與無關寶箱）
-  const busyInActivity = isAnyMissionOrDungeonActive(state, now);
+  const busyInActivity = Boolean(
+    state.inDungeon
+    || v9?.roadMission
+    || (v9?.bounty && now < (v9.bounty.expiresAt || 0))
+    || v9?.skirmish
+    || v9?.zombieHorde
+  );
   const visibleCrates = [];
   const visibleNpcs = [];
   let nearestNpc = null;
