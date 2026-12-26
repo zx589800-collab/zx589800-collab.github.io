@@ -1740,7 +1740,7 @@ async function boot() {
   });
 
   initMissionsUi({
-    getState: () => state, now: nowMs, openModal, showToast, playTone, updateHudDom, syncSelf, grantRandomCraftParts,
+    getState: () => state, now: nowMs, openModal, showToast, playTone, updateHudDom, syncSelf, grantRandomCraftParts, captureAcLedger,
   });
 
   initBagUi({
