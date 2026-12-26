@@ -1066,9 +1066,10 @@ export function updateGamepadStatusDom(status = getGamepadStatus()) {
 
 // ── V11.5 濾毒罐量條同步（非喪屍模式隱藏；VR 鏡像對齊 Arm 下方；讓位予戰術輪盤） ──
 function updateFilterHudDom(qs) {
-  const showFilter = Boolean(state.gasMaskOn || state.infectionSeverity);
+  const activeSev = (state.infectionSeverity === "heavy" || state.infectionSeverity === "light") ? state.infectionSeverity : null;
+  const showFilter = Boolean(state.gasMaskOn || activeSev);
   const pct = Math.round(clamp(Number(state.gasFilterPct ?? 100), 0, 100));
-  const isHeavy = state.infectionSeverity === "heavy";
+  const isHeavy = activeSev === "heavy";
   const spare = state.devTestMode ? "∞" : String(Number(qs.gasFilter || 0) + Number(state.inv?.gasFilter || 0));
   const isLow = pct <= 20 && pct > 0;
   const isEmpty = pct <= 0;
