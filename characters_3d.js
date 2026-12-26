@@ -1108,15 +1108,20 @@ export function createCharacterRig(profile) {
   const leftArmObj = makeArm(-1);
   const rightArmObj = makeArm(1);
 
-  const shieldMesh = buildRiotShield3D();
-  shieldMesh.position.set(0, -0.22, -0.06);
-  shieldMesh.visible = Boolean(profile.hasShield);
-  leftArmObj.forearm.add(shieldMesh);
+  let shieldMesh = null;
+  if (!isZombie && !isNpc) {
+    shieldMesh = buildRiotShield3D();
+    shieldMesh.position.set(0, -0.22, -0.06);
+    shieldMesh.visible = Boolean(profile.hasShield);
+    leftArmObj.forearm.add(shieldMesh);
+  }
 
-  const weaponGroup = buildHeldWeapon3D(gunType, visorCol, weaponMods);
-  weaponGroup.position.set(0, -0.245, 0);
-  weaponGroup.visible = !isNpc && !isZombie;
-  rightArmObj.forearm.add(weaponGroup);
+  let weaponGroup = null;
+  if (!isZombie && !isNpc) {
+    weaponGroup = buildHeldWeapon3D(gunType, visorCol, weaponMods);
+    weaponGroup.position.set(0, -0.245, 0);
+    rightArmObj.forearm.add(weaponGroup);
+  }
 
   let leftWeaponGroup = null;
   let leftMuzzleFlash = null;
@@ -1139,17 +1144,23 @@ export function createCharacterRig(profile) {
   stunGroup.visible = false;
   root.add(stunGroup);
 
-  const chargeAura = addPart(root, 0.85, 0.08, 0.85, isJammer ? 0x22d3ee : 0xfacc15, [0, 0.06, 0], {
-    emissive: isJammer ? 0x06b6d4 : 0xef4444, emissiveIntensity: 1.6, opacity: 0.65, transparent: true,
-  });
-  chargeAura.visible = Boolean(isJammer);
+  let chargeAura = null;
+  if (!isZombie && !isNpc) {
+    chargeAura = addPart(root, 0.85, 0.08, 0.85, isJammer ? 0x22d3ee : 0xfacc15, [0, 0.06, 0], {
+      emissive: isJammer ? 0x06b6d4 : 0xef4444, emissiveIntensity: 1.6, opacity: 0.65, transparent: true,
+    });
+    chargeAura.visible = Boolean(isJammer);
+  }
 
-  const healCross = new THREE.Group();
-  healCross.position.set(0, 2.05, 0);
-  addPart(healCross, 0.24, 0.07, 0.07, 0x4ade80, [0, 0, 0], { emissive: 0x22c55e, emissiveIntensity: 1.3 });
-  addPart(healCross, 0.07, 0.24, 0.07, 0x4ade80, [0, 0, 0], { emissive: 0x22c55e, emissiveIntensity: 1.3 });
-  healCross.visible = false;
-  root.add(healCross);
+  let healCross = null;
+  if (profile.isMedic) {
+    healCross = new THREE.Group();
+    healCross.position.set(0, 2.05, 0);
+    addPart(healCross, 0.24, 0.07, 0.07, 0x4ade80, [0, 0, 0], { emissive: 0x22c55e, emissiveIntensity: 1.3 });
+    addPart(healCross, 0.07, 0.24, 0.07, 0x4ade80, [0, 0, 0], { emissive: 0x22c55e, emissiveIntensity: 1.3 });
+    healCross.visible = false;
+    root.add(healCross);
+  }
 
   const stealthMats = [];
   if (isStealth) {
@@ -1171,7 +1182,7 @@ export function createCharacterRig(profile) {
     leftLeg: leftLegObj.hip, leftShin: leftLegObj.shin,
     rightLeg: rightLegObj.hip, rightShin: rightLegObj.shin,
     shieldMesh, weaponGroup, leftWeaponGroup,
-    muzzleFlash: weaponGroup.userData.muzzleFlash || null,
+    muzzleFlash: weaponGroup?.userData?.muzzleFlash || null,
     leftMuzzleFlash, stunGroup, chargeAura, healCross, bomberLed, bloaterGlow, stealthMats,
     gunType: gunType || "rifle",
     hasShield: Boolean(profile.hasShield),
@@ -1180,7 +1191,7 @@ export function createCharacterRig(profile) {
     isStealth: Boolean(isStealth), isBomber: Boolean(isBomber),
     isZombie: Boolean(isZombie), isBloater: Boolean(isBloater),
     isSpitter: Boolean(isSpitter), isZombieRunner: Boolean(isZombieRunner),
-    curPos: null, curYaw: null, sig: profile.sig,
+    curPos: null, curYaw: null, hiddenAt: 0, sig: profile.sig,
   };
 }
 
@@ -1785,10 +1796,10 @@ function animateCharacterRig(rig, item, now) {
   if (rig.bomberLed) rig.bomberLed.visible = Math.floor(now / 140) % 2 === 0;
 
   rig.hasShield = hasShield;
-  rig.shieldMesh.visible = hasShield;
-  rig.stunGroup.visible = isStunned;
-  rig.chargeAura.visible = isCharging || Boolean(rig.isJammer && !isStunned);
-  rig.healCross.visible = isHealing;
+  if (rig.shieldMesh) rig.shieldMesh.visible = hasShield;
+  if (rig.stunGroup) rig.stunGroup.visible = isStunned;
+  if (rig.chargeAura) rig.chargeAura.visible = isCharging || Boolean(rig.isJammer && !isStunned);
+  if (rig.healCross) rig.healCross.visible = isHealing;
 
   const showFlash = Boolean(
     (isPlayerFiring && ((now - (raw.localFireTracerAt || 0)) < 180 || Math.floor(now / 85) % 2 === 0))
@@ -1803,12 +1814,12 @@ function animateCharacterRig(rig, item, now) {
     if (rig.leftMuzzleFlash.visible) rig.leftMuzzleFlash.rotation.z = -tSec * 36;
   }
 
-  if (isStunned) rig.stunGroup.rotation.y = tSec * 4.5;
-  if (rig.chargeAura.visible) {
+  if (isStunned && rig.stunGroup) rig.stunGroup.rotation.y = tSec * 4.5;
+  if (rig.chargeAura && rig.chargeAura.visible) {
     const pulse = 1 + Math.sin(tSec * (rig.isJammer ? 6 : 14)) * 0.25;
     rig.chargeAura.scale.set((rig.isJammer ? 1.25 : 0.95) * pulse, 0.06, (rig.isJammer ? 1.25 : 0.95) * pulse);
   }
-  if (isHealing) {
+  if (isHealing && rig.healCross) {
     rig.healCross.position.y = 2.02 + Math.sin(tSec * 6) * 0.08;
     rig.healCross.rotation.y = tSec * 2.5;
   }
@@ -1908,6 +1919,28 @@ function animateCharacterRig(rig, item, now) {
   }
 }
 
+const RIG_IDLE_TTL_MS = 8500;
+const MAX_WARM_RIGS = 48;
+const MAX_NEW_RIGS_PER_FRAME = 3;
+const entityProfileCache = new Map();
+
+function getCachedEntityProfile(item) {
+  if (item.category === "player") return buildProfileForEntity(item);
+  const raw = item.raw || {};
+  const cacheKey = item.category === "npc"
+    ? `npc_${item.key}`
+    : `${item.key}_${raw.kind || ""}_${raw.tier || 1}_${(raw.armor || raw.armorHp || 0) > 0 ? 1 : 0}_${raw.helmetTier || 0}_${raw.isBoss ? 1 : 0}_${raw.isRoadQuestMob ? 1 : 0}`;
+  const hit = entityProfileCache.get(cacheKey);
+  if (hit) return hit;
+  const prof = buildProfileForEntity(item);
+  if (entityProfileCache.size >= 140) {
+    const oldest = entityProfileCache.keys().next().value;
+    if (oldest) entityProfileCache.delete(oldest);
+  }
+  entityProfileCache.set(cacheKey, prof);
+  return prof;
+}
+
 export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, sizeBoost = 1 }) {
   if (!isScene3DReady() && !initScene3D("ar-3d-canvas")) return false;
   const { worldRoot } = getScene3D();
@@ -1966,26 +1999,54 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     });
   }
 
+  // 有未建構新骨架時依距離由近到遠分幀建構（每幀最多 3 隻，杜絕屍潮瞬間生成卡幀）
+  let hasUnbuilt = false;
+  for (let i = 0; i < items.length; i++) {
+    if (!characterPool.has(items[i].key)) { hasUnbuilt = true; break; }
+  }
+  if (hasUnbuilt && items.length > MAX_NEW_RIGS_PER_FRAME) {
+    items.sort((a, b) => (a.dist || 999) - (b.dist || 999));
+  }
+
+  let createdThisFrame = 0;
   for (const item of items) {
     activeKeys.add(item.key);
-    const profile = buildProfileForEntity(item);
+    const profile = getCachedEntityProfile(item);
     let rig = characterPool.get(item.key);
 
     if (!rig || rig.sig !== profile.sig) {
+      if (!rig && createdThisFrame >= MAX_NEW_RIGS_PER_FRAME) continue;
       if (rig) {
         if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
         disposeRigClonedMaterials(rig);
       }
       rig = createCharacterRig(profile);
+      rig.hiddenAt = 0;
       worldRoot.add(rig.root);
       characterPool.set(item.key, rig);
+      createdThisFrame += 1;
     }
+
+    rig.root.visible = true;
+    rig.hiddenAt = 0;
 
     const wp = (item.aiSnapped && item.aiWorldPos)
       ? item.aiWorldPos
       : geoToWorldPos(state.lat, state.lng, item.lat, item.lng, item.floorDiff, item.elevDiffM);
 
-    _targetPos.set(wp.x, wp.y, wp.z);
+    // 近距離防貼鏡頭穿模保護（水平距 < 0.85m 時微推至安全近距，防止整屏過繪拖垮手機 GPU）
+    let wx = wp.x;
+    let wz = wp.z;
+    if (!item.aiSnapped) {
+      const horizD = Math.hypot(wx, wz);
+      if (horizD > 0.001 && horizD < 0.85) {
+        const push = 0.85 / horizD;
+        wx *= push;
+        wz *= push;
+      }
+    }
+
+    _targetPos.set(wx, wp.y, wz);
     if (!rig.curPos) {
       rig.curPos = _targetPos.clone();
     } else if (rig.curPos.distanceTo(_targetPos) > 8) {
@@ -2021,11 +2082,16 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     animateCharacterRig(rig, item, now);
   }
 
+  // 離開視野時僅隱藏並保留於熱池 8.5 秒（快速轉身回看零重建、零 GC 停頓）
   for (const [key, rig] of characterPool.entries()) {
     if (!activeKeys.has(key)) {
-      if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
-      disposeRigClonedMaterials(rig);
-      characterPool.delete(key);
+      rig.root.visible = false;
+      if (!rig.hiddenAt) rig.hiddenAt = now;
+      if ((now - rig.hiddenAt) > RIG_IDLE_TTL_MS || characterPool.size > MAX_WARM_RIGS) {
+        if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+        disposeRigClonedMaterials(rig);
+        characterPool.delete(key);
+      }
     }
   }
 
@@ -2039,4 +2105,5 @@ export function clearCharacters3D() {
     disposeRigClonedMaterials(rig);
   }
   characterPool.clear();
+  entityProfileCache.clear();
 }
