@@ -28,7 +28,7 @@ import {
   buildDungeonMapMarkers, buildWaveMobs, rollRandomDropItems, getModeReward,
   grantRandomCraftParts, stepV9Scene, openLootCrate, clearV9Scene, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint, abandonActiveMission,
-  getDungeonDeathSalvageCoins,
+  getDungeonDeathSalvageCoins, getActiveActivityBlockReason, isAnyMissionOrDungeonActive,
 } from "./dungeon.js?v=11.5";
 import {
   initCustomRoom, openCustomRoomModal, joinCustomRoom, leaveCustomRoom,
@@ -411,8 +411,8 @@ async function enterDungeon(useKey = false, isJoin = false) {
   const site = getSelectedDungeonSite();
   if (!site) return;
   if (isCustomRoomActive(state)) { showToast("自訂對戰房進行中無法進入副本", 2000); return; }
-  if (isSkirmishActive()) { showToast("請先完成或撤出目前的遭遇戰再進入副本", 2000); return; }
-  if (isZombieHordeActive()) { showToast("請先撤離目前的喪屍圍城再進入副本", 2000); return; }
+  const blockReason = getActiveActivityBlockReason(state, nowMs());
+  if (blockReason) { showToast(blockReason, 2000); return; }
   const now = nowMs(), v = getSiteVariant(site, now);
   const res = isJoin
     ? { ok: true, runId: getSiteStatus(site, state, now).slot?.runId || `join_${now}` }
@@ -773,6 +773,9 @@ async function logoutToLobby(isKicked = false) {
   state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0; state.manualRevivePending = false;
   state.pvpFloorDesyncCandidate = null; state.dungeonDownOrigin = null;
   state.gasMaskOn = false; state.infectionSeverity = null; state.combatFloorLockUntil = 0; state.onStairwell = false;
+  state.rzPromptDismissedZoneId = "";
+  $("rz-prompt-wrap")?.classList.add("hidden");
+  $("btn-join-random-zombie")?.classList.add("hidden");
   resetWorldSession();
   clearReloadState(); syncAiModeUi();
   clearTutorialHighlight(); clearV9Scene(); closeAllModals(); closeTacMap();
@@ -1004,15 +1007,25 @@ function triggerPrimaryContextInteract() {
   };
   addBtnAction("btn-pvp-floor-sync", "對齊樓層誤差");
   if (!isCustomRoomActive(state)) {
-    addBtnAction("btn-join-random-zombie", "投入區域喪屍清剿");
+    const busyInActivity = isAnyMissionOrDungeonActive(state, now);
+    if (!busyInActivity) {
+      const rzEl = $("btn-join-random-zombie");
+      if (rzEl && !rzEl.classList.contains("hidden") && !rzEl.disabled) {
+        addBtnAction("btn-join-random-zombie", "投入區域喪屍清剿");
+        const disEl = $("btn-dismiss-random-zombie");
+        if (disEl && !disEl.closest(".hidden") && !disEl.disabled) {
+          actions.push({ label: "關閉區域喪屍清剿提示 (X)", run: () => disEl.click() });
+        }
+      }
+    }
     addBtnAction("btn-open-revive-syringe", "使用復活針救援");
     addBtnAction("btn-extract-now", "安全撤離");
     addBtnAction("btn-open-airdrop", "開啟空投寶箱");
-    addBtnAction("btn-context-action", "NPC 對話／任務");
+    if (!busyInActivity) addBtnAction("btn-context-action", "NPC 對話／任務");
     addBtnAction("btn-context-crate", "開啟戰利品箱");
     addBtnAction("btn-pickup-med", "拾取醫療包");
 
-    if (!state.inDungeon && !state.manualRevivePending && now >= state.deadUntil) {
+    if (!busyInActivity && !state.manualRevivePending && now >= state.deadUntil) {
       getAllDungeonSites().forEach((s) => {
         if (s.isRandomZombieZone) return;
         const hasPoly = Boolean(Array.isArray(s.polygon) && s.polygon.length >= 3);
@@ -1080,9 +1093,18 @@ function bindUiEvents() {
   on("btn-stash-coin-dep-all", "click", () => depositStashCoins(true));
 
   on("btn-join-random-zombie", "click", () => {
+    const blockReason = getActiveActivityBlockReason(state, nowMs());
+    if (blockReason) { showToast(blockReason, 2000); return; }
     const zone = getCurrentRandomZombieZone(state, nowMs());
     if (!zone) { showToast("無法定位本區 12H 喪屍據點，請確認 GPS", 1800); return; }
     openDungeonSiteModal(zone);
+  });
+  on("btn-dismiss-random-zombie", "click", () => {
+    const zone = getCurrentRandomZombieZone(state, nowMs());
+    state.rzPromptDismissedZoneId = zone?.id || "__dismissed__";
+    $("rz-prompt-wrap")?.classList.add("hidden");
+    $("btn-join-random-zombie")?.classList.add("hidden");
+    showToast("已關閉區域喪屍提示（離開圈外再進入或重新登入後將重新顯示）", 2200);
   });
 
   on("btn-open-revive-syringe", "click", openReviveSyringeModal);
