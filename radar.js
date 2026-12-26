@@ -209,6 +209,9 @@ function mapRadarRadius(distM, R) {
   return clamp(distM / RADAR_RANGE_M, 0, 1) * R;
 }
 
+let radarTileRev = 0;
+const radarBgCaches = [null, null]; // [0]=主雷達, [1]=VR 精簡雷達
+
 function getRadarTileImage(z, x, y) {
   const key = `osm_${z}/${x}/${y}`;
   const cached = radarTileCache.get(key);
@@ -219,13 +222,63 @@ function getRadarTileImage(z, x, y) {
   }
   const img = new Image();
   img.crossOrigin = "anonymous";
+  img.onload = () => { radarTileRev += 1; };
   img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
   radarTileCache.set(key, img);
   return img;
 }
 
-function drawRadarStreetTiles(ctx, lat, lng, heading, cx, cy, R) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+function getOrBakeRadarBgCache(lat, lng, R, compact) {
+  const slot = compact ? 1 : 0;
+  let cache = radarBgCaches[slot];
+  const buildings = getCachedBuildings();
+  const bLen = Array.isArray(buildings) ? buildings.length : 0;
+  const bFirst = bLen > 0 ? buildings[0] : null;
+  const half = Math.ceil(R * 1.15);
+  const size = half * 2;
+
+  const movedM = cache && Number.isFinite(cache.lat) && Number.isFinite(cache.lng)
+    ? distMeters(cache.lat, cache.lng, lat, lng)
+    : Infinity;
+
+  const needBake = !cache
+    || cache.size !== size
+    || movedM > 2.2
+    || cache.tileRev !== radarTileRev
+    || cache.bLen !== bLen
+    || cache.bFirst !== bFirst;
+
+  if (!needBake) return cache;
+
+  if (!cache) {
+    const cvs = document.createElement("canvas");
+    cache = {
+      canvas: cvs,
+      ctx: cvs.getContext("2d"),
+      size: 0,
+      half: 0,
+      lat: NaN,
+      lng: NaN,
+      tileRev: -1,
+      bLen: -1,
+      bFirst: null,
+      labels: [],
+    };
+    radarBgCaches[slot] = cache;
+  }
+
+  if (cache.size !== size) {
+    cache.canvas.width = size;
+    cache.canvas.height = size;
+    cache.size = size;
+    cache.half = half;
+  }
+
+  const bctx = cache.ctx;
+  bctx.setTransform(1, 0, 0, 1, 0, 0);
+  bctx.clearRect(0, 0, size, size);
+
+  // 1) 北向固定繪製 3x3 OSM 街道圖磚至離屏快取
   const z = RADAR_TILE_ZOOM;
   const n = 1 << z;
   const latRad = toRad(clamp(lat, -85, 85));
@@ -240,14 +293,9 @@ function drawRadarStreetTiles(ctx, lat, lng, heading, cx, cy, R) {
   const drawScale = metersPerTilePx * (R / RADAR_RANGE_M);
   const tileSize = 256 * drawScale;
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, R, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.translate(cx, cy);
-  ctx.rotate(-toRad(heading || 0));
-  ctx.globalAlpha = 0.92;
-
+  bctx.save();
+  bctx.translate(half, half);
+  bctx.globalAlpha = 0.92;
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
       const tx = ((cxTile + dx) % n + n) % n;
@@ -257,30 +305,71 @@ function drawRadarStreetTiles(ctx, lat, lng, heading, cx, cy, R) {
       if (img && img.complete && img.naturalWidth > 0) {
         const drawX = ((cxTile + dx) * 256 - px) * drawScale;
         const drawY = (ty * 256 - py) * drawScale;
-        ctx.drawImage(img, drawX, drawY, tileSize + 0.6, tileSize + 0.6);
+        bctx.drawImage(img, drawX, drawY, tileSize + 0.6, tileSize + 0.6);
       }
     }
   }
-  ctx.restore();
+  bctx.restore();
+
+  // 2) 北向固定繪製半徑內 OSM 建築多邊形，並預先快取樓層標籤座標（轉向時零重複投影）
+  const labels = [];
+  if (bLen > 0) {
+    const mPerDegLat = 111320;
+    const mPerDegLng = 111320 * Math.cos(latRad);
+    const pxPerM = R / RADAR_RANGE_M;
+    const maxDegLat = (RADAR_RANGE_M + 85) / mPerDegLat;
+    const maxDegLng = (RADAR_RANGE_M + 85) / Math.max(1000, mPerDegLng);
+
+    bctx.save();
+    bctx.translate(half, half);
+    for (let i = 0; i < bLen; i++) {
+      const b = buildings[i];
+      if (!b || !Array.isArray(b.polygon) || b.polygon.length < 3) continue;
+      if (Math.abs(b.centerLat - lat) > maxDegLat || Math.abs(b.centerLng - lng) > maxDegLng) continue;
+
+      const hasFloor = Boolean(b.floorLabel);
+      bctx.beginPath();
+      for (let j = 0; j < b.polygon.length; j++) {
+        const pt = b.polygon[j];
+        const x = (pt[1] - lng) * mPerDegLng * pxPerM;
+        const y = -(pt[0] - lat) * mPerDegLat * pxPerM;
+        if (j === 0) bctx.moveTo(x, y);
+        else bctx.lineTo(x, y);
+      }
+      bctx.closePath();
+      bctx.fillStyle = hasFloor ? "rgba(14, 165, 233, 0.24)" : "rgba(51, 65, 85, 0.22)";
+      bctx.fill();
+      bctx.strokeStyle = hasFloor ? "rgba(56, 189, 248, 0.85)" : "rgba(100, 116, 139, 0.62)";
+      bctx.lineWidth = hasFloor ? (compact ? 0.85 : 1.1) : (compact ? 0.65 : 0.8);
+      bctx.stroke();
+
+      if (!compact && hasFloor) {
+        const wx = (b.centerLng - lng) * mPerDegLng * pxPerM;
+        const wy = -(b.centerLat - lat) * mPerDegLat * pxPerM;
+        if (wx * wx + wy * wy <= (R - 6) * (R - 6)) {
+          labels.push({ wx, wy, label: b.floorLabel, est: Boolean(b.levelsEstimated) });
+        }
+      }
+    }
+    bctx.restore();
+  }
+
+  cache.lat = lat;
+  cache.lng = lng;
+  cache.tileRev = radarTileRev;
+  cache.bLen = bLen;
+  cache.bFirst = bFirst;
+  cache.labels = labels;
+  return cache;
 }
 
-// ── 繪製 OSM 建築物輪廓與水平正立樓層標記 ──
-function drawRadarBuildings(ctx, lat, lng, heading, cx, cy, R, compact) {
+// ── 單次 GPU 貼圖繪製旋轉底圖與水平正立樓層標記（轉向零卡頓） ──
+function drawRadarCachedMapAndBuildings(ctx, lat, lng, heading, cx, cy, R, compact) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-  const buildings = getCachedBuildings();
-  if (!Array.isArray(buildings) || buildings.length === 0) return;
-
-  const mPerDegLat = 111320;
-  const mPerDegLng = 111320 * Math.cos(toRad(clamp(lat, -85, 85)));
-  const pxPerM = R / RADAR_RANGE_M;
-  const maxDegLat = (RADAR_RANGE_M + 85) / mPerDegLat;
-  const maxDegLng = (RADAR_RANGE_M + 85) / Math.max(1000, mPerDegLng);
+  const cache = getOrBakeRadarBgCache(lat, lng, R, compact);
+  if (!cache) return;
 
   const theta = -toRad(heading || 0);
-  const cosT = Math.cos(theta);
-  const sinT = Math.sin(theta);
-  const labelCandidates = [];
-
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
@@ -289,41 +378,12 @@ function drawRadarBuildings(ctx, lat, lng, heading, cx, cy, R, compact) {
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(theta);
-
-  for (let i = 0; i < buildings.length; i++) {
-    const b = buildings[i];
-    if (!b || !Array.isArray(b.polygon) || b.polygon.length < 3) continue;
-    if (Math.abs(b.centerLat - lat) > maxDegLat || Math.abs(b.centerLng - lng) > maxDegLng) continue;
-
-    const hasFloor = Boolean(b.floorLabel);
-    ctx.beginPath();
-    for (let j = 0; j < b.polygon.length; j++) {
-      const pt = b.polygon[j];
-      const x = (pt[1] - lng) * mPerDegLng * pxPerM;
-      const y = -(pt[0] - lat) * mPerDegLat * pxPerM;
-      if (j === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = hasFloor ? "rgba(14, 165, 233, 0.24)" : "rgba(51, 65, 85, 0.22)";
-    ctx.fill();
-    ctx.strokeStyle = hasFloor ? "rgba(56, 189, 248, 0.85)" : "rgba(100, 116, 139, 0.62)";
-    ctx.lineWidth = hasFloor ? (compact ? 0.85 : 1.1) : (compact ? 0.65 : 0.8);
-    ctx.stroke();
-
-    if (!compact && hasFloor) {
-      const wx = (b.centerLng - lng) * mPerDegLng * pxPerM;
-      const wy = -(b.centerLat - lat) * mPerDegLat * pxPerM;
-      const rx = cx + wx * cosT - wy * sinT;
-      const ry = cy + wx * sinT + wy * cosT;
-      if (Math.hypot(rx - cx, ry - cy) <= R - 7) {
-        labelCandidates.push({ x: rx, y: ry, label: b.floorLabel, est: Boolean(b.levelsEstimated) });
-      }
-    }
-  }
+  ctx.drawImage(cache.canvas, -cache.half, -cache.half);
   ctx.restore();
 
-  if (labelCandidates.length > 0) {
+  if (!compact && cache.labels.length > 0) {
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
     const placed = [];
     ctx.font = "bold 7.5px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.textAlign = "center";
@@ -331,20 +391,24 @@ function drawRadarBuildings(ctx, lat, lng, heading, cx, cy, R, compact) {
     ctx.lineWidth = 2.2;
     ctx.strokeStyle = "rgba(7, 11, 18, 0.92)";
 
-    for (let i = 0; i < labelCandidates.length; i++) {
-      const c = labelCandidates[i];
+    for (let i = 0; i < cache.labels.length; i++) {
+      const lb = cache.labels[i];
+      const rx = cx + lb.wx * cosT - lb.wy * sinT;
+      const ry = cy + lb.wx * sinT + lb.wy * cosT;
       let overlap = false;
       for (let k = 0; k < placed.length; k++) {
-        if (Math.hypot(c.x - placed[k].x, c.y - placed[k].y) < 15) {
+        const dx = rx - placed[k].x;
+        const dy = ry - placed[k].y;
+        if (dx * dx + dy * dy < 225) {
           overlap = true;
           break;
         }
       }
       if (overlap) continue;
-      placed.push(c);
-      ctx.strokeText(c.label, c.x, c.y);
-      ctx.fillStyle = c.est ? "#fde68a" : "#bae6fd";
-      ctx.fillText(c.label, c.x, c.y);
+      placed.push({ x: rx, y: ry });
+      ctx.strokeText(lb.label, rx, ry);
+      ctx.fillStyle = lb.est ? "#fde68a" : "#bae6fd";
+      ctx.fillText(lb.label, rx, ry);
     }
   }
 
@@ -366,8 +430,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.restore();
 
   if (hasGps) {
-    drawRadarStreetTiles(ctx, state.lat, state.lng, selfHeading, cx, cy, R);
-    drawRadarBuildings(ctx, state.lat, state.lng, selfHeading, cx, cy, R, compact);
+    drawRadarCachedMapAndBuildings(ctx, state.lat, state.lng, selfHeading, cx, cy, R, compact);
   }
 
   ctx.save();
