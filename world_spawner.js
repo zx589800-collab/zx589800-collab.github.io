@@ -347,10 +347,11 @@ export async function loadAndRenderRankModal(scope = "global") {
           if (!isGoogleAcct && d.uid !== state.uid && (!d.lastSeenMs || (now - d.lastSeenMs) > GUEST_EXPIRE_MS)) {
             return;
           }
+          const isLiveOnline = Boolean(d.online && d.lastSeenMs && Math.abs(now - d.lastSeenMs) <= 120000);
           putRow(
             d.uid, d.codename, d.kills, d.points, d.countryCode, d.continent,
             d.uid === state.uid,
-            Boolean(d.online && ((d.deadUntil || 0) > now || (d.hp ?? 100) <= 0)),
+            Boolean(isLiveOnline && ((d.deadUntil || 0) > now || (d.hp ?? 100) <= 0)),
             isGoogleAcct
           );
         });
@@ -364,8 +365,8 @@ export async function loadAndRenderRankModal(scope = "global") {
   }
 
   if (infoEl) {
-    const myRegionCode = getCountryFlag(state.countryCode);
-    infoEl.textContent = `${getContinentLabel(currentRankScope)} · Top ${rows.length}（已過濾 30 天未登入遊客 · 本人 ${myRegionCode} ${state.countryCode || "--"}）`;
+    const myRegionCode = String(state.countryCode || getCountryFlag(state.countryCode) || "--").toUpperCase();
+    infoEl.textContent = `${getContinentLabel(currentRankScope)} · Top ${rows.length}（已過濾 30 天未登入遊客 · 本人 ${myRegionCode}）`;
   }
   if (!list) return;
   if (!rows.length) {
@@ -373,18 +374,31 @@ export async function loadAndRenderRankModal(scope = "global") {
     return;
   }
 
-  const deadIcon = pxIconHtml("skull", 13);
-  const revIcon = pxIconHtml("sparkle", 13);
+  const deadIcon = pxIconHtml("skull", 12);
+  const revIcon = pxIconHtml("sparkle", 12);
   list.innerHTML = rows.map((r, i) => {
-    const regionTag = r.countryCode ? `[${escHtml(getCountryFlag(r.countryCode))}] ` : "";
-    const deadTag = r.dead ? ` ${deadIcon} 倒地` : "";
+    const posCls = i === 0 ? " top-1" : (i === 1 ? " top-2" : (i === 2 ? " top-3" : ""));
+    const regionTag = r.countryCode
+      ? `<span class="rank-region">[${escHtml(getCountryFlag(r.countryCode))}]</span>`
+      : "";
+    const deadTag = r.dead ? `<span class="rank-dead">${deadIcon} 倒地</span>` : "";
     const acctBadge = r.isGoogle
-      ? `<span style="display:inline-block;padding:1px 5px;margin-left:5px;border-radius:4px;font-size:10px;font-weight:800;background:rgba(56,189,248,0.22);color:#7dd3fc;border:1px solid rgba(56,189,248,0.55);vertical-align:middle;">G</span>`
-      : `<span style="display:inline-block;padding:1px 5px;margin-left:5px;border-radius:4px;font-size:10px;font-weight:700;background:rgba(148,163,184,0.16);color:#94a3b8;border:1px solid rgba(148,163,184,0.35);vertical-align:middle;">遊客</span>`;
-    const revBtn = state.devTestMode
+      ? `<span class="rank-acct is-google">G</span>`
+      : `<span class="rank-acct is-guest">遊客</span>`;
+    // 僅在測試者模式且目標確實倒地時才顯示強制復活鈕，避免存活玩家列被按鈕擠壓
+    const revBtn = (state.devTestMode && r.dead)
       ? `<button type="button" class="btn-mini accent js-dev-revive" data-uid="${escHtml(r.uid)}" data-name="${escHtml(r.name)}">${revIcon} 復活</button>`
       : "";
-    return `<div class="rank-row"><span>#${i + 1} ${r.self ? "★ " : ""}${regionTag}${escHtml(r.name)}${acctBadge}${deadTag}</span><span style="display:inline-flex;align-items:center;gap:6px;"><b>${r.pts} 分 · ${r.kills} 殺</b>${revBtn}</span></div>`;
+    return `<div class="rank-row${r.self ? " is-self" : ""}">`
+      + `<div class="rank-left">`
+      + `<span class="rank-pos${posCls}">#${i + 1}</span>`
+      + `${r.self ? `<span style="flex-shrink:0;display:inline-flex;align-items:center;">${revIcon}</span>` : ""}`
+      + `${regionTag}`
+      + `<span class="rank-name">${escHtml(r.name)}</span>`
+      + `${acctBadge}${deadTag}`
+      + `</div>`
+      + `<div class="rank-right"><b class="rank-score">${r.pts} 分 · ${r.kills} 殺</b>${revBtn}</div>`
+      + `</div>`;
   }).join("");
 
   if (state.devTestMode) {
