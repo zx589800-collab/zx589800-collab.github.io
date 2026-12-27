@@ -2027,6 +2027,7 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       createdThisFrame += 1;
     }
 
+    const wasHidden = !rig.root.visible;
     rig.root.visible = true;
     rig.hiddenAt = 0;
 
@@ -2047,12 +2048,12 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     }
 
     _targetPos.set(wx, wp.y, wz);
-    if (!rig.curPos) {
-      rig.curPos = _targetPos.clone();
-    } else if (rig.curPos.distanceTo(_targetPos) > 8) {
-      rig.curPos.copy(_targetPos);
+    // PvE 生物／NPC／標靶本身已以 60FPS 連續移動，直接對齊真實世界座標，杜絕相機相對 lerp 造成的轉向／移動飄移
+    if (item.category !== "player" || !rig.curPos || wasHidden || rig.curPos.distanceTo(_targetPos) > 6) {
+      if (!rig.curPos) rig.curPos = _targetPos.clone();
+      else rig.curPos.copy(_targetPos);
     } else {
-      const posAlpha = Math.min(1, safeDt * (item.aiSnapped ? 14 : 10));
+      const posAlpha = Math.min(1, safeDt * 14);
       rig.curPos.lerp(_targetPos, posAlpha);
     }
     rig.root.position.copy(rig.curPos);
