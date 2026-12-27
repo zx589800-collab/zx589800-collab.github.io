@@ -38,7 +38,6 @@ import {
   SKIRMISH_DAILY_MAX, SKIRMISH_MAX_ROUNDS, SKIRMISH_DURATION_MS, SKIRMISH_REWARD_COINS,
   ZOMBIE_DAILY_MAX, ZOMBIE_MAX_ROUNDS,
   isNpcSafeModeActive, isSkirmishActive, isZombieHordeActive,
-  getActiveActivityBlockReason, isAnyMissionOrDungeonActive,
   hasActiveTestVehicle, clearTestVehicles, getActiveExtractionPoint,
   ensureCraftBags, grantRandomCraftParts, addLootBagItem, grantExtractionMobKillDrop,
   getActiveMissionTracker, abandonActiveMission,
@@ -61,7 +60,6 @@ export {
   SKIRMISH_DAILY_MAX, SKIRMISH_MAX_ROUNDS, SKIRMISH_DURATION_MS, SKIRMISH_REWARD_COINS,
   ZOMBIE_DAILY_MAX, ZOMBIE_MAX_ROUNDS,
   isNpcSafeModeActive, isSkirmishActive, isZombieHordeActive,
-  getActiveActivityBlockReason, isAnyMissionOrDungeonActive,
   hasActiveTestVehicle, clearTestVehicles, getActiveExtractionPoint,
   addLootBagItem, getActiveMissionTracker, abandonActiveMission,
   grantRandomCraftParts, grantExtractionMobKillDrop,
@@ -647,14 +645,10 @@ function stepMobAntiStuckAndFloorClimb(state, now, dt) {
       if (m._flankSlotAngle == null) {
         m._flankSlotAngle = ((i % 7) - 3) * 26;
       }
+      // 攻擊後短暫硬直留在原地，不再用 offsetLatLng(pLat, pLng, MELEE_HOLD_DIST_M) 跟著玩家一起滑移
       if (now < (m._meleeRecoverUntil || 0) && m._lastStableLat != null) {
         m.lat = m._lastStableLat; m.lng = m._lastStableLng;
         m.dispLat = m._lastStableLat; m.dispLng = m._lastStableLng;
-      } else if (distToPlayer < MELEE_MIN_DIST_M) {
-        const awayBear = normDeg(bearingDeg(pLat, pLng, mLat, mLng) + (m._flankSlotAngle * 0.25));
-        const holdPos = offsetLatLng(pLat, pLng, MELEE_HOLD_DIST_M, awayBear);
-        m.lat = holdPos.lat; m.lng = holdPos.lng;
-        m.dispLat = holdPos.lat; m.dispLng = holdPos.lng;
       }
       m._lastStableLat = m.lat;
       m._lastStableLng = m.lng;
@@ -668,18 +662,20 @@ function stepMobAntiStuckAndFloorClimb(state, now, dt) {
       m.dispLat = slid.lat; m.dispLng = slid.lng;
     }
 
+    // 僅針對「射程外且確實被障礙卡死」的敵軍才觸發脫困微移，避免正常駐點射擊的遠程怪每 3 秒無故飄移
+    const needAdvanceDist = Math.max(6.5, (m.range || 14) * 0.85);
     if (!m._stuckCheckAt) {
       m._stuckCheckAt = now;
       m._stuckRefLat = m.lat;
       m._stuckRefLng = m.lng;
-    } else if (now - m._stuckCheckAt >= 3000) {
+    } else if (now - m._stuckCheckAt >= 3500) {
       const movedM = distMeters(m._stuckRefLat, m._stuckRefLng, m.lat, m.lng);
-      if (movedM < 0.45 && distToPlayer > 3.8 && now >= (m._meleeRecoverUntil || 0)) {
+      if (movedM < 0.4 && distToPlayer > needAdvanceDist && now >= (m._meleeRecoverUntil || 0)) {
         const toPlayer = bearingDeg(m.lat, m.lng, pLat, pLng);
         const sideSign = (m._unstuckFlip = -(m._unstuckFlip || 1));
         const escaped = checkBldg
-          ? findClearSlidePos(m.lat, m.lng, normDeg(toPlayer + sideSign * 45), 2.5, true)
-          : offsetLatLng(m.lat, m.lng, 2.4, normDeg(toPlayer + sideSign * 52));
+          ? findClearSlidePos(m.lat, m.lng, normDeg(toPlayer + sideSign * 45), 2.2, true)
+          : offsetLatLng(m.lat, m.lng, 2.0, normDeg(toPlayer + sideSign * 52));
         m.lat = escaped.lat; m.lng = escaped.lng;
         m.dispLat = escaped.lat; m.dispLng = escaped.lng;
       }
