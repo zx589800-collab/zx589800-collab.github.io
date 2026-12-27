@@ -41,24 +41,24 @@ export const DIFFICULTY_TIER_RANGES = {
 };
 
 export const MOB_ARCHETYPES = {
-  grunt:      { kind: "grunt",      code: "突擊",   name: "突擊步槍兵",     hp: 90,  armor: 30,  dmg: 11, speedMps: 2.3,  range: 65,  attackMs: 1450, riot: false, preferredRange: 24,  minTier: 1, maxTier: 4 },
-  rusher:     { kind: "rusher",     code: "衝鋒",   name: "衝鋒突擊手",     hp: 85,  armor: 20,  dmg: 14, speedMps: 3.6,  range: 26,  attackMs: 1050, riot: false, preferredRange: 8,   minTier: 1, maxTier: 4 },
-  drone:      { kind: "drone",      code: "飛蜂",   name: "偵察無人機",     hp: 62,  armor: 15,  dmg: 10, speedMps: 4.4,  range: 55,  attackMs: 1150, riot: false, preferredRange: 22,  minTier: 1, maxTier: 4, isFlying: true },
-  flanker:    { kind: "flanker",    code: "側襲",   name: "側翼獵手",       hp: 90,  armor: 30,  dmg: 13, speedMps: 3.1,  range: 35,  attackMs: 1200, riot: false, preferredRange: 14,  minTier: 2, maxTier: 5 },
-  medic:      { kind: "medic",      code: "醫護",   name: "戰地醫護兵",     hp: 85,  armor: 35,  dmg: 9,  speedMps: 2.1,  range: 40,  attackMs: 1600, riot: false, preferredRange: 22,  minTier: 2, maxTier: 5, nextHealAt: 0 },
-  berserker:  { kind: "berserker",  code: "狂戰",   name: "雙持狂戰士",     hp: 105, armor: 25,  dmg: 17, speedMps: 4.1,  range: 18,  attackMs: 850,  riot: false, preferredRange: 6,   minTier: 2, maxTier: 5 },
-  wardog:     { kind: "wardog",     code: "戰犬",   name: "機械戰犬",       hp: 75,  armor: 35,  dmg: 15, speedMps: 4.6,  range: 12,  attackMs: 820,  riot: false, preferredRange: 5,   minTier: 2, maxTier: 5, isLow: true, isZigzag: true },
-  bomber:     { kind: "bomber",     code: "爆衝",   name: "爆裂衝鋒兵",     hp: 88,  armor: 15,  dmg: 42, speedMps: 4.2,  range: 6,   attackMs: 900,  riot: false, preferredRange: 4,   minTier: 2, maxTier: 5, isSuicide: true, chainBlastM: 8 },
-  shield:     { kind: "shield",     code: "盾衛",   name: "重裝盾衛",       hp: 120, armor: 85,  dmg: 10, speedMps: 1.7,  range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,   minTier: 3, maxTier: 6 },
-  grenadier:  { kind: "grenadier",  code: "擲彈",   name: "擲彈兵",         hp: 90,  armor: 30,  dmg: 18, speedMps: 1.9,  range: 55,  attackMs: 2400, riot: false, preferredRange: 30,  minTier: 3, maxTier: 6, splashM: 9 },
-  jammer:     { kind: "jammer",     code: "干擾",   name: "電磁干擾兵",     hp: 95,  armor: 45,  dmg: 11, speedMps: 2.2,  range: 48,  attackMs: 1750, riot: false, preferredRange: 24,  minTier: 3, maxTier: 6, isJammer: true },
-  fpv_drone:  { kind: "fpv_drone",  code: "自爆機", name: "FPV 自殺無人機", hp: 42,  armor: 5,   dmg: 38, speedMps: 5.8,  range: 5.5, attackMs: 800,  riot: false, preferredRange: 3.5, minTier: 2, maxTier: 6, isFlying: true, isSuicide: true, splashM: 6 },
-  stealth:    { kind: "stealth",    code: "隱匿",   name: "光學迷彩特勤",   hp: 82,  armor: 25,  dmg: 19, speedMps: 3.4,  range: 42,  attackMs: 1150, riot: false, preferredRange: 14,  minTier: 3, maxTier: 6, isStealth: true },
-  flamer:     { kind: "flamer",     code: "噴火",   name: "噴火重裝兵",     hp: 135, armor: 95,  dmg: 20, speedMps: 1.85, range: 20,  attackMs: 1100, riot: false, preferredRange: 8,   minTier: 4, maxTier: 7, isFlamer: true },
-  sniper:     { kind: "sniper",     code: "狙擊",   name: "戰術狙擊手",     hp: 78,  armor: 20,  dmg: 22, speedMps: 1.4,  range: 110, attackMs: 2600, riot: false, preferredRange: 52,  minTier: 4, maxTier: 7 },
-  heavy_mg:   { kind: "heavy_mg",   code: "重機",   name: "重型機槍兵",     hp: 155, armor: 120, dmg: 13, speedMps: 1.35, range: 68,  attackMs: 780,  riot: false, preferredRange: 28,  minTier: 4, maxTier: 7 },
-  commando:   { kind: "commando",   code: "精銳",   name: "精銳突擊兵",     hp: 110, armor: 55,  dmg: 14, speedMps: 2.6,  range: 55,  attackMs: 1300, riot: false, preferredRange: 18,  minTier: 4, maxTier: 7 },
-  juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸",     hp: 260, armor: 240, dmg: 16, speedMps: 1.15, range: 52,  attackMs: 680,  riot: false, preferredRange: 16,  minTier: 5, maxTier: 7, isJuggernaut: true },
+  grunt:      { kind: "grunt",      code: "突擊",   name: "突擊步槍兵",     hp: 90,  armor: 30,  dmg: 11, speedMps: 1.45, range: 65,  attackMs: 1450, riot: false, preferredRange: 24,  minTier: 1, maxTier: 4 },
+  rusher:     { kind: "rusher",     code: "衝鋒",   name: "衝鋒突擊手",     hp: 85,  armor: 20,  dmg: 14, speedMps: 2.15, range: 26,  attackMs: 1050, riot: false, preferredRange: 8,   minTier: 1, maxTier: 4 },
+  drone:      { kind: "drone",      code: "飛蜂",   name: "偵察無人機",     hp: 62,  armor: 15,  dmg: 10, speedMps: 2.65, range: 55,  attackMs: 1150, riot: false, preferredRange: 22,  minTier: 1, maxTier: 4, isFlying: true },
+  flanker:    { kind: "flanker",    code: "側襲",   name: "側翼獵手",       hp: 90,  armor: 30,  dmg: 13, speedMps: 2.0,  range: 35,  attackMs: 1200, riot: false, preferredRange: 14,  minTier: 2, maxTier: 5 },
+  medic:      { kind: "medic",      code: "醫護",   name: "戰地醫護兵",     hp: 85,  armor: 35,  dmg: 9,  speedMps: 1.35, range: 40,  attackMs: 1600, riot: false, preferredRange: 22,  minTier: 2, maxTier: 5, nextHealAt: 0 },
+  berserker:  { kind: "berserker",  code: "狂戰",   name: "雙持狂戰士",     hp: 105, armor: 25,  dmg: 17, speedMps: 2.35, range: 18,  attackMs: 850,  riot: false, preferredRange: 6,   minTier: 2, maxTier: 5 },
+  wardog:     { kind: "wardog",     code: "戰犬",   name: "機械戰犬",       hp: 75,  armor: 35,  dmg: 15, speedMps: 2.75, range: 12,  attackMs: 820,  riot: false, preferredRange: 5,   minTier: 2, maxTier: 5, isLow: true, isZigzag: true },
+  bomber:     { kind: "bomber",     code: "爆衝",   name: "爆裂衝鋒兵",     hp: 88,  armor: 15,  dmg: 42, speedMps: 2.35, range: 6,   attackMs: 900,  riot: false, preferredRange: 4,   minTier: 2, maxTier: 5, isSuicide: true, chainBlastM: 8 },
+  shield:     { kind: "shield",     code: "盾衛",   name: "重裝盾衛",       hp: 120, armor: 85,  dmg: 10, speedMps: 1.05, range: 22,  attackMs: 1550, riot: true,  preferredRange: 7,   minTier: 3, maxTier: 6 },
+  grenadier:  { kind: "grenadier",  code: "擲彈",   name: "擲彈兵",         hp: 90,  armor: 30,  dmg: 18, speedMps: 1.25, range: 55,  attackMs: 2400, riot: false, preferredRange: 30,  minTier: 3, maxTier: 6, splashM: 9 },
+  jammer:     { kind: "jammer",     code: "干擾",   name: "電磁干擾兵",     hp: 95,  armor: 45,  dmg: 11, speedMps: 1.35, range: 48,  attackMs: 1750, riot: false, preferredRange: 24,  minTier: 3, maxTier: 6, isJammer: true },
+  fpv_drone:  { kind: "fpv_drone",  code: "自爆機", name: "FPV 自殺無人機", hp: 42,  armor: 5,   dmg: 38, speedMps: 3.2,  range: 5.5, attackMs: 800,  riot: false, preferredRange: 3.5, minTier: 2, maxTier: 6, isFlying: true, isSuicide: true, splashM: 6 },
+  stealth:    { kind: "stealth",    code: "隱匿",   name: "光學迷彩特勤",   hp: 82,  armor: 25,  dmg: 19, speedMps: 2.1,  range: 42,  attackMs: 1150, riot: false, preferredRange: 14,  minTier: 3, maxTier: 6, isStealth: true },
+  flamer:     { kind: "flamer",     code: "噴火",   name: "噴火重裝兵",     hp: 135, armor: 95,  dmg: 20, speedMps: 1.15, range: 20,  attackMs: 1100, riot: false, preferredRange: 8,   minTier: 4, maxTier: 7, isFlamer: true },
+  sniper:     { kind: "sniper",     code: "狙擊",   name: "戰術狙擊手",     hp: 78,  armor: 20,  dmg: 22, speedMps: 1.0,  range: 110, attackMs: 2600, riot: false, preferredRange: 52,  minTier: 4, maxTier: 7 },
+  heavy_mg:   { kind: "heavy_mg",   code: "重機",   name: "重型機槍兵",     hp: 155, armor: 120, dmg: 13, speedMps: 0.95, range: 68,  attackMs: 780,  riot: false, preferredRange: 28,  minTier: 4, maxTier: 7 },
+  commando:   { kind: "commando",   code: "精銳",   name: "精銳突擊兵",     hp: 110, armor: 55,  dmg: 14, speedMps: 1.7,  range: 55,  attackMs: 1300, riot: false, preferredRange: 18,  minTier: 4, maxTier: 7 },
+  juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸",     hp: 260, armor: 240, dmg: 16, speedMps: 0.85, range: 52,  attackMs: 680,  riot: false, preferredRange: 16,  minTier: 5, maxTier: 7, isJuggernaut: true },
 };
 
 export function rollTierInRange(lo, hi, decay = 0.58) {
@@ -154,7 +154,7 @@ export function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now
     hp: maxHp, maxHp, armor: maxArmor, maxArmor,
     dmg: Math.round((isHell ? 24 : (isHard ? 18 : 14)) * scaleDmg),
     ultDmg: Math.round((isHell ? 82 : (isHard ? 58 : 45)) * scaleDmg),
-    speedMps: isHell ? 2.2 : 1.85, range: 58, attackMs: isHell ? 1250 : 1500,
+    speedMps: isHell ? 1.55 : 1.3, range: 58, attackMs: isHell ? 1250 : 1500,
     riot: false, riotActive: false, preferredRange: 18, strafeDir: 1,
     nextStrafeAt: now + 2600, nextAttackAt: now + 2200, lastAttackAt: 0, nextUltAt: now + 9000,
     chargeEndAt: 0, enraged: false, summonMarks: isHell ? [0.7, 0.35] : [0.5],
@@ -376,50 +376,67 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt, opts = null) {
     );
   }
 
+  // 玩家衝近或直接跑過生物身旁時，生物僅停步警戒並面向玩家，絕不依玩家座標瞬移推開（否則會看似跟著玩家滑行）
   if (!nav.usingCover && rawDist < minStandoff) {
-    const pushDist = Math.max((mob.speedMps || 3.0) * safeDt * 1.4, (minStandoff - rawDist) * Math.min(1, safeDt * 10));
-    const pushed = offsetLatLng(tgt.lat, tgt.lng, Math.max(minStandoff, rawDist + pushDist), normDeg(lookBear + 180));
-    mob.lat = pushed.lat;
-    mob.lng = pushed.lng;
     mob.dispLat = mob.lat;
     mob.dispLng = mob.lng;
     return;
   }
 
-  let speed = mob.speedMps || 2.0;
-  if (mob.isBoss && mob.enraged) speed *= 1.35;
+  let speed = mob.speedMps || 1.4;
+  if (mob.isBoss && mob.enraged) speed *= 1.25;
   let moveBearing = bearToTgt;
   const defaultPref = isRangedZombie ? 15 : (mob.preferredRange || 18);
   const pref = Math.max(minStandoff + 1.2, Math.min(defaultPref, Math.max(minStandoff + 1.2, mob.range - 2)));
 
+  // 遠程單位採用「駐點射擊 (65%)／短暫側移換位 (35%)」節奏，不再一直後退或繞圈黏著玩家
+  if (!mob._holdUntil || now >= mob._holdUntil) {
+    mob._holdingGround = Math.random() < 0.65;
+    mob._holdUntil = now + (mob._holdingGround ? 2600 + Math.random() * 2000 : 1200 + Math.random() * 900);
+  }
+
   if (nav.usingCover) {
     moveBearing = bearToTgt;
-    speed *= 1.05;
+    speed *= 1.0;
   } else if (isSuicideUnit) {
     moveBearing = bearToTgt;
   } else if (isMeleeZombie) {
-    const engageDist = Math.max(minStandoff + 0.4, Math.min(mob.range - 0.5, 3.6));
+    const engageDist = Math.max(minStandoff + 0.3, Math.min(mob.range - 0.5, 3.4));
     if (curDist > engageDist) {
       moveBearing = bearToTgt;
     } else {
-      moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 85);
-      speed *= 0.38;
+      // 已進入近戰咬擊距離：原地站定揮擊，避免繞著玩家打轉
+      mob.dispLat = mob.lat;
+      mob.dispLng = mob.lng;
+      return;
     }
   } else if (mob.isZigzag) {
-    if (curDist > 6.5) moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * (isIndoorOrClose ? 22 : 35));
-    else if (curDist >= 4.0) { moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 78); speed *= isIndoorOrClose ? 0.38 : 0.65; }
-    else moveBearing = normDeg(awayBear + (mob.strafeDir || 1) * 24);
-  } else if (curDist < pref * 0.65) {
-    moveBearing = normDeg(awayBear + (mob.strafeDir || 1) * (isIndoorOrClose ? 22 : 35));
-    if (isIndoorOrClose) speed *= 0.65;
-  } else if (curDist <= pref * 1.25) {
-    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 90);
-    speed *= isIndoorOrClose ? 0.42 : 0.72;
+    if (curDist > 6.5) moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * (isIndoorOrClose ? 18 : 28));
+    else if (curDist >= 3.8) { moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 75); speed *= isIndoorOrClose ? 0.32 : 0.48; }
+    else {
+      mob.dispLat = mob.lat;
+      mob.dispLng = mob.lng;
+      return;
+    }
+  } else if (curDist <= Math.max(pref * 1.15, (mob.range || 24) * 0.78)) {
+    // 已在有效射程內：大多數時間原地固守架槍，僅偶爾小幅側移換位，讓玩家跑近／跑過／跑遠具真實空間距離感
+    if (mob._holdingGround) {
+      mob.dispLat = mob.lat;
+      mob.dispLng = mob.lng;
+      return;
+    }
+    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * 88);
+    speed *= isIndoorOrClose ? 0.34 : 0.45;
   } else if (mob.kind === "flanker" || mob.kind === "drone" || mob.isStealth) {
-    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * (isIndoorOrClose ? 20 : 35));
+    moveBearing = normDeg(bearToTgt + (mob.strafeDir || 1) * (isIndoorOrClose ? 18 : 28));
   }
 
   const stepDist = speed * safeDt;
+  if (stepDist <= 0.0005) {
+    mob.dispLat = mob.lat;
+    mob.dispLng = mob.lng;
+    return;
+  }
   const tryBearings = [
     moveBearing,
     normDeg(bearToTgt - (mob.strafeDir || 1) * 90),
@@ -444,8 +461,11 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt, opts = null) {
 
   if (!moved) {
     mob.strafeDir = (mob.strafeDir || 1) * -1;
-    const fallback = offsetLatLng(mob.lat, mob.lng, stepDist * 0.65, lookBear);
-    if (nav.usingCover || distMeters(fallback.lat, fallback.lng, tgt.lat, tgt.lng) >= minStandoff) {
+    const fallback = offsetLatLng(mob.lat, mob.lng, stepDist * 0.5, lookBear);
+    if (
+      (nav.usingCover || distMeters(fallback.lat, fallback.lng, tgt.lat, tgt.lng) >= minStandoff)
+      && (isIndoorMode || mob.isFlying || !isPointInsideAnyBuilding(fallback.lat, fallback.lng))
+    ) {
       mob.lat = fallback.lat;
       mob.lng = fallback.lng;
     }
