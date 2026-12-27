@@ -74,24 +74,24 @@ export const NEST_PHASE_META = {
 export const ZOMBIE_ARCHETYPES = {
   z_walker: {
     kind: "z_walker", name: "感染行屍", hp: 95, armor: 0, dmg: 10,
-    range: 4.2, preferredRange: 3.2, attackMs: 1450, speedMps: 1.9, minWave: 1,
+    range: 4.2, preferredRange: 3.2, attackMs: 1450, speedMps: 1.05, minWave: 1,
   },
   z_runner: {
     kind: "z_runner", name: "狂奔喪屍", hp: 75, armor: 0, dmg: 12,
-    range: 4.0, preferredRange: 3.0, attackMs: 1150, speedMps: 4.1, minWave: 1,
+    range: 4.0, preferredRange: 3.0, attackMs: 1150, speedMps: 2.35, minWave: 1,
   },
   z_spitter: {
     kind: "z_spitter", name: "毒液噴吐者", hp: 85, armor: 0, dmg: 13,
-    range: 22, preferredRange: 15, attackMs: 2400, speedMps: 2.1, minWave: 2, isToxic: true,
+    range: 22, preferredRange: 15, attackMs: 2400, speedMps: 1.25, minWave: 2, isToxic: true,
   },
   z_bloater: {
     kind: "z_bloater", name: "自爆毒屍", hp: 130, armor: 20, dmg: 28,
-    range: 4.8, preferredRange: 2.5, attackMs: 1600, speedMps: 2.5, minWave: 2,
+    range: 4.8, preferredRange: 2.5, attackMs: 1600, speedMps: 1.45, minWave: 2,
     isToxic: true, isBloater: true, isSuicide: true,
   },
   z_brute: {
     kind: "z_brute", name: "重裝暴君", hp: 360, armor: 140, dmg: 24,
-    range: 5.2, preferredRange: 3.6, attackMs: 1800, speedMps: 2.6, minWave: 3, isBoss: true,
+    range: 5.2, preferredRange: 3.6, attackMs: 1800, speedMps: 1.55, minWave: 3, isBoss: true,
   },
   z_nest: {
     kind: "z_nest", name: "喪屍母巢", hp: 2200, armor: 650, dmg: 22,
