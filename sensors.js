@@ -215,17 +215,71 @@ export function runGpsMockCheck() {
   );
 }
 
-function pushAndFilterGpsSample(lat, lng, acc, now) {
+let gpsTargetLat = null;
+let gpsTargetLng = null;
+let gpsGlideRaf = 0;
+let gpsGlideLastTs = 0;
+
+function stepGpsGlide(ts) {
+  gpsGlideRaf = 0;
+  if (!state.inGame || gpsTargetLat == null || gpsTargetLng == null) {
+    gpsGlideLastTs = 0;
+    return;
+  }
+  const dt = gpsGlideLastTs ? clamp((ts - gpsGlideLastTs) / 1000, 0.004, 0.06) : 0.016;
+  gpsGlideLastTs = ts;
+
+  const dLat = gpsTargetLat - state.lat;
+  const dLng = gpsTargetLng - state.lng;
+  const remM = distMeters(state.lat, state.lng, gpsTargetLat, gpsTargetLng);
+  if (remM <= 0.06 || remM > 22) {
+    state.lat = gpsTargetLat;
+    state.lng = gpsTargetLng;
+    gpsGlideLastTs = 0;
+    return;
+  }
+  const alpha = 1 - Math.exp(-8.5 * dt);
+  state.lat += dLat * alpha;
+  state.lng += dLng * alpha;
+  gpsGlideRaf = requestAnimationFrame(stepGpsGlide);
+}
+
+function setPlayerGpsTarget(lat, lng, snap = false) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  gpsTargetLat = lat;
+  gpsTargetLng = lng;
+  if (snap || !state.inGame || distMeters(state.lat, state.lng, lat, lng) > 20) {
+    state.lat = lat;
+    state.lng = lng;
+    if (gpsGlideRaf) { cancelAnimationFrame(gpsGlideRaf); gpsGlideRaf = 0; }
+    gpsGlideLastTs = 0;
+    return;
+  }
+  if (!gpsGlideRaf) {
+    gpsGlideLastTs = 0;
+    gpsGlideRaf = requestAnimationFrame(stepGpsGlide);
+  }
+}
+
+function pushAndFilterGpsSample(lat, lng, acc, now, isMoving = false) {
   gpsFilterBuf.push({ lat, lng, acc: Math.max(3, acc), ts: now });
-  while (gpsFilterBuf.length > 4 || (gpsFilterBuf.length > 1 && now - gpsFilterBuf[0].ts > 7500)) {
+  const maxLen = isMoving ? 2 : 3;
+  const maxAgeMs = isMoving ? 1800 : 4500;
+  while (gpsFilterBuf.length > maxLen || (gpsFilterBuf.length > 1 && now - gpsFilterBuf[0].ts > maxAgeMs)) {
     gpsFilterBuf.shift();
+  }
+  // 移動中直接以最新精準 GPS 為主，徹底消除 4 點平均造成的 3~7 秒位置延遲（避免生物跟著玩家滑行）
+  if (isMoving && acc <= 18) {
+    if (gpsFilterBuf.length <= 1) return { lat, lng };
+    const prev = gpsFilterBuf[gpsFilterBuf.length - 2];
+    return { lat: lat * 0.86 + prev.lat * 0.14, lng: lng * 0.86 + prev.lng * 0.14 };
   }
   let wSum = 0;
   let latSum = 0;
   let lngSum = 0;
   for (let i = 0; i < gpsFilterBuf.length; i += 1) {
     const p = gpsFilterBuf[i];
-    const ageDecay = clamp(1 - (now - p.ts) / 10000, 0.35, 1);
+    const ageDecay = clamp(1 - (now - p.ts) / 6000, 0.35, 1);
     const w = (1 / Math.max(9, p.acc * p.acc)) * ageDecay;
     wSum += w;
     latSum += p.lat * w;
@@ -253,38 +307,42 @@ export function startGpsWatch() {
           return;
         }
         const gpsSpdKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0 ? pos.coords.speed * 3.6 : null;
-        const isPhysMoving = now < state.accelMoveUntil || now < state.accelRunUntil || (gpsSpdKmh != null && gpsSpdKmh >= 2.2);
+        const stepTel = getStepTelemetry(now);
+        const isPhysMoving = now < state.accelMoveUntil
+          || now < state.accelRunUntil
+          || stepTel.isWalkingGait
+          || (gpsSpdKmh != null && gpsSpdKmh >= 1.6)
+          || (acc <= 18 && rawMovedM >= 2.2);
 
         if (!isPhysMoving && acc > Math.max(26, (state.accuracy || 15) * 1.65) && rawMovedM > 14 && rawMovedM < 60) {
           state.gpsDropped += 1;
           return;
         }
 
-        const filtered = pushAndFilterGpsSample(nLat, nLng, acc, now);
+        const filtered = pushAndFilterGpsSample(nLat, nLng, acc, now, isPhysMoving);
         const fLat = filtered.lat;
         const fLng = filtered.lng;
-        const dispDist = distMeters(state.lat, state.lng, fLat, fLng);
-        const deadZoneM = clamp(acc * 0.65, 2.2, 6.2);
+        const refLat = gpsTargetLat ?? state.lat;
+        const refLng = gpsTargetLng ?? state.lng;
+        const dispDist = distMeters(refLat, refLng, fLat, fLng);
+        const deadZoneM = clamp(acc * 0.35, 1.5, 3.2);
 
         if (!isPhysMoving && dispDist < deadZoneM) {
           state.speedKmh *= 0.62;
-          if (dispDist >= 1.9 && acc <= 18) {
-            state.lat += (fLat - state.lat) * 0.08;
-            state.lng += (fLng - state.lng) * 0.08;
+          if (dispDist >= 1.2 && acc <= 16) {
+            setPlayerGpsTarget(refLat + (fLat - refLat) * 0.22, refLng + (fLng - refLng) * 0.22, false);
           }
         } else {
           const rawKmh = gpsSpdKmh != null ? gpsSpdKmh : calcKmh;
-          state.speedKmh = state.speedKmh * 0.55 + Math.min(220, rawKmh) * 0.45;
-          if (dispDist >= 1.6 || state.speedKmh >= 2.2) state.movingUntil = now + 1800;
+          state.speedKmh = state.speedKmh * 0.45 + Math.min(220, rawKmh) * 0.55;
+          if (dispDist >= 1.2 || state.speedKmh >= 1.6) state.movingUntil = now + 1600;
 
-          if (dispDist >= 12) {
-            state.lat = fLat; state.lng = fLng;
+          if (dispDist >= 16) {
+            setPlayerGpsTarget(fLat, fLng, true);
           } else {
-            const alpha = isPhysMoving
-              ? clamp(0.30 + (dispDist / 12) * 0.45, 0.30, 0.75)
-              : clamp(0.20 + (dispDist / 15) * 0.36, 0.20, 0.56);
-            state.lat += (fLat - state.lat) * alpha;
-            state.lng += (fLng - state.lng) * alpha;
+            // 移動時直接跟隨最新濾波點，改由 60FPS stepGpsGlide 平滑過渡，消除停滯與拖影
+            const alpha = isPhysMoving ? 0.92 : clamp(0.45 + (dispDist / 10) * 0.45, 0.45, 0.90);
+            setPlayerGpsTarget(refLat + (fLat - refLat) * alpha, refLng + (fLng - refLng) * alpha, false);
           }
         }
 
@@ -298,7 +356,7 @@ export function startGpsWatch() {
       } else {
         gpsFilterBuf.length = 0;
         gpsFilterBuf.push({ lat: nLat, lng: nLng, acc: Math.max(3, acc), ts: now });
-        state.lat = nLat; state.lng = nLng;
+        setPlayerGpsTarget(nLat, nLng, true);
       }
 
       state.lastGpsLat = nLat; state.lastGpsLng = nLng; state.lastGpsMs = now;
@@ -312,7 +370,7 @@ export function startGpsWatch() {
       }
     },
     () => {},
-    { enableHighAccuracy: true, maximumAge: 2500, timeout: 8000 }
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }
   );
 }
 
@@ -585,7 +643,11 @@ function handleOrientationEvent(ev, isAbsEvent) {
     if (state.smoothHeading == null) state.smoothHeading = targetHead;
     else {
       const d = diffDeg(targetHead, state.smoothHeading);
-      if (Math.abs(d) >= 0.35) state.smoothHeading = normDeg(state.smoothHeading + d * (Math.abs(d) > 20 ? 0.38 : 0.18));
+      const absD = Math.abs(d);
+      if (absD >= 0.15) {
+        const hAlpha = absD > 18 ? 0.78 : (absD > 4 ? 0.56 : 0.34);
+        state.smoothHeading = normDeg(state.smoothHeading + d * hAlpha);
+      }
     }
     state.heading = state.smoothHeading;
   }
@@ -593,7 +655,11 @@ function handleOrientationEvent(ev, isAbsEvent) {
     if (state.smoothPitch == null) state.smoothPitch = res.pitch;
     else {
       const dp = res.pitch - state.smoothPitch;
-      if (Math.abs(dp) >= 0.2) state.smoothPitch += dp * 0.22;
+      const absDp = Math.abs(dp);
+      if (absDp >= 0.12) {
+        const pAlpha = absDp > 10 ? 0.72 : (absDp > 2.5 ? 0.50 : 0.32);
+        state.smoothPitch += dp * pAlpha;
+      }
     }
     state.pitch = state.smoothPitch;
   }
