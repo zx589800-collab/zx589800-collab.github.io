@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 戰鬥射擊、防毒面具感染區、樓道跨層同步、投擲物與 PvP 同步引擎 (combat_pvp.js)
+// GLOBAL AR HUNT V12 - 戰鬥射擊、防毒面具感染區、樓道跨層同步、投擲物與 PvP 同步引擎 (combat_pvp.js)
 // 1. 自 game.js 拆出完整戰鬥、傷害、投擲／火箭彈道、AI 行為與 Firestore 玩家／命中事件同步
 // 2. 新增 V11.5 喪屍感染區防毒系統：自動穿脫面具 (gasmask_on/off)、更換濾毒罐 (filter_swap)、重／輕度耗盡扣血、面具瞄準懲罰 (散佈 +20% / 開鏡 -15%)
 // 3. 新增樓道戰鬥與異層同層視覺補償：開火／受擊鎖定樓層 6 秒 (combatFloorLockUntil)，18m 內 AI 鎖定或樓道狀態允許 ±1 樓命中並觸發首槍樓層同步 (visualFloorSync)
@@ -1982,6 +1982,21 @@ export async function syncSelf(force = false, fastFire = false) {
   const ownedPcVehiclesVal = Array.isArray(state.ownedPcVehicles) ? state.ownedPcVehicles.slice(0, 10) : [];
 
   try {
+    const cleanGuildMissions = (state.guildMissionProgress && typeof state.guildMissionProgress === "object")
+      ? {
+          daily: {
+            key: String(state.guildMissionProgress.daily?.key || "").slice(0, 24),
+            counts: (state.guildMissionProgress.daily?.counts && typeof state.guildMissionProgress.daily.counts === "object") ? state.guildMissionProgress.daily.counts : {},
+            claimed: (state.guildMissionProgress.daily?.claimed && typeof state.guildMissionProgress.daily.claimed === "object") ? state.guildMissionProgress.daily.claimed : {},
+          },
+          weekly: {
+            key: String(state.guildMissionProgress.weekly?.key || "").slice(0, 24),
+            counts: (state.guildMissionProgress.weekly?.counts && typeof state.guildMissionProgress.weekly.counts === "object") ? state.guildMissionProgress.weekly.counts : {},
+            claimed: (state.guildMissionProgress.weekly?.claimed && typeof state.guildMissionProgress.weekly.claimed === "object") ? state.guildMissionProgress.weekly.claimed : {},
+          },
+        }
+      : null;
+
     const rawPayload = state.devTestMode
       ? {
           uid: state.uid, sessionId: state.sessionId, codename: state.codename,
@@ -2049,7 +2064,7 @@ export async function syncSelf(force = false, fastFire = false) {
           guildId: state.guildId || "", guildName: state.guildName || "",
           guildIcon: state.guildIcon || "", guildRole: state.guildRole || "",
           guildHearts: Math.max(0, Math.floor(Number(state.guildHearts || 0))),
-          guildMissionProgress: state.guildMissionProgress || null,
+          guildMissionProgress: cleanGuildMissions,
           guildWarId: state.guildWarId || "",
           personalDungeonCd: state.personalDungeonCd || {},
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
@@ -2072,17 +2087,22 @@ export async function syncSelf(force = false, fastFire = false) {
           integritySig: makeIntegritySig(), lastSeenMs: now,
         };
     const finalPayload = sanitizeForFirestore(rawPayload);
-    if (!state.isGoogle && !state.boundCodename) {
+    if (!state.isGoogle) {
+      // 使用 29 天 TTL（安全低於規則 31 天上限，避免未校時手機時鐘略快導致被拒）
+      const safeGuestTtlMs = 29 * 24 * 60 * 60 * 1000;
       finalPayload.guestExpireAt = fb?.Timestamp?.fromMillis
-        ? fb.Timestamp.fromMillis(now + GUEST_EXPIRE_MS)
-        : new Date(now + GUEST_EXPIRE_MS);
+        ? fb.Timestamp.fromMillis(Date.now() + safeGuestTtlMs)
+        : new Date(Date.now() + safeGuestTtlMs);
     } else {
       finalPayload.guestExpireAt = null;
     }
     await fb.setDoc(fb.doc(db, "players", state.uid), finalPayload, { merge: true });
     state.lastSyncErr = "";
+    return true;
   } catch (err) {
-    state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 40);
+    state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 64);
+    try { console.warn("[syncSelf] write failed:", err?.code, err?.message); } catch (_) {}
+    return false;
   }
 }
 
