@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 第一人稱真 3D 寫實低多邊形槍械動畫、全 9 大類真 3D 機瞄與開鏡減速控制器 (weapons_3d.js)
+// GLOBAL AR HUNT V12 - 第一人稱真 3D 寫實低多邊形槍械動畫、全 9 大類真 3D 機瞄與開鏡減速控制器 (weapons_3d.js)
 // 1. 模組化拆分建構邏輯至 weapons_3d_builders.js?v=12.0，本模組專注於 Rig 快取、真 3D 眼平機瞄、動態後座、三種換彈變體、四發快裝與觀賞動畫
 // 2. 全面升級全 9 大類真 3D 眼平機瞄對齊：移除舊版長槍 -0.055 下壓偏移，全槍種（含 1x 紅點／全息／反射鏡）皆以實際 3D 準星軸高 (ironSightY) 置中對齊準心
 // 3. 支援防毒面具開鏡減速係數 (adsSpeedMult，配戴防毒面具時為 0.85)，同步套用於光學開鏡 (adsBlend) 與真 3D 機瞄 (ironBlend)
@@ -30,6 +30,7 @@ let activeRig = null;
 let adsBlend = 0;
 let ironBlend = 0;
 let quadBlend = 0;
+let sprintBlend = 0;
 const reloadAudioState = { key: "", s1: false, s2: false, s3: false, s4: false, s5: false };
 let wasPumpReloading = false;
 let postPumpRackUntil = 0;
@@ -669,6 +670,7 @@ export function updateAndRenderWeapon3D({
   flashActive = false, flashStyle = "tactical", pumpSlide = 0,
   glCylinderAngle = 0, beltFeedPhase = 0,
   pendingShells3D = null,
+  isSprinting = false,
 }) {
   void inspectUntil;
   void inspectStartAt;
@@ -730,6 +732,17 @@ export function updateAndRenderWeapon3D({
   if (ironBlend < 0.004) ironBlend = 0;
   if (ironBlend > 0.996) ironBlend = 1;
   const ironEase = ironBlend * ironBlend * (3 - 2 * ironBlend);
+
+  // V12：雙平台持槍奔跑姿勢平滑混合（PC Shift 衝刺＋手機跑步偵測同步啟用，開火或開鏡立即切回射擊姿態）
+  const wantSprint = Boolean(
+    isSprinting && !hidden && !isReloading && !isEquipping
+    && !wantAds && !wantIron && !riotActive
+    && actionHide < 0.2 && rec < 0.14 && !THROWABLE_IDS.has(modelId)
+  );
+  sprintBlend += ((wantSprint ? 1 : 0) - sprintBlend) * Math.min(1, safeDt * (wantSprint ? 10.0 : 14.0));
+  if (sprintBlend < 0.004) sprintBlend = 0;
+  if (sprintBlend > 0.996) sprintBlend = 1;
+  const sprintEase = sprintBlend * sprintBlend * (3 - 2 * sprintBlend);
 
   const scopeEl = document.getElementById("scope-overlay");
   if (scopeEl) {
@@ -807,6 +820,17 @@ export function updateAndRenderWeapon3D({
   const tremYaw = tremScale > 0 ? Math.cos(tFast * 10.6) * 0.018 * tremScale : 0;
   const tremRoll = tremScale > 0 ? Math.sin(tFast * 14.3) * 0.036 * tremScale : 0;
 
+  // 戰術橫胸奔跑姿態＋節奏步伐擺動
+  const runPhase = now * 0.0115;
+  const spBobX = Math.sin(runPhase) * 0.022 * sprintEase;
+  const spBobY = Math.abs(Math.cos(runPhase)) * 0.018 * sprintEase;
+  const spOffX = (isPistolIron ? -0.045 : -0.095) * sprintEase + spBobX;
+  const spOffY = (isPistolIron ? -0.042 : -0.062) * sprintEase - spBobY;
+  const spOffZ = (isPistolIron ? 0.015 : 0.032) * sprintEase;
+  const spRotX = (isPistolIron ? 0.36 : 0.24) * sprintEase + Math.sin(runPhase * 2) * 0.04 * sprintEase;
+  const spRotY = (isPistolIron ? 0.38 : 0.62) * sprintEase + Math.cos(runPhase) * 0.06 * sprintEase;
+  const spRotZ = (isPistolIron ? -0.22 : -0.34) * sprintEase + Math.sin(runPhase) * 0.05 * sprintEase;
+
   let equipDipY = 0;
   let equipRotX = 0;
   if (isEquipping) {
@@ -825,18 +849,18 @@ export function updateAndRenderWeapon3D({
   const recRoll = recEase * rp.rollSnap * shotRollSign * ironRecDamp;
 
   rig.root.position.set(
-    (leftHand ? -1 : 1) * (baseX + swayX + tremX),
-    baseY + swayY + tremY + equipDipY - actionHide * 0.32,
-    baseZ + recZ
+    (leftHand ? -1 : 1) * (baseX + swayX + tremX + spOffX),
+    baseY + swayY + tremY + equipDipY + spOffY - actionHide * 0.32,
+    baseZ + recZ + spOffZ
   );
   rig.root.scale.set((leftHand ? -1 : 1) * vrScale, vrScale, vrScale);
 
   const hipRotY = vrMode ? 0.16 : (isLandscape ? 0.12 : 0.10);
   rig.gunGroup.position.set(0, 0, 0);
   rig.gunGroup.rotation.set(
-    lerp(0.04, 0.0, combinedEase) + equipRotX + recPitch + tremPitch - actionHide * 0.45,
-    lerp(hipRotY, 0.0, combinedEase) + tremYaw,
-    tremRoll + recRoll
+    lerp(0.04, 0.0, combinedEase) + equipRotX + recPitch + tremPitch + spRotX - actionHide * 0.45,
+    lerp(hipRotY, 0.0, combinedEase) + tremYaw + spRotY,
+    tremRoll + recRoll + spRotZ
   );
 
   const muzSpec = equippedMods?.muzzle ? getAttachment3DSpec(equippedMods.muzzle) : null;
