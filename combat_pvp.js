@@ -6,7 +6,7 @@
 // 4. 全面對齊 V11.5 版本號與無 Emoji、無第三方遊戲字樣規範
 // ==========================================================
 import {
-  $, clamp, diffDeg, distMeters, bearingDeg, offsetLatLng, fmtMMSS,
+  $, clamp, diffDeg, distMeters, bearingDeg, offsetLatLng, fmtMMSS, addPlatformRankStats,
 } from "./utils.js?v=12.0";
 import {
   playGunshot, playTone, playReloadStage, playGasMaskCue,
@@ -1258,6 +1258,7 @@ export function fireOneShot() {
       if (mob.hp <= 0) {
         if (!state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) {
           state.kills += 1;
+          addPlatformRankStats(state, 0, 1);
           recordMissionProgress(state, mob.isZombie ? "kill_zombie" : "kill_mob", 1);
           if (state.inDungeon) recordDungeonEarnedValue(state, mob.isBoss ? 80 : 12);
           if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, mob);
@@ -1417,6 +1418,7 @@ export function stepProjectiles(now) {
       recordFixedNestHit(db, fb, state, m, eff);
     } else if (m.hp <= 0 && !state.dungeon?.site?.isTest && !m.isSkirmishMob && !m.isZombieHordeMob) {
       state.kills += 1;
+      addPlatformRankStats(state, 0, 1);
       recordMissionProgress(state, m.isZombie ? "kill_zombie" : "kill_mob", 1);
       if (state.inDungeon) recordDungeonEarnedValue(state, m.isBoss ? 80 : 12);
       if (state.dungeon?.modeId === "extraction") grantExtractionMobKillDrop(state, m);
@@ -2045,6 +2047,10 @@ export async function syncSelf(force = false, fastFire = false) {
           helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), helmetMaxHp: Math.round(state.helmetMaxHp),
           hasRiotShield: Boolean(state.hasRiotShield),
           kills: state.kills, deaths: state.deaths, points: Math.max(0, Math.floor(state.points)),
+          mobilePoints: Math.max(0, Math.floor(Number(state.mobilePoints || 0))),
+          mobileKills: Math.max(0, Math.floor(Number(state.mobileKills || 0))),
+          pcPoints: Math.max(0, Math.floor(Number(state.pcPoints || 0))),
+          pcKills: Math.max(0, Math.floor(Number(state.pcKills || 0))),
           coins: Math.max(0, Math.floor(state.coins)),
           stashCoins: Math.max(0, Math.floor(state.stashCoins || 0)),
           starterClaimed: state.starterClaimed, starterMigratedV92: true, rockets: state.rockets, revives: 0,
@@ -2299,6 +2305,7 @@ export function attachHitEventsListener() {
               daily.pvpKillPoints = curPvpPts + addPts;
               state.points = (state.points || 0) + addPts;
             }
+            addPlatformRankStats(state, addPts, 1);
             const allies = state.partyKey ? (getOnlineAllies(state, ACTIVE_WINDOW_MS, nowMs()).length + 1) : 1;
             const medalPvpMult = 1 + Math.max(0, Number(state.medalPerks?.pvpCoinBonus || 0));
             const shareCoins = Math.max(1, Math.round((Number(ev.coins || 30) * medalPvpMult) / allies));
