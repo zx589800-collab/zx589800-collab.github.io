@@ -1,12 +1,12 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 5 步驟新手互動訓練教學模組 (tutorial.js)
+// GLOBAL AR HUNT V12 - 5 步驟新手互動訓練教學模組 (tutorial.js)
 // 1. 全面對齊 V11.5 模組版本查詢字串，並將所有 Emoji 替換為原創像素圖示 (pixel_icons.js)
 // 2. 步驟 3 替代引導同步更新為 V11.5 六頁籤整合背包（包包／配額／服飾／槍械／工作台／倉庫）與濾毒罐／復活針配額說明
 // 3. 修復重播新手教學可無限重複領取 +50 戰爭信用之漏洞（僅首次完訓發放獎勵，重播仍可完整演練）
 // 4. 完整保留 5 步索引與 game.js advanceTutorialIf(0~4) 介面相容與全部 5 項匯出
 // ==========================================================
-import { $, clamp } from "./utils.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+import { $, clamp } from "./utils.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 const TUT_STORAGE_KEY = "arhunt_tut_v1";
 
@@ -137,7 +137,7 @@ export function startTutorial(force = false) {
     if ($("chk-targets")) $("chk-targets").checked = true;
     deps.spawnTestTargets?.();
   }
-  deps.showToast?.("V11.5 新手互動教學已啟動，完成 5 步即可領取首次完訓獎勵！", 2600);
+  deps.showToast?.("V12 新手互動教學已啟動，完成 5 步即可領取首次完訓獎勵！", 2600);
   applyTutorialStepUI();
 }
 
