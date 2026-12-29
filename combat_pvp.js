@@ -7,13 +7,13 @@
 // ==========================================================
 import {
   $, clamp, diffDeg, distMeters, bearingDeg, offsetLatLng, fmtMMSS,
-} from "./utils.js?v=11.5";
+} from "./utils.js?v=12.0";
 import {
   playGunshot, playTone, playReloadStage, playGasMaskCue,
   isBuiltInSuppressedWeapon, playBlastTinnitus,
-} from "./audio.js?v=11.5";
-import { isAllyPlayer, getOnlineAllies } from "./party.js?v=11.5";
-import { isPointInsideAnyBuilding } from "./buildings.js?v=11.5";
+} from "./audio.js?v=12.0";
+import { isAllyPlayer, getOnlineAllies } from "./party.js?v=12.0";
+import { isPointInsideAnyBuilding } from "./buildings.js?v=12.0";
 import {
   FIXED_NEST_UNLOCK_KILLS, DUNGEON_DOWN_WAIT_MS, DUNGEON_DOWN_MOVE_EXIT_M,
   isSkirmishActive, isZombieHordeActive, getActiveInfectionSeverity,
@@ -23,35 +23,35 @@ import {
   grantExtractionMobKillDrop, damageArmoredVehicle, getV9SceneEntities,
   isNpcSafeModeActive, hasActiveTestVehicle, abandonActiveMission,
   recordDungeonEarnedValue,
-} from "./dungeon.js?v=11.5";
+} from "./dungeon.js?v=12.0";
 import {
   isCustomRoomActive, isCustomRoomPlaying, isCustomRoomItemBanned,
   isCustomRoomWeaponBanned, enforceCustomRoomLegalLoadout,
   isSameCustomRoomPlane, isCustomRoomAlly, recordCustomRoomKill,
-} from "./custom_room.js?v=11.5";
-import { recordMissionProgress } from "./missions.js?v=11.5";
+} from "./custom_room.js?v=12.0";
+import { recordMissionProgress } from "./missions.js?v=12.0";
 import {
   PVP_DAILY_POINTS_CAP, isNoDropHonorItem, ensureDailyReset,
   getActiveAdrenaline, renderSupplyStrip, useSupplyItem,
-} from "./shop.js?v=11.5";
+} from "./shop.js?v=12.0";
 import {
   FOV_H_DEG, FOV_H_LANDSCAPE_DEG, getEffectiveBallisticAim,
   calcPitchThrowDist, getLauncherRangeMeta, calcPitchLauncherDist,
   calcImpactScatterRadiusM, getCrosshairCenter, calcEffectiveSpreadDeg,
   getMinSpreadPx, calcBulletDropPx, getProjectedTargets,
-} from "./renderer.js?v=11.5";
-import { triggerGamepadRumble } from "./gamepad.js?v=11.5";
-import { getWeaponMuzzlePos, triggerWeaponFireFx } from "./weapons_fx.js?v=11.5";
-import { ensureQuickSupplies, ensureApparelState } from "./bag_ui.js?v=11.5";
-import { calcGeoCell, getNeighborGeoCells, guessContinentByCoords } from "./geo_region.js?v=11.5";
-import { trackFunnelStep } from "./analytics.js?v=11.5";
-import { isAdPlaying } from "./ads.js?v=11.5";
-import { CROSS_FLOOR_VISUAL_MAX_M } from "./ai_matcher.js?v=11.5";
-import { setSpaceFloor } from "./vision_ai.js?v=11.5";
+} from "./renderer.js?v=12.0";
+import { triggerGamepadRumble } from "./gamepad.js?v=12.0";
+import { getWeaponMuzzlePos, triggerWeaponFireFx } from "./weapons_fx.js?v=12.0";
+import { ensureQuickSupplies, ensureApparelState } from "./bag_ui.js?v=12.0";
+import { calcGeoCell, getNeighborGeoCells, guessContinentByCoords } from "./geo_region.js?v=12.0";
+import { trackFunnelStep } from "./analytics.js?v=12.0";
+import { isAdPlaying } from "./ads.js?v=12.0";
+import { CROSS_FLOOR_VISUAL_MAX_M } from "./ai_matcher.js?v=12.0";
+import { setSpaceFloor } from "./vision_ai.js?v=12.0";
 import {
   ACTIVE_WINDOW_MS, CLOCK_SKEW_GRACE_MS, MAX_HP, PVP_GUN_DMG_MULT,
   MAX_ARMOR_HP, RIOT_BROKEN_CD_MS, ROCKET_BLAST_M, FRAG_BLAST_M,
-  THROW_MAX_M, FLASH_RADIUS_M, SMOKE_DURATION_MS,
+  THROW_MAX_M, FLASH_RADIUS_M, SMOKE_DURATION_MS, PC_RESPAWN_MS,
   PUMP_SHELL_RELOAD_MS, GL_SHELL_RELOAD_MS, STASH_COMBAT_LOCK_MS,
   SHIELD_HIT_LOCK_MS, SHIELD_KILL_LOCK_MS, STASH_MAX_SLOTS,
   KILL_TAUNT_STICKERS, HELMET_TIERS,
@@ -59,10 +59,19 @@ import {
   sanitizeForFirestore, state, nowMs, canUseIronSight, getSlotWeapon,
   getCurrentWeapon, clampAllSlotAmmo, clearReloadState,
   ensureCraftPartsObj, ensureTierBlueprints, makeIntegritySig,
-} from "./state.js?v=11.5";
+} from "./state.js?v=12.0";
 import {
   captureAcLedger, verifyAntiTamperIntegrity, getAcLockState, setActiveGeoCell,
-} from "./world_spawner.js?v=11.5";
+} from "./world_spawner.js?v=12.0";
+import {
+  getLauncherBallisticProfile, spawnExplosion3D,
+} from "./projectiles_3d.js?v=12.0";
+import {
+  isGuildWarActive, getGuildWarShootableObjects, damageGuildWarObject,
+  handlePlayerDownedInGuildWar, recordGuildWarKill,
+} from "./guild_war.js?v=12.0";
+import { isLineOfSightBlockedByBuilding3D } from "./pc_world_3d.js?v=12.0";
+import { onPcVehicleDestroyed } from "./pc_controls.js?v=12.0";
 
 export const PVP_MANUAL_RESPAWN_MS = 10 * 1000;
 export const CUSTOM_ROOM_RESPAWN_MS = 5 * 1000;
@@ -196,6 +205,9 @@ export function isWallBlockedBetweenCoords(fromLat, fromLng, toLat, toLng, fromI
   const d = distMeters(fromLat, fromLng, toLat, toLng);
   if (d < 2.5) return false;
   if (!fromIndoor && !toIndoor) {
+    if (state.platform === "pc" && isLineOfSightBlockedByBuilding3D(fromLat, fromLng, Number(state.altitudeM || 0) + 1.5, toLat, toLng, 1.5)) {
+      return true;
+    }
     const steps = clamp(Math.ceil(d / 6), 2, 12);
     for (let i = 1; i < steps; i++) {
       const u = i / steps;
@@ -468,6 +480,35 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
   }
 
   let dmg = Math.max(1, Math.round(rawDmg));
+  // V12-B：工會戰專屬減傷 Buff（嚴格限定僅於 guildWarId 內生效，大世界無效）
+  if (!opts.isCustomRoomOob && !opts.isToxicGas && state.guildWarId && state.guildWarBuffs?.active) {
+    const gRed = clamp(Number(state.guildWarBuffs.dmgReduce || 0), 0, 0.25);
+    if (gRed > 0) dmg = Math.max(1, Math.round(dmg * (1 - gRed)));
+  }
+  // V12-C：PC 駕駛自有載具時優先由載具外甲／結構承受傷害
+  if (!opts.isCustomRoomOob && !opts.isToxicGas && state.platform === "pc" && state.pcVehicleKind && (state.pcVehicleHp > 0 || state.pcVehicleArmor > 0)) {
+    let rem = dmg;
+    if ((state.pcVehicleArmor || 0) > 0) {
+      const absA = Math.min(state.pcVehicleArmor, rem);
+      state.pcVehicleArmor -= absA;
+      rem -= absA;
+    }
+    if (rem > 0 && (state.pcVehicleHp || 0) > 0) {
+      const absH = Math.min(state.pcVehicleHp, rem);
+      state.pcVehicleHp -= absH;
+      rem -= absH;
+    }
+    if (state.pcVehicleHp <= 0) {
+      onPcVehicleDestroyed();
+      dmg = Math.max(1, Math.round(rem * 0.6));
+    } else {
+      playTone("armor_hit");
+      state.lastDamagedAt = now;
+      state.hurtUntil = now + 200;
+      deps.updateHudDom?.();
+      return;
+    }
+  }
   if (opts.isCustomRoomOob) {
     dmg = MAX_HP + 50;
   } else if (opts.isToxicGas) {
@@ -541,6 +582,12 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
     state.heldThrowable = null; state.fragEquipped = false; state.rocketEquipped = false;
     clearReloadState();
 
+    if (isGuildWarActive(state)) {
+      handlePlayerDownedInGuildWar();
+      deps.updateHudDom(); syncSelf(true);
+      return;
+    }
+
     if (state.inDungeon && state.dungeon) {
       state.dungeon.spectating = true;
       state.dungeonDownOrigin = { lat: state.lat, lng: state.lng };
@@ -561,6 +608,8 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
         state.lastKillerTaunt = opts.isPvp
           ? {
               killerName: attackerName || killerObj?.codename || "房內對手",
+              guildName: killerObj?.guildName || "",
+              guildIcon: killerObj?.guildIcon || "",
               weaponName: opts.weaponName || "",
               stickerId: kt.stickerId || KILL_TAUNT_STICKERS[0].id,
               text: kt.text || "太輕鬆了",
@@ -571,7 +620,9 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
         deps.showToast(`對戰房陣亡（遭 ${attackerName} 擊倒）！5 秒後請手動點擊復活`, 2400);
       }
     } else {
-      state.deadUntil = now + PVP_MANUAL_RESPAWN_MS;
+      const respawnDurMs = state.platform === "pc" ? PC_RESPAWN_MS : PVP_MANUAL_RESPAWN_MS;
+      const respawnSec = Math.round(respawnDurMs / 1000);
+      state.deadUntil = now + respawnDurMs;
       state.manualRevivePending = true;
       if (opts.isPvp) {
         applyPvpDeathDrop();
@@ -580,6 +631,8 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
         const kt = killerObj?.killTaunt || { stickerId: KILL_TAUNT_STICKERS[0].id, text: "太輕鬆了" };
         state.lastKillerTaunt = {
           killerName: attackerName || killerObj?.codename || "敵方特勤",
+          guildName: killerObj?.guildName || "",
+          guildIcon: killerObj?.guildIcon || "",
           weaponName: opts.weaponName || "",
           stickerId: kt.stickerId || KILL_TAUNT_STICKERS[0].id,
           text: kt.text || "太輕鬆了",
@@ -592,8 +645,8 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
       }
       deps.showToast(
         endedQuickLabel
-          ? `${endedQuickLabel}挑戰失敗（遭 ${attackerName} 擊倒）！10 秒後請手動點擊復活`
-          : `遭 ${attackerName} 擊倒！10 秒後請手動點擊復活`,
+          ? `${endedQuickLabel}挑戰失敗（遭 ${attackerName} 擊倒）！${respawnSec} 秒後請手動點擊復活`
+          : `遭 ${attackerName} 擊倒！${respawnSec} 秒後請手動點擊復活`,
         2600
       );
     }
@@ -941,22 +994,53 @@ export function fireOneShot() {
     trackFunnelStep("first_shot");
 
     const lSol = computeLauncherSolution(w, now, true);
-    state.rocketDist = lSol.distM; state.launcherPreviewDist = lSol.distM;
-    state.launcherLockedName = lSol.targetName; state.launcherTargetDist = lSol.targetDist;
-    state.lastFireToLat = Number(lSol.lat.toFixed(6));
-    state.lastFireToLng = Number(lSol.lng.toFixed(6));
+    const prof = getLauncherBallisticProfile(w.id, lSol.meta.isGrenadeLauncher);
+    const isLockedFire = Boolean(prof.lockCapable && state.launcherLockReady && state.launcherLockTargetId);
+    let lockedVeh = null;
+    if (isLockedFire) {
+      const v9 = getV9SceneEntities?.();
+      lockedVeh = (v9?.vehicles || []).find((v) => v && v.id === state.launcherLockTargetId && v.hp > 0 && !v.crashing && !v.wrecked) || null;
+    }
+
+    const fireLat = lockedVeh ? (lockedVeh.dispLat ?? lockedVeh.lat) : lSol.lat;
+    const fireLng = lockedVeh ? (lockedVeh.dispLng ?? lockedVeh.lng) : lSol.lng;
+    const fireDistM = lockedVeh ? Math.max(8, Math.round(distMeters(state.lat, state.lng, fireLat, fireLng))) : lSol.distM;
+    const targetAltM = lockedVeh
+      ? ((lockedVeh.isHeli || lockedVeh.kind === "heli") ? (Number(lockedVeh.altitudeM) || 15) : 1.35)
+      : 0.7;
+
+    state.rocketDist = fireDistM; state.launcherPreviewDist = fireDistM;
+    state.launcherLockedName = lockedVeh ? (lockedVeh.name || state.launcherLockTargetName) : lSol.targetName;
+    state.launcherTargetDist = lockedVeh ? fireDistM : lSol.targetDist;
+    state.lastFireToLat = Number(fireLat.toFixed(6));
+    state.lastFireToLng = Number(fireLng.toFixed(6));
     state.lastFireToFloor = myFloor;
     state.lastFireSilenced = false;
     state.lastFireWeaponId = String(w.id || "");
     state.lastFireAuto = false;
 
-    const speedMps = lSol.meta.flightSpeedMps || (lSol.meta.isGrenadeLauncher ? 40 : 72);
-    const flightMs = clamp(Math.round((lSol.distM / speedMps) * 1000), 300, 3200);
+    const speedMps = prof.speedMps || lSol.meta.flightSpeedMps || (lSol.meta.isGrenadeLauncher ? 42 : 72);
+    const javelinExtraMs = prof.mode === "javelin" ? 450 : 0;
+    const flightMs = clamp(Math.round((fireDistM / speedMps) * 1000) + javelinExtraMs, 340, 4200);
     state.flyingRockets.push({
-      fromLat: state.lat, fromLng: state.lng, lat: lSol.lat, lng: lSol.lng,
+      id: `rk_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      weaponId: String(w.id || ""),
+      mode: prof.mode,
+      apexM: prof.apexM,
+      vehDmgMult: prof.vehDmgMult || 1.0,
+      ignoreFrontArmor: Boolean(prof.ignoreFrontArmor && (lockedVeh || prof.mode === "javelin" || prof.mode === "nlaw")),
+      lockedVehicleId: lockedVeh ? lockedVeh.id : "",
+      targetAltM,
+      fromLat: state.lat, fromLng: state.lng, lat: fireLat, lng: fireLng,
       fromIndoor: selfIndoor, floor: myFloor,
       startMs: now, detonateAt: now + flightMs, isGl: lSol.meta.isGrenadeLauncher,
     });
+    // 發射後重置鎖定讀條
+    state.launcherLockProgress = 0;
+    state.launcherLockReady = false;
+    state.launcherLockTargetId = "";
+    state.launcherLockTargetName = "";
+
     playGunshot(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", { rawWeaponId: w.id, silenced: false });
     triggerHaptic("launcher");
     const fxRes = triggerWeaponFireFx(lSol.meta.isGrenadeLauncher ? "gl" : "rocket", "tactical", {
@@ -964,8 +1048,10 @@ export function fireOneShot() {
       equippedMods: w?.id ? (state.equippedMods?.[w.id] || null) : null,
     });
     if (fxRes?.pumped) setTimeout(() => { if (state.inGame && !state.pumpReloadActive) playReloadStage("pump_rack"); }, 120);
-    const launchLbl = lSol.meta.isGrenadeLauncher ? "40mm 榴彈" : "反裝甲火箭";
-    deps.showToast(`${launchLbl}落點 ${lSol.distM}m (±${lSol.errM}m · ${(flightMs / 1000).toFixed(1)}s)`, 1100);
+    const launchLbl = lockedVeh
+      ? `${prof.name} 攻頂追蹤【${lockedVeh.name || "敵軍載具"}】`
+      : (lSol.meta.isGrenadeLauncher ? "40mm 榴彈" : prof.name);
+    deps.showToast(`${launchLbl} · ${fireDistM}m (${(flightMs / 1000).toFixed(1)}s)`, 1250);
     if (state.rocketEquipped) state.rocketEquipped = false;
     state.firing = false;
     if (state.ammo[state.weaponIdx] === 0) startReload();
@@ -1071,6 +1157,29 @@ export function fireOneShot() {
       }
     }
     if (!bestHit) {
+      if (isGuildWarActive(state)) {
+        const aim = getEffectiveBallisticAim(state, getActiveFovHNow());
+        const gwObjs = getGuildWarShootableObjects();
+        let bestGw = null, bestGwDist = Infinity;
+        for (let gIdx = 0; gIdx < gwObjs.length; gIdx++) {
+          const go = gwObjs[gIdx];
+          const gd = distMeters(state.lat, state.lng, go.lat, go.lng);
+          if (gd > (w.range || 180)) continue;
+          const gBrg = bearingDeg(state.lat, state.lng, go.lat, go.lng);
+          const gErr = Math.abs(diffDeg(gBrg, aim.effHeading));
+          if (gErr <= 8.5 && gd < bestGwDist) {
+            bestGw = go; bestGwDist = gd;
+          }
+        }
+        if (bestGw) {
+          const gwRes = damageGuildWarObject(bestGw, Math.max(1, Math.round(basePelletDmg * apBoost)), false, now);
+          if (gwRes.hit) {
+            state.tracers.push({ x1: mz.x, y1: mz.y, x2: aimX, y2: aimY, dropPx: 0, color: "#facc15", label: (!isShotgun || pIdx === 0) ? `${bestGw.name} -${gwRes.dmg}` : "", endMs: now + 240 });
+            if (!playedHitSound) { playTone(gwRes.destroyed ? "explosion" : "armor_hit"); playedHitSound = true; }
+            continue;
+          }
+        }
+      }
       if (hitWallTarget) blockedWallTip = true;
       if (!isShotgun || pIdx % 2 === 0) {
         const missDropPx = calcBulletDropPx(w, Math.min(w.range || 150, 260), viewW, ch, zoom, Boolean(state.vrMode), curMods);
@@ -1194,7 +1303,14 @@ export function fireOneShot() {
         if (isNpcSafeModeActive() || bestHit.raw.npcSafe) { blockedNpcSafeTip = true; continue; }
       }
       if (!isSameIndoorCqbPlane(bestHit.raw.inIndoorCqb)) { blockedWallTip = true; continue; }
-      const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT));
+      if (state.platform === "pc" && bestHit.raw.inIndoorCqb) { blockedWallTip = true; continue; }
+      let platMult = 1.0;
+      if (state.platform === "pc" && bestHit.raw.platform !== "pc") {
+        platMult *= 0.70; // V12-C：PC 端對手機實境玩家傷害 -30%
+      } else if (state.platform !== "pc" && bestHit.raw.platform === "pc" && bestHit.raw.pcVehicleKind) {
+        if (apBoost > 1 || isHeavyWeapon(w) || isLauncherWeapon(w)) platMult *= 1.30; // 手機反裝甲對 PC 載具 +30%
+      }
+      const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT * platMult));
       if (!playedHitSound) {
         const tgtHasRiot = Boolean(bestHit.raw.riotActive && (bestHit.raw.riotHp || 0) > 0);
         const tgtHasHelmet = zone === "head" && (bestHit.raw.helmetHp || 0) > 0;
@@ -1408,20 +1524,79 @@ export function stepProjectiles(now) {
 
   for (let i = state.flyingRockets.length - 1; i >= 0; i--) {
     const rk = state.flyingRockets[i];
-    if (now < rk.detonateAt) continue;
-    state.flyingRockets.splice(i, 1);
     const rkFloor = Math.round(Number(rk.floor ?? myFloor));
     const rkIndoor = Boolean(rk.fromIndoor);
+    const v9Live = getV9SceneEntities?.();
 
-    state.explosions.push({ lat: rk.lat, lng: rk.lng, startMs: now, endMs: now + 620 }); playTone("explosion"); triggerHaptic("explosion");
-    const blastR = rk.isGl ? 10 : ROCKET_BLAST_M, vehMax = rk.isGl ? 110 : 185, mobMax = rk.isGl ? 105 : 130;
+    // 若為標槍／NLAW 追蹤彈，飛行途中持續追隨目標載具最新位置
+    if (rk.lockedVehicleId && v9Live?.vehicles) {
+      const lv = v9Live.vehicles.find((v) => v && v.id === rk.lockedVehicleId && (v.hp > 0 || v.crashing));
+      if (lv) {
+        rk.lat = lv.dispLat ?? lv.lat;
+        rk.lng = lv.dispLng ?? lv.lng;
+        rk.targetAltM = (lv.isHeli || lv.kind === "heli") ? (Number(lv.crashAltM ?? lv.altitudeM) || 14) : 1.35;
+      }
+    }
+
+    // 飛行途中真實載具 3D 實物命中檢測（未鎖定火箭直射命中裝甲車／坦克／直升機立即引爆！）
+    let directHitVehicle = null;
+    const prog = clamp((now - rk.startMs) / Math.max(1, rk.detonateAt - rk.startMs), 0, 1);
+    if (!inCustomRoom && prog >= 0.14 && prog < 0.98 && !rk.lockedVehicleId && v9Live?.vehicles?.length) {
+      const curLat = rk.fromLat + (rk.lat - rk.fromLat) * prog;
+      const curLng = rk.fromLng + (rk.lng - rk.fromLng) * prog;
+      const curAltM = 1.45 + (Number(rk.targetAltM || 0.7) - 1.45) * prog + Math.sin(prog * Math.PI) * (rk.apexM || 5);
+      for (const veh of v9Live.vehicles) {
+        if (!veh || veh.hp <= 0 || veh.crashing || veh.wrecked) continue;
+        if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) continue;
+        const vLat = veh.dispLat ?? veh.lat, vLng = veh.dispLng ?? veh.lng;
+        const vAlt = (veh.isHeli || veh.kind === "heli") ? (Number(veh.altitudeM) || 14) : 1.4;
+        const horizD = distMeters(curLat, curLng, vLat, vLng);
+        const vertD = Math.abs(curAltM - vAlt);
+        const hitR = (veh.isTank || veh.isHeli) ? 4.8 : 3.6;
+        if (horizD <= hitR && vertD <= 4.2) {
+          directHitVehicle = veh;
+          rk.lat = vLat;
+          rk.lng = vLng;
+          rk.targetAltM = vAlt;
+          break;
+        }
+      }
+    }
+
+    if (!directHitVehicle && now < rk.detonateAt) continue;
+    state.flyingRockets.splice(i, 1);
+
+    const expAlt = Number(rk.targetAltM || 1.0);
+    const expScale = rk.isGl ? 0.92 : (rk.mode === "javelin" ? 1.75 : 1.45);
+    state.explosions.push({ lat: rk.lat, lng: rk.lng, altM: expAlt, scale: expScale, startMs: now, endMs: now + 720 });
+    spawnExplosion3D(state, rk.lat, rk.lng, expAlt, expScale);
+    playTone("explosion"); triggerHaptic("explosion");
+
+    const blastR = rk.isGl ? 10 : ROCKET_BLAST_M;
+    const vehMult = Number(rk.vehDmgMult || 1.0);
+    const vehMax = Math.round((rk.isGl ? 115 : 220) * vehMult);
+    const mobMax = rk.isGl ? 105 : 135;
+
     if (!inCustomRoom) {
       const v9 = getV9SceneEntities();
       (v9.vehicles || []).slice().forEach((veh) => {
+        if (!veh || veh.hp <= 0 || veh.crashing || veh.wrecked) return;
         if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) return;
-        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, veh.lat, veh.lng), blastR, vehMax, 38);
-        if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
+        const isDirect = Boolean((directHitVehicle && directHitVehicle.id === veh.id) || (rk.lockedVehicleId && rk.lockedVehicleId === veh.id));
+        const dVeh = isDirect ? 0 : distMeters(rk.lat, rk.lng, veh.dispLat ?? veh.lat, veh.dispLng ?? veh.lng);
+        const dmg = isDirect ? vehMax : calcShapedBlastDamage(dVeh, blastR, vehMax, 45);
+        if (dmg > 0) {
+          damageArmoredVehicle(veh, dmg, true, now, { ignoreFrontArmor: Boolean(rk.ignoreFrontArmor && isDirect) });
+        }
       });
+      // 工會戰工事／外圍節點／主核心爆裂傷害
+      if (isGuildWarActive(state)) {
+        getGuildWarShootableObjects().forEach((gwObj) => {
+          const dGw = distMeters(rk.lat, rk.lng, gwObj.lat, gwObj.lng);
+          const dmgGw = calcShapedBlastDamage(dGw, blastR, vehMax, 45);
+          if (dmgGw > 0) damageGuildWarObject(gwObj, dmgGw, true, now);
+        });
+      }
       state.dungeonEnemies.forEach((m) => {
         if (m.hp <= 0) return;
         if (rkIndoor && Math.round(Number(m.floor ?? 1)) !== rkFloor) return;
@@ -1439,7 +1614,10 @@ export function stepProjectiles(now) {
         if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
         const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
         if (isWallBlockedBetweenCoords(rk.lat, rk.lng, eLat, eLng, rkIndoor, Boolean(e.inIndoorCqb), rkFloor, e.floor ?? 1)) return;
-        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, eLat, eLng), blastR, mobMax, 24);
+        if (state.platform === "pc" && e.inIndoorCqb) return;
+        let dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, eLat, eLng), blastR, mobMax, 24);
+        if (state.platform === "pc" && e.platform !== "pc") dmg = Math.max(1, Math.round(dmg * 0.70));
+        else if (state.platform !== "pc" && e.platform === "pc" && e.pcVehicleKind) dmg = Math.round(dmg * 1.30);
         if (dmg > 0) {
           if (!inCustomRoom) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
           sendPvpHitEvent(uid, dmg, false, "torso", { isExplosive: true, blastType: rk.isGl ? "gl" : "rocket", weaponName: rk.isGl ? "40mm 榴彈" : "反裝甲火箭", blastLat: rk.lat, blastLng: rk.lng });
@@ -1458,6 +1636,82 @@ export function stepProjectiles(now) {
   state.smokes = state.smokes.filter((s) => now < s.endAt);
   state.explosions = state.explosions.filter((ex) => now < ex.endMs);
   state.tracers = state.tracers.filter((tr) => now < tr.endMs);
+}
+
+// ── V12-B：標槍 (R05, 2.2s) 與 NLAW (R09, 1.1s) 載具／直升機即時鎖定讀條 ──
+let lastLockBeepMs = 0;
+export function stepLauncherLockOn(now = nowMs(), dt = 0.016) {
+  const w = getCurrentWeapon();
+  const isLauncher = Boolean(!state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(w)));
+  const prof = isLauncher ? getLauncherBallisticProfile(w?.id, w?.ammo === "40mm") : null;
+  if (!isLauncher || !prof?.lockCapable || state.reloadingUntil > now) {
+    state.launcherLockProgress = 0;
+    state.launcherLockReady = false;
+    state.launcherLockTargetId = "";
+    state.launcherLockTargetName = "";
+    return;
+  }
+
+  const v9 = getV9SceneEntities?.();
+  const vehicles = (v9?.vehicles || []).filter((v) => v && v.hp > 0 && !v.crashing && !v.wrecked);
+  if (vehicles.length === 0) {
+    state.launcherLockProgress = Math.max(0, (state.launcherLockProgress || 0) - dt * 1.6);
+    if (state.launcherLockProgress <= 0) {
+      state.launcherLockReady = false;
+      state.launcherLockTargetId = "";
+      state.launcherLockTargetName = "";
+    }
+    return;
+  }
+
+  const aim = getEffectiveBallisticAim(state, getActiveFovHNow());
+  let bestVeh = null;
+  let bestScore = Infinity;
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    const vLat = v.dispLat ?? v.lat, vLng = v.dispLng ?? v.lng;
+    const d = distMeters(state.lat, state.lng, vLat, vLng);
+    if (d < 8 || d > (prof.maxLockDistM || 260)) continue;
+    const brg = bearingDeg(state.lat, state.lng, vLat, vLng);
+    const hDiff = Math.abs(diffDeg(brg, aim.effHeading));
+    const vAlt = (v.isHeli || v.kind === "heli") ? (Number(v.altitudeM) || 14) : 1.4;
+    const targetPitch = Math.atan2(vAlt - 1.55, Math.max(1, d)) * (180 / Math.PI);
+    const vDiff = Math.abs(targetPitch - aim.effPitch);
+    const angErr = Math.hypot(hDiff, vDiff);
+    if (angErr <= (prof.lockConeDeg || 16) && angErr < bestScore) {
+      bestScore = angErr;
+      bestVeh = v;
+    }
+  }
+
+  if (!bestVeh) {
+    state.launcherLockProgress = Math.max(0, (state.launcherLockProgress || 0) - dt * 1.4);
+    if (state.launcherLockProgress <= 0) {
+      state.launcherLockReady = false;
+      state.launcherLockTargetId = "";
+      state.launcherLockTargetName = "";
+    }
+    return;
+  }
+
+  if (state.launcherLockTargetId && state.launcherLockTargetId !== bestVeh.id) {
+    state.launcherLockProgress = 0;
+    state.launcherLockReady = false;
+  }
+  state.launcherLockTargetId = bestVeh.id;
+  state.launcherLockTargetName = bestVeh.name || "敵軍載具";
+  const wasReady = Boolean(state.launcherLockReady);
+  const inc = (dt * 1000) / Math.max(400, prof.lockTimeMs || 1800);
+  state.launcherLockProgress = clamp((state.launcherLockProgress || 0) + inc, 0, 1);
+  state.launcherLockReady = state.launcherLockProgress >= 1;
+
+  if (state.launcherLockReady && !wasReady) {
+    playTone("loot");
+    lastLockBeepMs = now;
+  } else if (!state.launcherLockReady && now - lastLockBeepMs >= 320) {
+    playTone("hit");
+    lastLockBeepMs = now;
+  }
 }
 
 // ── AI 敵怪命中率與行為 ──
@@ -1674,6 +1928,9 @@ export async function syncSelf(force = false, fastFire = false) {
         gasFilterPct: Math.round(clamp(Number(state.gasFilterPct ?? 100), 0, 100)),
         onStairwell: Boolean(state.onStairwell),
         weaponModel,
+        platform: state.platform === "pc" ? "pc" : "mobile",
+        altitudeM: Math.round(clamp(Number(state.altitudeM || 0), 0, 80)),
+        pcVehicleKind: String(state.pcVehicleKind || "").slice(0, 16),
         customRoomId,
         customRoomTeam,
         lastFireAt: state.lastFireAt,
@@ -1719,6 +1976,10 @@ export async function syncSelf(force = false, fastFire = false) {
     dungeonKey: Math.max(0, Number(state.inv?.dungeonKey || 0)),
     hellKey: Math.max(0, Number(state.inv?.hellKey || 0)),
   };
+  const platformVal = state.platform === "pc" ? "pc" : "mobile";
+  const altitudeMVal = Math.round(clamp(Number(state.altitudeM || 0), 0, 80));
+  const pcVehicleKindVal = String(state.pcVehicleKind || "").slice(0, 16);
+  const ownedPcVehiclesVal = Array.isArray(state.ownedPcVehicles) ? state.ownedPcVehicles.slice(0, 10) : [];
 
   try {
     const rawPayload = state.devTestMode
@@ -1726,6 +1987,7 @@ export async function syncSelf(force = false, fastFire = false) {
           uid: state.uid, sessionId: state.sessionId, codename: state.codename,
           isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
           online: state.inGame, spectating,
+          platform: platformVal, altitudeM: altitudeMVal, pcVehicleKind: pcVehicleKindVal,
           lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)), accuracy: Math.round(state.accuracy),
           geoCell, countryCode, countryName, continent,
           groundElev: groundElevVal, heading: Math.round(state.heading), floor: effectiveFloor,
@@ -1747,6 +2009,9 @@ export async function syncSelf(force = false, fastFire = false) {
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
           appearance: state.appearance, equippedSkin: state.equippedSkin || "",
           equippedMedal: state.equippedMedal || "",
+          guildId: state.guildId || "", guildName: state.guildName || "",
+          guildIcon: state.guildIcon || "", guildRole: state.guildRole || "",
+          guildWarId: state.guildWarId || "",
           personalDungeonCd: state.personalDungeonCd || {},
           keyCounts,
           lastSeenMs: now,
@@ -1754,7 +2019,10 @@ export async function syncSelf(force = false, fastFire = false) {
       : {
           uid: state.uid, sessionId: state.sessionId, codename: state.codename,
           isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
-          online: state.inGame, spectating, lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)),
+          online: state.inGame, spectating,
+          platform: platformVal, altitudeM: altitudeMVal, pcVehicleKind: pcVehicleKindVal,
+          ownedPcVehicles: ownedPcVehiclesVal,
+          lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)),
           accuracy: Math.round(state.accuracy), geoCell, countryCode, countryName, continent,
           groundElev: groundElevVal, heading: Math.round(state.heading),
           floor: effectiveFloor, moveState: state.moveState, speedKmh: Math.round(state.speedKmh),
@@ -1778,6 +2046,11 @@ export async function syncSelf(force = false, fastFire = false) {
           missions: state.missions || null,
           ownedMedals: Array.isArray(state.ownedMedals) ? state.ownedMedals : [],
           equippedMedal: state.equippedMedal || "",
+          guildId: state.guildId || "", guildName: state.guildName || "",
+          guildIcon: state.guildIcon || "", guildRole: state.guildRole || "",
+          guildHearts: Math.max(0, Math.floor(Number(state.guildHearts || 0))),
+          guildMissionProgress: state.guildMissionProgress || null,
+          guildWarId: state.guildWarId || "",
           personalDungeonCd: state.personalDungeonCd || {},
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
           ownedWeapons: state.ownedWeapons, loadoutIds: state.loadoutIds, equippedMods: state.equippedMods, ownedMods: state.ownedMods,
@@ -1990,6 +2263,12 @@ export function attachHitEventsListener() {
 
         if (ev.eventType === "pvp_kill") {
           if (isCustomRoomActive(state)) return;
+          if (isGuildWarActive(state)) {
+            recordGuildWarKill(ev.fromUid);
+            playTone("kill");
+            deps.updateHudDom(); syncSelf(true);
+            return;
+          }
           const daily = ensureDailyReset(state);
           const curPvpPts = Math.max(0, Number(daily.pvpKillPoints || 0));
           const addPts = Math.max(0, Math.min(Number(ev.pts || 3), PVP_DAILY_POINTS_CAP - curPvpPts));
