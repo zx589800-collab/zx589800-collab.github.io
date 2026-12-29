@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 全域常數、武器目錄、地理分區、防毒面具／樓道狀態與勳章冷卻模組 (state.js)
+// GLOBAL AR HUNT V12 - 全域常數、武器目錄、地理分區、防毒面具／樓道狀態與勳章冷卻模組 (state.js)
 // 1. 全面對齊 V11.5 模組版本查詢字串，並將標準復活時間常數 (RESPAWN_MS) 調整為 10 秒（配合取消廣告復活規則）
 // 2. 補齊 V11.5 喪屍感染區防毒面具狀態 (gasMaskOn / gasFilterPct / infectionSeverity / adsSpeedMult / radialWheelOpen) 與樓道戰鬥鎖定狀態 (combatFloorLockUntil / stairwellGraceUntil / onStairwell)
 // 3. 修復 indoorMatchMode 讀取 localStorage 時未保留 accessory / clothing_accessory 模式，以及 getCraftPartName 拼接圖示鍵問題
@@ -334,6 +334,7 @@ export const state = {
   lastDamagedAt: 0, hpRegenActive: false,
   helmetTier: 0, helmetHp: 0, helmetMaxHp: 0, hasRiotShield: false, crippledUntil: 0,
   kills: 0, deaths: 0, points: 0, coins: 0, stashCoins: 0, starterClaimed: false, starterMigratedV92: true,
+  mobilePoints: 0, mobileKills: 0, pcPoints: 0, pcKills: 0,
   rockets: 1, revives: 0, lotteryTicketMonth: "",
 
   quickThrowables: { flash: 2, smoke: 2, frag: 2 },
