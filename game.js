@@ -1,23 +1,23 @@
 // ==========================================================
 // GLOBAL AR HUNT V11.5 - 主戰場核心控制器 (game.js)
-// 1. 模組歸檔拆分：道路物資／防作弊／地理分區遷至 world_spawner.js?v=11.5、戰鬥／防毒面具／樓道跨層與 PvP 同步遷至 combat_pvp.js?v=11.5、HUD／VR 鏡像／彈窗遷至 hud_ui.js?v=11.5
-// 2. 全面取消看廣告復活（統一改為 10 秒手動復活，對戰房 5 秒）；獎勵廣告統一交由 ads.js?v=11.5 (showDungeonSalvageAd) 專供副本死亡領取 30% 純遊戲幣收益
+// 1. 模組歸檔拆分：道路物資／防作弊／地理分區遷至 world_spawner.js?v=12.0、戰鬥／防毒面具／樓道跨層與 PvP 同步遷至 combat_pvp.js?v=12.0、HUD／VR 鏡像／彈窗遷至 hud_ui.js?v=12.0
+// 2. 全面取消看廣告復活（統一改為 10 秒手動復活，對戰房 5 秒）；獎勵廣告統一交由 ads.js?v=12.0 (showDungeonSalvageAd) 專供副本死亡領取 30% 純遊戲幣收益
 // 3. 完整串接 V11.5 喪屍感染區防毒面具／濾毒罐循環 (stepInfectionAndGasMask / useGasFilterCanister)、都市道路醫療包生成 (stepWorldMedkits) 與全域像素圖示初始化 (hydratePxIcons)
 // 4. 全面移除系統 Emoji 與第三方遊戲字樣，保留 100% 既有功能（自訂對戰房、VR 雙眼、360° 掃描、手把、任務／勳章／復活針與所有副本）
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
   offsetLatLng, calcRocketDamage, fmtMMSS, escHtml,
-} from "./utils.js?v=11.5";
-import { unlockAudio, playGunshot, playTone, playReloadStage } from "./audio.js?v=11.5";
+} from "./utils.js?v=12.0";
+import { unlockAudio, playGunshot, playTone, playReloadStage } from "./audio.js?v=12.0";
 import {
   readPartyInputs, buildPartyKey, validatePartyJoin, applyPartyInviteFromUrl,
   isAllyPlayer, initPartyUi, renderPartyModal,
-} from "./party.js?v=11.5";
+} from "./party.js?v=12.0";
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, showMapAlert, setDungeonMarkers, updateTacMap,
-} from "./map.js?v=11.5";
-import { refreshNearbyBuildings, getBuildingScanStatus } from "./buildings.js?v=11.5";
+} from "./map.js?v=12.0";
+import { refreshNearbyBuildings, getBuildingScanStatus } from "./buildings.js?v=12.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M, INTERACT_RANGE_EXTRACT_M, DUNGEON_MODES,
   isSkirmishActive, isZombieHordeActive, getCurrentRandomZombieZone, getZombieZoneDoc,
@@ -29,43 +29,47 @@ import {
   grantRandomCraftParts, stepV9Scene, openLootCrate, clearV9Scene, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint, abandonActiveMission,
   getDungeonDeathSalvageCoins,
-} from "./dungeon.js?v=11.5";
+} from "./dungeon.js?v=12.0";
 import {
   initCustomRoom, openCustomRoomModal, joinCustomRoom, leaveCustomRoom,
   stepCustomRoom, parseCustomRoomInviteFromUrl, isCustomRoomActive,
   isCustomRoomItemBanned, isCustomRoomWeaponBanned, enforceCustomRoomLegalLoadout,
   isSameCustomRoomPlane,
-} from "./custom_room.js?v=11.5";
+} from "./custom_room.js?v=12.0";
+import {
+  initGuildSystem, openGuildModal, attachGuildListener, detachGuildListener,
+  hasClaimableGuildReward, ensureGuildMissionState,
+} from "./guild.js?v=12.0";
 import {
   initMissionsUi, openMissionsModal, ensureMissionsState,
   recordMissionProgress, computeMedalPerks,
-} from "./missions.js?v=11.5";
+} from "./missions.js?v=12.0";
 import {
   MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, isNoDropHonorItem,
   refundLegacyReviveTickets, normalizeQuickSupplies, normalizeInv, ensureDailyReset,
   claimStarterCoins, initShopUi, openShopModal, renderSupplyStrip, updateSupplyAndBuffTimers,
   attachExchangeListeners, detachExchangeListeners,
-} from "./shop.js?v=11.5";
-import { drawRadar, renderArFrame } from "./renderer.js?v=11.5";
-import { setVrRenderOptions } from "./scene3d.js?v=11.5";
+} from "./shop.js?v=12.0";
+import { drawRadar, renderArFrame } from "./renderer.js?v=12.0";
+import { setVrRenderOptions } from "./scene3d.js?v=12.0";
 import {
   initGamepad, stepGamepad, resetSplitAim, triggerGamepadRumble,
-} from "./gamepad.js?v=11.5";
-import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE } from "./sprites.js?v=11.5";
+} from "./gamepad.js?v=12.0";
+import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE } from "./sprites.js?v=12.0";
 import {
   initTutorial, clearTutorialHighlight, startTutorial, finishTutorial, advanceTutorialIf,
-} from "./tutorial.js?v=11.5";
+} from "./tutorial.js?v=12.0";
 import {
   initBagUi, openBagModal, renderBagView, setActiveBagCat, ensureQuickSupplies, ensureApparelState,
-} from "./bag_ui.js?v=11.5";
+} from "./bag_ui.js?v=12.0";
 import {
   initArmoryUi, renderArmoryModal, renderWorkbenchWeapons, renderWorkbenchAttachments,
-} from "./armory_ui.js?v=11.5";
-import { applyI18nToDom } from "./i18n.js?v=11.5";
+} from "./armory_ui.js?v=12.0";
+import { applyI18nToDom } from "./i18n.js?v=12.0";
 import {
   initFunnelAnalytics, renderWebViewWarningBanner, trackFunnelStep, flushFunnelQueue,
-} from "./analytics.js?v=11.5";
-import { showDungeonSalvageAd, cancelActiveAd } from "./ads.js?v=11.5";
+} from "./analytics.js?v=12.0";
+import { showDungeonSalvageAd, cancelActiveAd } from "./ads.js?v=12.0";
 import {
   FIREBASE_CONFIG, ACTIVE_WINDOW_MS, FORCE_PROTECT_MS, HP_REGEN_DELAY_MS,
   HP_REGEN_PER_SEC, MEDKIT_PICKUP_M, MEDKIT_HEAL, MAX_HP, MAX_ARMOR_HP,
@@ -82,7 +86,7 @@ import {
   createVitalsSnapshot, applyVitalsSnapshot, ensureCraftPartsObj,
   migrateLegacyPartsToDetailed, ensureTierBlueprints, getWeaponCraftRecipe,
   getAttachmentCraftRecipe, getCraftPartName, findAvailableBlueprint, makeCodenameDocId,
-} from "./state.js?v=11.5";
+} from "./state.js?v=12.0";
 import {
   initVisionAi, setCoverUserDisabled, resetCoverSampleState, syncAiModeUi, setAiVisionMode,
   setSpaceFloor, adjustSpaceFloor, manualAdjustSpaceFloor, setSpaceFloorBounds, formatFloorLabel,
@@ -90,33 +94,45 @@ import {
   stepPersonAiDetection, captureSelfClothingFeature, sampleCoverCamera,
   startClothingScanPreview, stopClothingScanPreview, toggleClothingScanCamera,
   captureSelfAccessorySwatch, clearSelfAccessoryFeature, setAccessoryScanZone,
-} from "./vision_ai.js?v=11.5";
+} from "./vision_ai.js?v=12.0";
 import {
   initSensors, hasCameraStream, getCameraMeta, refreshGroundElevation, applyOrientationMode,
   runGpsMockCheck, startGpsWatch, startCamera, stopCamera, switchCameraForVr,
   switchCameraFacing, restoreBattleCamera,
   requestIosSensorPermissionsSync, startOrientationSensors,
-} from "./sensors.js?v=11.5";
+} from "./sensors.js?v=12.0";
 import {
   initDevTools, restoreTestVehicleSnapshot, restoreTestVehicleSession,
   captureTestRoadSnapshot, restoreTestRoadSnapshot, exitDevTestMode,
   setupChenTesterPanel,
-} from "./dev_tools.js?v=11.5";
+} from "./dev_tools.js?v=12.0";
 import {
   initWorldSpawner, resetWorldSession, calibrateWorldServerClock, setAcLoadingCloud,
   ensureLocalMedkits, stepWorldMedkits, captureAcLedger, recordAntiCheatViolation,
   verifyAntiTamperIntegrity, getAcLockState, updateGeoRegionState,
-  refreshCountryMapData, loadAndRenderRankModal, getCurrentRankScope,
-} from "./world_spawner.js?v=11.5";
+  refreshCountryMapData, loadAndRenderRankModal, setRankPlatformFilter, getCurrentRankScope,
+} from "./world_spawner.js?v=12.0";
 import {
   BLAST_BASE_SEC, initCombatPvp, getLastSyncMs, getSelfFloor, getDungeonTeamCount,
   triggerHaptic, startWeaponEquip, getCurrentZoom, syncDistanceWheelPanel, setActiveWheelDist,
   useGasFilterCanister, stepInfectionAndGasMask, applyPlayerDamage, triggerSupplyAction,
   finishReloadIfReady, startReload, equipThrowable, computeThrowSolution, computeLauncherSolution,
-  fireOneShot, stepProjectiles, stepDungeonAi, stepPvpFloorDesyncCheck,
+  fireOneShot, stepProjectiles, stepLauncherLockOn, stepDungeonAi, stepPvpFloorDesyncCheck,
   syncSelf, attachPlayersListener, detachPlayersListener,
   attachHitEventsListener, detachHitEventsListener,
-} from "./combat_pvp.js?v=11.5";
+} from "./combat_pvp.js?v=12.0";
+import {
+  initGuildWar, stepGuildWar, leaveGuildWar, enterGuildStrongholdWar,
+  deployGuildWarStructure, placeGuildWarBeacon, refreshStrongholdRecords,
+  getAllStrongholdRecords, getStrongholdRecord, setDefenderWeekendSlots,
+  scheduleStrongholdChallenge, isGuildWarActive, getActiveGuildWar,
+} from "./guild_war.js?v=12.0";
+import {
+  detectDefaultPlatform, PLATFORM_MODE_KEY, initPcControls, stepPcControls, openPcVehicleModal,
+} from "./pc_controls.js?v=12.0";
+import { initTransitSystem, openTransitModal } from "./transit.js?v=12.0";
+import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
+import { clearPcVirtualWorld3D } from "./pc_world_3d.js?v=12.0";
 import {
   initHudUi, getSelectedDungeonSite, setScanQuickBattleMode, adjustScanFloorValues,
   getCachedBagSummary, requestHudUpdate, isHudDirty, getLastHudDomMs,
@@ -127,8 +143,8 @@ import {
   renderSpaceScanUi, openSpaceScanModal, cancelSpaceScanModal, confirmSpaceScanAndLaunch,
   openDungeonSiteModal, renderWeaponStrip, handleToggleShieldButton,
   bindRadialOrigins, updateGamepadStatusDom, updateHudDom,
-} from "./hud_ui.js?v=11.5";
-import { hydratePxIcons } from "./pixel_icons.js?v=11.5";
+} from "./hud_ui.js?v=12.0";
+import { hydratePxIcons } from "./pixel_icons.js?v=12.0";
 
 const VR_WIDE_CAM_KEY = "ar_vr_wide_cam_v11";
 
@@ -261,13 +277,13 @@ async function initFirebase() {
     catch (_) { db = fsMod.getFirestore(app); }
     fb = { ...authMod, ...fsMod };
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
-    if (pillText) pillText.textContent = "GLOBAL SERVER V11.5 · CLOUD ONLINE";
+    if (pillText) pillText.textContent = "GLOBAL SERVER V12 · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
     if (state.mockChecked && $("btn-google-login")) $("btn-google-login").disabled = false;
     return true;
   } catch (err) {
     if (pill) pill.classList.add("err");
-    if (pillText) pillText.textContent = "GLOBAL SERVER V11.5 · LOCAL FALLBACK";
+    if (pillText) pillText.textContent = "GLOBAL SERVER V12 · LOCAL FALLBACK";
     if (errBox) { errBox.classList.remove("hidden"); errBox.textContent = `雲端連線失敗（${err?.message || "網路異常"}），已暫時切換本機模式。`; }
     return false;
   }
@@ -308,6 +324,15 @@ async function loadCloudProfile(uid) {
     if (d.missions && typeof d.missions === "object") state.missions = d.missions;
     if (Array.isArray(d.ownedMedals)) state.ownedMedals = d.ownedMedals.slice();
     if (typeof d.equippedMedal === "string") state.equippedMedal = d.equippedMedal;
+    if (typeof d.guildId === "string") state.guildId = d.guildId;
+    if (typeof d.guildName === "string") state.guildName = d.guildName;
+    if (typeof d.guildIcon === "string") state.guildIcon = d.guildIcon;
+    if (typeof d.guildRole === "string") state.guildRole = d.guildRole;
+    state.guildHearts = Math.max(0, Math.floor(Number(d.guildHearts || 0)));
+    if (d.guildMissionProgress && typeof d.guildMissionProgress === "object") {
+      state.guildMissionProgress = d.guildMissionProgress;
+    }
+    if (Array.isArray(d.ownedPcVehicles)) state.ownedPcVehicles = d.ownedPcVehicles.slice(0, 10);
     if (d.personalDungeonCd && typeof d.personalDungeonCd === "object") state.personalDungeonCd = { ...d.personalDungeonCd };
     if (d.killTaunt && typeof d.killTaunt === "object" && d.killTaunt.stickerId) {
       const m = getTauntStickerMeta(d.killTaunt.stickerId);
@@ -319,6 +344,7 @@ async function loadCloudProfile(uid) {
     }
     ensureApparelState(state);
     ensureMissionsState(state, nowMs());
+    ensureGuildMissionState(state, nowMs());
     computeMedalPerks(state);
 
     if (state.revives > 0) refundLegacyReviveTickets(state, false);
@@ -742,10 +768,24 @@ async function enterBattlefield(isGoogle = false) {
   await syncSelf(true);
   calibrateWorldServerClock();
   attachSessionGuard(); attachExchangeListeners(db, fb);
-  startCamera({ vrMode: state.vrMode, preferWide: state.vrMode && state.vrPreferWideCam !== false });
-  startOrientationSensors(); startGpsWatch();
+  if (state.platform !== "pc") {
+    startCamera({ vrMode: state.vrMode, preferWide: state.vrMode && state.vrPreferWideCam !== false });
+    startOrientationSensors(); startGpsWatch();
+  } else {
+    // PC 1:1 虛擬街道模式不啟用鏡頭，若尚無座標則預設於台北車站周邊起點（隨時可搭交通轉場）
+    if (!Number.isFinite(state.lat) || !Number.isFinite(state.lng) || (state.lat === 0 && state.lng === 0)) {
+      state.lat = 25.0478;
+      state.lng = 121.5170;
+    }
+    state.hasGps = true;
+    state.accuracy = 5;
+    state.altitudeM = 0;
+    state.pcVehicleKind = "";
+  }
+  refreshLocalWeather(state.lat, state.lng, true);
   refreshGroundElevation(state.lat, state.lng, true);
   attachPlayersListener(); attachHitEventsListener(); attachDungeonSlotListener(db, fb);
+  if (state.guildId) attachGuildListener(state.guildId);
   refreshNearbyParkSites(state.lat, state.lng, false).then(() => {
     ensureLocalMedkits(false);
     syncDungeonMapPins();
@@ -775,6 +815,7 @@ async function logoutToLobby(isKicked = false) {
   cancelActiveAd();
   await stopClothingScanPreview(false);
   if (isCustomRoomActive(state)) await leaveCustomRoom(isKicked);
+  if (isGuildWarActive(state)) leaveGuildWar("登出已自動撤離工會據點戰");
   if (state.vrMode) setVrMode(false, false);
   hideVrRightEyeMirrors();
   resetSplitAim(state);
@@ -788,12 +829,14 @@ async function logoutToLobby(isKicked = false) {
   state.pvpFloorDesyncCandidate = null; state.dungeonDownOrigin = null;
   state.gasMaskOn = false; state.infectionSeverity = null; state.combatFloorLockUntil = 0; state.onStairwell = false;
   state.rzPromptDismissedZoneId = "";
+  state.pcVehicleKind = ""; state.pcVehicleHp = 0; state.pcVehicleArmor = 0; state.altitudeM = 0;
+  clearPcVirtualWorld3D();
   $("rz-prompt-wrap")?.classList.add("hidden");
   $("btn-join-random-zombie")?.classList.add("hidden");
   resetWorldSession();
   clearReloadState(); syncAiModeUi();
   clearTutorialHighlight(); clearV9Scene(); closeAllModals(); closeTacMap();
-  detachSessionGuard(); detachExchangeListeners(); stopCamera();
+  detachSessionGuard(); detachExchangeListeners(); detachGuildListener(); stopCamera();
   try { detachDungeonSlotListener(); } catch (_) {}
   detachPlayersListener();
   detachHitEventsListener();
@@ -889,6 +932,9 @@ function mainLoop(ts) {
     state.launcherTargetDist = lSol.targetDist;
     state.rocketDist = lSol.distM;
   }
+  stepPcControls(now, dt);
+  stepLauncherLockOn(now, dt);
+  stepGuildWar(now, dt);
 
   if (!state.vehicleShieldOn && (state.speedKmh >= 7.5 || now < state.accelRunUntil)) state.moveState = "run";
   else if (!state.vehicleShieldOn && (state.speedKmh >= 1.8 || now < state.movingUntil || now < state.accelMoveUntil)) state.moveState = "walk";
@@ -1099,6 +1145,45 @@ function bindUiEvents() {
   on("modal-backdrop", "click", (e) => { if (e.target.id === "modal-backdrop") closeAllModals(); });
 
   on("hud-filter-wrap", "click", () => useGasFilterCanister());
+  on("btn-menu", "click", () => { updateHudDom(); openModal("modal-tactical-menu"); });
+  on("btn-guild", "click", () => openGuildModal());
+  on("btn-gw-beacon", "click", () => placeGuildWarBeacon("attack"));
+  on("btn-pc-vehicle", "click", () => { openModal("modal-pc-vehicle"); openPcVehicleModal(); });
+  on("btn-pc-transit", "click", () => { openModal("modal-transit"); openTransitModal("taxi"); });
+
+  // V12-C：大廳遊玩模式切換（手機 AR 實境 vs PC 1:1 虛擬街道）
+  const syncLobbyPlatformUi = () => {
+    const isPc = state.platform === "pc";
+    $("btn-mode-mobile")?.classList.toggle("accent", !isPc);
+    $("btn-mode-pc")?.classList.toggle("accent", isPc);
+    if ($("lobby-platform-hint")) {
+      $("lobby-platform-hint").textContent = isPc
+        ? "PC 模式：WASD＋滑鼠 · 30s復活 · 載具＆交通"
+        : "手機模式：真實 GPS + AR/VR 鏡頭";
+    }
+    if (isPc) {
+      if ($("btn-guest-login")) $("btn-guest-login").disabled = false;
+      if ($("btn-google-login")) $("btn-google-login").disabled = false;
+    }
+  };
+  on("btn-mode-mobile", "click", () => {
+    state.platform = "mobile";
+    try { localStorage.setItem(PLATFORM_MODE_KEY, "mobile"); } catch (_) {}
+    syncLobbyPlatformUi();
+  });
+  on("btn-mode-pc", "click", () => {
+    state.platform = "pc";
+    try { localStorage.setItem(PLATFORM_MODE_KEY, "pc"); } catch (_) {}
+    syncLobbyPlatformUi();
+  });
+  state.platform = detectDefaultPlatform();
+  syncLobbyPlatformUi();
+
+  document.querySelectorAll("#rank-platform-tabs [data-rank-platform]").forEach((btn) => {
+    btn.addEventListener("click", () => setRankPlatformFilter(btn.dataset.rankPlatform || "all"));
+  });
+  on("btn-gw-panel", "click", () => openGuildModal("strongholds"));
+  on("btn-gw-exit", "click", () => leaveGuildWar("已手動撤離工會據點戰"));
   on("btn-custom-room", "click", () => openCustomRoomModal());
   on("btn-custom-room-banner-open", "click", () => openCustomRoomModal());
   on("btn-missions", "click", () => openMissionsModal("daily"));
@@ -1648,6 +1733,9 @@ function bindUiEvents() {
     },
     onToggleMap: () => { if (isTacMapOpen()) closeTacMap(); else { syncDungeonMapPins(); openTacMap(); } },
     onOpenBag: () => openBagModal("bag"),
+    onOpenMenu: () => { updateHudDom(); openModal("modal-tactical-menu"); },
+    onOpenGuild: () => openGuildModal(),
+    onOpenCustomRoom: () => openCustomRoomModal(),
     onOpenShop: () => {
       if (state.inDungeon || isCustomRoomActive(state)) { showToast("副本、突圍與對戰房進行中嚴禁購買或販售物品", 1800); return; }
       openShopModal("coins");
@@ -1703,6 +1791,84 @@ async function boot() {
     isProtectionActive,
     isManualUnlockableShield,
     getEffectiveRiotMaxHp,
+    hasGuildNotification: () => hasClaimableGuildReward(state),
+  });
+
+  initGuildWar({
+    getDb: () => db,
+    getFb: () => fb,
+    showToast,
+    playTone,
+    applyPlayerDamage,
+    updateHudDom,
+    syncSelf,
+    syncDungeonMapPins,
+    closeAllModals,
+  });
+
+  initPcControls({
+    getState: () => state,
+    now: nowMs,
+    showToast,
+    playTone,
+    updateHudDom,
+    syncSelf,
+    captureAcLedger,
+    fireShot: fireOneShot,
+    triggerReload: startReload,
+    cycleScopeOrIron: cycleScopeZoom,
+    selectWeaponSlot: (idx) => {
+      const w = getSlotWeapon(idx);
+      if (!w || state.riotActive) return;
+      state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
+      state.weaponIdx = idx; state.spreadDeg = w.spread;
+      startWeaponEquip(w, false); playReloadStage("equip");
+      syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
+    },
+    openBagModal: () => openBagModal("bag"),
+    openMapModal: () => { if (isTacMapOpen()) closeTacMap(); else { syncDungeonMapPins(); openTacMap(); } },
+    openTransitModal: (tab) => { openModal("modal-transit"); openTransitModal(tab || "taxi"); },
+    openGuildModal: () => openGuildModal(),
+    openShopPtsTab: () => openShopModal("pts"),
+    triggerInteract: triggerPrimaryContextInteract,
+  });
+
+  initTransitSystem({
+    getState: () => state,
+    now: nowMs,
+    showToast,
+    playTone,
+    updateHudDom,
+    syncSelf,
+    captureAcLedger,
+    updateGeoRegionState,
+  });
+
+  initGuildSystem({
+    getState: () => state,
+    getDb: () => db,
+    getFb: () => fb,
+    now: nowMs,
+    showToast,
+    playTone,
+    openModal,
+    closeAllModals,
+    openShopModal,
+    updateHudDom,
+    syncSelf,
+    captureAcLedger,
+    guildWar: {
+      refreshStrongholds: refreshStrongholdRecords,
+      getAllStrongholdRecords,
+      getStrongholdRecord,
+      getActiveGuildWar,
+      enterWar: enterGuildStrongholdWar,
+      leaveGuildWar,
+      deployStructure: deployGuildWarStructure,
+      placeBeacon: placeGuildWarBeacon,
+      setDefenderSlots: setDefenderWeekendSlots,
+      scheduleChallenge: scheduleStrongholdChallenge,
+    },
   });
 
   initVisionAi({
