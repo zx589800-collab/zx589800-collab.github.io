@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - Three.js 雙層 3D 渲染底座 (scene3d.js)
+// GLOBAL AR HUNT V12 - Three.js 雙層 3D 渲染底座 (scene3d.js)
 // 1. 全版本對齊 V11.5，單一透明 WebGL 畫布 (#ar-3d-canvas) 同時驅動「AR 世界場景」與「第一人稱武器場景」
 // 2. 清除冗餘未使用之離軸投影函式與 VR 每幀無效 Vector3/Quaternion 配置，降低手機發熱與 GC 負擔
 // 3. 優化行動端 WebGL DPR 上限（一般 1.75 / VR 1.5）並補上 webglcontextlost 保護
@@ -228,6 +228,7 @@ function ensureRendererSize(cw, ch) {
 export function syncWorldCamera({
   heading = 0, pitch = 0, zoom = 1, cw, ch,
   fovHPortrait = 58, fovHLandscape = 74, vrMode = null,
+  camOffsetX = 0, camOffsetY = 0, camOffsetZ = 0,
 }) {
   if (!engine.ready || !cw || !ch) return;
   if (typeof vrMode === "boolean") engine.vrMode = vrMode;
@@ -248,7 +249,11 @@ export function syncWorldCamera({
     cam.fov = fovVDeg;
     cam.updateProjectionMatrix();
   }
-  cam.position.set(0, 0, 0);
+  cam.position.set(
+    Number.isFinite(camOffsetX) ? camOffsetX : 0,
+    Number.isFinite(camOffsetY) ? camOffsetY : 0,
+    Number.isFinite(camOffsetZ) ? camOffsetZ : 0
+  );
   cam.rotation.set(pitch * DEG2RAD, -heading * DEG2RAD, 0, "YXZ");
   cam.updateMatrixWorld(true);
 }
