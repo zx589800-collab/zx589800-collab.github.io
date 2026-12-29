@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 3D 全 7 種敵軍載具與軍規戰利品箱系統 (vehicles_crates_3d.js)
+// GLOBAL AR HUNT V12 - 3D 全 7 種敵軍載具與軍規戰利品箱系統 (vehicles_crates_3d.js)
 // 1. 完整支援 7 種 3D 載具：悍馬車(humvee)、武裝皮卡(pickup)、無人戰車(ugv)、裝甲車(apc)、機砲步戰車(ifv)、武裝直升機(heli)、主戰坦克(tank)
 // 2. 版本對齊 V11.5，修正蓄力火光縮放未歸位、非有限座標防護，並支援戰利品箱室內樓層差與戶外 DEM 高程差對齊
 // 3. 完整保留雙層裝甲板剝落、武裝直升機旋翼高速旋轉、連射十字火光、主砲蓄力後座與道路任務金色信標
@@ -21,7 +21,7 @@ const CRATE_TIER_STYLES = {
   5: { body: 0x78350f, lid: 0xb45309, trim: 0x451a03, glow: 0xfbbf24 },
 };
 
-const VALID_VEHICLE_KINDS = new Set(["humvee", "pickup", "ugv", "apc", "ifv", "heli", "tank"]);
+const VALID_VEHICLE_KINDS = new Set(["humvee", "pickup", "ugv", "apc", "ifv", "heli", "tank", "taxi"]);
 const RAPID_FIRE_KINDS = new Set(["humvee", "pickup", "ugv", "ifv"]);
 
 const vehiclePool = new Map();
@@ -466,7 +466,56 @@ function createTankRig() {
   };
 }
 
+// ── 8) 建立 3D 台灣小黃計程車（路邊叫車上車專用） ──
+function createTaxiRig() {
+  const root = new THREE.Group();
+  const hull = new THREE.Group();
+  root.add(hull);
+
+  const wheelZ = [-1.18, 1.16];
+  for (const side of [-1, 1]) {
+    for (const wz of wheelZ) {
+      addPart(hull, 0.24, 0.56, 0.56, 0x111827, [side * 0.84, 0.28, wz], { roughness: 0.92 });
+      addPart(hull, 0.28, 0.26, 0.26, 0xcbd5e1, [side * 0.84, 0.28, wz], { metalness: 0.72, roughness: 0.3 });
+    }
+  }
+  // 經典台灣亮黃車身＋黑色保桿
+  addPart(hull, 1.66, 0.48, 3.82, 0xfacc15, [0, 0.56, 0], { roughness: 0.42, metalness: 0.2 });
+  addPart(hull, 1.68, 0.18, 0.18, 0x111827, [0, 0.40, -1.92], { roughness: 0.8 });
+  addPart(hull, 1.68, 0.18, 0.18, 0x111827, [0, 0.40, 1.92], { roughness: 0.8 });
+  // 頭燈與尾燈
+  addPart(hull, 0.24, 0.12, 0.06, 0xfef9c3, [-0.58, 0.62, -1.93], { emissive: 0xfef08a, emissiveIntensity: 1.5 });
+  addPart(hull, 0.24, 0.12, 0.06, 0xfef9c3, [0.58, 0.62, -1.93], { emissive: 0xfef08a, emissiveIntensity: 1.5 });
+  addPart(hull, 0.26, 0.12, 0.06, 0xef4444, [-0.58, 0.62, 1.93], { emissive: 0xef4444, emissiveIntensity: 1.4 });
+  addPart(hull, 0.26, 0.12, 0.06, 0xef4444, [0.58, 0.62, 1.93], { emissive: 0xef4444, emissiveIntensity: 1.4 });
+  // 座艙與前後擋風玻璃
+  addPart(hull, 1.52, 0.54, 1.86, 0xeab308, [0, 1.06, 0.08], { roughness: 0.45, metalness: 0.18 });
+  addPart(hull, 1.38, 0.34, 0.08, 0x38bdf8, [0, 1.06, -0.86], { emissive: 0x0284c7, emissiveIntensity: 0.45, roughness: 0.2 });
+  addPart(hull, 1.38, 0.30, 0.08, 0x38bdf8, [0, 1.06, 1.02], { emissive: 0x0284c7, emissiveIntensity: 0.35, roughness: 0.2 });
+  addPart(hull, 0.05, 0.28, 1.42, 0x1e293b, [-0.77, 1.06, 0.08], { roughness: 0.25 });
+  addPart(hull, 0.05, 0.28, 1.42, 0x1e293b, [0.77, 1.06, 0.08], { roughness: 0.25 });
+  // 車頂發光 TAXI 燈箱
+  addPart(hull, 0.54, 0.18, 0.24, 0xfef08a, [0, 1.42, -0.02], { emissive: 0xfacc15, emissiveIntensity: 2.0 });
+  addPart(hull, 0.58, 0.04, 0.28, 0x111827, [0, 1.33, -0.02], { roughness: 0.7 });
+
+  const armorGroup = new THREE.Group();
+  hull.add(armorGroup);
+  const turret = new THREE.Group();
+  hull.add(turret);
+  const barrelGroup = new THREE.Group();
+  turret.add(barrelGroup);
+  const chargeGlow = new THREE.Group();
+  chargeGlow.visible = false;
+  barrelGroup.add(chargeGlow);
+
+  return {
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow,
+    curHullYaw: null, curTurretYaw: null, kind: "taxi", barrelBaseZ: 0,
+  };
+}
+
 function createVehicleRigByKind(kind) {
+  if (kind === "taxi") return createTaxiRig();
   if (kind === "tank") return createTankRig();
   if (kind === "heli") return createHeliRig();
   if (kind === "ifv") return createIfvRig();
@@ -564,6 +613,7 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     const wp = geoToWorldPos(state.lat, state.lng, vLat, vLng, floorDiff, elevDiffM);
 
     const isHeli = kind === "heli";
+    const isParkedOrSelf = Boolean(veh.isParked || veh.isSelfVehicle || veh.isTaxi);
     let yOffset = 0;
     if (isHeli && isCrashing) {
       const cProg = Math.min(1, Math.max(0, (now - (veh.crashStartMs || now)) / Math.max(500, veh.crashDurMs || 2500)));
@@ -583,9 +633,14 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       }
     } else if (isHeli && isWrecked) {
       yOffset = 0.22;
+    } else if (isHeli && veh.isParked) {
+      yOffset = 0.05;
+    } else if (isHeli && veh.isSelfVehicle) {
+      const selfAlt = Math.max(0, Number(veh.altitudeM || 0));
+      yOffset = selfAlt + (selfAlt > 0.6 ? Math.sin(tSec * 2.4) * 0.18 : 0);
     } else if (isHeli) {
       yOffset = (Number(veh.altitudeM) || 14) + Math.sin(tSec * 2.4 + i) * 0.45;
-    } else if (isWrecked) {
+    } else if (isWrecked || veh.isParked || veh.isTaxi) {
       yOffset = 0;
     } else {
       yOffset = Math.sin(tSec * 22 + i) * 0.015;
@@ -596,11 +651,12 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     const hullHeading = typeof veh.heading === "number" ? veh.heading : (typeof veh.facing === "number" ? veh.facing : null);
     const toPlayerYaw = -Math.atan2(-wp.x, wp.z);
     const targetHullYaw = hullHeading != null && Number.isFinite(hullHeading) ? -hullHeading * DEG2RAD : (toPlayerYaw + 0.45);
-    rig.curHullYaw = rig.curHullYaw === null ? targetHullYaw : lerpAngle(rig.curHullYaw, targetHullYaw, Math.min(1, safeDt * 6));
+    rig.curHullYaw = (rig.curHullYaw === null || veh.isSelfVehicle)
+      ? targetHullYaw
+      : lerpAngle(rig.curHullYaw, targetHullYaw, Math.min(1, safeDt * 7));
 
     if (isHeli && isCrashing) {
       const cElapsedSec = Math.max(0, (now - (veh.crashStartMs || now)) * 0.001);
-      // 尾槳失效高速自旋 (+620°/s)＋機頭失控翻滾下墜
       rig.hull.rotation.y = rig.curHullYaw + cElapsedSec * 10.8;
       rig.hull.rotation.x = 0.42 + Math.sin(cElapsedSec * 9) * 0.22;
       rig.hull.rotation.z = Math.cos(cElapsedSec * 11) * 0.48;
@@ -613,19 +669,24 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     } else {
       rig.hull.rotation.y = rig.curHullYaw;
       if (isHeli) {
-        rig.hull.rotation.x = 0.14;
-        rig.hull.rotation.z = Math.sin(tSec * 1.6 + i) * 0.10;
-        if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * 28;
-        if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * 36;
+        const hoverPitch = veh.isParked ? 0 : (veh.isSelfVehicle ? (veh.isMoving ? -0.10 : 0.02) : 0.14);
+        rig.hull.rotation.x = hoverPitch;
+        rig.hull.rotation.z = veh.isParked ? 0 : Math.sin(tSec * 1.6 + i) * (veh.isSelfVehicle ? 0.03 : 0.10);
+        if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * (veh.isParked ? 4.5 : 28);
+        if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * (veh.isParked ? 6.0 : 36);
       } else {
         rig.hull.rotation.x = 0;
         rig.hull.rotation.z = 0;
       }
     }
 
-    const relTurretTarget = toPlayerYaw - rig.curHullYaw;
-    rig.curTurretYaw = rig.curTurretYaw === null ? relTurretTarget : lerpAngle(rig.curTurretYaw, relTurretTarget, Math.min(1, safeDt * 5.5));
-    rig.turret.rotation.y = rig.curTurretYaw;
+    if (isParkedOrSelf) {
+      rig.turret.rotation.y = 0;
+    } else {
+      const relTurretTarget = toPlayerYaw - rig.curHullYaw;
+      rig.curTurretYaw = rig.curTurretYaw === null ? relTurretTarget : lerpAngle(rig.curTurretYaw, relTurretTarget, Math.min(1, safeDt * 5.5));
+      rig.turret.rotation.y = rig.curTurretYaw;
+    }
 
     rig.armorGroup.visible = isAlive && (veh.armor ?? 0) > 0;
 
