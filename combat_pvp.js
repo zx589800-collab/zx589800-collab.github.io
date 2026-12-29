@@ -2039,6 +2039,9 @@ export async function syncSelf(force = false, fastFire = false) {
           online: state.inGame, spectating,
           platform: platformVal, altitudeM: altitudeMVal, pcVehicleKind: pcVehicleKindVal,
           ownedPcVehicles: ownedPcVehiclesVal,
+          ...(platformVal === "pc" && state.hp > 0 && now >= (state.deadUntil || 0) && !state.manualRevivePending
+            ? { pcLastLat: Number(state.lat.toFixed(6)), pcLastLng: Number(state.lng.toFixed(6)) }
+            : {}),
           lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)),
           accuracy: Math.round(state.accuracy), geoCell, countryCode, countryName, continent,
           groundElev: groundElevVal, heading: Math.round(state.heading),
