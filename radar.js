@@ -4,14 +4,14 @@
 // 2. 喪屍副本邊界圈依重度／輕度感染區自動著色（出界仍維持紅框警示），同步強化 GPS 與實體座標有限性防呆
 // 3. 完整保留自訂對戰房位面隔離與邊界圈、FFA/TDM 敵我切換、室內異層灰黑／灰紅置底、OSM 圖磚／建物樓層與完整物理拋射演算法
 // ==========================================================
-import { $, clamp, toRad, normDeg, distMeters, bearingDeg } from "./utils.js?v=11.5";
-import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=11.5";
+import { $, clamp, toRad, normDeg, distMeters, bearingDeg } from "./utils.js?v=12.0";
+import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=12.0";
 import {
   SITE_TRIGGER_M, AIRDROP_TRIGGER_M,
   getAllDungeonSites, getSiteVariant, getSiteStatus, getV9SceneEntities,
   getActiveExtractionPoint, isPointInPolygon,
-} from "./dungeon.js?v=11.5";
-import { getCachedBuildings } from "./buildings.js?v=11.5";
+} from "./dungeon.js?v=12.0";
+import { getCachedBuildings } from "./buildings.js?v=12.0";
 
 export const RADAR_RANGE_M = 150;
 export const RADAR_PLAYER_RANGE_M = 1200;
@@ -490,6 +490,33 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
     ctx.arc(sx, sy, zoneR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+    ctx.restore();
+  } else if (hasGps && !inCustomRoom && state.guildWarId && state.guildWarState && state.guildWarState.phase !== "ended") {
+    const gw = state.guildWarState;
+    const drawPt = (lat, lng, col, rad = 3.2) => {
+      const dd = distMeters(state.lat, state.lng, lat, lng);
+      const aa = toRad(bearingDeg(state.lat, state.lng, lat, lng) - selfHeading - 90);
+      const rr = Math.min(R - 4, (dd / RADAR_RANGE_M) * R);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(aa) * rr, cy + Math.sin(aa) * rr, rad, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    const dC = distMeters(state.lat, state.lng, gw.centerLat, gw.centerLng);
+    const aC = toRad(bearingDeg(state.lat, state.lng, gw.centerLat, gw.centerLng) - selfHeading - 90);
+    const sx = cx + Math.cos(aC) * (dC / RADAR_RANGE_M) * R;
+    const sy = cy + Math.sin(aC) * (dC / RADAR_RANGE_M) * R;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+    ctx.strokeStyle = "rgba(250, 204, 21, 0.92)";
+    ctx.fillStyle = "rgba(250, 204, 21, 0.08)";
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.arc(sx, sy, ((gw.radiusM || 110) / RADAR_RANGE_M) * R, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.setLineDash([]);
+    (gw.nodes || []).forEach((nd) => { if (nd) drawPt(nd.lat, nd.lng, nd.captured ? "#4ade80" : "#facc15", 3.4); });
+    if (gw.core) drawPt(gw.core.lat, gw.core.lng, gw.core.shieldBroken ? "#ef4444" : "#38bdf8", 4.2);
+    (gw.beacons || []).forEach((bc) => { if (bc && now < bc.expiresAt) drawPt(bc.lat, bc.lng, bc.color || "#facc15", 4.5); });
     ctx.restore();
   } else if (hasGps && state.inDungeon && state.dungeon?.site) {
     const s = state.dungeon.site;
