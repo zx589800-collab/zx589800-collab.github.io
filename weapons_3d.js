@@ -1,6 +1,6 @@
 // ==========================================================
 // GLOBAL AR HUNT V11.5 - 第一人稱真 3D 寫實低多邊形槍械動畫、全 9 大類真 3D 機瞄與開鏡減速控制器 (weapons_3d.js)
-// 1. 模組化拆分建構邏輯至 weapons_3d_builders.js?v=11.5，本模組專注於 Rig 快取、真 3D 眼平機瞄、動態後座、三種換彈變體、四發快裝與觀賞動畫
+// 1. 模組化拆分建構邏輯至 weapons_3d_builders.js?v=12.0，本模組專注於 Rig 快取、真 3D 眼平機瞄、動態後座、三種換彈變體、四發快裝與觀賞動畫
 // 2. 全面升級全 9 大類真 3D 眼平機瞄對齊：移除舊版長槍 -0.055 下壓偏移，全槍種（含 1x 紅點／全息／反射鏡）皆以實際 3D 準星軸高 (ironSightY) 置中對齊準心
 // 3. 支援防毒面具開鏡減速係數 (adsSpeedMult，配戴防毒面具時為 0.85)，同步套用於光學開鏡 (adsBlend) 與真 3D 機瞄 (ironBlend)
 // 4. 版本全面對齊 V11.5，清除所有第三方遊戲名稱與 Emoji，完整保留 3D 拋殼、VR 雙眼、左手模式與全部既有動畫
@@ -8,15 +8,17 @@
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
   renderScene3D, projectViewmodelPointToScreen,
-} from "./scene3d.js?v=11.5";
-import { playReloadStage } from "./audio.js?v=11.5";
+} from "./scene3d.js?v=12.0";
+import { playReloadStage } from "./audio.js?v=12.0";
 import {
   THROWABLE_IDS, getAttachment3DSpec, resolveReloadType, makeModSignature,
-} from "./weapons_3d_specs.js?v=11.5";
+} from "./weapons_3d_specs.js?v=12.0";
 import {
-  createWeaponRig, positionBeltLink, updateLeftForearm,
-} from "./weapons_3d_builders.js?v=11.5";
-import { spawnShell3D, stepShells3D } from "./shells_3d.js?v=11.5";
+  createWeaponRig, positionBeltLink, updateLeftForearm, setFirstPersonHandTheme,
+} from "./weapons_3d_builders.js?v=12.0";
+import { spawnShell3D, stepShells3D } from "./shells_3d.js?v=12.0";
+
+export { setFirstPersonHandTheme };
 
 const _vWorld = new THREE.Vector3();
 
