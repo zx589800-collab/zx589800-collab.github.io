@@ -5,13 +5,13 @@
 // 3. 修復 indoorMatchMode 讀取 localStorage 時未保留 accessory / clothing_accessory 模式，以及 getCraftPartName 拼接圖示鍵問題
 // 4. KILL_TAUNT_STICKERS 全面改用原創像素圖示鍵 (px:*) 取代 Emoji 備援，並強化 Vitals 快照防毒狀態還原與配件穿甲／消音匯總
 // ==========================================================
-import { clamp, generateSessionId } from "./utils.js?v=11.5";
+import { clamp, generateSessionId } from "./utils.js?v=12.0";
 import {
   RIOT_BROKEN_RESET_MS, createDefaultInv, createDefaultQuickSupplies, createDefaultCd,
-} from "./shop.js?v=11.5";
-import { DEFAULT_APPEARANCE } from "./sprites.js?v=11.5";
-import { ensureQuickSupplies } from "./bag_ui.js?v=11.5";
-import { I18N_DICT, detectBrowserLang, normalizeLang } from "./i18n.js?v=11.5";
+} from "./shop.js?v=12.0";
+import { DEFAULT_APPEARANCE } from "./sprites.js?v=12.0";
+import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
+import { I18N_DICT, detectBrowserLang, normalizeLang } from "./i18n.js?v=12.0";
 
 function readLs(key, fallback = "") {
   try {
@@ -64,6 +64,7 @@ export const VEHICLE_SHIELD_MIN_KMH = 40;
 export const TELEPORT_VIOLATION_KMH = 180;
 export const MAX_AC_VIOLATIONS = 3;
 export const RESPAWN_MS = 10 * 1000;
+export const PC_RESPAWN_MS = 30 * 1000;
 export const DEVICE_LOCK_MS = 60 * 60 * 1000;
 
 export const DEVICE_LOCK_KEY = "ar_device_login_lock_v1";
@@ -242,7 +243,8 @@ const savedIndoorMode = readLs(INDOOR_MATCH_KEY, "generic");
 
 export const state = {
   uid: "", sessionId: generateSessionId(), isGoogle: false, codename: "獵鷹-01", boundCodename: "",
-  guildName: "", guildIcon: "",
+  guildId: "", guildName: "", guildIcon: "", guildRole: "", guildHearts: 0,
+  guildData: null, guildMissionProgress: null, guildWarId: "", guildWarBuffs: null,
   isDevChen: false, devTestMode: false, devGodMode: false, devBackupSnapshot: null,
   inGame: false, loginTs: 0,
   lang: normalizeLang(readLs(LANG_KEY, "") || detectBrowserLang()),
@@ -367,6 +369,13 @@ export const state = {
   riotActive: false, riotHp: RIOT_MAX_HP, riotBrokenUntil: 0,
   prevWeaponBeforeRiot: 0, rocketEquipped: false, rocketDist: 52,
   launcherPreviewDist: 52, launcherLockedName: "", launcherTargetDist: 0,
+  launcherLockTargetId: "", launcherLockTargetName: "", launcherLockProgress: 0, launcherLockReady: false,
+  guildWarState: null,
+  platform: "mobile", altitudeM: 0,
+  pcVehicleKind: "", pcVehicleHp: 0, pcVehicleMaxHp: 0, pcVehicleArmor: 0, pcVehicleMaxArmor: 0,
+  ownedPcVehicles: [], pcVehicleCdUntil: {},
+  transitCdUntil: { taxi: 0, train: 0, flight: 0 },
+  weatherHudText: "",
   heldThrowable: null, lastThrowableType: "flash", throwPreviewDist: 17, throwLockedName: "", throwTargetDist: 0,
   fragEquipped: false, fragDist: 15,
 
@@ -417,14 +426,18 @@ export function getComputedWeaponStats(weaponId) {
     if (att.mods.zoom && att.mods.zoom > extraZoom) extraZoom = att.mods.zoom;
   });
 
-  const medalReloadMult = Math.max(0.75, 1 - Number(state.medalPerks?.reloadSpeedBonus || 0));
+  const medalReloadBonus = Math.max(0, Number(state.medalPerks?.reloadSpeedBonus || 0));
+  const guildWarReloadBonus = (state.guildWarId && state.guildWarBuffs?.active)
+    ? Math.max(0, Number(state.guildWarBuffs?.reloadBoost || 0))
+    : 0;
+  const totalReloadMult = Math.max(0.65, 1 - Math.min(0.35, medalReloadBonus + guildWarReloadBonus));
   const maxZoomAllowed = base.cat === "pistol" || base.cat === "shotgun" ? 1 : (base.cat === "lmg" ? 2 : 8);
   const clampedZoom = Math.min(extraZoom, maxZoomAllowed);
   const scopes = clampedZoom > 1 ? Array.from(new Set([1, clampedZoom, ...base.scopes])).sort((a, b) => a - b) : base.scopes.slice();
   return {
     ...base,
     dmg: Math.round(base.dmg * dmgMult), mag: Math.max(1, Math.round(base.mag * magMult)),
-    reloadMs: clamp(Math.round(base.reloadMs * reloadMult * medalReloadMult), 650, 5600),
+    reloadMs: clamp(Math.round(base.reloadMs * reloadMult * totalReloadMult), 650, 5600),
     spread: Number((base.spread * spreadMult).toFixed(2)), recoil: Number((base.recoil * recoilMult).toFixed(2)),
     range: Math.round(base.range * rangeMult), weight: Number(Math.max(0.5, base.weight + extraWeight).toFixed(2)),
     armorPenBonus: Number(clamp(armorPenBonus, 0, 0.5).toFixed(3)),
