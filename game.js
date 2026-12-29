@@ -7,7 +7,7 @@
 // ==========================================================
 import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
-  offsetLatLng, calcRocketDamage, fmtMMSS, escHtml,
+  offsetLatLng, calcRocketDamage, fmtMMSS, escHtml, addPlatformRankStats,
 } from "./utils.js?v=12.0";
 import { unlockAudio, playGunshot, playTone, playReloadStage } from "./audio.js?v=12.0";
 import {
@@ -300,6 +300,11 @@ async function loadCloudProfile(uid) {
     state.boundCodename = String(d.boundCodename || "");
     state.kills = Number(d.kills || 0); state.deaths = Number(d.deaths || 0);
     state.points = Number(d.points || 0); state.coins = Number(d.coins || 0);
+    const hasSplitRank = (d.mobilePoints != null) || (d.pcPoints != null) || (d.mobileKills != null) || (d.pcKills != null);
+    state.mobilePoints = d.mobilePoints != null ? Math.max(0, Math.floor(Number(d.mobilePoints || 0))) : (!hasSplitRank ? Math.max(0, Math.floor(state.points)) : 0);
+    state.mobileKills = d.mobileKills != null ? Math.max(0, Math.floor(Number(d.mobileKills || 0))) : (!hasSplitRank ? Math.max(0, Math.floor(state.kills)) : 0);
+    state.pcPoints = Math.max(0, Math.floor(Number(d.pcPoints || 0)));
+    state.pcKills = Math.max(0, Math.floor(Number(d.pcKills || 0)));
     state.stashCoins = Math.max(0, Math.floor(Number(d.stashCoins || 0)));
     state.rockets = typeof d.rockets === "number" ? d.rockets : 1;
     state.revives = Number(d.revives || 0); state.lotteryTicketMonth = String(d.lotteryTicketMonth || "");
@@ -572,6 +577,7 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
     const gearSummary = settleRaidGearOnExtract();
     const rw = getModeReward(dg.modeId, dg.difficulty, dg.isHost, false);
     state.coins += rw.coins; state.points += rw.pts;
+    addPlatformRankStats(state, rw.pts, 0);
 
     const tb = ensureTierBlueprints();
     const extraPart = Math.random() < Number(state.medalPerks?.extraPartChance || 0) ? 1 : 0;
