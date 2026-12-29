@@ -17,7 +17,7 @@ import {
 import {
   initTacMap, openTacMap, closeTacMap, isTacMapOpen, showMapAlert, setDungeonMarkers, updateTacMap,
 } from "./map.js?v=12.0";
-import { refreshNearbyBuildings, getBuildingScanStatus } from "./buildings.js?v=12.0";
+import { refreshNearbyBuildings, getBuildingScanStatus, snapToNearestRoadOutsideBuildings } from "./buildings.js?v=12.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M, INTERACT_RANGE_EXTRACT_M, DUNGEON_MODES,
   isSkirmishActive, isZombieHordeActive, getCurrentRandomZombieZone, getZombieZoneDoc,
@@ -129,7 +129,7 @@ import {
 } from "./guild_war.js?v=12.0";
 import {
   detectDefaultPlatform, PLATFORM_MODE_KEY, VEHICLE_BOARD_RANGE_M,
-  initPcControls, stepPcControls, openPcVehicleModal, releasePcPointerLock,
+  initPcControls, stepPcControls, openPcVehicleModal, releasePcPointerLock, requestPcPointerLock,
   startPcVehicleBoarding, dismountPcVehicle, savePcLastAlivePos, loadPcLastAlivePos,
   clearPcLastAlivePos, openPcSpawnMapModal,
 } from "./pc_controls.js?v=12.0";
@@ -702,7 +702,15 @@ function applyPcRelocatedPosition(lat, lng, reason = "") {
   state.pcBoarding = null;
   state.altitudeM = 0;
   savePcLastAlivePos(state.uid, state.lat, state.lng);
-  refreshNearbyBuildings(state.lat, state.lng, true);
+  refreshNearbyBuildings(state.lat, state.lng, true).then(() => {
+    const snapped = snapToNearestRoadOutsideBuildings(state.lat, state.lng, 120);
+    if (snapped?.snapped) {
+      state.lat = snapped.lat;
+      state.lng = snapped.lng;
+      savePcLastAlivePos(state.uid, state.lat, state.lng);
+      syncSelf(true);
+    }
+  });
   refreshNearbyParkSites(state.lat, state.lng, true).then(() => {
     ensureLocalMedkits(false);
     syncDungeonMapPins();
@@ -1939,6 +1947,7 @@ async function boot() {
     isManualUnlockableShield,
     getEffectiveRiotMaxHp,
     hasGuildNotification: () => hasClaimableGuildReward(state),
+    onPcModalsClosed: () => requestPcPointerLock(),
   });
 
   initGuildWar({
@@ -2103,6 +2112,7 @@ async function boot() {
     distMeters, bearingDeg, offsetLatLng, showToast,
     onSetRocketDist: (d) => setActiveWheelDist(d),
     onRefreshCountryView: (force) => refreshCountryMapData(force),
+    onTacMapClosed: () => { if (state.platform === "pc" && state.inGame && !isAnyModalOpen()) requestPcPointerLock(); },
   });
   initDungeon({
     getState: () => state, now: nowMs, distMeters, offsetLatLng, fmtMMSS, showToast, playTone, updateHudDom, syncSelf, renderSupplyStrip,
