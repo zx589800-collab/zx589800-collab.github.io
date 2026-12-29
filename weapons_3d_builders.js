@@ -10,13 +10,13 @@
 // ==========================================================
 import {
   THREE, getVoxelMaterial, createVoxelBox,
-} from "./scene3d.js?v=11.5";
+} from "./scene3d.js?v=12.0";
 import {
   THROWABLE_IDS, SIDEARM_GL_IDS, REVOLVER_GL_IDS, PUMP_GL_IDS,
   FRONT_LOAD_ROCKET_IDS, MAG_SHOTGUN_IDS, SILENCED_INTEGRAL_IDS,
   getWeaponSpec, getAttachment3DSpec, getWeaponRecoilProfile,
   resolveReloadType, isPumpShotgunId,
-} from "./weapons_3d_specs.js?v=11.5";
+} from "./weapons_3d_specs.js?v=12.0";
 
 const _vTmp1 = new THREE.Vector3();
 const _vTmp2 = new THREE.Vector3();
@@ -341,29 +341,52 @@ function addApertureRearSight(parent, yCenter, zPos, color = 0x334155, accColor 
   addBox(parent, 0.0032, 0.0032, 0.0032, accColor, [0.0135, yCenter, zPos + 0.0025], { emissive: accColor, emissiveIntensity: 1.15 });
 }
 
-// ── 3D 右手與關節式左手組裝（低多邊形戰術手套、碳纖護指關節與袖口） ──
+// ── V12-C 第一人稱雙手動態材質（同步玩家膚色與衣袖配色，採低多邊形半指戰術手套＋護指關節） ──
+const fpSkinMat = new THREE.MeshStandardMaterial({ color: 0xe8b08a, roughness: 0.72, metalness: 0.04, flatShading: true });
+const fpSleeveMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.88, metalness: 0.06, flatShading: true });
+const fpGloveMat = new THREE.MeshStandardMaterial({ color: 0x2b3441, roughness: 0.76, metalness: 0.12, flatShading: true });
+
+export function setFirstPersonHandTheme(skinHex = 0xe8b08a, sleeveHex = 0x1e293b) {
+  if (Number.isFinite(skinHex)) fpSkinMat.color.setHex(skinHex);
+  if (Number.isFinite(sleeveHex)) fpSleeveMat.color.setHex(sleeveHex);
+}
+
+// ── 3D 右手與關節式左手組裝（低多邊形半指戰術手套、露指膚色、碳纖護指關節與衣袖） ──
 function buildRightHand(parent, gripX, gripY, gripZ) {
   const g = new THREE.Group();
   g.position.set(gripX, gripY, gripZ);
-  addBox(g, 0.068, 0.062, 0.072, 0x3f4959, [0.004, -0.005, 0.012], { roughness: 0.72, metalness: 0.10 });
-  addBox(g, 0.072, 0.018, 0.036, 0x1e293b, [0.004, 0.022, -0.006], { roughness: 0.45, metalness: 0.38 });
-  addBox(g, 0.062, 0.009, 0.014, 0x64748b, [0.004, 0.029, -0.008], { roughness: 0.40, metalness: 0.48 });
-  addBox(g, 0.015, 0.016, 0.048, 0x64748b, [0.028, 0.018, -0.036], { roughness: 0.68 });
-  addBox(g, 0.074, 0.066, 0.044, 0x334155, [0.014, -0.020, 0.064], { roughness: 0.80 }, [0.22, -0.14, 0]);
-  addBox(g, 0.078, 0.070, 0.014, 0x1e293b, [0.020, -0.030, 0.088], { roughness: 0.65 }, [0.22, -0.14, 0]);
-  addBox(g, 0.088, 0.084, 0.22, 0x1e293b, [0.046, -0.075, 0.185], { roughness: 0.88 }, [0.34, -0.22, 0]);
+  // 掌背半指手套主體
+  addBox(g, 0.064, 0.056, 0.064, fpGloveMat, [0.004, -0.004, 0.012]);
+  // 碳纖護指關節塊與手背加強條
+  addBox(g, 0.068, 0.016, 0.028, 0x111827, [0.004, 0.022, -0.004], { roughness: 0.42, metalness: 0.42 });
+  addBox(g, 0.058, 0.008, 0.012, 0x475569, [0.004, 0.028, -0.006], { roughness: 0.38, metalness: 0.52 });
+  // 露指食指（扣扳機）與中／無名指端（使用玩家膚色）
+  addBox(g, 0.014, 0.014, 0.044, fpSkinMat, [0.026, 0.017, -0.036]);
+  addBox(g, 0.016, 0.034, 0.020, fpSkinMat, [-0.016, -0.008, -0.024]);
+  addBox(g, 0.016, 0.015, 0.028, fpSkinMat, [-0.024, 0.018, 0.004], null, [0, 0.32, 0]);
+  // 露腕與戰術魔鬼氈束帶
+  addBox(g, 0.058, 0.052, 0.026, fpSkinMat, [0.012, -0.016, 0.056], null, [0.20, -0.14, 0]);
+  addBox(g, 0.068, 0.060, 0.018, 0x111827, [0.018, -0.024, 0.074], { roughness: 0.65 }, [0.22, -0.14, 0]);
+  // 捲袖口與前臂衣袖（同步玩家服飾配色）
+  addBox(g, 0.078, 0.074, 0.024, 0x334155, [0.024, -0.036, 0.094], { roughness: 0.84 }, [0.26, -0.18, 0]);
+  addBox(g, 0.086, 0.082, 0.22, fpSleeveMat, [0.048, -0.078, 0.192], null, [0.34, -0.22, 0]);
   parent.add(g);
   return g;
 }
 
 function buildArticulatedLeftHand(parent) {
   const handGroup = new THREE.Group();
-  addBox(handGroup, 0.066, 0.052, 0.072, 0x3f4959, [0, 0, 0], { roughness: 0.72, metalness: 0.10 });
-  addBox(handGroup, 0.022, 0.018, 0.048, 0x1e293b, [-0.026, 0.010, -0.004], { roughness: 0.45, metalness: 0.38 });
-  addBox(handGroup, 0.020, 0.018, 0.040, 0x64748b, [-0.020, 0.027, -0.010], { roughness: 0.68 });
-  addBox(handGroup, 0.068, 0.056, 0.036, 0x334155, [-0.010, -0.012, 0.046], { roughness: 0.80 });
-  addBox(handGroup, 0.012, 0.022, 0.024, 0x0f172a, [-0.040, 0.002, 0.048], { metalness: 0.65 });
-  addBox(handGroup, 0.006, 0.014, 0.016, 0x2ef2b8, [-0.044, 0.002, 0.048], { emissive: 0x2ef2b8, emissiveIntensity: 1.0 });
+  // 半指手套掌身＋護指塊
+  addBox(handGroup, 0.062, 0.048, 0.066, fpGloveMat, [0, 0, 0]);
+  addBox(handGroup, 0.020, 0.016, 0.044, 0x111827, [-0.024, 0.010, -0.004], { roughness: 0.42, metalness: 0.42 });
+  // 露指拇指與四指扣護木指端（玩家膚色）
+  addBox(handGroup, 0.017, 0.016, 0.038, fpSkinMat, [-0.019, 0.025, -0.012]);
+  addBox(handGroup, 0.016, 0.032, 0.048, fpSkinMat, [0.026, 0.006, -0.006]);
+  // 手腕膚色＋戰術錶帶與發光數位錶面
+  addBox(handGroup, 0.056, 0.048, 0.032, fpSkinMat, [-0.008, -0.010, 0.042]);
+  addBox(handGroup, 0.066, 0.054, 0.016, 0x111827, [-0.010, -0.012, 0.056], { roughness: 0.65 });
+  addBox(handGroup, 0.012, 0.022, 0.024, 0x0f172a, [-0.038, 0.002, 0.048], { metalness: 0.65 });
+  addBox(handGroup, 0.006, 0.014, 0.016, 0x2ef2b8, [-0.042, 0.002, 0.048], { emissive: 0x2ef2b8, emissiveIntensity: 1.0 });
 
   const shellHolder = new THREE.Group();
   shellHolder.visible = false;
@@ -374,7 +397,7 @@ function buildArticulatedLeftHand(parent) {
   handGroup.add(quadShellHolder);
 
   const armGroup = new THREE.Group();
-  const sleeve = createVoxelBox(0.080, 0.076, 1, 0x1e293b, [0, 0, 0], null, { roughness: 0.88, metalness: 0.05 });
+  const sleeve = createVoxelBox(0.080, 0.076, 1, fpSleeveMat, [0, 0, 0]);
   armGroup.add(sleeve);
 
   parent.add(armGroup);
