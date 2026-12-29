@@ -1,11 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 組隊、一鍵開房邀請連結、隊長交接與左側名冊模組 (party.js)
+// GLOBAL AR HUNT V12 - 組隊、一鍵開房邀請連結、隊長交接與左側名冊模組 (party.js)
 // 1. 全版本對齊 V11.5，全面以像素圖示 (pxIconHtml) 取代 Emoji，提示文字保持純文字
 // 2. 補齊 HUD 隊伍標籤與彈窗按鈕髒檢查，避免高頻輪詢重複重寫 innerHTML，並防護重複綁定監聽器
 // 3. 完整保留 6 人小隊、一鍵開房邀請連結、隊長交接、室內穿著色塊核對、血甲雙條名冊與退隊 30 秒保護
 // ==========================================================
-import { $, escHtml } from "./utils.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+import { $, escHtml } from "./utils.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 export const PARTY_MAX_MEMBERS = 6;
 export const PARTY_COLORS = {
@@ -79,7 +79,7 @@ export async function copyPartyInviteLink(partyCode, partyPass, isIndoorCqb = fa
 
   const url = buildPartyInviteUrl(code, pass, isIndoorCqb);
   const modeTag = isIndoorCqb ? "【室內 CQB 團戰】" : "【實境 AR 小隊】";
-  const text = `加入我的 GLOBAL AR HUNT V11.5 ${modeTag}！\n隊號：${code}｜密碼：${pass}\n點此直接帶入組隊：${url}`;
+  const text = `加入我的 GLOBAL AR HUNT V12 ${modeTag}！\n隊號：${code}｜密碼：${pass}\n點此直接帶入組隊：${url}`;
 
   try {
     if (navigator.clipboard?.writeText) {
