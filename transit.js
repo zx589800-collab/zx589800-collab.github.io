@@ -7,7 +7,7 @@
 // ==========================================================
 import { $, clamp, normDeg, distMeters, offsetLatLng, bearingDeg, fmtMMSS, escHtml } from "./utils.js?v=12.0";
 import { pxIconHtml } from "./pixel_icons.js?v=12.0";
-import { refreshNearbyBuildings } from "./buildings.js?v=12.0";
+import { refreshNearbyBuildings, snapToNearestRoadOutsideBuildings } from "./buildings.js?v=12.0";
 import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
 import { getStrongholdRecord } from "./guild_war.js?v=12.0";
@@ -24,24 +24,24 @@ export const AIRPORT_BOARD_MAX_M = 450;
 export const TAXI_COUNTY_RADIUS_M = 25000; // 同縣市最大計程車載運半徑 25km
 
 export const TAIWAN_TRA_STATIONS = [
-  { id: "tra_keelung",  city: "基隆市", name: "基隆車站",   lat: 25.1318, lng: 121.7388 },
-  { id: "tra_taipei",   city: "台北市", name: "台北車站",   lat: 25.0478, lng: 121.5170 },
-  { id: "tra_banqiao",  city: "新北市", name: "板橋車站",   lat: 25.0143, lng: 121.4638 },
-  { id: "tra_taoyuan",  city: "桃園市", name: "桃園車站",   lat: 24.9892, lng: 121.3135 },
-  { id: "tra_zhongli",  city: "桃園市", name: "中壢車站",   lat: 24.9537, lng: 121.2257 },
-  { id: "tra_hsinchu",  city: "新竹市", name: "新竹車站",   lat: 24.8016, lng: 120.9716 },
-  { id: "tra_miaoli",   city: "苗栗縣", name: "苗栗車站",   lat: 24.5700, lng: 120.8223 },
-  { id: "tra_taichung", city: "台中市", name: "台中車站",   lat: 24.1368, lng: 120.6850 },
-  { id: "tra_changhua", city: "彰化縣", name: "彰化車站",   lat: 24.0816, lng: 120.5385 },
-  { id: "tra_douliu",   city: "雲林縣", name: "斗六車站",   lat: 23.7118, lng: 120.5411 },
-  { id: "tra_chiayi",   city: "嘉義市", name: "嘉義車站",   lat: 23.4791, lng: 120.4411 },
-  { id: "tra_tainan",   city: "台南市", name: "台南車站",   lat: 22.9971, lng: 120.2129 },
-  { id: "tra_zuoying",  city: "高雄市", name: "新左營車站", lat: 22.6874, lng: 120.3075 },
-  { id: "tra_kaohsiung",city: "高雄市", name: "高雄車站",   lat: 22.6397, lng: 120.3021 },
-  { id: "tra_pingtung", city: "屏東縣", name: "屏東車站",   lat: 22.6694, lng: 120.4862 },
-  { id: "tra_yilan",    city: "宜蘭縣", name: "宜蘭車站",   lat: 24.7545, lng: 121.7582 },
-  { id: "tra_hualien",  city: "花蓮縣", name: "花蓮車站",   lat: 23.9933, lng: 121.6015 },
-  { id: "tra_taitung",  city: "台東縣", name: "台東車站",   lat: 22.7933, lng: 121.1232 },
+  { id: "tra_keelung",  city: "基隆市", name: "基隆車站",   lat: 25.1314, lng: 121.7393 },
+  { id: "tra_taipei",   city: "台北市", name: "台北車站",   lat: 25.0468, lng: 121.5171 },
+  { id: "tra_banqiao",  city: "新北市", name: "板橋車站",   lat: 25.0138, lng: 121.4642 },
+  { id: "tra_taoyuan",  city: "桃園市", name: "桃園車站",   lat: 24.9896, lng: 121.3137 },
+  { id: "tra_zhongli",  city: "桃園市", name: "中壢車站",   lat: 24.9539, lng: 121.2254 },
+  { id: "tra_hsinchu",  city: "新竹市", name: "新竹車站",   lat: 24.8020, lng: 120.9712 },
+  { id: "tra_miaoli",   city: "苗栗縣", name: "苗栗車站",   lat: 24.5697, lng: 120.8226 },
+  { id: "tra_taichung", city: "台中市", name: "台中車站",   lat: 24.1376, lng: 120.6844 },
+  { id: "tra_changhua", city: "彰化縣", name: "彰化車站",   lat: 24.0819, lng: 120.5389 },
+  { id: "tra_douliu",   city: "雲林縣", name: "斗六車站",   lat: 23.7114, lng: 120.5415 },
+  { id: "tra_chiayi",   city: "嘉義市", name: "嘉義車站",   lat: 23.4793, lng: 120.4416 },
+  { id: "tra_tainan",   city: "台南市", name: "台南車站",   lat: 22.9974, lng: 120.2121 },
+  { id: "tra_zuoying",  city: "高雄市", name: "新左營車站", lat: 22.6879, lng: 120.3072 },
+  { id: "tra_kaohsiung",city: "高雄市", name: "高雄車站",   lat: 22.6386, lng: 120.3022 },
+  { id: "tra_pingtung", city: "屏東縣", name: "屏東車站",   lat: 22.6691, lng: 120.4867 },
+  { id: "tra_yilan",    city: "宜蘭縣", name: "宜蘭車站",   lat: 24.7547, lng: 121.7576 },
+  { id: "tra_hualien",  city: "花蓮縣", name: "花蓮車站",   lat: 23.9926, lng: 121.6024 },
+  { id: "tra_taitung",  city: "台東縣", name: "台東車站",   lat: 22.7939, lng: 121.1236 },
 ];
 
 export const DOMESTIC_AIRPORTS = [
@@ -133,7 +133,7 @@ function applyGuildWarSafeDrop(lat, lng, strongholdId = "") {
   if (targetSh) {
     const rec = getStrongholdRecord?.(targetSh.id);
     if (rec && (rec.phase === "battle" || rec.phase === "prep")) {
-      const safePt = offsetLatLng(targetSh.lat, targetSh.lng, 135, (targetSh.radiusM || 65) + 80);
+      const safePt = offsetLatLng(targetSh.lat, targetSh.lng, (targetSh.radiusM || 65) + 80, 135);
       return { lat: safePt.lat, lng: safePt.lng, diverted: true, siteName: targetSh.name };
     }
   }
@@ -155,8 +155,10 @@ export function summonRoadsideTaxi() {
     return false;
   }
   const head = Number(st.heading || 0);
-  const targetPt = offsetLatLng(st.lat, st.lng, normDeg(head + 14), 8.2);
-  const startPt = offsetLatLng(st.lat, st.lng, normDeg(head + 24), 30);
+  const rawTarget = offsetLatLng(st.lat, st.lng, 8.2, normDeg(head + 14));
+  const snappedTarget = snapToNearestRoadOutsideBuildings(rawTarget.lat, rawTarget.lng, 28);
+  const targetPt = snappedTarget?.snapped ? snappedTarget : rawTarget;
+  const startPt = offsetLatLng(targetPt.lat, targetPt.lng, 22, normDeg(head + 28));
   const arriveHead = bearingDeg(startPt.lat, startPt.lng, targetPt.lat, targetPt.lng);
 
   st.pcTaxi = {
@@ -358,7 +360,15 @@ async function executeTransit(mode, dest) {
     3000
   );
 
-  refreshNearbyBuildings?.(st.lat, st.lng, true);
+  refreshNearbyBuildings?.(st.lat, st.lng, true)?.then?.(() => {
+    const snapped = snapToNearestRoadOutsideBuildings(st.lat, st.lng, 120);
+    if (snapped?.snapped) {
+      st.lat = snapped.lat;
+      st.lng = snapped.lng;
+      savePcLastAlivePos(st.uid, st.lat, st.lng);
+      deps.syncSelf?.(true);
+    }
+  });
   refreshNearbyParkSites?.(st.lat, st.lng, true);
   refreshLocalWeather?.(st.lat, st.lng, true);
   deps.updateGeoRegionState?.(true);
