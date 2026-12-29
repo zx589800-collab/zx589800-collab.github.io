@@ -1,4 +1,4 @@
-/* GLOBAL AR HUNT V11.5 - style.css（原創像素圖示、HP／護甲內嵌量條、喪屍濾毒罐量條與輪盤禮讓、VR 鏡像濾毒罐、6 格扇形輪盤、單排橫式滑動子選單與服飾 3D 預覽） */
+/* GLOBAL AR HUNT V12 - style.css（原創像素圖示、HP／護甲內嵌量條、喪屍濾毒罐量條與輪盤禮讓、VR 鏡像濾毒罐、6 格扇形輪盤、單排橫式滑動子選單與服飾 3D 預覽） */
 :root {
   --bg: #070b12;
   --panel: rgba(13, 20, 34, 0.88);
@@ -2935,3 +2935,252 @@ details.lobby-fold[open] > .lobby-fold-sum .fold-chevron {
   display: flex;
   flex-direction: column;
 }
+
+/* ==========================================================
+   V12-A：右上 2x2 精簡矩陣、戰術主選單彈窗、工會系統與全站工會徽章
+   ========================================================== */
+.map-edge-btn.menu-edge-btn {
+  position: relative;
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(12, 24, 42, 0.9);
+  color: #e0f2fe;
+}
+.map-edge-btn.party-edge-btn {
+  position: relative;
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(12, 22, 38, 0.86);
+  color: #dbeafe;
+}
+.pill-btn.mission-pill-btn,
+.pill-btn.calib-pill-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.party-badge.menu-dot-badge {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  .map-edge-btn.menu-edge-btn,
+  .map-edge-btn.party-edge-btn {
+    border-right: 1px solid rgba(56, 189, 248, 0.55);
+  }
+}
+
+/* 戰術主選單 2x3 磚格 */
+.tac-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.tac-menu-tile {
+  position: relative;
+  width: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  padding: 12px 11px;
+  border-radius: 13px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #f8fafc;
+  text-align: left;
+  transition: transform 0.12s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.tac-menu-tile:active {
+  transform: scale(0.97);
+  border-color: rgba(56, 189, 248, 0.8);
+}
+.tac-menu-tile:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.tac-menu-tile.is-guild {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: linear-gradient(145deg, rgba(12, 32, 56, 0.92), rgba(15, 23, 42, 0.9));
+}
+.tac-menu-tile.is-skirmish {
+  border-color: rgba(251, 191, 36, 0.55);
+  background: linear-gradient(145deg, rgba(120, 53, 15, 0.65), rgba(15, 23, 42, 0.92));
+}
+.tac-menu-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 900;
+  color: #f8fafc;
+}
+.tac-menu-tile-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.tac-menu-badge {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 工會系統核心卡片與徽章 */
+.guild-hero-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(12, 36, 60, 0.92), rgba(15, 23, 42, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  margin-bottom: 10px;
+}
+.guild-crest-box {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: rgba(7, 11, 18, 0.85);
+  border: 1.5px solid rgba(250, 204, 21, 0.65);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.guild-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.guild-stat-box {
+  padding: 8px 6px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  text-align: center;
+}
+.guild-stat-box .gs-lbl {
+  font-size: 10px;
+  color: #94a3b8;
+}
+.guild-stat-box .gs-val {
+  font-size: 13px;
+  font-weight: 900;
+  color: #f8fafc;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+.guild-icon-picker {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 5px;
+  margin: 6px 0 10px;
+}
+.guild-icon-opt {
+  height: 34px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  display: grid;
+  place-items: center;
+}
+.guild-icon-opt.active {
+  background: rgba(2, 132, 199, 0.35);
+  border-color: rgba(250, 204, 21, 0.9);
+  box-shadow: 0 0 8px rgba(250, 204, 21, 0.35);
+}
+.guild-section-card {
+  padding: 10px 11px;
+  border-radius: 11px;
+  background: rgba(15, 23, 42, 0.74);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  margin-bottom: 9px;
+}
+.guild-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 900;
+  color: #e0f2fe;
+  margin-bottom: 6px;
+}
+.guild-inline-err {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(185, 28, 28, 0.25);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+  font-size: 11px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+.guild-log-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 11px;
+}
+.guild-log-row:last-child { border-bottom: none; }
+.guild-role-chip {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(51, 65, 85, 0.8);
+  color: #cbd5e1;
+}
+.guild-role-chip.is-leader {
+  background: rgba(202, 138, 4, 0.32);
+  border: 1px solid rgba(250, 204, 21, 0.7);
+  color: #fef08a;
+}
+.guild-role-chip.is-officer {
+  background: rgba(2, 132, 199, 0.3);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #bae6fd;
+}
+.rank-guild {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-weight: 800;
+  background: rgba(12, 36, 60, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #93c5fd;
+  flex-shrink: 0;
+  max-width: 86px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
