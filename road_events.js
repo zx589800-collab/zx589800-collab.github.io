@@ -1,11 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 街道隨機 NPC 委託、巡邏載具、寶箱、遭遇戰、單人喪屍圍城與任務追蹤模組 (road_events.js)
+// GLOBAL AR HUNT V12 - 街道隨機 NPC 委託、巡邏載具、寶箱、遭遇戰、單人喪屍圍城與任務追蹤模組 (road_events.js)
 // 1. 自 dungeon.js 拆出所有街道隨機事件、巡邏載具、寶箱、NPC 對話、遭遇戰與單人喪屍圍城邏輯
 // 2. 路邊隨機 NPC 與野外寶箱改以 { requireRoad: true } 嚴格鎖定都市鋪裝道路（排除海河／山區／軍事區，且不於剛登入時在玩家身旁盲刷）
 // 3. 完整串接 V11.5 副本內累積收益記錄 (recordDungeonEarnedValue)，供死亡後看廣告領取 30% 遊戲幣收益計算
 // 4. 全面移除 Emoji 改由 pixel_icons.js?v=12.0 繪製原創像素圖示，並維持載具室內同樓層傷害檢核
 // ==========================================================
-import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng, escHtml } from "./utils.js?v=12.0";
+import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng, escHtml, addPlatformRankStats } from "./utils.js?v=12.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=12.0";
 import { isNearMilitaryZone, pickRoadsidePoint } from "./parks_data.js?v=12.0";
 import { ENEMY_TIER_MULT, rollTierInRange, createMobFromArchetype } from "./mob_ai.js?v=12.0";
@@ -206,6 +206,7 @@ export function grantExtractionMobKillDrop(st, mob) {
   const ptsReward = Math.max(1, Math.round(tier * 1.35));
   st.coins = (st.coins || 0) + coinReward;
   st.points = (st.points || 0) + ptsReward;
+  addPlatformRankStats(st, ptsReward, 0);
   let lootVal = 0;
 
   const tags = [`+${coinReward}幣`, `+${ptsReward}分`];
@@ -546,7 +547,10 @@ export function stepZombieHordeMode(state, now) {
         if (m.hp <= 0) {
           zh.totalKills += 1;
           killedNow += 1;
-          if (!state.devTestMode) state.kills += 1;
+          if (!state.devTestMode) {
+            state.kills += 1;
+            addPlatformRankStats(state, 0, 1);
+          }
           return false;
         }
         aliveCnt += 1;
@@ -570,6 +574,7 @@ export function stepZombieHordeMode(state, now) {
       if (!state.devTestMode) {
         state.coins = (state.coins || 0) + waveCoins;
         state.points = (state.points || 0) + wavePts;
+        addPlatformRankStats(state, wavePts, 0);
       }
       const sup = grantSkirmishSimpleSupply(state);
       const parts = grantRandomCraftParts(state, zh.wave >= maxR ? 2 : 1, clamp(Math.ceil(zh.wave / 2) + 1, 1, 5), 1);
@@ -1013,7 +1018,10 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
     if (st) {
       ensureCraftBags(st);
       st.coins = (st.coins || 0) + totalCoins;
-      if (totalPts > 0) st.points = (st.points || 0) + totalPts;
+      if (totalPts > 0) {
+        st.points = (st.points || 0) + totalPts;
+        addPlatformRankStats(st, totalPts, 0);
+      }
       if (vTier >= 6) { grantRandomCraftParts(st, 5, 5, 3); st.techStones = (st.techStones || 0) + 2; }
       else if (vTier >= 4) { grantRandomCraftParts(st, 4, 4, 2); st.techStones = (st.techStones || 0) + 1; }
       else { grantRandomCraftParts(st, 2, 3, 1); grantExtractionSupply(st, false); }
