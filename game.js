@@ -409,25 +409,24 @@ function attachSessionGuard(initialSyncOk = true) {
   try {
     unsubSelfSession = fb.onSnapshot(fb.doc(db, "players", state.uid), (snap) => {
       if (!state.inGame || !snap.exists()) return;
-      // 忽略本機快取舊快照，避免剛登入或切版重載時讀到上次的舊 sessionId 誤踢自己
-      if (snap.metadata?.fromCache) return;
+      // 忽略本機快取與尚未獲伺服器確認的樂觀寫入，避免寫入被拒回滾時把舊 sessionId 誤判為他機登入
+      if (snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
       const d = snap.data() || {};
       if (!d.sessionId) return;
       if (d.sessionId === state.sessionId) {
         seenOwnSession = true;
         return;
       }
-      // 若本次登入寫入尚未成功或伺服器尚未確認本機 sessionId，且遠端 lastSeenMs 並非晚於本次登入，絕不誤判為他機登入
+      if (state.lastSyncErr) return;
       const remoteSeen = Number(d.lastSeenMs || 0);
       const isNewerOtherDevice = remoteSeen > (state.loginTs + 2500);
-      if (!seenOwnSession && !isNewerOtherDevice) {
-        if (!resyncAttempted) {
+      if (!seenOwnSession) {
+        if (!isNewerOtherDevice && !resyncAttempted) {
           resyncAttempted = true;
           syncSelf(true);
         }
         return;
       }
-      if (state.lastSyncErr && !seenOwnSession) return;
       forceKickDuplicateSession("偵測到帳號已在其他裝置登入，本裝置已強制登出！");
     }, () => {});
   } catch (_) {}
