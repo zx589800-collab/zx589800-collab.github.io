@@ -3,19 +3,19 @@
 // 1. 自 dungeon.js 拆出所有街道隨機事件、巡邏載具、寶箱、NPC 對話、遭遇戰與單人喪屍圍城邏輯
 // 2. 路邊隨機 NPC 與野外寶箱改以 { requireRoad: true } 嚴格鎖定都市鋪裝道路（排除海河／山區／軍事區，且不於剛登入時在玩家身旁盲刷）
 // 3. 完整串接 V11.5 副本內累積收益記錄 (recordDungeonEarnedValue)，供死亡後看廣告領取 30% 遊戲幣收益計算
-// 4. 全面移除 Emoji 改由 pixel_icons.js?v=11.5 繪製原創像素圖示，並維持載具室內同樓層傷害檢核
+// 4. 全面移除 Emoji 改由 pixel_icons.js?v=12.0 繪製原創像素圖示，並維持載具室內同樓層傷害檢核
 // ==========================================================
-import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng, escHtml } from "./utils.js?v=11.5";
-import { generateAppearanceFromSeed } from "./sprites.js?v=11.5";
-import { isNearMilitaryZone, pickRoadsidePoint } from "./parks_data.js?v=11.5";
-import { ENEMY_TIER_MULT, rollTierInRange, createMobFromArchetype } from "./mob_ai.js?v=11.5";
-import { buildZombieWaveMobs } from "./zombie_mode.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+import { clamp, normDeg, diffDeg, lerpAngle, distMeters, bearingDeg, offsetLatLng, escHtml } from "./utils.js?v=12.0";
+import { generateAppearanceFromSeed } from "./sprites.js?v=12.0";
+import { isNearMilitaryZone, pickRoadsidePoint } from "./parks_data.js?v=12.0";
+import { ENEMY_TIER_MULT, rollTierInRange, createMobFromArchetype } from "./mob_ai.js?v=12.0";
+import { buildZombieWaveMobs } from "./zombie_mode.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 import {
   JUNK_DROP_TABLE, FALLBACK_LOOT_TABLE, CAT_LABELS_ZH,
   EVENT_SCHEDULES, VEHICLE_TIER_RANGES, VEHICLE_PRESETS,
   isEventScheduleActive,
-} from "./zombie_sites_data.js?v=11.5";
+} from "./zombie_sites_data.js?v=12.0";
 
 export const INTERACT_RANGE_NPC_M = 5;
 export const INTERACT_RANGE_CRATE_M = 5;
@@ -917,21 +917,24 @@ export function openLootCrate(crate) {
   return loot;
 }
 
-export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now = nowMs()) {
+export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now = nowMs(), opts = {}) {
   const ctx = getCtx();
-  if (!vehicle || vehicle.hp <= 0) return { hit: false, destroyed: false };
+  if (!vehicle || vehicle.hp <= 0 || vehicle.crashing || vehicle.wrecked) return { hit: false, destroyed: false };
   const st = ctx.getState?.();
   const medalMobMult = 1 + Math.max(0, Number(st?.medalPerks?.mobDmgBonus || 0));
   const dmg = Math.max(1, Math.round(rawDmg * medalMobMult));
   let effDmg = dmg, armored = false;
 
-  if ((vehicle.armor || 0) > 0) {
+  if ((vehicle.armor || 0) > 0 && !opts.ignoreFrontArmor) {
     armored = true;
     const armorMult = (vehicle.isHumvee || vehicle.isPickup) ? 0.85 : (vehicle.isHeli ? 0.72 : 0.45);
     const armorHit = isExplosive ? Math.round(dmg * 1.8) : Math.max(4, Math.round(dmg * armorMult));
     vehicle.armor = Math.max(0, vehicle.armor - armorHit);
     effDmg = isExplosive ? Math.round(dmg * 0.9) : Math.max(2, Math.round(dmg * (vehicle.isHumvee || vehicle.isPickup ? 0.65 : 0.25)));
     if (!isExplosive) ctx.playTone?.("ricochet");
+  } else if (opts.ignoreFrontArmor && (vehicle.armor || 0) > 0) {
+    // 標槍／NLAW 攻頂穿透：直接擊破頂部薄裝甲並造成全額傷害
+    vehicle.armor = Math.max(0, vehicle.armor - Math.round(dmg * 1.6));
   }
   vehicle.hp = Math.max(0, vehicle.hp - effDmg);
 
@@ -952,14 +955,43 @@ export function damageArmoredVehicle(vehicle, rawDmg, isExplosive = false, now =
 
   if (vehicle.hp <= 0) {
     const isTestRun = Boolean(vehicle.isTestEntity || host.isInTestDungeon(st));
-    v9Scene.vehicles = v9Scene.vehicles.filter((v) => v.hp > 0);
+    const isHeli = Boolean(vehicle.isHeli || vehicle.kind === "heli");
+
+    // V12-B：直升機歸零進入 2.5 秒尾槳失效旋轉墜毀動畫；地面載具留存 8 秒燃燒殘骸
+    if (isHeli) {
+      vehicle.crashing = true;
+      vehicle.crashStartMs = now;
+      vehicle.crashDurMs = 2500;
+      vehicle.crashStartAltM = Number(vehicle.altitudeM) || 16;
+      vehicle.crashAltM = vehicle.crashStartAltM;
+      vehicle.crashImpactDone = false;
+      vehicle.despawnAt = now + 2500 + 5500;
+    } else {
+      vehicle.wrecked = true;
+      vehicle.wreckAt = now;
+      vehicle.despawnAt = now + 8000;
+    }
+    if (st && Array.isArray(st.explosions)) {
+      st.explosions.push({
+        lat: vehicle.dispLat ?? vehicle.lat,
+        lng: vehicle.dispLng ?? vehicle.lng,
+        altM: isHeli ? (Number(vehicle.altitudeM) || 14) : 1.2,
+        scale: isHeli ? 1.45 : 1.6,
+        startMs: now,
+        endMs: now + 900,
+      });
+    }
     ctx.playTone?.("explosion");
 
     if (isTestRun) {
       ctx.showToast?.(`[測試] 已擊毀測試載具【${vehicle.name}】（測試結束，已回復測試前狀態）`, 2400);
-      if (vehicle.isTestEntity && !hasActiveTestVehicle()) {
-        ctx.onTestVehicleFinished?.(true, vehicle);
-        ctx.onTestVehicleCleared?.(true, vehicle);
+      const aliveTestLeft = v9Scene.vehicles.some((v) => v && v.isTestEntity && v.hp > 0 && !v.crashing && !v.wrecked);
+      if (vehicle.isTestEntity && !aliveTestLeft) {
+        setTimeout(() => {
+          v9Scene.vehicles = v9Scene.vehicles.filter((v) => v && !v.isTestEntity);
+          ctx.onTestVehicleFinished?.(true, vehicle);
+          ctx.onTestVehicleCleared?.(true, vehicle);
+        }, isHeli ? 2800 : 1200);
       }
       return { hit: true, armored, effDmg, destroyed: true, rewardCoins: 0, rewardPts: 0, bountyCleared: false };
     }
@@ -1250,6 +1282,8 @@ export function stepPatrolVehicles(state, now, dt) {
     ctx.updateHudDom?.();
   }
   if (!Array.isArray(v9Scene.vehicles) || v9Scene.vehicles.length === 0) return;
+  v9Scene.vehicles = v9Scene.vehicles.filter((v) => v && (v.hp > 0 || (v.despawnAt && now < v.despawnAt)));
+  if (v9Scene.vehicles.length === 0) return;
 
   const isIndoor = state.aiMode === "indoor";
   const myFloor = isIndoor ? host.clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0) : 1;
