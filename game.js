@@ -804,7 +804,9 @@ async function enterBattlefield(isGoogle = false) {
     state.altitudeM = 0;
     state.pcVehicleKind = "";
   }
-  refreshLocalWeather(state.lat, state.lng, true);
+  if (state.platform === "pc") {
+    refreshLocalWeather(state.lat, state.lng, true);
+  }
   refreshGroundElevation(state.lat, state.lng, true);
   attachPlayersListener(); attachHitEventsListener(); attachDungeonSlotListener(db, fb);
   if (state.guildId) attachGuildListener(state.guildId);
