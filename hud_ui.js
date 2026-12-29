@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 戰場 HUD、防毒濾毒罐量條、VR 右眼鏡像、360° 掃描與彈窗 UI 模組 (hud_ui.js)
+// GLOBAL AR HUNT V12 - 戰場 HUD、防毒濾毒罐量條、VR 右眼鏡像、360° 掃描與彈窗 UI 模組 (hud_ui.js)
 // 1. 自 game.js 拆出所有 HUD DOM 更新、VR 雙眼同步鏡像、倉庫遊戲幣保險箱、復活針彈窗、嘲諷卡、360° 掃描與副本進場彈窗
 // 2. 新增 V11.5 血甲數值內嵌進度條與喪屍模式專屬濾毒罐量條（平時隱藏、直橫向位於武器列上方並自動讓位予戰術輪盤、VR 雙眼對齊 Arm 下方）
 // 3. 副本倒地遮罩即時顯示 30% 純遊戲幣廣告領回預估額度 (getDungeonDeathSalvageCoins)，徹底移除看廣告復活顯示
@@ -157,6 +157,9 @@ export function showLobbyError(msg) {
 export function openModal(id) {
   const bd = $("modal-backdrop");
   if (!bd) return;
+  if (typeof document !== "undefined" && document.pointerLockElement && document.exitPointerLock) {
+    try { document.exitPointerLock(); } catch (_) {}
+  }
   const clothModal = $("modal-clothing-scan");
   if (id !== "modal-clothing-scan" && clothModal && !clothModal.classList.contains("hidden")) {
     stopClothingScanPreview(true);
@@ -714,6 +717,41 @@ export function openSpaceScanModal(launchConfig) {
     scanQuickBattleMode = launchConfig.kind;
   }
 
+  // V12：PC 模擬模式無需 360° 旋轉掃描，副本直接開始；快速戰鬥直接於精簡模式彈窗選擇遭遇戰／喪屍圍城
+  if (state.platform === "pc") {
+    if (launchConfig.kind === "dungeon" || launchConfig.kind === "skirmish" || launchConfig.kind === "zombie") {
+      pendingScanLaunch = launchConfig;
+      confirmSpaceScanAndLaunch();
+      return;
+    }
+    if (launchConfig.kind === "quick") {
+      pendingScanLaunch = launchConfig;
+      const modal = $("modal-calib");
+      const titleEl = modal?.querySelector(".modal-head h3");
+      const list = $("calib-list");
+      const daily = ensureDailyReset(state);
+      const skMax = Math.min(3, Number(SKIRMISH_DAILY_MAX || 3));
+      const zbMax = Math.min(3, Number(ZOMBIE_DAILY_MAX || 3));
+      const skLeft = state.devTestMode ? "∞" : `${Math.max(0, skMax - Number(daily.skirmishCount || 0))}/${skMax}`;
+      const zbLeft = state.devTestMode ? "∞" : `${Math.max(0, zbMax - Number(daily.zombieCount || 0))}/${zbMax}`;
+      if (titleEl) titleEl.textContent = "快速戰鬥（PC 免掃描直接開戰）";
+      if (list) {
+        list.innerHTML = `
+          <button type="button" class="btn-primary js-pc-quick" data-mode="skirmish">${pxIconHtml("bolt", 14)} 遭遇戰 · ${SKIRMISH_MAX_ROUNDS} 輪（剩餘 ${skLeft}）</button>
+          <button type="button" class="btn-secondary js-pc-quick" data-mode="zombie">${pxIconHtml("zombie", 14)} 喪屍圍城 · ${ZOMBIE_MAX_ROUNDS} 輪（剩餘 ${zbLeft}）</button>
+        `;
+        list.querySelectorAll(".js-pc-quick").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            scanQuickBattleMode = btn.dataset.mode === "zombie" ? "zombie" : "skirmish";
+            confirmSpaceScanAndLaunch();
+          });
+        });
+      }
+      openModal("modal-calib");
+      return;
+    }
+  }
+
   pendingScanLaunch = launchConfig;
   scanMaxFloorVal = Math.max(1, Number(state.maxFloor || 1));
   scanMinBasementVal = Math.max(0, Number(state.minBasement || 0));
@@ -1143,6 +1181,24 @@ export function updateHudDom() {
   if ($("hp-fill")) $("hp-fill").style.width = `${clamp(state.hp, 0, MAX_HP)}%`;
   if ($("hud-armor-num")) $("hud-armor-num").textContent = `${Math.round(state.armorHp ?? 0)}/${maxArm}`;
   if ($("hud-armor-fill")) $("hud-armor-fill").style.width = `${clamp(((state.armorHp ?? 0) / Math.max(1, maxArm)) * 100, 0, 100)}%`;
+
+  // V12：PC 奔跑耐力能量條（徒步衝刺時即時反映體力與過熱疲勞狀態）
+  const staRow = $("hud-stamina-row");
+  if (staRow) {
+    const showSta = state.platform === "pc";
+    staRow.classList.toggle("hidden", !showSta);
+    if (showSta) {
+      const staVal = Math.round(clamp(Number(state.stamina ?? 100), 0, 100));
+      const exhausted = now < (state.staminaExhaustedUntil || 0);
+      if ($("hud-stamina-fill")) {
+        $("hud-stamina-fill").style.width = `${staVal}%`;
+        $("hud-stamina-fill").classList.toggle("is-low", exhausted || staVal < 25);
+      }
+      if ($("hud-stamina-num")) {
+        $("hud-stamina-num").textContent = exhausted ? `恢復中 ${staVal}%` : `${staVal}%`;
+      }
+    }
+  }
 
   const covPill = $("hud-cover-pill");
   if (covPill) {
