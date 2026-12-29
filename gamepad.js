@@ -3,10 +3,10 @@
 // 1. 長壓 LB + 推蘑菇頭選擇 + 按下 L3/R3 使用：9 格戰術用品輪盤（含副本復活針與喪屍模式濾毒罐）；放開取消；短按 LB 快速補血
 // 2. 長壓 B  + 推蘑菇頭選擇 + 按下 L3/R3 裝備：4 格投擲物輪盤；放開取消；短按 B 快速切換/收起
 // 3. 輪盤開啟期間自動通知濾毒罐 HUD 禮讓顯示優先權 (radialWheelOpen)，確保輪盤始終置頂不被遮擋
-// 4. 全面移除系統 Emoji，改採 pixel_icons.js?v=11.5 繪製原創像素圖示；完整保留 3x3 快捷列、Switch +／- 與全彈窗游標導航
+// 4. 全面移除系統 Emoji，改採 pixel_icons.js?v=12.0 繪製原創像素圖示；完整保留 3x3 快捷列、Switch +／- 與全彈窗游標導航
 // ==========================================================
-import { clamp, normDeg } from "./utils.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+import { clamp, normDeg } from "./utils.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 const STICK_DEADZONE = 0.16;
 const TRIGGER_THRESHOLD = 0.35;
@@ -38,15 +38,18 @@ const THROW_WHEEL_ITEMS = [
 ];
 
 const HUD_BAR_ITEMS = [
-  { id: "missions", icon: "flag",     label: "任務成就" },
-  { id: "bag",      icon: "bag",      label: "包包換槍" },
-  { id: "map",      icon: "map",      label: "戰術地圖" },
-  { id: "shop",     icon: "shop",     label: "補給商店" },
-  { id: "skirmish", icon: "bolt",     label: "快速戰鬥" },
-  { id: "party",    icon: "party",    label: "小隊管理" },
-  { id: "rank",     icon: "trophy",   label: "全球排名" },
-  { id: "calib",    icon: "compass",  label: "羅盤校準" },
-  { id: "settings", icon: "settings", label: "系統設定" },
+  { id: "missions",   icon: "flag",     label: "任務成就" },
+  { id: "bag",        icon: "bag",      label: "包包換槍" },
+  { id: "map",        icon: "map",      label: "戰術地圖" },
+  { id: "menu",       icon: "menu",     label: "戰術選單" },
+  { id: "guild",      icon: "guild",    label: "工會系統" },
+  { id: "shop",       icon: "shop",     label: "補給商店" },
+  { id: "customRoom", icon: "sword",    label: "自訂對戰" },
+  { id: "skirmish",   icon: "bolt",     label: "快速戰鬥" },
+  { id: "party",      icon: "party",    label: "小隊管理" },
+  { id: "rank",       icon: "trophy",   label: "全球排名" },
+  { id: "calib",      icon: "compass",  label: "羅盤校正" },
+  { id: "settings",   icon: "settings", label: "系統設定" },
 ];
 
 let deps = {
@@ -71,6 +74,9 @@ let deps = {
   onFloorDelta: null, // 保留欄位維持外部相容，十字鍵已取消切樓層
   onToggleMap: null,
   onOpenBag: null,
+  onOpenMenu: null,
+  onOpenGuild: null,
+  onOpenCustomRoom: null,
   onOpenShop: null,
   onOpenParty: null,
   onOpenMissions: null, // Switch 右手 + 鍵開啟任務（日任務／週任務／成就）
@@ -348,15 +354,18 @@ function renderHudBarHighlight() {
 function executeHudBarAction(id) {
   closeHudBar();
   switch (id) {
-    case "missions": deps.onOpenMissions?.(); break;
-    case "bag":      deps.onOpenBag?.(); break;
-    case "map":      deps.onToggleMap?.(); break;
-    case "shop":     deps.onOpenShop?.(); break;
-    case "skirmish": deps.onStartSkirmish?.(); break;
-    case "party":    deps.onOpenParty?.(); break;
-    case "rank":     deps.onOpenRank?.(); break;
-    case "calib":    deps.onOpenCalib?.(); break;
-    case "settings": deps.onOpenSettings?.(); break;
+    case "missions":   deps.onOpenMissions?.(); break;
+    case "bag":        deps.onOpenBag?.(); break;
+    case "map":        deps.onToggleMap?.(); break;
+    case "menu":       deps.onOpenMenu?.(); break;
+    case "guild":      deps.onOpenGuild?.(); break;
+    case "shop":       deps.onOpenShop?.(); break;
+    case "customRoom": deps.onOpenCustomRoom?.(); break;
+    case "skirmish":   deps.onStartSkirmish?.(); break;
+    case "party":      deps.onOpenParty?.(); break;
+    case "rank":       deps.onOpenRank?.(); break;
+    case "calib":      deps.onOpenCalib?.(); break;
+    case "settings":   deps.onOpenSettings?.(); break;
     default: break;
   }
 }
