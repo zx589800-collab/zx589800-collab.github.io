@@ -5,10 +5,11 @@
 // 3. 依 V11.5 規則移除廢棄之看廣告復活常數 (AD_REVIVE_DAILY_MAX) 與相關計數，保留 10 秒標準復活與副本戰敗 30% 純幣回收機制
 // 4. 完整保留 5 類單排橫向滑動商店分類、初高階鑰匙、積分造型、復活針、技術祕石、防爆盾、勳章被動與雲端交易所／月度續獎池
 // ==========================================================
-import { $, escHtml } from "./utils.js?v=11.5";
-import { renderSkinShop } from "./skin_ui.js?v=11.5";
-import { getEquippedSkinMeta } from "./skins_data.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+import { $, escHtml } from "./utils.js?v=12.0";
+import { renderSkinShop } from "./skin_ui.js?v=12.0";
+import { getEquippedSkinMeta } from "./skins_data.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
+import { PC_VEHICLE_CATALOG } from "./pc_controls.js?v=12.0";
 
 export const STARTER_COINS = 500;
 export const DAILY_SIGNIN_COIN = 500;
@@ -23,6 +24,7 @@ export const SEDATIVE_DURATION_MS = 45 * 1000;
 export const AP_AMMO_DURATION_MS = 30 * 1000;
 export const RIOT_SHIELD_PTS_COST = 250;
 export const TECH_STONE_PTS_COST = 30;
+export const GUILD_HEART_PTS_COST = 3000;
 export const OLD_REVIVE_TICKET_PTS_PRICE = 100;
 export const REVIVE_SYRINGE_PTS_COST = 5;
 export const REVIVE_SYRINGE_DAILY_MAX = 5;
@@ -1237,7 +1239,15 @@ export function renderShopModal() {
           <div class="muted">永久解鎖長壓舉盾（搭配副武手槍）；破盾後 5 分鐘自動回復</div>
         </div>
         <button id="btn-buy-riot-shield" type="button" class="btn-mini gold">${RIOT_SHIELD_PTS_COST} 分</button>
-      </div>`;
+      </div>
+      <div class="shop-item" style="border-color:rgba(56,189,248,0.5);">
+        <div class="shop-item-info">
+          <b>${pxIconHtml("guild_heart", 14)} 工會之心（建立工會必需 · 0kg）</b>（持有：<span id="shop-guild-hearts">0</span>）
+          <div class="muted">消耗 1 顆即可創立專屬戰術工會、累積債券升級工會並參與週末據點爭奪戰</div>
+        </div>
+        <button id="btn-buy-guild-heart" type="button" class="btn-mini gold">${GUILD_HEART_PTS_COST} 分</button>
+      </div>
+      <div id="shop-pc-vehicles-box" style="margin-top:10px;"></div>`;
     ptsPanel.appendChild(extraWrap);
 
     $("btn-buy-tech-stone")?.addEventListener("click", () => {
@@ -1270,6 +1280,23 @@ export function renderShopModal() {
       deps.showToast("已解鎖「特勤防爆盾牌」！長壓左下角即可舉盾", 2400);
       renderShopModal(); deps.updateHudDom?.(); deps.syncSelf?.(true);
     });
+
+    $("btn-buy-guild-heart")?.addEventListener("click", () => {
+      const s = deps.getState();
+      if (isTradeBlockedInDungeon(s)) return;
+      if (!s.devTestMode) {
+        if ((s.points || 0) < GUILD_HEART_PTS_COST) {
+          deps.showToast(`榮譽積分不足（購買工會之心需要 ${GUILD_HEART_PTS_COST} 分）`, 1800);
+          return;
+        }
+        s.points -= GUILD_HEART_PTS_COST;
+      }
+      s.guildHearts = Math.max(0, Math.floor(Number(s.guildHearts || 0))) + 1;
+      deps.captureAcLedger?.();
+      deps.playTone?.("loot");
+      deps.showToast(`已購得【工會之心】x1（持有 ${s.guildHearts}），可前往「選單 → 工會」建立工會！`, 2600);
+      renderShopModal(); deps.updateHudDom?.(); deps.syncSelf?.(true);
+    });
   }
 
   if ($("shop-tech-stones")) $("shop-tech-stones").textContent = String(st.techStones || 0);
@@ -1282,6 +1309,63 @@ export function renderShopModal() {
     shBtn.innerHTML = st.hasRiotShield
       ? `${pxIconHtml("check", 12)} 已永久擁有`
       : (isDev ? "免費" : `${RIOT_SHIELD_PTS_COST} 分`);
+  }
+
+  const curHearts = Math.max(0, Math.floor(Number(st.guildHearts || 0)));
+  if ($("shop-guild-hearts")) $("shop-guild-hearts").textContent = isDev ? "∞ (測試)" : String(curHearts);
+  const ghBtn = $("btn-buy-guild-heart");
+  if (ghBtn) {
+    ghBtn.textContent = isDev ? "免費" : `${GUILD_HEART_PTS_COST} 分`;
+    ghBtn.classList.toggle("cant-afford", !isDev && (st.points || 0) < GUILD_HEART_PTS_COST);
+  }
+
+  // V12-C：PC 載具永久解鎖（7 款戰術載具含武裝直升機，於榮譽積分商店購得免掉落）
+  const pcVehBox = $("shop-pc-vehicles-box");
+  if (pcVehBox) {
+    if (!Array.isArray(st.ownedPcVehicles)) st.ownedPcVehicles = [];
+    pcVehBox.innerHTML = `
+      <div style="font-size:11.5px;font-weight:800;color:#7dd3fc;margin:6px 0 6px 2px;">${pxIconHtml("pc", 13)} PC 模擬專用載具（榮譽積分永久解鎖 · 死亡免掉落）</div>
+      ${PC_VEHICLE_CATALOG.map((v) => {
+        const owned = Boolean(st.ownedPcVehicles.includes(v.kind));
+        const cantAfford = !isDev && !owned && (st.points || 0) < v.pointsCost;
+        return `
+          <div class="shop-item">
+            <div class="shop-item-info">
+              <b>${pxIconHtml(v.icon, 14)} ${escHtml(v.name)}</b>${v.isHeli ? " <span class='muted'>(高空 58m)</span>" : ""}
+              <div class="muted">HP ${v.hp} · 外甲 ${v.armor} · 呼叫 ${v.callCoins} 幣 · ${escHtml(v.desc)}</div>
+            </div>
+            <button type="button" class="btn-mini ${owned ? "" : "gold"}${cantAfford ? " cant-afford" : ""} js-buy-pc-veh" data-kind="${v.kind}" ${owned ? "disabled" : ""}>
+              ${owned ? `${pxIconHtml("check", 12)} 已永久擁有` : (isDev ? "免費" : `${v.pointsCost} 分`)}
+            </button>
+          </div>`;
+      }).join("")}
+    `;
+    pcVehBox.querySelectorAll(".js-buy-pc-veh").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const s = deps.getState();
+        if (isTradeBlockedInDungeon(s)) return;
+        const kind = btn.dataset.kind || "";
+        const meta = PC_VEHICLE_CATALOG.find((x) => x.kind === kind);
+        if (!meta) return;
+        if (!Array.isArray(s.ownedPcVehicles)) s.ownedPcVehicles = [];
+        if (s.ownedPcVehicles.includes(kind)) {
+          deps.showToast(`已永久擁有 ${meta.name}`, 1400);
+          return;
+        }
+        if (!s.devTestMode) {
+          if ((s.points || 0) < meta.pointsCost) {
+            deps.showToast(`榮譽積分不足（解鎖 ${meta.name} 需要 ${meta.pointsCost} 分）`, 1800);
+            return;
+          }
+          s.points -= meta.pointsCost;
+        }
+        s.ownedPcVehicles.push(kind);
+        deps.captureAcLedger?.();
+        deps.playTone?.("loot");
+        deps.showToast(`已永久解鎖 PC 載具【${meta.name}】！可於 PC 模式按 V 呼叫出擊`, 2400);
+        renderShopModal(); deps.updateHudDom?.(); deps.syncSelf?.(true);
+      });
+    });
   }
 
   const list = $("coin-shop-list");
