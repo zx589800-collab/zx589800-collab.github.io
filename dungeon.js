@@ -1,37 +1,37 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 副本核心排程、公園突圍、重／輕度感染喪屍據點、個人冷卻與死亡 30% 收益計算 (dungeon.js)
-// 1. 模組歸檔拆分：純資料遷至 zombie_sites_data.js?v=11.5，街道 NPC／載具／寶箱／遭遇戰遷至 road_events.js?v=11.5，並 100% 維持既有匯出相容
+// GLOBAL AR HUNT V12 - 副本核心排程、公園突圍、重／輕度感染喪屍據點、個人冷卻與死亡 30% 收益計算 (dungeon.js)
+// 1. 模組歸檔拆分：純資料遷至 zombie_sites_data.js?v=12.0，街道 NPC／載具／寶箱／遭遇戰遷至 road_events.js?v=12.0，並 100% 維持既有匯出相容
 // 2. 新增感染等級判定 getActiveInfectionSeverity（固定據點＝重度 heavy／隨機據點與圍城＝輕度 light）
 // 3. 新增副本內收益累積與死亡 30% 遊戲幣廣告領回計算 (recordDungeonEarnedValue / getDungeonDeathSalvageCoins)
 // 4. 全面移除 Emoji 改由 px:* 像素圖示鍵呈現，空投改為嚴格鎖定都市鋪裝道路（避開水體／山區／軍事區）
 // ==========================================================
-import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=11.5";
-import { isPointInsideAnyBuilding } from "./buildings.js?v=11.5";
+import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng, addPlatformRankStats } from "./utils.js?v=12.0";
+import { isPointInsideAnyBuilding } from "./buildings.js?v=12.0";
 import {
   FALLBACK_PARKS, isPointInPolygon, getDistanceToLargeParkBoundary,
   getOsmSites, getOsmStatus, getMilitaryZonesCount, isNearMilitaryZone,
   loadOsmCache, refreshNearbyParkSites as refreshOsmSitesRaw,
   applyFixedZombiePolygons, refreshFixedZombiePolygons, refreshPolygonsForViewport,
   pickRoadsidePoint,
-} from "./parks_data.js?v=11.5";
+} from "./parks_data.js?v=12.0";
 import {
   DUNGEON_DROP_POOL, DIFFICULTY_TIER_RANGES,
   createMobFromArchetype, buildWaveMobsCore,
   buildBossSummonMobs, rescaleMobsForTeamCount, recordMobAggro,
   selectMobTarget, stepMedicHeal, stepMobMovement, stepSpecialMobBehaviors,
   serializeMobs, deserializeMobs, rollRandomDropItems,
-} from "./mob_ai.js?v=11.5";
+} from "./mob_ai.js?v=12.0";
 import {
   FIXED_NEST_UNLOCK_KILLS, RANDOM_ZOMBIE_RADIUS_M, RANDOM_ZOMBIE_CLEAR_GOAL,
   NEST_PHASE_META, getRandomZombieWindowInfo, buildRandomZombieZone,
   resolveNestPhase, createZombieNestMob, calcZombieContributionScore,
   calcCoopClearReward, buildZombieWaveMobs, stepZombieBehaviors,
-} from "./zombie_mode.js?v=11.5";
-import { DUNGEON_SALVAGE_AD_RATE } from "./ads.js?v=11.5";
+} from "./zombie_mode.js?v=12.0";
+import { DUNGEON_SALVAGE_AD_RATE } from "./ads.js?v=12.0";
 import {
   TZ_OFFSET_MS, OPEN_ZOMBIE_CLEAR_SITES, EVENT_SCHEDULES,
   DUNGEON_MODES, DUNGEON_VARIANTS,
-} from "./zombie_sites_data.js?v=11.5";
+} from "./zombie_sites_data.js?v=12.0";
 import {
   v9Scene, initRoadEvents, getV9SceneEntities,
   INTERACT_RANGE_NPC_M, INTERACT_RANGE_CRATE_M, INTERACT_RANGE_EXTRACT_M,
@@ -46,7 +46,7 @@ import {
   spawnArmoredVehicle, spawnLootCrate, openLootCrate, damageArmoredVehicle,
   spawnRoadNpcEvent, spawnNPCByRole, stepRandomFieldEvents, stepPatrolVehicles,
   openNPCDialog, closeNPCDialog, triggerContextAction, clearV9Scene,
-} from "./road_events.js?v=11.5";
+} from "./road_events.js?v=12.0";
 
 export {
   isPointInPolygon, getDistanceToLargeParkBoundary,
@@ -1180,6 +1180,7 @@ function settleFixedZombieNestClear(st, dg, nestMob) {
     ensureCraftBags(st);
     st.coins = (st.coins || 0) + finalCoins;
     st.points = (st.points || 0) + finalPts;
+    addPlatformRankStats(st, finalPts, 0);
     const parts = grantRandomCraftParts(st, rw.partsCount, 5, 2);
     recordDungeonEarnedValue(st, finalCoins, 0);
     ctx.captureAcLedger?.();
@@ -1217,6 +1218,7 @@ function settleRandomZombieZoneClear(st, dg) {
     ensureCraftBags(st);
     st.coins = (st.coins || 0) + finalCoins;
     st.points = (st.points || 0) + finalPts;
+    addPlatformRankStats(st, finalPts, 0);
     const parts = grantRandomCraftParts(st, rw.partsCount, 5, 2);
     const tb = st.tierBlueprints || (st.tierBlueprints = { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 });
     if (rw.ratio >= 0.25) tb.t3 = Number(tb.t3 || 0) + 1;
