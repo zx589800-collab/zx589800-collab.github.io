@@ -655,6 +655,114 @@ function computeInspect3DOffset(prog) {
   return { x: -0.048 * e, y: 0.036 * e, z: 0.042 * e, rx: 0.18 * e, ry: -0.44 * e, rz: 0.36 * e };
 }
 
+// ── V12 第一人稱載具砲手／座艙 3D 武器視角模型（參考裝甲砲塔右下角實物砲管＋防盾構圖）──
+const vehicleVmCache = new Map();
+let activeVehicleVmRig = null;
+
+function createVehicleGunnerVmRig(kind) {
+  const root = new THREE.Group();
+  const barrelPivot = new THREE.Group();
+  root.add(barrelPivot);
+
+  const matteOlive = getVoxelMaterial(0x4b5340, { roughness: 0.80, metalness: 0.22 });
+  const darkSteel = getVoxelMaterial(0x282e36, { roughness: 0.56, metalness: 0.52 });
+  const gunMetal = getVoxelMaterial(0x3a414b, { roughness: 0.45, metalness: 0.68 });
+  const boxAmmo = getVoxelMaterial(0x3d5227, { roughness: 0.82, metalness: 0.12 });
+  const flashMat = getVoxelMaterial(0xfef08a, { emissive: 0xf97316, emissiveIntensity: 3.0, transparent: true, opacity: 0.94 });
+
+  const mkBox = (p, w, h, d, mat, pos, rot = null) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(pos[0], pos[1], pos[2]);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    p.add(m);
+    return m;
+  };
+  const mkCyl = (p, r, len, mat, pos, rot = null, segs = 10) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, segs), mat);
+    m.position.set(pos[0], pos[1], pos[2]);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    p.add(m);
+    return m;
+  };
+
+  let muzzleZ = -1.25;
+  let flashPos = [0, 0.02, -1.32];
+
+  if (kind === "tank" || kind === "ifv" || kind === "apc" || kind === "ugv") {
+    const isHeavy = kind === "tank";
+    const rTube = isHeavy ? 0.072 : 0.044;
+    const lenTube = isHeavy ? 1.38 : 1.18;
+    // 右下角裝甲砲盾底座與復進機護套
+    mkBox(root, 0.34, 0.24, 0.28, matteOlive, [0.34, -0.30, -0.42], [0.08, -0.18, 0.05]);
+    mkBox(root, 0.22, 0.16, 0.18, darkSteel, [0.22, -0.26, -0.52], [0.04, -0.14, 0]);
+    // 主砲管（朝畫面中央前方延伸，開火後座後縮）
+    barrelPivot.position.set(0.28, -0.24, -0.54);
+    barrelPivot.rotation.set(0.05, 0.16, 0);
+    mkCyl(barrelPivot, rTube, lenTube, gunMetal, [0, 0, -lenTube * 0.5], [Math.PI * 0.5, 0, 0], 12);
+    mkCyl(barrelPivot, rTube * 1.48, 0.28, matteOlive, [0, 0, -lenTube * 0.42], [Math.PI * 0.5, 0, 0], 10);
+    mkCyl(barrelPivot, rTube * 1.24, 0.10, darkSteel, [0, 0, -lenTube], [Math.PI * 0.5, 0, 0], 10);
+    // 同軸並列副機槍管
+    mkCyl(barrelPivot, 0.016, 0.72, darkSteel, [-rTube * 1.7, -0.02, -0.40], [Math.PI * 0.5, 0, 0], 8);
+    muzzleZ = -lenTube - 0.08;
+    flashPos = [0, 0, muzzleZ];
+  } else if (kind === "heli") {
+    // 阿帕契雙側座艙儀表護罩與下緣機鼻鏈砲輪廓
+    mkBox(root, 0.96, 0.14, 0.26, darkSteel, [0, -0.35, -0.48], [0.24, 0, 0]);
+    mkBox(root, 0.24, 0.08, 0.04, getVoxelMaterial(0x0f172a, { emissive: 0x0ea5e9, emissiveIntensity: 0.45 }), [-0.22, -0.29, -0.46], [-0.32, 0.14, 0]);
+    mkBox(root, 0.24, 0.08, 0.04, getVoxelMaterial(0x0f172a, { emissive: 0x22c55e, emissiveIntensity: 0.45 }), [0.22, -0.29, -0.46], [-0.32, -0.14, 0]);
+    // 兩側座艙防彈斜樑
+    mkBox(root, 0.045, 0.78, 0.06, matteOlive, [-0.46, 0.02, -0.48], [0, 0, -0.22]);
+    mkBox(root, 0.045, 0.78, 0.06, matteOlive, [0.46, 0.02, -0.48], [0, 0, 0.22]);
+    // 右下方 30mm 機鼻鏈砲與短翼火箭巢尖端
+    barrelPivot.position.set(0.24, -0.28, -0.52);
+    barrelPivot.rotation.set(0.06, 0.14, 0);
+    mkCyl(barrelPivot, 0.028, 0.88, gunMetal, [0, 0, -0.46], [Math.PI * 0.5, 0, 0], 8);
+    mkCyl(barrelPivot, 0.055, 0.22, darkSteel, [0.16, -0.02, -0.32], [Math.PI * 0.5, 0, 0], 8);
+    muzzleZ = -0.94;
+    flashPos = [0, 0, muzzleZ];
+  } else {
+    // 悍馬／皮卡車頂防彈機槍座（機匣＋綠彈箱＋重槍管＋裝甲側防盾）
+    mkBox(root, 0.18, 0.34, 0.04, matteOlive, [0.42, -0.18, -0.46], [0, -0.42, 0]);
+    mkBox(root, 0.16, 0.26, 0.04, matteOlive, [-0.42, -0.22, -0.48], [0, 0.42, 0]);
+    barrelPivot.position.set(0.25, -0.22, -0.50);
+    barrelPivot.rotation.set(0.04, 0.16, 0);
+    mkBox(barrelPivot, 0.095, 0.11, 0.34, darkSteel, [0, 0, -0.12]);
+    mkBox(barrelPivot, 0.11, 0.13, 0.14, boxAmmo, [-0.10, -0.03, -0.10]);
+    mkCyl(barrelPivot, 0.024, 0.86, gunMetal, [0, 0.015, -0.64], [Math.PI * 0.5, 0, 0], 8);
+    mkCyl(barrelPivot, 0.038, 0.26, darkSteel, [0, 0.015, -0.36], [Math.PI * 0.5, 0, 0], 8);
+    muzzleZ = -1.08;
+    flashPos = [0, 0.015, muzzleZ];
+  }
+
+  const flashMesh = new THREE.Group();
+  flashMesh.position.set(flashPos[0], flashPos[1], flashPos[2]);
+  mkBox(flashMesh, 0.24, 0.055, 0.055, flashMat, [0, 0, 0]);
+  mkBox(flashMesh, 0.055, 0.24, 0.055, flashMat, [0, 0, 0]);
+  mkBox(flashMesh, 0.11, 0.11, 0.14, flashMat, [0, 0, -0.04]);
+  flashMesh.visible = false;
+  barrelPivot.add(flashMesh);
+
+  const muzzleAnchor = new THREE.Object3D();
+  muzzleAnchor.position.set(flashPos[0], flashPos[1], flashPos[2]);
+  barrelPivot.add(muzzleAnchor);
+
+  return {
+    root,
+    barrelPivot,
+    barrelBaseZ: barrelPivot.position.z,
+    flashMesh,
+    muzzleAnchor,
+  };
+}
+
+function getOrCreateVehicleGunnerVmRig(kind) {
+  const key = kind || "humvee";
+  if (vehicleVmCache.has(key)) return vehicleVmCache.get(key);
+  const rig = createVehicleGunnerVmRig(key);
+  vehicleVmCache.set(key, rig);
+  return rig;
+}
+
 export function updateAndRenderWeapon3D({
   cw, ch, dt = 0.016, now, modelId, rawWeaponId = "", reloadType = "",
   reloadVariant = 1, quadLoadActive = false,
@@ -671,15 +779,54 @@ export function updateAndRenderWeapon3D({
   glCylinderAngle = 0, beltFeedPhase = 0,
   pendingShells3D = null,
   isSprinting = false,
+  pcVehicleKind = "", pcVehicleWeaponId = "", pcVehicleRecoil = 0, pcVehicleFlashActive = false,
 }) {
   void inspectUntil;
   void inspectStartAt;
+  void pcVehicleWeaponId;
   if (!isScene3DReady() && !initScene3D("ar-3d-canvas")) {
     return { rendered: false, muzzleScreen: null, ejectScreen: null };
   }
 
   const { vmRoot } = getScene3D();
   const safeDt = Math.min(0.08, Math.max(0.001, Number.isFinite(dt) ? dt : 0.016));
+
+  // V12：PC 第一人稱載具砲手／座艙視角 — 隱藏步兵手持槍械，改繪製車載砲管／機槍座／直升機座艙
+  if (pcVehicleKind) {
+    if (activeRig) activeRig.root.visible = false;
+    if (hidden) {
+      if (activeVehicleVmRig) activeVehicleVmRig.root.visible = false;
+      stepShells3D(safeDt);
+      renderScene3D(cw, ch);
+      return { rendered: true, muzzleScreen: null, ejectScreen: null };
+    }
+    const vRig = getOrCreateVehicleGunnerVmRig(pcVehicleKind);
+    if (activeVehicleVmRig && activeVehicleVmRig !== vRig) {
+      activeVehicleVmRig.root.visible = false;
+    }
+    if (vRig.root.parent !== vmRoot) vmRoot.add(vRig.root);
+    activeVehicleVmRig = vRig;
+    vRig.root.visible = true;
+
+    const vRec = clamp01(pcVehicleRecoil);
+    const vib = Math.sin(now * 0.018) * 0.0025;
+    vRig.barrelPivot.position.z = vRig.barrelBaseZ + vRec * 0.14;
+    vRig.root.position.set(0, vib - vRec * 0.012, 0);
+    vRig.flashMesh.visible = Boolean(pcVehicleFlashActive);
+    if (vRig.flashMesh.visible) {
+      const fSc = (pcVehicleKind === "tank" ? 1.45 : 1.05);
+      vRig.flashMesh.scale.set(fSc, fSc, fSc);
+      vRig.flashMesh.rotation.z = (now * 0.07) % Math.PI;
+    }
+    vRig.root.updateMatrixWorld(true);
+    stepShells3D(safeDt);
+    renderScene3D(cw, ch);
+    vRig.muzzleAnchor.getWorldPosition(_vWorld);
+    const muzzleScreen = projectViewmodelPointToScreen(_vWorld, cw, ch);
+    return { rendered: true, muzzleScreen, ejectScreen: null };
+  }
+  if (activeVehicleVmRig) activeVehicleVmRig.root.visible = false;
+
   const safeAdsSpeed = Math.max(0.4, Math.min(1.5, Number.isFinite(adsSpeedMult) ? adsSpeedMult : 1.0));
   const isReloading = reloadingUntil > now && reloadMs > 0 && !THROWABLE_IDS.has(modelId);
   const isEquipping = equipUntil > now && equipMs > 0;
