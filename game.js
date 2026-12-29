@@ -128,9 +128,15 @@ import {
   scheduleStrongholdChallenge, isGuildWarActive, getActiveGuildWar,
 } from "./guild_war.js?v=12.0";
 import {
-  detectDefaultPlatform, PLATFORM_MODE_KEY, initPcControls, stepPcControls, openPcVehicleModal,
+  detectDefaultPlatform, PLATFORM_MODE_KEY, VEHICLE_BOARD_RANGE_M,
+  initPcControls, stepPcControls, openPcVehicleModal, releasePcPointerLock,
+  startPcVehicleBoarding, dismountPcVehicle, savePcLastAlivePos, loadPcLastAlivePos,
+  clearPcLastAlivePos, openPcSpawnMapModal,
 } from "./pc_controls.js?v=12.0";
-import { initTransitSystem, openTransitModal } from "./transit.js?v=12.0";
+import {
+  initTransitSystem, openTransitModal, openTaxiDestinationMapModal,
+  getNearestTrainStation, getNearestAirport,
+} from "./transit.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
 import { clearPcVirtualWorld3D } from "./pc_world_3d.js?v=12.0";
 import {
@@ -338,6 +344,16 @@ async function loadCloudProfile(uid) {
       state.guildMissionProgress = d.guildMissionProgress;
     }
     if (Array.isArray(d.ownedPcVehicles)) state.ownedPcVehicles = d.ownedPcVehicles.slice(0, 10);
+    // 保留雲端 PC 最後存活座標（若登出時未死亡，下次登入還原於原處）
+    state._cloudPcLastPos = null;
+    const pcLat = Number(d.pcLastLat);
+    const pcLng = Number(d.pcLastLng);
+    const wasDeadOnCloud = Number(d.deadUntil || 0) > nowMs() || Number(d.hp ?? 100) <= 0;
+    if (!wasDeadOnCloud && Number.isFinite(pcLat) && Number.isFinite(pcLng) && !(pcLat === 0 && pcLng === 0)) {
+      state._cloudPcLastPos = { lat: pcLat, lng: pcLng };
+    } else if (!wasDeadOnCloud && d.platform === "pc" && Number.isFinite(Number(d.lat)) && Number.isFinite(Number(d.lng)) && !(Number(d.lat) === 0 && Number(d.lng) === 0)) {
+      state._cloudPcLastPos = { lat: Number(d.lat), lng: Number(d.lng) };
+    }
     if (d.personalDungeonCd && typeof d.personalDungeonCd === "object") state.personalDungeonCd = { ...d.personalDungeonCd };
     if (d.killTaunt && typeof d.killTaunt === "object" && d.killTaunt.stickerId) {
       const m = getTauntStickerMeta(d.killTaunt.stickerId);
@@ -675,9 +691,34 @@ function handleGamepadExitDungeon() {
   return false;
 }
 
+function applyPcRelocatedPosition(lat, lng, reason = "") {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  state.lat = Number(lat);
+  state.lng = Number(lng);
+  state.pcSavedPosValid = true;
+  state.pcVehicleKind = "";
+  state.pcParkedVehicle = null;
+  state.pcTaxi = null;
+  state.pcBoarding = null;
+  state.altitudeM = 0;
+  savePcLastAlivePos(state.uid, state.lat, state.lng);
+  refreshNearbyBuildings(state.lat, state.lng, true);
+  refreshNearbyParkSites(state.lat, state.lng, true).then(() => {
+    ensureLocalMedkits(false);
+    syncDungeonMapPins();
+  });
+  refreshLocalWeather(state.lat, state.lng, true);
+  refreshGroundElevation(state.lat, state.lng, true);
+  updateGeoRegionState(true);
+  updateHudDom();
+  syncSelf(true);
+  if (reason) showToast(reason, 2600);
+}
+
 function revivePlayer(hp = MAX_HP, riotHp = getEffectiveRiotMaxHp()) {
   const now = nowMs();
   state.hp = hp; state.armorHp = Math.max(state.armorHp, 100);
+  state.stamina = 100; state.staminaExhaustedUntil = 0;
   state.lastDamagedAt = hp < MAX_HP ? now : 0; state.hpRegenActive = false;
   state.lastKillerTaunt = null; showDeathTauntCard(null);
   if (state.hasRiotShield || state.devTestMode) { state.riotHp = riotHp; state.riotBrokenUntil = 0; }
@@ -691,6 +732,18 @@ function revivePlayer(hp = MAX_HP, riotHp = getEffectiveRiotMaxHp()) {
   playTone("loot");
   showToast(`已重返戰場！（${hp} HP · Armor ${state.armorHp} · 5 秒保護）`, 2200);
   updateHudDom(); syncSelf(true);
+
+  // PC 死亡復活後允許自由於地圖選擇重新降落地點（副本／自訂房除外）
+  if (state.platform === "pc" && !state.inDungeon && !isCustomRoomActive(state)) {
+    clearPcLastAlivePos(state.uid);
+    openPcSpawnMapModal({
+      title: "陣亡復活 · 選擇重新降落地點",
+      subtitle: "點擊地圖上任意位置作為復活降落點（未死亡前登出將保持於原處）",
+      initialLat: state.lat,
+      initialLng: state.lng,
+      onConfirm: (pt) => applyPcRelocatedPosition(pt.lat, pt.lng, "已空降復活於指定地點！"),
+    });
+  }
 }
 
 async function sendDevReviveEvent(targetUid, targetName = "玩家") {
@@ -756,6 +809,8 @@ async function enterBattlefield(isGoogle = false) {
   state.lastDamagedAt = 0; state.hpRegenActive = false; state.floor = 1; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
   state.manualRevivePending = false; state.deadUntil = 0; state.pvpFloorDesyncCandidate = null; state.dungeonDownOrigin = null;
   state.gasMaskOn = false; state.infectionSeverity = null; state.combatFloorLockUntil = 0; state.onStairwell = false;
+  state.stamina = 100; state.staminaExhaustedUntil = 0;
+  state.pcCamMode = "first"; state.pcParkedVehicle = null; state.pcTaxi = null; state.pcBoarding = null;
   state.forcedShieldUntil = state.loginTs + FORCE_PROTECT_MS;
   resetCoverSampleState();
   resetWorldSession();
@@ -773,6 +828,26 @@ async function enterBattlefield(isGoogle = false) {
   ensureDailyReset(state); ensureMissionsState(state, state.loginTs); computeMedalPerks(state);
   ensureCraftPartsObj(); ensureQuickSupplies(state); ensureApparelState(state); clampAllSlotAmmo(); captureAcLedger();
   renderTauntSettingsUi();
+
+  // PC 登入座標決定：優先還原未死亡登出時保留的原座標；若為首次部署或無存活紀錄則請玩家於地圖自由選點
+  let needPcSpawnPick = false;
+  if (state.platform === "pc") {
+    const savedPc = state._cloudPcLastPos || loadPcLastAlivePos(state.uid);
+    if (savedPc && Number.isFinite(savedPc.lat) && Number.isFinite(savedPc.lng)) {
+      state.lat = savedPc.lat;
+      state.lng = savedPc.lng;
+      state.pcSavedPosValid = true;
+    } else {
+      state.lat = 25.0478;
+      state.lng = 121.5170;
+      state.pcSavedPosValid = false;
+      needPcSpawnPick = true;
+    }
+    state.hasGps = true;
+    state.accuracy = 5;
+    state.altitudeM = 0;
+    state.pcVehicleKind = "";
+  }
 
   state.inGame = true;
   trackFunnelStep("battle_enter", { isGoogle: Boolean(isGoogle) });
@@ -800,17 +875,6 @@ async function enterBattlefield(isGoogle = false) {
     startCamera({ vrMode: state.vrMode, preferWide: state.vrMode && state.vrPreferWideCam !== false });
     startOrientationSensors(); startGpsWatch();
   } else {
-    // PC 1:1 虛擬街道模式不啟用鏡頭，若尚無座標則預設於台北車站周邊起點（隨時可搭交通轉場）
-    if (!Number.isFinite(state.lat) || !Number.isFinite(state.lng) || (state.lat === 0 && state.lng === 0)) {
-      state.lat = 25.0478;
-      state.lng = 121.5170;
-    }
-    state.hasGps = true;
-    state.accuracy = 5;
-    state.altitudeM = 0;
-    state.pcVehicleKind = "";
-  }
-  if (state.platform === "pc") {
     refreshLocalWeather(state.lat, state.lng, true);
   }
   refreshGroundElevation(state.lat, state.lng, true);
@@ -820,10 +884,20 @@ async function enterBattlefield(isGoogle = false) {
     ensureLocalMedkits(false);
     syncDungeonMapPins();
   });
-  refreshNearbyBuildings(state.lat, state.lng, false);
+  refreshNearbyBuildings(state.lat, state.lng, state.platform === "pc");
   lastBldgCheckMs = nowMs();
   lastGeoCheckMs = nowMs();
   startTutorial(false);
+
+  if (needPcSpawnPick) {
+    openPcSpawnMapModal({
+      title: "PC 首次部署 · 選擇降落地點",
+      subtitle: "點擊地圖上任意位置部署進場（未死亡登出時將保留您的座標，下次登入直接回到原處）",
+      initialLat: state.lat,
+      initialLng: state.lng,
+      onConfirm: (pt) => applyPcRelocatedPosition(pt.lat, pt.lng, "已部署至所選地點！點擊戰場畫面鎖定滑鼠瞄準"),
+    });
+  }
 
   if (pendingCustomRoomCode) {
     const targetCode = pendingCustomRoomCode;
@@ -843,7 +917,13 @@ async function enterBattlefield(isGoogle = false) {
 
 async function logoutToLobby(isKicked = false) {
   cancelActiveAd();
+  releasePcPointerLock();
   await stopClothingScanPreview(false);
+  if (state.platform === "pc" && state.uid) {
+    const alive = state.hp > 0 && !state.manualRevivePending && nowMs() >= (state.deadUntil || 0);
+    if (alive) savePcLastAlivePos(state.uid, state.lat, state.lng);
+    else clearPcLastAlivePos(state.uid);
+  }
   if (isCustomRoomActive(state)) await leaveCustomRoom(isKicked);
   if (isGuildWarActive(state)) leaveGuildWar("登出已自動撤離工會據點戰");
   if (state.vrMode) setVrMode(false, false);
@@ -860,6 +940,8 @@ async function logoutToLobby(isKicked = false) {
   state.gasMaskOn = false; state.infectionSeverity = null; state.combatFloorLockUntil = 0; state.onStairwell = false;
   state.rzPromptDismissedZoneId = "";
   state.pcVehicleKind = ""; state.pcVehicleHp = 0; state.pcVehicleArmor = 0; state.altitudeM = 0;
+  state.pcParkedVehicle = null; state.pcTaxi = null; state.pcBoarding = null; state.pcCamMode = "first";
+  state.stamina = 100; state.staminaExhaustedUntil = 0;
   clearPcVirtualWorld3D();
   $("rz-prompt-wrap")?.classList.add("hidden");
   $("btn-join-random-zombie")?.classList.add("hidden");
@@ -966,9 +1048,11 @@ function mainLoop(ts) {
   stepLauncherLockOn(now, dt);
   stepGuildWar(now, dt);
 
-  if (!state.vehicleShieldOn && (state.speedKmh >= 7.5 || now < state.accelRunUntil)) state.moveState = "run";
-  else if (!state.vehicleShieldOn && (state.speedKmh >= 1.8 || now < state.movingUntil || now < state.accelMoveUntil)) state.moveState = "walk";
-  else state.moveState = "idle";
+  if (state.platform !== "pc") {
+    if (!state.vehicleShieldOn && (state.speedKmh >= 7.5 || now < state.accelRunUntil)) state.moveState = "run";
+    else if (!state.vehicleShieldOn && (state.speedKmh >= 1.8 || now < state.movingUntil || now < state.accelMoveUntil)) state.moveState = "walk";
+    else state.moveState = "idle";
+  }
 
   state.spreadDeg = Math.max(w.spread, state.spreadDeg - dt * 3.8);
   const targetMoveMult = state.moveState === "run" ? 1.58 : (state.moveState === "walk" ? 1.34 : 1.0);
@@ -1095,6 +1179,37 @@ function triggerPrimaryContextInteract() {
       actions.push({ label: (el.textContent || fallbackLabel).trim(), run: () => el.click() });
     }
   };
+
+  // V12 PC 專屬實體互動（下車、上路邊載具、搭路邊計程車、進車站／進機場）
+  if (state.platform === "pc" && now >= (state.deadUntil || 0)) {
+    if (state.pcVehicleKind) {
+      actions.push({ label: `下車並停放「${state.pcVehicleKind.toUpperCase()}」於路邊`, run: () => dismountPcVehicle(false) });
+    } else {
+      if (state.pcParkedVehicle) {
+        const pv = state.pcParkedVehicle;
+        const d = distMeters(state.lat, state.lng, pv.lat, pv.lng);
+        if (d <= VEHICLE_BOARD_RANGE_M) {
+          actions.push({ label: `上車駕駛「${pv.name || pv.kind}」(${d.toFixed(1)}m)`, run: () => startPcVehicleBoarding("vehicle") });
+        }
+      }
+      if (state.pcTaxi) {
+        const tx = state.pcTaxi;
+        const d = distMeters(state.lat, state.lng, tx.lat, tx.lng);
+        if (d <= VEHICLE_BOARD_RANGE_M) {
+          actions.push({ label: `搭上台灣小黃計程車 (${d.toFixed(1)}m · 開啟目的地地圖)`, run: () => startPcVehicleBoarding("taxi") });
+        }
+      }
+      const nearTra = getNearestTrainStation(state.lat, state.lng);
+      if (nearTra.inRange) {
+        actions.push({ label: `進入「${nearTra.station.name}」購票搭火車 (${Math.round(nearTra.distM)}m)`, run: () => openTransitModal("train") });
+      }
+      const nearAir = getNearestAirport(state.lat, state.lng);
+      if (nearAir.inRange) {
+        actions.push({ label: `進入「${nearAir.airport.name}」辦理登機 (${Math.round(nearAir.distM)}m)`, run: () => openTransitModal("flight") });
+      }
+    }
+  }
+
   addBtnAction("btn-pvp-floor-sync", "對齊樓層誤差");
   if (!isCustomRoomActive(state)) {
     const busyInActivity = isAnyMissionOrDungeonActive(state, now);
@@ -1136,6 +1251,8 @@ function triggerPrimaryContextInteract() {
   if (actions.length === 0) return;
   if (actions.length === 1) { actions[0].run(); return; }
 
+  // 多於一個互動選項時自動釋放滑鼠游標供點選
+  releasePcPointerLock();
   const modal = $("modal-calib");
   const titleEl = modal?.querySelector(".modal-head h3");
   const list = $("calib-list");
@@ -1841,6 +1958,8 @@ async function boot() {
     now: nowMs,
     showToast,
     playTone,
+    openModal,
+    closeAllModals,
     updateHudDom,
     syncSelf,
     captureAcLedger,
@@ -1855,9 +1974,19 @@ async function boot() {
       startWeaponEquip(w, false); playReloadStage("equip");
       syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
     },
+    useSupplyItem: (itemId) => triggerSupplyAction(itemId),
+    useGasFilter: () => useGasFilterCanister(),
+    equipThrowable: (type) => equipThrowable(type),
+    cancelThrowable: () => {
+      if (!state.heldThrowable) return;
+      state.heldThrowable = null; state.fragEquipped = false;
+      startWeaponEquip(getCurrentWeapon(), true); syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
+    },
     openBagModal: () => openBagModal("bag"),
     openMapModal: () => { if (isTacMapOpen()) closeTacMap(); else { syncDungeonMapPins(); openTacMap(); } },
-    openTransitModal: (tab) => { openModal("modal-transit"); openTransitModal(tab || "taxi"); },
+    closeMapModal: () => { if (isTacMapOpen()) closeTacMap(); },
+    openTransitModal: (tab) => openTransitModal(tab || "taxi"),
+    openTaxiMapPicker: () => openTaxiDestinationMapModal(),
     openGuildModal: () => openGuildModal(),
     openShopPtsTab: () => openShopModal("pts"),
     triggerInteract: triggerPrimaryContextInteract,
@@ -1868,6 +1997,8 @@ async function boot() {
     now: nowMs,
     showToast,
     playTone,
+    openModal,
+    closeAllModals,
     updateHudDom,
     syncSelf,
     captureAcLedger,
