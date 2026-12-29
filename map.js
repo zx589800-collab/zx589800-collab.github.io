@@ -1,19 +1,19 @@
 // ==========================================================
 // GLOBAL AR HUNT V11.5 (獨立戰術地圖模組 map.js)
 // 1. 區分喪屍據點感染等級：26 處固定據點標示「重度感染·PvPvE」，12H 1.5km 隨機據點標示「輕度感染·合作 PvE」
-// 2. 全面移除系統 Emoji，改採 pixel_icons.js?v=11.5 繪製原創像素圖示並對動態名稱進行 escHtml 防護
+// 2. 全面移除系統 Emoji，改採 pixel_icons.js?v=12.0 繪製原創像素圖示並對動態名稱進行 escHtml 防護
 // 3. 完整保留自訂對戰房位面隔離與圓形範圍圈、OSM 建物樓層標記、國家視野、視窗拖曳補抓多邊形與 8 秒事件氣泡
 // ==========================================================
-import { clamp, escHtml } from "./utils.js?v=11.5";
+import { clamp, escHtml } from "./utils.js?v=12.0";
 import {
   getV9SceneEntities, getActiveExtractionPoint, getExtractionCycleInfo,
   isPointInPolygon, INTERACT_RANGE_EXTRACT_M, refreshViewportPolygons,
-} from "./dungeon.js?v=11.5";
+} from "./dungeon.js?v=12.0";
 import {
   getCachedBuildings, subscribeBuildingsUpdated, refreshNearbyBuildings,
-} from "./buildings.js?v=11.5";
-import { getCountryFlag } from "./geo_region.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+} from "./buildings.js?v=12.0";
+import { getCountryFlag } from "./geo_region.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 const TILE_URLS = {
   dark: {
@@ -851,6 +851,51 @@ export function updateTacMap(state, force = false) {
       rm.centerLng,
       `${pxIconHtml("sword", 13)} 對戰房 #${escHtml(rm.code || state.customRoomId)} (${modeLbl}) · 半徑 ${maxR}m · 距中心 ${dCenter}m`
     );
+  }
+
+  // -0.5) V12-B 工會據點戰作戰圈、外圍節點、主核心、防禦工事與 15 秒指揮官光柱信標
+  const gw = state?.guildWarState;
+  if (!inCustomRoom && state?.guildWarId && gw && gw.phase !== "ended" && Number.isFinite(gw.centerLat) && Number.isFinite(gw.centerLng)) {
+    L.circle([gw.centerLat, gw.centerLng], {
+      radius: Number(gw.radiusM || 110),
+      color: "#facc15",
+      weight: 2.5,
+      dashArray: "7 5",
+      fillColor: "#facc15",
+      fillOpacity: 0.08,
+      interactive: false,
+    }).addTo(entityGroup);
+    (gw.nodes || []).forEach((nd) => {
+      if (!nd) return;
+      const nMk = L.circleMarker([nd.lat, nd.lng], {
+        radius: 6, color: "#0f172a", weight: 1.8,
+        fillColor: nd.captured ? "#4ade80" : "#facc15", fillOpacity: 0.95,
+      }).addTo(entityGroup);
+      bindClickTip(nMk, nd.lat, nd.lng, `${pxIconHtml("flag", 12)} ${escHtml(nd.label)} · ${nd.captured ? "已佔領" : `${Math.round(nd.capturePct || 0)}%`}`);
+    });
+    if (gw.core) {
+      const cMk = L.circleMarker([gw.core.lat, gw.core.lng], {
+        radius: 7.5, color: "#ffffff", weight: 2,
+        fillColor: gw.core.shieldBroken ? "#ef4444" : "#38bdf8", fillOpacity: 0.96,
+      }).addTo(entityGroup);
+      bindClickTip(cMk, gw.core.lat, gw.core.lng, `${pxIconHtml("fortress", 13)} ${escHtml(gw.core.label)} · ${gw.core.shieldBroken ? "護盾破除" : "護盾保護中"}`);
+    }
+    (gw.structures || []).forEach((s) => {
+      if (!s || s.hp <= 0) return;
+      if (s.kind === "mine" && s.ownerSide !== gw.side) return;
+      L.circleMarker([s.lat, s.lng], {
+        radius: 4.5, color: "#0f172a", weight: 1.2,
+        fillColor: s.ownerSide === "defender" ? "#38bdf8" : "#ef4444", fillOpacity: 0.9,
+      }).addTo(entityGroup);
+    });
+    (gw.beacons || []).forEach((bc) => {
+      if (!bc || now >= bc.expiresAt) return;
+      const bMk = L.circleMarker([bc.lat, bc.lng], {
+        radius: 7, color: "#ffffff", weight: 2,
+        fillColor: bc.color || "#facc15", fillOpacity: 0.92,
+      }).addTo(entityGroup);
+      bindClickTip(bMk, bc.lat, bc.lng, `${pxIconHtml("sparkle", 12)} 指揮信標：${escHtml(bc.label)} (${escHtml(bc.byName)})`);
+    });
   }
 
   // 0) 突圍模式：每 10 分鐘輪換的公園內動態撤出口標示（對戰房內停用）
