@@ -13,7 +13,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
        crossorigin="anonymous"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=12.1" />
+  <link rel="stylesheet" href="style.css?v=12.2" />
   <link rel="manifest" href="manifest.json?v=12.0" />
   <link rel="icon" type="image/png" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-192.png" />
@@ -244,6 +244,9 @@
       <button id="btn-pc-vehicle" type="button" class="dg-exit-btn" style="background:rgba(14,116,144,0.85);">載具 [V]</button>
       <button id="btn-pc-transit" type="button" class="dg-exit-btn" style="background:rgba(37,99,235,0.85);">交通 [T]</button>
     </div>
+    <!-- V12 PC 滑鼠瞄準鎖定提示與 Q/E 戰術輪盤 -->
+    <div id="pc-pointer-hint" class="pc-pointer-hint hidden">點擊戰場畫面鎖定滑鼠瞄準 · 左鍵射擊 / 右鍵開鏡 · [Q] 補給輪盤 / [E] 投擲輪盤 · [F] 互動 · [C] 載具視角 · [Esc] 顯示游標</div>
+    <div id="pc-wheel-overlay" class="pc-wheel-overlay hidden" aria-hidden="true"></div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
 
     <!-- 副本倒地觀戰列（等待 30 秒施打復活針；移動超過 15m 判定退出副本） -->
@@ -318,6 +321,14 @@
               <div class="armor-track">
                 <div id="hud-armor-fill" class="armor-fill"></div>
                 <span id="hud-armor-num" class="armor-num bar-in-val">200/200</span>
+              </div>
+            </div>
+            <!-- V12：PC 奔跑耐力能量條 -->
+            <div id="hud-stamina-row" class="stamina-bare-row hidden" title="奔跑耐力能量條（按住 Shift 衝刺消耗，歸零將短暫疲勞恢復）">
+              <span class="bar-lbl">Sta</span>
+              <div class="stamina-track">
+                <div id="hud-stamina-fill" class="stamina-fill"></div>
+                <span id="hud-stamina-num" class="stamina-num bar-in-val">100%</span>
               </div>
             </div>
             <!-- VR 模式專屬濾毒罐量條（緊鄰 Arm 下方，自動隨左右眼鏡像同步；非喪屍模式隱藏） -->
@@ -1315,6 +1326,40 @@
         <button type="button" class="modal-close" data-close="1">✕</button>
       </div>
       <div id="pc-vehicle-body" class="modal-body"></div>
+    </div>
+
+    <!-- V12 PC 首次部署／死亡復活降落地圖挑選彈窗 -->
+    <div id="modal-pc-spawn-map" class="modal hidden" style="max-width:680px;">
+      <div class="modal-head">
+        <h3 id="pc-spawn-map-title"><span data-px="map" data-px-size="16"></span> 選擇 PC 部署降落地點</h3>
+        <button type="button" class="modal-close" data-close="1">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="pc-spawn-map-sub" class="muted" style="font-size:11.5px;margin-bottom:6px;">點擊地圖上任意位置作為降落地點（未死亡前登出將保留於原處）</div>
+        <div id="pc-spawn-presets" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;"></div>
+        <div id="pc-spawn-leaflet" class="pc-picker-leaflet"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap;">
+          <span id="pc-spawn-coord" class="muted" style="font-size:11px;">已選座標：--</span>
+          <button type="button" id="btn-pc-spawn-confirm" class="btn-primary">確認降落於此處</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- V12 PC 路邊計程車縣市目的地自由點選地圖彈窗 -->
+    <div id="modal-taxi-map" class="modal hidden" style="max-width:680px;">
+      <div class="modal-head">
+        <h3 id="taxi-map-title"><span data-px="taxi" data-px-size="16"></span> 計程車導航 · 點擊目的地</h3>
+        <button type="button" class="modal-close" data-close="1">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="taxi-map-info" class="stats-box" style="margin:0 0 6px 0;font-size:11.5px;">請點擊藍色圓圈內任意地點作為下車點</div>
+        <div id="taxi-map-quick" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;"></div>
+        <div id="taxi-dest-leaflet" class="pc-picker-leaflet"></div>
+        <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:8px;">
+          <button type="button" class="btn-secondary" data-close="1">取消下車</button>
+          <button type="button" id="btn-taxi-map-go" class="btn-primary" disabled>請先點擊地圖選擇目的地</button>
+        </div>
+      </div>
     </div>
   </div>
 
