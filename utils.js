@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 共用 DOM 工具、數學／地理座標計算、時間格式化與 8 方向插值工具 (utils.js)
+// GLOBAL AR HUNT V12 - 共用 DOM 工具、數學／地理座標計算、時間格式化與 8 方向插值工具 (utils.js)
 // 1. 版本對齊 V11.5，強化地理距離、座標偏移、爆炸衰減與時間格式化之非有限數值／極端邊界防呆
 // 2. 完整保留全部 19 項共用匯出介面，確保全專案模組零相容斷裂
 // ==========================================================
@@ -118,4 +118,19 @@ export function fmtDuration(ms) {
 
 export function cardinal(deg) {
   return ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(normDeg(deg) / 45) % 8];
+}
+
+// V12-C 方案二：帳號資產 100% 共用，但手機 AR 與 PC 模擬排行榜戰績依遊玩平台分開累計
+export function addPlatformRankStats(st, deltaPts = 0, deltaKills = 0) {
+  if (!st || st.devTestMode) return;
+  const dp = Math.max(0, Math.floor(Number(deltaPts) || 0));
+  const dk = Math.max(0, Math.floor(Number(deltaKills) || 0));
+  if (!dp && !dk) return;
+  if (st.platform === "pc") {
+    if (dp > 0) st.pcPoints = Math.max(0, Math.floor(Number(st.pcPoints || 0))) + dp;
+    if (dk > 0) st.pcKills = Math.max(0, Math.floor(Number(st.pcKills || 0))) + dk;
+  } else {
+    if (dp > 0) st.mobilePoints = Math.max(0, Math.floor(Number(st.mobilePoints || 0))) + dp;
+    if (dk > 0) st.mobileKills = Math.max(0, Math.floor(Number(st.mobileKills || 0))) + dk;
+  }
 }
