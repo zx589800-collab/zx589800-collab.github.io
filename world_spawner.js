@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 都市鋪裝道路物資生成、防篡改帳本整合、地理分區與排行榜模組 (world_spawner.js)
+// GLOBAL AR HUNT V12 - 都市鋪裝道路物資生成、防篡改帳本整合、地理分區與排行榜模組 (world_spawner.js)
 // 1. 自 game.js 拆出世界地圖物資與地理分區邏輯，降低主控體積並消除冗餘
 // 2. 醫療包改採都市網格＋已驗證鋪裝道路生成 ({ requireRoad: true })，排除海域／河湖／山區／軍事區，不在登入瞬間於玩家身旁盲刷
 // 3. 整合 anticheat.js?v=12.0（防作弊鎖槍／伺服器對時）與防篡改經濟帳本 (captureAcLedger / verifyAntiTamperIntegrity)
@@ -311,21 +311,31 @@ export async function loadAndRenderRankModal(scope = "global", platformFilter = 
   if (list) list.innerHTML = `<p class="muted" style="text-align:center;padding:18px 0;">${escHtml(t("rankLoading"))}</p>`;
 
   const now = nowMs();
-  const cached = rankCache.get(currentRankScope);
+  const cacheKey = `${currentRankScope}:${currentRankPlatform}`;
+  const cached = rankCache.get(cacheKey);
   let allRows = null;
 
   if (cached && (now - cached.ts) < 60000) {
     allRows = cached.rows;
   } else {
     const mapByUid = new Map();
-    const putRow = (uid, name, kills, pts, countryCode, continent, self, dead, isGoogle, guildName = "", guildIcon = "", platform = "mobile") => {
+    const putRow = (uid, name, kills, pts, countryCode, continent, self, dead, isGoogle, guildName = "", guildIcon = "", platform = "mobile", mobilePts = null, mobileKills = null, pcPts = null, pcKills = null) => {
       if (!uid) return;
+      const totPts = Math.max(0, Number(pts || 0));
+      const totKills = Math.max(0, Number(kills || 0));
+      const plat = platform === "pc" ? "pc" : "mobile";
+      const hasSplit = (mobilePts != null) || (pcPts != null) || (mobileKills != null) || (pcKills != null);
+      const mPts = mobilePts != null ? Math.max(0, Number(mobilePts || 0)) : (!hasSplit && plat !== "pc" ? totPts : 0);
+      const mKills = mobileKills != null ? Math.max(0, Number(mobileKills || 0)) : (!hasSplit && plat !== "pc" ? totKills : 0);
+      const pPts = Math.max(0, Number(pcPts || 0));
+      const pKills = Math.max(0, Number(pcKills || 0));
       mapByUid.set(uid, {
-        uid, name: name || "特勤", kills: Number(kills || 0), pts: Number(pts || 0),
+        uid, name: name || "特勤", kills: totKills, pts: totPts,
+        mobilePts: mPts, mobileKills: mKills, pcPts: pPts, pcKills: pKills,
         countryCode: String(countryCode || ""), continent: String(continent || ""),
         self: Boolean(self), dead: Boolean(dead), isGoogle: Boolean(isGoogle),
         guildName: String(guildName || "").trim(), guildIcon: String(guildIcon || "").trim(),
-        platform: platform === "pc" ? "pc" : "mobile",
+        platform: plat,
       });
     };
 
@@ -333,7 +343,8 @@ export async function loadAndRenderRankModal(scope = "global", platformFilter = 
       putRow(
         state.uid, state.codename, state.kills, state.points, state.countryCode, state.continent,
         true, state.manualRevivePending || now < (state.deadUntil || 0), Boolean(state.isGoogle || state.boundCodename),
-        state.guildName, state.guildIcon, state.platform
+        state.guildName, state.guildIcon, state.platform,
+        state.mobilePoints, state.mobileKills, state.pcPoints, state.pcKills
       );
     }
     state.enemies.forEach((e) => {
@@ -341,22 +352,14 @@ export async function loadAndRenderRankModal(scope = "global", platformFilter = 
       putRow(
         e.uid, e.codename, e.kills, e.points, e.countryCode, e.continent,
         false, (e.deadUntil || 0) > now || (e.hp ?? 100) <= 0, Boolean(e.isGoogle || e.boundCodename),
-        e.guildName, e.guildIcon, e.platform
+        e.guildName, e.guildIcon, e.platform,
+        e.mobilePoints, e.mobileKills, e.pcPoints, e.pcKills
       );
     });
 
     if (db && fb?.collection && fb?.getDocs) {
-      try {
-        let q;
-        if (currentRankScope === "global" && fb.orderBy && fb.limit) {
-          q = fb.query(fb.collection(db, "players"), fb.orderBy("points", "desc"), fb.limit(60));
-        } else if (fb.where) {
-          q = fb.query(fb.collection(db, "players"), fb.where("continent", "==", currentRankScope));
-        } else {
-          q = fb.collection(db, "players");
-        }
-        const snap = await fb.getDocs(q);
-        snap.forEach((docSnap) => {
+      const ingestSnap = (snap) => {
+        snap?.forEach?.((docSnap) => {
           const d = docSnap.data();
           if (!d || !d.uid) return;
           if (currentRankScope !== "global" && d.continent !== currentRankScope) return;
@@ -369,25 +372,63 @@ export async function loadAndRenderRankModal(scope = "global", platformFilter = 
             d.uid, d.codename, d.kills, d.points, d.countryCode, d.continent,
             d.uid === state.uid,
             Boolean(isLiveOnline && ((d.deadUntil || 0) > now || (d.hp ?? 100) <= 0)),
-            isGoogleAcct, d.guildName, d.guildIcon, d.platform
+            isGoogleAcct, d.guildName, d.guildIcon, d.platform,
+            d.mobilePoints, d.mobileKills, d.pcPoints, d.pcKills
           );
         });
+      };
+      try {
+        let q;
+        if (currentRankScope === "global" && fb.orderBy && fb.limit) {
+          q = fb.query(fb.collection(db, "players"), fb.orderBy("points", "desc"), fb.limit(60));
+        } else if (fb.where) {
+          q = fb.query(fb.collection(db, "players"), fb.where("continent", "==", currentRankScope));
+        } else {
+          q = fb.collection(db, "players");
+        }
+        ingestSnap(await fb.getDocs(q));
       } catch (_) {}
+
+      if (currentRankScope === "global" && fb.orderBy && fb.limit && (currentRankPlatform === "pc" || currentRankPlatform === "mobile")) {
+        const orderField = currentRankPlatform === "pc" ? "pcPoints" : "mobilePoints";
+        try {
+          const pq = fb.query(fb.collection(db, "players"), fb.orderBy(orderField, "desc"), fb.limit(40));
+          ingestSnap(await fb.getDocs(pq));
+        } catch (_) {}
+      }
     }
 
-    allRows = Array.from(mapByUid.values())
-      .sort((a, b) => (b.pts - a.pts) || (b.kills - a.kills));
-    rankCache.set(currentRankScope, { ts: now, rows: allRows });
+    allRows = Array.from(mapByUid.values());
+    rankCache.set(cacheKey, { ts: now, rows: allRows });
   }
 
-  const rows = (currentRankPlatform === "all"
-    ? allRows
-    : allRows.filter((r) => r.platform === currentRankPlatform)).slice(0, 30);
+  let rows;
+  if (currentRankPlatform === "mobile") {
+    rows = allRows
+      .filter((r) => r.mobilePts > 0 || r.mobileKills > 0 || (r.pcPts === 0 && r.pcKills === 0 && r.platform === "mobile"))
+      .map((r) => ({ ...r, showPts: r.mobilePts, showKills: r.mobileKills }))
+      .sort((a, b) => (b.showPts - a.showPts) || (b.showKills - a.showKills))
+      .slice(0, 30);
+  } else if (currentRankPlatform === "pc") {
+    rows = allRows
+      .filter((r) => r.pcPts > 0 || r.pcKills > 0 || r.platform === "pc")
+      .map((r) => ({ ...r, showPts: r.pcPts, showKills: r.pcKills }))
+      .sort((a, b) => (b.showPts - a.showPts) || (b.showKills - a.showKills))
+      .slice(0, 30);
+  } else {
+    rows = allRows
+      .map((r) => ({ ...r, showPts: r.pts, showKills: r.kills }))
+      .sort((a, b) => (b.showPts - a.showPts) || (b.showKills - a.showKills))
+      .slice(0, 30);
+  }
 
   const platLabel = currentRankPlatform === "pc" ? "PC 模擬" : (currentRankPlatform === "mobile" ? "手機實境" : "全平台");
+  const modeNote = currentRankPlatform === "all"
+    ? "資產與積分全平台共用"
+    : "僅計本平台戰績 · 帳號資產共通";
   if (infoEl) {
     const myRegionCode = String(state.countryCode || getCountryFlag(state.countryCode) || "--").toUpperCase();
-    infoEl.textContent = `${getContinentLabel(currentRankScope)} · ${platLabel} Top ${rows.length}（已過濾 30 天未登入遊客 · 本人 ${myRegionCode}）`;
+    infoEl.textContent = `${getContinentLabel(currentRankScope)} · ${platLabel} Top ${rows.length}（${modeNote} · 本人 ${myRegionCode}）`;
   }
   if (!list) return;
   if (!rows.length) {
@@ -402,9 +443,16 @@ export async function loadAndRenderRankModal(scope = "global", platformFilter = 
     const regionTag = r.countryCode
       ? `<span class="rank-region">[${escHtml(getCountryFlag(r.countryCode))}]</span>`
       : "";
-    const platTag = r.platform === "pc"
+    const hasBothPlatforms = r.mobilePts > 0 && r.pcPts > 0;
+    const platTag = currentRankPlatform === "pc"
       ? `<span class="rank-acct" style="background:rgba(56,189,248,0.22);color:#7dd3fc;">PC</span>`
-      : `<span class="rank-acct" style="background:rgba(34,197,94,0.18);color:#86efac;">AR</span>`;
+      : (currentRankPlatform === "mobile"
+        ? `<span class="rank-acct" style="background:rgba(34,197,94,0.18);color:#86efac;">AR</span>`
+        : (hasBothPlatforms
+          ? `<span class="rank-acct" style="background:rgba(168,85,247,0.22);color:#d8b4fe;">AR+PC</span>`
+          : (r.platform === "pc"
+            ? `<span class="rank-acct" style="background:rgba(56,189,248,0.22);color:#7dd3fc;">PC</span>`
+            : `<span class="rank-acct" style="background:rgba(34,197,94,0.18);color:#86efac;">AR</span>`)));
     const guildTag = r.guildName
       ? `<span class="rank-guild">${pxIconHtml(r.guildIcon || "guild", 10)}${escHtml(r.guildName)}</span>`
       : "";
@@ -425,7 +473,7 @@ export async function loadAndRenderRankModal(scope = "global", platformFilter = 
       + `<span class="rank-name">${escHtml(r.name)}</span>`
       + `${acctBadge}${deadTag}`
       + `</div>`
-      + `<div class="rank-right"><b class="rank-score">${r.pts} 分 · ${r.kills} 殺</b>${revBtn}</div>`
+      + `<div class="rank-right"><b class="rank-score">${Math.floor(r.showPts)} 分 · ${Math.floor(r.showKills)} 殺</b>${revBtn}</div>`
       + `</div>`;
   }).join("");
 
