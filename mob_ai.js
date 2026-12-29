@@ -1,14 +1,14 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 敵軍規格、生成、防貼臉走位、同層自爆判定與建築掩護 AI 模組 (mob_ai.js)
+// GLOBAL AR HUNT V12 - 敵軍規格、生成、防貼臉走位、同層自爆判定與建築掩護 AI 模組 (mob_ai.js)
 // 1. 全版本對齊 V11.5，掉落池圖示改採語意像素鍵 (px:*)，提示文字零 Emoji
 // 2. 全體敵軍補齊 lastAttackAt / nextHealAt 初始化與射程下限保護，確保近遠程兵種皆正常攻擊與顯示火光
 // 3. 修復 stepSpecialMobBehaviors 室內跨樓層自爆與連鎖殉爆漏洞，並加入座標有限性防呆
 // 4. 強化 deserializeMobs：協同隊友端自動從原型表還原飛行／低矮／隱匿／巨無霸／喪屍旗標與外觀種子，不增加同步流量
 // ==========================================================
-import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=11.5";
-import { generateAppearanceFromSeed } from "./sprites.js?v=11.5";
-import { isPointInPolygon } from "./parks_data.js?v=11.5";
-import { computeBuildingRearCoverPoint, isPointInsideAnyBuilding } from "./buildings.js?v=11.5";
+import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=12.0";
+import { generateAppearanceFromSeed } from "./sprites.js?v=12.0";
+import { isPointInPolygon } from "./parks_data.js?v=12.0";
+import { computeBuildingRearCoverPoint, isPointInsideAnyBuilding } from "./buildings.js?v=12.0";
 
 const MIN_MOB_STANDOFF_M = 3.8;
 const SUICIDE_STANDOFF_M = 3.2;
@@ -389,10 +389,10 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt, opts = null) {
   const defaultPref = isRangedZombie ? 15 : (mob.preferredRange || 18);
   const pref = Math.max(minStandoff + 1.2, Math.min(defaultPref, Math.max(minStandoff + 1.2, mob.range - 2)));
 
-  // 遠程單位採用「駐點射擊 (65%)／短暫側移換位 (35%)」節奏，不再一直後退或繞圈黏著玩家
+  // 遠程單位採用「駐點射擊 (82%)／短暫側移換位 (18%)」節奏，徹底避免黏著玩家移動
   if (!mob._holdUntil || now >= mob._holdUntil) {
-    mob._holdingGround = Math.random() < 0.65;
-    mob._holdUntil = now + (mob._holdingGround ? 2600 + Math.random() * 2000 : 1200 + Math.random() * 900);
+    mob._holdingGround = Math.random() < 0.82;
+    mob._holdUntil = now + (mob._holdingGround ? 3400 + Math.random() * 2600 : 1100 + Math.random() * 800);
   }
 
   if (nav.usingCover) {
