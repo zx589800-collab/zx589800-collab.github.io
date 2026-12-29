@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - AR 渲染、全 9 類真 3D 機瞄、喪屍毒霧／防毒面具疊層、樓道±1層視覺鎖定、像素圖示與去卡頓優化 (renderer.js)
+// GLOBAL AR HUNT V12 - AR 渲染、全 9 類真 3D 機瞄、喪屍毒霧／防毒面具疊層、樓道±1層視覺鎖定、像素圖示與去卡頓優化 (renderer.js)
 // 1. 全版本對齊 V11.5，全面以像素圖示 (pxIconHtml / pxIconCanvas) 取代 Emoji，DOM 按鈕附帶髒檢查防 60FPS 重建
 // 2. WebGL 3D 啟用時關閉假 2D 黑色機瞄圓筒 (drawIronSightAperture 僅留 2D 備援)，全面由全 9 類真 3D 槍械機瞄對齊＋微綠準星點呈現
 // 3. 每眼獨立渲染喪屍感染區毒霧與防毒面具護目鏡疊層 (drawGasMaskOverlay，VR 雙眼同步)，準心圓同步反映防毒面具散佈 +20% 並透傳 adsSpeedMult
@@ -2412,8 +2412,10 @@ export function renderArFrame({
       }
     } catch (_) {} finally { ctx.restore(); }
 
-    // I) VR 互動提示同步顯示於左右雙眼安全區內緣
-    drawWeatherOverlay2D(ctx, eyeClipW, ch, now, state.platform === "pc");
+    // I) PC 模式天氣 2D 覆蓋層與 VR 互動提示
+    if (state.platform === "pc") {
+      drawWeatherOverlay2D(ctx, eyeClipW, ch, now, true);
+    }
     if (vrMode && vrInteractLabels.length > 0) {
       ctx.save();
       const hintTxt = vrInteractLabels.length > 1
