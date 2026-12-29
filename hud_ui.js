@@ -64,6 +64,7 @@ let deps = {
   isProtectionActive: () => false,
   isManualUnlockableShield: () => false,
   getEffectiveRiotMaxHp: () => 300,
+  onPcModalsClosed: () => {},
 };
 
 let selectedDungeonSite = null;
@@ -171,7 +172,7 @@ export function openModal(id) {
   if (state.vrMode) syncVrRightEyeMirrors(nowMs(), true);
 }
 
-export function closeAllModals() {
+export function closeAllModals(opts = null) {
   if (getSpaceScanState().active) {
     stopSpaceScan360(false);
     pendingScanLaunch = null;
@@ -182,9 +183,13 @@ export function closeAllModals() {
   }
   const bd = $("modal-backdrop");
   if (!bd) return;
+  const wasOpen = !bd.classList.contains("hidden");
   bd.classList.add("hidden");
   bd.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
   if (state.vrMode) syncVrRightEyeMirrors(nowMs(), true);
+  if (wasOpen && state.platform === "pc" && state.inGame && !opts?.keepCursor && !isAnyModalOpen()) {
+    deps.onPcModalsClosed?.();
+  }
 }
 
 export function isAnyModalOpen() {
