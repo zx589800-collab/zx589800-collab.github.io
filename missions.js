@@ -2,12 +2,13 @@
 // GLOBAL AR HUNT V11.5 - 日／週任務（50/100 進度值獎勵）、10 大階梯成就與勳章被動系統 (missions.js)
 // 1. 日任務／週任務採「戰備進度值 (0~100)」，達 50 與 100 可領取階段寶箱；每日簽到置頂 (+500 戰爭信用 / +25 進度)
 // 2. 修復高階成就獎金 (25,000~150,000 幣) 領取後未同步防篡改帳本 (captureAcLedger) 導致誤判回滾的潛在 Bug
-// 3. 全面移除系統 Emoji，20 枚勳章、10 大成就與日／週任務全數改採 px:* 原創像素圖示鍵並由 pixel_icons.js?v=11.5 繪製
+// 3. 全面移除系統 Emoji，20 枚勳章、10 大成就與日／週任務全數改採 px:* 原創像素圖示鍵並由 pixel_icons.js?v=12.0 繪製
 // 4. 完整保留 10 階梯成就、20 枚被動勳章 (computeMedalPerks)、本機備份與所有既有匯出介面
 // ==========================================================
-import { $, escHtml } from "./utils.js?v=11.5";
-import { ensureDailyReset } from "./shop.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+import { $, escHtml } from "./utils.js?v=12.0";
+import { ensureDailyReset } from "./shop.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
+import { recordGuildMissionProgress } from "./guild.js?v=12.0";
 
 const TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const LOCAL_MISSIONS_KEY = "ar_missions_backup_v11";
@@ -214,6 +215,7 @@ export function recordMissionProgress(state, eventKey, amount = 1) {
 
   saveMissionsBackup(state);
   updateMissionBadgeDom(state);
+  recordGuildMissionProgress(state, eventKey, add);
 }
 
 export function hasClaimableMissionReward(state) {
