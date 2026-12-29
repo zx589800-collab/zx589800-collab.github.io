@@ -3,15 +3,15 @@
 // 1. 自 game.js 拆出所有 HUD DOM 更新、VR 雙眼同步鏡像、倉庫遊戲幣保險箱、復活針彈窗、嘲諷卡、360° 掃描與副本進場彈窗
 // 2. 新增 V11.5 血甲數值內嵌進度條與喪屍模式專屬濾毒罐量條（平時隱藏、直橫向位於武器列上方並自動讓位予戰術輪盤、VR 雙眼對齊 Arm 下方）
 // 3. 副本倒地遮罩即時顯示 30% 純遊戲幣廣告領回預估額度 (getDungeonDeathSalvageCoins)，徹底移除看廣告復活顯示
-// 4. 全面移除系統 Emoji，統一透過 pixel_icons.js?v=11.5 渲染原創像素圖示
+// 4. 全面移除系統 Emoji，統一透過 pixel_icons.js?v=12.0 渲染原創像素圖示
 // ==========================================================
 import {
   $, clamp, distMeters, fmtMMSS, fmtDuration, cardinal, escHtml,
-} from "./utils.js?v=11.5";
-import { playTone, playReloadStage, unlockAudio } from "./audio.js?v=11.5";
-import { updatePartyHud } from "./party.js?v=11.5";
-import { isTacMapOpen, closeTacMap } from "./map.js?v=11.5";
-import { getBuildingScanStatus } from "./buildings.js?v=11.5";
+} from "./utils.js?v=12.0";
+import { playTone, playReloadStage, unlockAudio } from "./audio.js?v=12.0";
+import { updatePartyHud } from "./party.js?v=12.0";
+import { isTacMapOpen, closeTacMap } from "./map.js?v=12.0";
+import { getBuildingScanStatus } from "./buildings.js?v=12.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, DUNGEON_MODES, SKIRMISH_DAILY_MAX, SKIRMISH_MAX_ROUNDS,
   ZOMBIE_DAILY_MAX, ZOMBIE_MAX_ROUNDS, FIXED_NEST_UNLOCK_KILLS,
@@ -22,37 +22,38 @@ import {
   getRequiredKeyMeta, getSiteStatus, canJoinActiveSlot, getModeReward,
   getDistanceToLargeParkBoundary, getExtractionCycleInfo, isNpcSafeModeActive,
   getActiveMissionTracker, getDungeonDeathSalvageCoins, getV9SceneEntities,
-} from "./dungeon.js?v=11.5";
+} from "./dungeon.js?v=12.0";
 import {
   isCustomRoomActive, isCustomRoomItemBanned, isCustomRoomWeaponBanned,
-} from "./custom_room.js?v=11.5";
-import { getMedalMeta, updateMissionBadgeDom } from "./missions.js?v=11.5";
+} from "./custom_room.js?v=12.0";
+import { getMedalMeta, updateMissionBadgeDom } from "./missions.js?v=12.0";
 import {
   REVIVE_SYRINGE_COOLDOWN_MS, REVIVE_SYRINGE_QUOTA_MAX,
   refillReviveSyringeFromBag, ensureDailyReset, getLootBagSummary, renderSupplyStrip,
-} from "./shop.js?v=11.5";
-import { setVrRenderOptions } from "./scene3d.js?v=11.5";
-import { getGamepadStatus } from "./gamepad.js?v=11.5";
-import { ensureQuickSupplies } from "./bag_ui.js?v=11.5";
-import { t, getContinentLabel } from "./i18n.js?v=11.5";
-import { getCountryFlag } from "./geo_region.js?v=11.5";
+} from "./shop.js?v=12.0";
+import { setVrRenderOptions } from "./scene3d.js?v=12.0";
+import { getGamepadStatus } from "./gamepad.js?v=12.0";
+import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
+import { t, getContinentLabel } from "./i18n.js?v=12.0";
+import { getCountryFlag } from "./geo_region.js?v=12.0";
 import {
   ACTIVE_WINDOW_MS, MAX_HP, MAX_ARMOR_HP, MAX_AC_VIOLATIONS,
   KILL_TAUNT_STICKERS, getTauntStickerMeta, isHeavyWeapon, isLauncherWeapon,
   state, nowMs, canUseIronSight, getSlotWeapon, getCurrentWeapon,
-} from "./state.js?v=11.5";
+} from "./state.js?v=12.0";
 import {
   syncAiModeUi, setSpaceFloorBounds, formatFloorLabel, detectEnvironmentSuggestion,
   startSpaceScan360, stopSpaceScan360, getSpaceScanState, applyAutoEnvMode,
   stopClothingScanPreview,
-} from "./vision_ai.js?v=11.5";
-import { switchCameraForVr } from "./sensors.js?v=11.5";
-import { captureAcLedger, getAcLockState } from "./world_spawner.js?v=11.5";
+} from "./vision_ai.js?v=12.0";
+import { switchCameraForVr } from "./sensors.js?v=12.0";
+import { captureAcLedger, getAcLockState } from "./world_spawner.js?v=12.0";
 import {
   getCurrentZoom, startWeaponEquip, syncDistanceWheelPanel,
   triggerSupplyAction, equipThrowable, syncSelf,
-} from "./combat_pvp.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+} from "./combat_pvp.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
+import { formatWeatherHudTag } from "./weather_sky.js?v=12.0";
 
 const VR_HUD_POS_KEY = "ar_vr_hud_pos_v11";
 
@@ -618,7 +619,11 @@ export function showDeathTauntCard(tauntInfo) {
     }
   }
   if ($("death-taunt-killer")) {
-    $("death-taunt-killer").textContent = `${tauntInfo.killerName || "敵方特勤"}${tauntInfo.weaponName ? ` · ${tauntInfo.weaponName}` : ""}`;
+    const gHtml = tauntInfo.guildName
+      ? `<span class="rank-guild" style="margin-right:4px;vertical-align:middle;">${pxIconHtml(iconKey(tauntInfo.guildIcon, "guild"), 10)}${escHtml(tauntInfo.guildName)}</span>`
+      : "";
+    const kTxt = `${escHtml(tauntInfo.killerName || "敵方特勤")}${tauntInfo.weaponName ? ` · ${escHtml(tauntInfo.weaponName)}` : ""}`;
+    $("death-taunt-killer").innerHTML = `${gHtml}${kTxt}`;
   }
   if ($("death-taunt-text")) $("death-taunt-text").textContent = String(tauntInfo.text || stMeta.label).slice(0, 16);
   card.classList.remove("hidden");
@@ -1209,7 +1214,26 @@ export function updateHudDom() {
     }
   }
 
-  if ($("hud-gps")) $("hud-gps").textContent = state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內";
+  if ($("hud-gps")) {
+    $("hud-gps").textContent = state.platform === "pc"
+      ? (state.pcVehicleKind === "heli" ? `PC 高空 ${Math.round(state.altitudeM || 0)}m` : `PC 1:1 街道`)
+      : (state.hasGps ? `GPS ±${Math.round(state.accuracy)}m` : "GPS 室內");
+  }
+  const pcStrip = $("pc-hud-strip");
+  if (pcStrip) {
+    pcStrip.classList.toggle("hidden", state.platform !== "pc");
+    if (state.platform === "pc") {
+      const wTag = formatWeatherHudTag();
+      state.weatherHudText = wTag;
+      if ($("hud-weather-tag")) {
+        const altTxt = state.pcVehicleKind === "heli" ? ` · 高度 ${Math.round(state.altitudeM || 0)}m` : "";
+        $("hud-weather-tag").textContent = `${wTag}${altTxt}`;
+      }
+      if ($("btn-pc-vehicle")) {
+        $("btn-pc-vehicle").textContent = state.pcVehicleKind ? `載具(${state.pcVehicleKind.toUpperCase()}) [V]` : "載具 [V]";
+      }
+    }
+  }
   if ($("hud-heading")) $("hud-heading").textContent = `${String(Math.round(state.heading)).padStart(3, "0")}° ${cardinal(state.heading)} · ${Math.round(state.pitch)}°`;
   if ($("hud-online")) {
     if (inCustomRoom) {
@@ -1223,18 +1247,42 @@ export function updateHudDom() {
 
   const crBtn = $("btn-custom-room");
   if (crBtn) {
-    crBtn.classList.toggle("hidden", Boolean(state.inDungeon));
-    crBtn.innerHTML = `${pxIconHtml("sword", 14)} ${inCustomRoom ? `房 #${escHtml(state.customRoomId)}` : "對戰房"}`;
+    crBtn.disabled = Boolean(state.inDungeon);
+    if ($("cr-menu-title")) $("cr-menu-title").textContent = inCustomRoom ? `房 #${state.customRoomId}` : "對戰房";
+    if ($("cr-menu-sub")) {
+      $("cr-menu-sub").textContent = state.inDungeon
+        ? "副本進行中無法進入對戰房"
+        : (inCustomRoom ? "點擊查看目前對戰房狀態" : "4 碼獨立位面 · FFA／紅藍對抗");
+    }
   }
 
   const skBtn = $("btn-skirmish");
   if (skBtn) {
     const quickActive = isSkirmishActive() || isZombieHordeActive();
-    skBtn.classList.toggle("hidden", Boolean(state.inDungeon || inCustomRoom));
     skBtn.classList.remove("exhausted");
     skBtn.disabled = quickActive || Boolean(state.inDungeon || inCustomRoom);
-    skBtn.innerHTML = `${pxIconHtml("bolt", 14)} ${quickActive ? "快速戰鬥中" : "快速戰鬥"}`;
+    if ($("skirmish-menu-title")) $("skirmish-menu-title").textContent = quickActive ? "快速戰鬥中" : "快速戰鬥";
+    if ($("skirmish-menu-sub")) {
+      $("skirmish-menu-sub").textContent = state.inDungeon
+        ? "副本進行中不可重複開啟"
+        : (inCustomRoom ? "對戰房內不可開啟快速戰鬥" : "單人進場 · 遭遇戰／喪屍圍城 3 輪");
+    }
   }
+
+  const gMenuSub = $("guild-menu-sub");
+  if (gMenuSub) {
+    if (state.guildId && state.guildName) {
+      const gLv = Math.max(1, Number(state.guildData?.level || 1));
+      const gBonds = Math.max(0, Math.floor(Number(state.guildData?.bonds || 0)));
+      gMenuSub.textContent = `[Lv.${gLv}] ${state.guildName} · ${gBonds} 債券`;
+    } else {
+      const hearts = Math.max(0, Math.floor(Number(state.guildHearts || 0)));
+      gMenuSub.textContent = hearts > 0 ? `持有工會之心 x${hearts} · 可建立工會` : "尚未加入工會 · 建立／加入";
+    }
+  }
+  const hasGuildAlert = Boolean(deps.hasGuildNotification?.());
+  $("guild-menu-badge")?.classList.toggle("hidden", !hasGuildAlert);
+  $("menu-badge")?.classList.toggle("hidden", !hasGuildAlert);
 
   const syrCtxBtn = $("btn-open-revive-syringe");
   if (syrCtxBtn) {
