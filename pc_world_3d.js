@@ -9,21 +9,21 @@
 // 4. 直升機高空 (altitudeM > 20m) 自動切換雙層外圍 Zoom 15 廣域圖磚，保留高空鳥瞰視野
 // ==========================================================
 import { THREE, isScene3DReady, getScene3D, getVoxelMaterial, geoToWorldPos } from "./scene3d.js?v=12.0";
-import { getCachedBuildings, refreshNearbyBuildings } from "./buildings.js?v=12.0";
+import { getCachedBuildings, getCachedRoads, refreshNearbyBuildings } from "./buildings.js?v=12.0";
 import { getCurrentWeatherState, applyWeatherToScene3D } from "./weather_sky.js?v=12.0";
 import { distMeters, clamp } from "./utils.js?v=12.0";
 
 const METERS_PER_DEG_LAT = 111320;
 const EYE_HEIGHT_M = 1.55;
 const TILE_CONCURRENCY_MAX = 4;
-const TILE_CACHE_DB = "ar_hunt_pc_tiles_v12_v2";
+const TILE_CACHE_DB = "ar_hunt_pc_tiles_v12_v3";
 const TILE_CACHE_STORE = "tiles";
 const TILE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const FLOATING_ORIGIN_RESET_M = 200;
 
-// 可替換底圖圖磚設定層（未來切換商用地圖只需改此處，零業務邏輯變動）
+// 可替換高空底圖圖磚設定層（僅直升機高空 >20m 疊加外圍鳥瞰圖磚）
 export const TILE_SOURCE_CONFIG = {
-  primary: (z, x, y) => `https://a.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`,
+  primary: (z, x, y) => `https://a.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png`,
   fallback: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
 };
 
@@ -97,54 +97,111 @@ function getTaiwanFacadeTexture(styleIdx, isNight) {
   return tex;
 }
 
-// ── 戰術街道柏油底圖貼圖（圖磚載入中／斷網時即時呈現清晰街道與雙黃線）──
-let fallbackGridTex = null;
-function getFallbackGridTexture() {
-  if (fallbackGridTex) return fallbackGridTex;
+// ── 啞光都市混凝土鋪面底圖（徹底取代發白平面圖磚，讓暗灰柏油馬路與人行道清晰跳出）──
+const urbanBaseTexCache = new Map();
+function getUrbanBaseTexture(isNight) {
+  const key = isNight ? "n" : "d";
+  if (urbanBaseTexCache.has(key)) return urbanBaseTexCache.get(key);
   const c = document.createElement("canvas");
   c.width = 256;
   c.height = 256;
   const g = c.getContext("2d");
-  // 人行道與都市街廓底色
-  g.fillStyle = "#4b5563";
+  g.fillStyle = isNight ? "#2a323d" : "#6c7684";
   g.fillRect(0, 0, 256, 256);
-  // 街廓綠地與鋪面細格
-  g.fillStyle = "#3f5a45";
-  g.fillRect(14, 14, 82, 82);
-  g.fillRect(160, 14, 82, 82);
-  g.fillRect(14, 160, 82, 82);
-  g.fillRect(160, 160, 82, 82);
-  g.strokeStyle = "rgba(226,232,240,0.16)";
+  // 細微人行道混凝土方塊接縫與顆粒雜點
+  g.strokeStyle = isNight ? "rgba(15,23,42,0.38)" : "rgba(51,65,85,0.22)";
   g.lineWidth = 2;
-  g.strokeRect(10, 10, 90, 90);
-  g.strokeRect(156, 10, 90, 90);
-  g.strokeRect(10, 156, 90, 90);
-  g.strokeRect(156, 156, 90, 90);
-  // 十字柏油道路
-  g.fillStyle = "#2b323c";
-  g.fillRect(104, 0, 48, 256);
-  g.fillRect(0, 104, 256, 48);
-  // 雙黃線
-  g.fillStyle = "#facc15";
-  g.fillRect(125, 0, 2, 98); g.fillRect(129, 0, 2, 98);
-  g.fillRect(125, 158, 2, 98); g.fillRect(129, 158, 2, 98);
-  g.fillRect(0, 125, 98, 2); g.fillRect(0, 129, 98, 2);
-  g.fillRect(158, 125, 98, 2); g.fillRect(158, 129, 98, 2);
-  // 白色斑馬線
-  g.fillStyle = "rgba(241,245,249,0.82)";
-  for (let k = 108; k <= 144; k += 8) {
-    g.fillRect(k, 96, 4, 10);
-    g.fillRect(k, 150, 4, 10);
-    g.fillRect(96, k, 10, 4);
-    g.fillRect(150, k, 10, 4);
+  for (let i = 0; i <= 256; i += 32) {
+    g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 256); g.stroke();
+    g.beginPath(); g.moveTo(0, i); g.lineTo(256, i); g.stroke();
   }
-  fallbackGridTex = new THREE.CanvasTexture(c);
-  fallbackGridTex.colorSpace = THREE.SRGBColorSpace;
-  fallbackGridTex.magFilter = THREE.NearestFilter;
-  return fallbackGridTex;
+  for (let k = 0; k < 180; k++) {
+    const x = (k * 73) % 256;
+    const y = (k * 137) % 256;
+    g.fillStyle = (k % 2 === 0)
+      ? (isNight ? "rgba(148,163,184,0.06)" : "rgba(255,255,255,0.07)")
+      : "rgba(15,23,42,0.08)";
+    g.fillRect(x, y, 4, 4);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(95, 95);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  urbanBaseTexCache.set(key, tex);
+  return tex;
 }
 
-// ── IndexedDB 7 天圖磚快取＋並發上限 4＋雙來源回退下載佇列 ──
+// ── 寫實低模柏油道路貼圖（深灰瀝青＋雙黃中線＋白虛線車道＋白色路肩線）──
+const asphaltTexCache = new Map();
+function getAsphaltRoadTexture(hasCenterline, isWide, isNight) {
+  const key = `${hasCenterline ? 1 : 0}_${isWide ? 1 : 0}_${isNight ? "n" : "d"}`;
+  if (asphaltTexCache.has(key)) return asphaltTexCache.get(key);
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const g = c.getContext("2d");
+  // 深灰瀝青基底
+  g.fillStyle = isNight ? "#1b212a" : "#2d343f";
+  g.fillRect(0, 0, 256, 256);
+  // 輪胎行駛磨耗暗帶與顆粒感
+  g.fillStyle = isNight ? "rgba(0,0,0,0.18)" : "rgba(15,23,42,0.12)";
+  g.fillRect(42, 0, 44, 256);
+  g.fillRect(170, 0, 44, 256);
+  for (let i = 0; i < 240; i++) {
+    const px = (i * 53) % 256;
+    const py = (i * 97) % 256;
+    g.fillStyle = (i % 3 === 0) ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.12)";
+    g.fillRect(px, py, 3, 3);
+  }
+  // 兩側白色路緣邊線
+  g.fillStyle = isNight ? "rgba(226,232,240,0.72)" : "rgba(241,245,249,0.88)";
+  g.fillRect(10, 0, 5, 256);
+  g.fillRect(241, 0, 5, 256);
+  // 雙黃實線（主要／次要幹道）或中央白虛線（巷道）
+  if (hasCenterline) {
+    g.fillStyle = isNight ? "#d97706" : "#facc15";
+    g.fillRect(122, 0, 4, 256);
+    g.fillRect(130, 0, 4, 256);
+  } else {
+    g.fillStyle = isNight ? "rgba(226,232,240,0.62)" : "rgba(248,250,252,0.75)";
+    for (let y = 12; y < 256; y += 52) g.fillRect(126, y, 4, 26);
+  }
+  // 四線道以上繪製左右白色虛線分隔車道
+  if (isWide) {
+    g.fillStyle = isNight ? "rgba(226,232,240,0.68)" : "rgba(248,250,252,0.82)";
+    for (let y = 8; y < 256; y += 48) {
+      g.fillRect(66, y, 4, 22);
+      g.fillRect(186, y, 4, 22);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  asphaltTexCache.set(key, tex);
+  return tex;
+}
+
+// ── 白色斑馬線貼圖 ──
+let crosswalkTex = null;
+function getCrosswalkTexture() {
+  if (crosswalkTex) return crosswalkTex;
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 64;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, 256, 64);
+  g.fillStyle = "rgba(241,245,249,0.92)";
+  for (let x = 14; x < 242; x += 28) {
+    g.fillRect(x, 6, 15, 52);
+  }
+  crosswalkTex = new THREE.CanvasTexture(c);
+  crosswalkTex.colorSpace = THREE.SRGBColorSpace;
+  return crosswalkTex;
+}
+
+// ── IndexedDB 7 天圖磚快取＋並發上限 4＋雙來源回退下載佇列（供直升機高空鳥瞰使用）──
 let idbPromise = null;
 function openTileIdb() {
   if (idbPromise) return idbPromise;
@@ -189,7 +246,7 @@ async function writeTileCache(key, blob) {
   } catch (_) {}
 }
 
-const tileTexMap = new Map(); // "z/x/y" -> { tex, state: "pending"|"ok"|"err", failCount, nextTryAt }
+const tileTexMap = new Map();
 const tileQueue = [];
 let activeTileFetches = 0;
 
@@ -274,12 +331,12 @@ function ensurePcWorldGroups() {
     pcWorldRoot = new THREE.Group();
     pcWorldRoot.name = "pc_world_root";
 
-    // 大尺度地平線底盤（2600m x 2600m），徹底杜絕遠處或地底露出天空破圖
-    const apronGeo = new THREE.PlaneGeometry(2600, 2600);
+    // 大尺度啞光都市混凝土底盤（1800m x 1800m），徹底杜絕發白平面或地底露出天空破圖
+    const apronGeo = new THREE.PlaneGeometry(1800, 1800);
     apronGeo.rotateX(-Math.PI * 0.5);
-    const apronMat = new THREE.MeshLambertMaterial({ color: 0x3b4252 });
+    const apronMat = new THREE.MeshLambertMaterial({ map: getUrbanBaseTexture(false) });
     horizonApronMesh = new THREE.Mesh(apronGeo, apronMat);
-    horizonApronMesh.position.set(0, -0.36, 0);
+    horizonApronMesh.position.set(0, -0.02, 0);
 
     tileLayerGroup = new THREE.Group();
     roadLayerGroup = new THREE.Group();
@@ -297,6 +354,10 @@ function clearGroupChildren(grp) {
     const ch = grp.children[0];
     grp.remove(ch);
     if (ch.geometry && ch.geometry._pcOwned) ch.geometry.dispose();
+    if (ch.material && ch.material._pcOwned) {
+      if (ch.material.map && ch.material.map._pcOwned) ch.material.map.dispose();
+      ch.material.dispose();
+    }
   }
 }
 
@@ -317,49 +378,185 @@ function hashSeed(a, b) {
 function rebuildGroundTiles(refLat, refLng, altitudeM = 0, isNight = false) {
   clearGroupChildren(tileLayerGroup);
   if (horizonApronMesh?.material) {
-    horizonApronMesh.material.color.setHex(isNight ? 0x1e293b : 0x4b5563);
+    horizonApronMesh.material.map = getUrbanBaseTexture(isNight);
+    horizonApronMesh.material.color.setHex(0xffffff);
+    horizonApronMesh.material.needsUpdate = true;
   }
-  // 5x5 Zoom 17 圖磚覆蓋周邊約 1.5km 街道，高空 (>20m) 額外疊加 Zoom 15 廣域底圖
-  const layers = altitudeM > 20
-    ? [{ z: 17, rad: 2, y: -0.04 }, { z: 15, rad: 1, y: -0.18 }]
-    : [{ z: 17, rad: 2, y: -0.04 }];
+  // 僅直升機高空 (>20m) 額外在遠方底層鋪設 Zoom 15 暗黑廣域鳥瞰圖磚；地面以清晰 3D 柏油馬路與人行道為主
+  if (altitudeM <= 20) return;
+
   const now = Date.now();
-  const tileTint = isNight ? 0x7b8ea8 : 0xf1f5f9;
-  layers.forEach(({ z, rad, y }) => {
-    const center = latLngToTileXY(refLat, refLng, z);
-    for (let dx = -rad; dx <= rad; dx++) {
-      for (let dy = -rad; dy <= rad; dy++) {
-        const tx = center.x + dx;
-        const ty = center.y + dy;
-        const key = `${z}/${tx}/${ty}`;
-        const b = tileXYToLatLngBounds(tx, ty, z);
-        const nw = latLngToLocalXZ(b.north, b.west, refLat, refLng);
-        const se = latLngToLocalXZ(b.south, b.east, refLat, refLng);
-        const w = Math.max(10, Math.abs(se.x - nw.x));
-        const h = Math.max(10, Math.abs(se.z - nw.z));
-        const geo = new THREE.PlaneGeometry(w, h);
-        geo._pcOwned = true;
-        geo.rotateX(-Math.PI * 0.5);
+  const z = 15;
+  const rad = 1;
+  const center = latLngToTileXY(refLat, refLng, z);
+  const tileTint = isNight ? 0x64748b : 0x94a3b8;
+  for (let dx = -rad; dx <= rad; dx++) {
+    for (let dy = -rad; dy <= rad; dy++) {
+      const tx = center.x + dx;
+      const ty = center.y + dy;
+      const key = `${z}/${tx}/${ty}`;
+      const b = tileXYToLatLngBounds(tx, ty, z);
+      const nw = latLngToLocalXZ(b.north, b.west, refLat, refLng);
+      const se = latLngToLocalXZ(b.south, b.east, refLat, refLng);
+      const w = Math.max(10, Math.abs(se.x - nw.x));
+      const h = Math.max(10, Math.abs(se.z - nw.z));
+      const geo = new THREE.PlaneGeometry(w, h);
+      geo._pcOwned = true;
+      geo.rotateX(-Math.PI * 0.5);
 
-        let rec = tileTexMap.get(key);
-        const mat = new THREE.MeshLambertMaterial({
-          map: rec?.tex || getFallbackGridTexture(),
-          color: tileTint,
-        });
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.position.set((nw.x + se.x) * 0.5, y, (nw.z + se.z) * 0.5);
-        tileLayerGroup.add(mesh);
+      let rec = tileTexMap.get(key);
+      const mat = new THREE.MeshLambertMaterial({
+        map: rec?.tex || getUrbanBaseTexture(isNight),
+        color: tileTint,
+      });
+      mat._pcOwned = true;
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set((nw.x + se.x) * 0.5, -0.18, (nw.z + se.z) * 0.5);
+      tileLayerGroup.add(mesh);
 
-        if (!rec || (rec.state === "err" && now >= (rec.nextTryAt || 0))) {
-          rec = rec || { tex: null, state: "pending", failCount: 0, nextTryAt: 0 };
-          rec.state = "pending";
-          tileTexMap.set(key, rec);
-          tileQueue.push({ key, z, x: tx, y: ty, mat });
-        }
+      if (!rec || (rec.state === "err" && now >= (rec.nextTryAt || 0))) {
+        rec = rec || { tex: null, state: "pending", failCount: 0, nextTryAt: 0 };
+        rec.state = "pending";
+        tileTexMap.set(key, rec);
+        tileQueue.push({ key, z, x: tx, y: ty, mat });
       }
     }
-  });
+  }
   pumpTileQueue();
+}
+
+// ── 建立 1:1 寫實低模 3D 柏油道路網（深灰柏油＋雙黃線＋白虛線＋斑馬線＋立體人行道＋紐澤西護欄）──
+function rebuildRoads3D(refLat, refLng, isNight) {
+  clearGroupChildren(roadLayerGroup);
+
+  const osmRoads = getCachedRoads?.() || [];
+  const segments = []; // { x1, z1, x2, z2, widthM, hasCenterline, isWide }
+
+  if (osmRoads.length > 0) {
+    for (let i = 0; i < osmRoads.length; i++) {
+      const r = osmRoads[i];
+      if (!r || !Array.isArray(r.points) || r.points.length < 2) continue;
+      for (let j = 0; j < r.points.length - 1; j++) {
+        const p0 = latLngToLocalXZ(r.points[j][0], r.points[j][1], refLat, refLng);
+        const p1 = latLngToLocalXZ(r.points[j + 1][0], r.points[j + 1][1], refLat, refLng);
+        const midDist = Math.hypot((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5);
+        if (midDist > 265) continue;
+        const len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        if (len < 1.2) continue;
+        segments.push({
+          x1: p0.x, z1: p0.z, x2: p1.x, z2: p1.z,
+          widthM: clamp(Number(r.widthM || 8.0), 4.6, 15.0),
+          hasCenterline: Boolean(r.hasCenterline),
+          isWide: Boolean(r.isWide),
+        });
+      }
+    }
+  }
+
+  // 若 OSM 道路尚在抓取中或偏遠區域無圖資，立即生成 1:1 十字大道＋平行街區柏油路，保證第 1 幀即有清晰馬路
+  if (segments.length === 0) {
+    const offsets = [-140, -70, 0, 70, 140];
+    offsets.forEach((off) => {
+      const isMain = off === 0;
+      segments.push({ x1: -220, z1: off, x2: 220, z2: off, widthM: isMain ? 12.0 : 8.4, hasCenterline: true, isWide: isMain });
+      segments.push({ x1: off, z1: -220, x2: off, z2: 220, widthM: isMain ? 12.0 : 8.4, hasCenterline: true, isWide: isMain });
+    });
+  }
+
+  const curbMat = getVoxelMaterial(isNight ? 0x3b4454 : 0x8692a2, { roughness: 0.9, metalness: 0.04 });
+  const junctionMat = getVoxelMaterial(isNight ? 0x1b212a : 0x2d343f, { roughness: 0.92, metalness: 0.04 });
+  const cwMat = new THREE.MeshBasicMaterial({ map: getCrosswalkTexture(), transparent: true, depthWrite: false });
+  cwMat._pcOwned = true;
+  const barrierPositions = [];
+
+  // 限制段數確保行動／桌機維持 60fps
+  const maxSegs = Math.min(segments.length, 360);
+  for (let i = 0; i < maxSegs; i++) {
+    const s = segments[i];
+    const dx = s.x2 - s.x1;
+    const dz = s.z2 - s.z1;
+    const len = Math.hypot(dx, dz);
+    if (len < 1.2) continue;
+    const midX = (s.x1 + s.x2) * 0.5;
+    const midZ = (s.z1 + s.z2) * 0.5;
+    const yaw = Math.atan2(dx, dz);
+    const roadW = s.widthM;
+
+    // 1) 立體灰色水泥人行道／路緣石底座（略寬於路面，兩側凸起 0.14m）
+    const swGeo = new THREE.BoxGeometry(roadW + 3.4, 0.14, len + 1.2);
+    swGeo._pcOwned = true;
+    const swMesh = new THREE.Mesh(swGeo, curbMat);
+    swMesh.position.set(midX, 0.04, midZ);
+    swMesh.rotation.y = yaw;
+    roadLayerGroup.add(swMesh);
+
+    // 2) 深灰瀝青柏油路面（含雙黃線／白虛線／路肩線）
+    const baseTex = getAsphaltRoadTexture(s.hasCenterline, s.isWide, isNight);
+    const segTex = baseTex.clone();
+    segTex.needsUpdate = true;
+    segTex.wrapS = THREE.ClampToEdgeWrapping;
+    segTex.wrapT = THREE.RepeatWrapping;
+    segTex.repeat.set(1, Math.max(1, len / 14));
+    segTex._pcOwned = true;
+    const rMat = new THREE.MeshLambertMaterial({ map: segTex });
+    rMat._pcOwned = true;
+
+    const rGeo = new THREE.PlaneGeometry(roadW, len + 0.6);
+    rGeo._pcOwned = true;
+    rGeo.rotateX(-Math.PI * 0.5);
+    const rMesh = new THREE.Mesh(rGeo, rMat);
+    rMesh.position.set(midX, 0.135 + (i % 7) * 0.001, midZ);
+    rMesh.rotation.y = yaw;
+    roadLayerGroup.add(rMesh);
+
+    // 3) 路口圓形柏油修補盤與白色斑馬線（較長路段兩端）
+    if (len >= 18 && s.hasCenterline) {
+      const capGeo = new THREE.CylinderGeometry(roadW * 0.54, roadW * 0.54, 0.03, 10);
+      capGeo._pcOwned = true;
+      const capMesh = new THREE.Mesh(capGeo, junctionMat);
+      capMesh.position.set(s.x1, 0.128, s.z1);
+      roadLayerGroup.add(capMesh);
+
+      const nx = dx / len;
+      const nz = dz / len;
+      const cwDist = Math.min(len * 0.28, roadW * 0.65 + 2.6);
+      const cwGeo = new THREE.PlaneGeometry(roadW * 0.86, 2.8);
+      cwGeo._pcOwned = true;
+      cwGeo.rotateX(-Math.PI * 0.5);
+      const cw1 = new THREE.Mesh(cwGeo, cwMat);
+      cw1.position.set(s.x1 + nx * cwDist, 0.152, s.z1 + nz * cwDist);
+      cw1.rotation.y = yaw;
+      roadLayerGroup.add(cw1);
+    }
+
+    // 4) 沿主幹道路邊放置少量紐澤西水泥護欄（增加街頭掩體感與視覺層次）
+    if (len >= 22 && s.hasCenterline && barrierPositions.length < 36 && (i % 3 === 0)) {
+      const perpX = dz / len;
+      const perpZ = -dx / len;
+      const side = (i % 2 === 0) ? 1 : -1;
+      const bx = midX + perpX * (roadW * 0.5 + 0.7) * side;
+      const bz = midZ + perpZ * (roadW * 0.5 + 0.7) * side;
+      if (Math.hypot(bx, bz) > 10 && Math.hypot(bx, bz) < 150) {
+        barrierPositions.push({ x: bx, z: bz, yaw });
+      }
+    }
+  }
+
+  if (barrierPositions.length > 0) {
+    const bGeo = new THREE.BoxGeometry(0.55, 0.92, 2.6);
+    bGeo._pcOwned = true;
+    const bMat = getVoxelMaterial(isNight ? 0x64748b : 0x9ca3af, { roughness: 0.9, metalness: 0.06 });
+    const inst = new THREE.InstancedMesh(bGeo, bMat, barrierPositions.length);
+    const dummy = new THREE.Object3D();
+    barrierPositions.forEach((bp, idx) => {
+      dummy.position.set(bp.x, 0.56, bp.z);
+      dummy.rotation.set(0, bp.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+    });
+    roadLayerGroup.add(inst);
+  }
 }
 
 function rebuildBuildingsAndProps(refLat, refLng, isNight) {
@@ -377,13 +574,14 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
 
   for (let i = 0; i < bldgs.length; i++) {
     const b = bldgs[i];
-    if (!b || !Array.isArray(b.ring) || b.ring.length < 3) continue;
-    const dist = distMeters(refLat, refLng, b.centerLat ?? b.ring[0][0], b.centerLng ?? b.ring[0][1]);
+    const ring = Array.isArray(b?.polygon) ? b.polygon : (Array.isArray(b?.ring) ? b.ring : null);
+    if (!ring || ring.length < 3) continue;
+    const dist = distMeters(refLat, refLng, b.centerLat ?? ring[0][0], b.centerLng ?? ring[0][1]);
     if (dist > 280) continue;
 
     let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
     const shape = new THREE.Shape();
-    b.ring.forEach((pt, idx) => {
+    ring.forEach((pt, idx) => {
       const lat = pt[0], lng = pt[1];
       if (lat < minLat) minLat = lat; if (lat > maxLat) maxLat = lat;
       if (lng < minLng) minLng = lng; if (lng > maxLng) maxLng = lng;
@@ -393,8 +591,8 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     });
     shape.closePath();
 
-    const levels = clamp(Number(b.levels || 3), 1, 22);
-    const heightM = Math.max(4.0, levels * 3.2);
+    const levels = clamp(Number(b.levels || (2 + Math.floor(hashSeed(minLat, minLng) * 5))), 1, 22);
+    const heightM = Math.max(4.5, levels * 3.2);
     buildingColliders.push({ minLat, maxLat, minLng, maxLng, topM: heightM });
 
     try {
@@ -413,23 +611,21 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     } catch (_) {}
   }
 
-  // 若 OSM 建築資料仍在抓取或該區尚未收錄，生成不擋出生點的確定性周邊街景建築群（OSM 回傳後即自動替換）
+  // 若 OSM 建築資料仍在抓取或該區尚未收錄，生成不擋道路的確定性周邊街景建築群（OSM 回傳後即自動替換）
   if (buildingColliders.length === 0) {
-    const blkStep = 0.00038; // 約 42m 街廓
+    const blkStep = 0.00063; // 約 70m 街廓對齊備援道路網
     const bLatI = Math.floor(refLat / blkStep);
     const bLngI = Math.floor(refLng / blkStep);
-    for (let di = -3; di <= 3; di++) {
-      for (let dj = -3; dj <= 3; dj++) {
-        if (di === 0 && dj === 0) continue; // 保留玩家所在路口淨空
+    for (let di = -2; di <= 2; di++) {
+      for (let dj = -2; dj <= 2; dj++) {
         const cLat = (bLatI + di + 0.5) * blkStep;
         const cLng = (bLngI + dj + 0.5) * blkStep;
         const d = distMeters(refLat, refLng, cLat, cLng);
-        if (d < 22 || d > 190) continue;
+        if (d < 20 || d > 195) continue;
         const r = hashSeed(cLat, cLng);
-        if (r > 0.62) continue;
-        const wM = 11 + Math.floor(hashSeed(cLat + 1, cLng) * 10);
-        const dM = 11 + Math.floor(hashSeed(cLat, cLng + 1) * 10);
-        const hM = 7 + Math.floor(hashSeed(cLat + 2, cLng + 2) * 16);
+        const wM = 14 + Math.floor(hashSeed(cLat + 1, cLng) * 14);
+        const dM = 14 + Math.floor(hashSeed(cLat, cLng + 1) * 14);
+        const hM = 8 + Math.floor(hashSeed(cLat + 2, cLng + 2) * 18);
         const loc = latLngToLocalXZ(cLat, cLng, refLat, refLng);
         const boxGeo = new THREE.BoxGeometry(wM, hM, dM);
         boxGeo._pcOwned = true;
@@ -438,12 +634,12 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
         const mesh = new THREE.Mesh(boxGeo, [wallMat, wallMat, roofMat, roofMat, wallMat, wallMat]);
         mesh.position.set(loc.x, hM * 0.5, loc.z);
         bldgLayerGroup.add(mesh);
-        if (d <= 120) roofTankPositions.push({ x: loc.x, y: hM, z: loc.z });
+        if (d <= 130) roofTankPositions.push({ x: loc.x, y: hM, z: loc.z });
       }
     }
   }
 
-  // 120m 內確定性街景物件（行道樹、路燈；嚴禁空中電線）
+  // 120m 內確定性街景物件（行道樹、路燈；避開建築與道路中央）
   const stepDeg = 0.00024; // 約 26m 網格
   const baseLatI = Math.floor(refLat / stepDeg);
   const baseLngI = Math.floor(refLng / stepDeg);
@@ -452,7 +648,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
       const pLat = (baseLatI + di + 0.5) * stepDeg;
       const pLng = (baseLngI + dj + 0.5) * stepDeg;
       const d = distMeters(refLat, refLng, pLat, pLng);
-      if (d < 8 || d > 130) continue;
+      if (d < 10 || d > 130) continue;
       const insideBldg = buildingColliders.some((c) => pLat >= c.minLat && pLat <= c.maxLat && pLng >= c.minLng && pLng <= c.maxLng);
       if (insideBldg) continue;
       const r = hashSeed(pLat, pLng);
@@ -524,16 +720,17 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   const weather = getCurrentWeatherState();
   const nightBucket = weather.nightFactor >= 0.55 ? 1 : 0;
   const bldgCount = (getCachedBuildings?.() || []).length;
+  const roadCount = (getCachedRoads?.() || []).length;
   const highAltFlag = altM > 20 ? 1 : 0;
 
-  if (bldgCount === 0 && (now - lastBldgAutoFetchMs) >= 12000) {
+  if ((bldgCount === 0 || roadCount === 0) && (now - lastBldgAutoFetchMs) >= 12000) {
     lastBldgAutoFetchMs = now;
     refreshNearbyBuildings?.(lat, lng, false);
   }
 
   const needOriginReset = originLat === null || originLng === null
     || distMeters(originLat, originLng, lat, lng) >= FLOATING_ORIGIN_RESET_M;
-  const sig = `${bldgCount}_${nightBucket}_${highAltFlag}`;
+  const sig = `${bldgCount}_${roadCount}_${nightBucket}_${highAltFlag}`;
 
   if (needOriginReset || sig !== lastBuildSig || nightBucket !== lastNightBucket) {
     if (needOriginReset) {
@@ -543,6 +740,7 @@ export function syncPcVirtualWorld3D(state, now, dt) {
     lastBuildSig = sig;
     lastNightBucket = nightBucket;
     rebuildGroundTiles(originLat, originLng, altM, nightBucket === 1);
+    rebuildRoads3D(originLat, originLng, nightBucket === 1);
     rebuildBuildingsAndProps(originLat, originLng, nightBucket === 1);
   }
 
