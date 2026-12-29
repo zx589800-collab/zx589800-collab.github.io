@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 主戰場核心控制器 (game.js)
+// GLOBAL AR HUNT V12 - 主戰場核心控制器 (game.js)
 // 1. 模組歸檔拆分：道路物資／防作弊／地理分區遷至 world_spawner.js?v=12.0、戰鬥／防毒面具／樓道跨層與 PvP 同步遷至 combat_pvp.js?v=12.0、HUD／VR 鏡像／彈窗遷至 hud_ui.js?v=12.0
 // 2. 全面取消看廣告復活（統一改為 10 秒手動復活，對戰房 5 秒）；獎勵廣告統一交由 ads.js?v=12.0 (showDungeonSalvageAd) 專供副本死亡領取 30% 純遊戲幣收益
 // 3. 完整串接 V11.5 喪屍感染區防毒面具／濾毒罐循環 (stepInfectionAndGasMask / useGasFilterCanister)、都市道路醫療包生成 (stepWorldMedkits) 與全域像素圖示初始化 (hydratePxIcons)
@@ -399,16 +399,36 @@ function forceKickDuplicateSession(reason) {
   if (errBox) { errBox.classList.remove("hidden"); errBox.textContent = reason; }
 }
 
-function attachSessionGuard() {
+function attachSessionGuard(initialSyncOk = true) {
   detachSessionGuard();
   if (!state.uid || !state.sessionId) return;
   try { localStorage.setItem(getLocalSessionStorageKey(state.uid), state.sessionId); } catch (_) {}
   if (!db || !fb?.doc || !fb?.onSnapshot) return;
+  let seenOwnSession = Boolean(initialSyncOk);
+  let resyncAttempted = false;
   try {
     unsubSelfSession = fb.onSnapshot(fb.doc(db, "players", state.uid), (snap) => {
       if (!state.inGame || !snap.exists()) return;
+      // 忽略本機快取舊快照，避免剛登入或切版重載時讀到上次的舊 sessionId 誤踢自己
+      if (snap.metadata?.fromCache) return;
       const d = snap.data() || {};
-      if (d.sessionId && d.sessionId !== state.sessionId) forceKickDuplicateSession("偵測到帳號已在其他裝置登入，本裝置已強制登出！");
+      if (!d.sessionId) return;
+      if (d.sessionId === state.sessionId) {
+        seenOwnSession = true;
+        return;
+      }
+      // 若本次登入寫入尚未成功或伺服器尚未確認本機 sessionId，且遠端 lastSeenMs 並非晚於本次登入，絕不誤判為他機登入
+      const remoteSeen = Number(d.lastSeenMs || 0);
+      const isNewerOtherDevice = remoteSeen > (state.loginTs + 2500);
+      if (!seenOwnSession && !isNewerOtherDevice) {
+        if (!resyncAttempted) {
+          resyncAttempted = true;
+          syncSelf(true);
+        }
+        return;
+      }
+      if (state.lastSyncErr && !seenOwnSession) return;
+      forceKickDuplicateSession("偵測到帳號已在其他裝置登入，本裝置已強制登出！");
     }, () => {});
   } catch (_) {}
 }
@@ -765,9 +785,12 @@ async function enterBattlefield(isGoogle = false) {
 
   await updateGeoRegionState(false);
   syncDistanceWheelPanel(); renderWeaponStrip(); renderSupplyStrip(); syncAiModeUi(); updateHudDom();
-  await syncSelf(true);
+  const initialSyncOk = Boolean(await syncSelf(true));
+  if (!initialSyncOk && state.lastSyncErr) {
+    showToast(`雲端同步失敗 (${state.lastSyncErr})，請確認已部署最新 firestore.rules`, 3600);
+  }
   calibrateWorldServerClock();
-  attachSessionGuard(); attachExchangeListeners(db, fb);
+  attachSessionGuard(initialSyncOk); attachExchangeListeners(db, fb);
   if (state.platform !== "pc") {
     startCamera({ vrMode: state.vrMode, preferWide: state.vrMode && state.vrPreferWideCam !== false });
     startOrientationSensors(); startGpsWatch();
