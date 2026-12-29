@@ -1,16 +1,16 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - GPS 追蹤、DEM 背景高程、前後鏡頭切換、陀螺儀／步態感測與方向模組 (sensors.js)
+// GLOBAL AR HUNT V12 - GPS 追蹤、DEM 背景高程、前後鏡頭切換、陀螺儀／步態感測與方向模組 (sensors.js)
 // 1. 全版本對齊 V11.5，移除所有 Emoji（大廳定位狀態列改用 pxIconHtml，提示訊息保持純文字）
 // 2. devicemotion 內新增低耗電垂直步態辨識與手部晃動過濾 (getStepTelemetry)，供 vision_ai.js V11.5 室內樓梯四階段判定使用
 // 3. DEM 高程查詢補上 4.5s AbortController 逾時保護，並於行動端輸入框聚焦時略過 resize 引發的 HUD 重繪
 // 4. 完整保留前後鏡頭切換、VR 廣角防呆、GPS 反假造與精度加權濾波、載具 40~180 km/h 保護與 iOS/Android 3D 羅盤融合
 // ==========================================================
-import { $, clamp, normDeg, diffDeg, distMeters, escHtml } from "./utils.js?v=11.5";
-import { refreshNearbyParkSites } from "./dungeon.js?v=11.5";
+import { $, clamp, normDeg, diffDeg, distMeters, escHtml } from "./utils.js?v=12.0";
+import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
 import {
   state, nowMs, ORIENTATION_MODE_KEY, VEHICLE_SHIELD_MIN_KMH, TELEPORT_VIOLATION_KMH,
-} from "./state.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+} from "./state.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 let deps = {
   showToast: () => {},
@@ -289,88 +289,122 @@ function pushAndFilterGpsSample(lat, lng, acc, now, isMoving = false) {
   return { lat: latSum / wSum, lng: lngSum / wSum };
 }
 
+let lastLowAccFallbackMs = 0;
+
+function handleGpsFix(pos, isFallback = false) {
+  if (!pos || !pos.coords) return;
+  const now = nowMs();
+  const acc = Number(pos.coords.accuracy) || 35;
+  const staleGps = !state.lastGpsMs || (now - state.lastGpsMs) > 12000;
+  const maxAllowedAcc = !state.hasGps ? 450 : (staleGps ? 260 : 120);
+  if (acc > maxAllowedAcc) { state.gpsDropped += 1; return; }
+  // 已有精準定位時，忽略過舊／遠遜於現況的低精度回退點
+  if (isFallback && state.hasGps && !staleGps && acc > Math.max(45, (state.accuracy || 20) * 1.8)) {
+    return;
+  }
+  const nLat = pos.coords.latitude, nLng = pos.coords.longitude;
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng) || (nLat === 0 && nLng === 0)) return;
+
+  if (state.lastGpsLat != null && state.lastGpsMs > 0) {
+    const dtSec = Math.max(0.25, (now - state.lastGpsMs) / 1000);
+    const rawMovedM = distMeters(state.lastGpsLat, state.lastGpsLng, nLat, nLng);
+    const calcKmh = (rawMovedM / dtSec) * 3.6;
+
+    if (acc <= 35 && rawMovedM >= 60 && calcKmh > TELEPORT_VIOLATION_KMH) {
+      deps.recordAntiCheatViolation(`精準跳點速度異常 (${Math.round(calcKmh)} km/h > ${TELEPORT_VIOLATION_KMH})`);
+      return;
+    }
+    const gpsSpdKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0 ? pos.coords.speed * 3.6 : null;
+    const stepTel = getStepTelemetry(now);
+    const isPhysMoving = now < state.accelMoveUntil
+      || now < state.accelRunUntil
+      || stepTel.isWalkingGait
+      || (gpsSpdKmh != null && gpsSpdKmh >= 1.6)
+      || (acc <= 18 && rawMovedM >= 2.2);
+
+    if (!isPhysMoving && !staleGps && acc > Math.max(26, (state.accuracy || 15) * 1.65) && rawMovedM > 14 && rawMovedM < 60) {
+      state.gpsDropped += 1;
+      return;
+    }
+
+    const filtered = pushAndFilterGpsSample(nLat, nLng, acc, now, isPhysMoving);
+    const fLat = filtered.lat;
+    const fLng = filtered.lng;
+    const refLat = gpsTargetLat ?? state.lat;
+    const refLng = gpsTargetLng ?? state.lng;
+    const dispDist = distMeters(refLat, refLng, fLat, fLng);
+    const deadZoneM = clamp(acc * 0.35, 1.5, 3.2);
+
+    if (!isPhysMoving && dispDist < deadZoneM) {
+      state.speedKmh *= 0.62;
+      if (dispDist >= 1.2 && acc <= 16) {
+        setPlayerGpsTarget(refLat + (fLat - refLat) * 0.22, refLng + (fLng - refLng) * 0.22, false);
+      }
+    } else {
+      const rawKmh = gpsSpdKmh != null ? gpsSpdKmh : calcKmh;
+      state.speedKmh = state.speedKmh * 0.45 + Math.min(220, rawKmh) * 0.55;
+      if (dispDist >= 1.2 || state.speedKmh >= 1.6) state.movingUntil = now + 1600;
+
+      if (dispDist >= 16) {
+        setPlayerGpsTarget(fLat, fLng, true);
+      } else {
+        const alpha = isPhysMoving ? 0.92 : clamp(0.45 + (dispDist / 10) * 0.45, 0.45, 0.90);
+        setPlayerGpsTarget(refLat + (fLat - refLat) * alpha, refLng + (fLng - refLng) * alpha, false);
+      }
+    }
+
+    const inVehicleRange = state.speedKmh >= VEHICLE_SHIELD_MIN_KMH && state.speedKmh <= TELEPORT_VIOLATION_KMH;
+    if (inVehicleRange && !state.vehicleShieldOn) {
+      state.vehicleShieldOn = true;
+      deps.showToast(`偵測載具移動 (${Math.round(state.speedKmh)} km/h)：已自動開啟保護裝置`, 2200);
+    } else if (!inVehicleRange && state.vehicleShieldOn) {
+      state.vehicleShieldOn = false;
+    }
+  } else {
+    gpsFilterBuf.length = 0;
+    gpsFilterBuf.push({ lat: nLat, lng: nLng, acc: Math.max(3, acc), ts: now });
+    setPlayerGpsTarget(nLat, nLng, true);
+  }
+
+  state.lastGpsLat = nLat; state.lastGpsLng = nLng; state.lastGpsMs = now;
+  state.accuracy = Math.max(3, acc); state.hasGps = true;
+
+  refreshGroundElevation(state.lat, state.lng, false);
+
+  if (now - lastSiteRefreshMs > 20000) {
+    lastSiteRefreshMs = now;
+    refreshNearbyParkSites(state.lat, state.lng, false).then(() => deps.syncDungeonMapPins());
+  }
+}
+
+function triggerLowAccGpsFallback() {
+  if (!navigator.geolocation) return;
+  const now = nowMs();
+  if (now - lastLowAccFallbackMs < 5500) return;
+  lastLowAccFallbackMs = now;
+  try {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => handleGpsFix(pos, true),
+      () => {},
+      { enableHighAccuracy: false, maximumAge: 30000, timeout: 7000 }
+    );
+  } catch (_) {}
+}
+
 export function startGpsWatch() {
   if (!navigator.geolocation || gpsWatchId !== null) return;
+  // 先行快速取得系統快取／Wi-Fi 融合定位，避免室內高精 GPS 逾時導致永遠無定位
+  if (!state.hasGps) triggerLowAccGpsFallback();
   gpsWatchId = navigator.geolocation.watchPosition(
-    (pos) => {
-      const acc = pos.coords.accuracy || 20;
-      if (acc > 95) { state.gpsDropped += 1; return; }
-      const now = nowMs(), nLat = pos.coords.latitude, nLng = pos.coords.longitude;
-
-      if (state.lastGpsLat != null && state.lastGpsMs > 0) {
-        const dtSec = Math.max(0.25, (now - state.lastGpsMs) / 1000);
-        const rawMovedM = distMeters(state.lastGpsLat, state.lastGpsLng, nLat, nLng);
-        const calcKmh = (rawMovedM / dtSec) * 3.6;
-
-        if (acc <= 35 && rawMovedM >= 60 && calcKmh > TELEPORT_VIOLATION_KMH) {
-          deps.recordAntiCheatViolation(`精準跳點速度異常 (${Math.round(calcKmh)} km/h > ${TELEPORT_VIOLATION_KMH})`);
-          return;
-        }
-        const gpsSpdKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0 ? pos.coords.speed * 3.6 : null;
-        const stepTel = getStepTelemetry(now);
-        const isPhysMoving = now < state.accelMoveUntil
-          || now < state.accelRunUntil
-          || stepTel.isWalkingGait
-          || (gpsSpdKmh != null && gpsSpdKmh >= 1.6)
-          || (acc <= 18 && rawMovedM >= 2.2);
-
-        if (!isPhysMoving && acc > Math.max(26, (state.accuracy || 15) * 1.65) && rawMovedM > 14 && rawMovedM < 60) {
-          state.gpsDropped += 1;
-          return;
-        }
-
-        const filtered = pushAndFilterGpsSample(nLat, nLng, acc, now, isPhysMoving);
-        const fLat = filtered.lat;
-        const fLng = filtered.lng;
-        const refLat = gpsTargetLat ?? state.lat;
-        const refLng = gpsTargetLng ?? state.lng;
-        const dispDist = distMeters(refLat, refLng, fLat, fLng);
-        const deadZoneM = clamp(acc * 0.35, 1.5, 3.2);
-
-        if (!isPhysMoving && dispDist < deadZoneM) {
-          state.speedKmh *= 0.62;
-          if (dispDist >= 1.2 && acc <= 16) {
-            setPlayerGpsTarget(refLat + (fLat - refLat) * 0.22, refLng + (fLng - refLng) * 0.22, false);
-          }
-        } else {
-          const rawKmh = gpsSpdKmh != null ? gpsSpdKmh : calcKmh;
-          state.speedKmh = state.speedKmh * 0.45 + Math.min(220, rawKmh) * 0.55;
-          if (dispDist >= 1.2 || state.speedKmh >= 1.6) state.movingUntil = now + 1600;
-
-          if (dispDist >= 16) {
-            setPlayerGpsTarget(fLat, fLng, true);
-          } else {
-            // 移動時直接跟隨最新濾波點，改由 60FPS stepGpsGlide 平滑過渡，消除停滯與拖影
-            const alpha = isPhysMoving ? 0.92 : clamp(0.45 + (dispDist / 10) * 0.45, 0.45, 0.90);
-            setPlayerGpsTarget(refLat + (fLat - refLat) * alpha, refLng + (fLng - refLng) * alpha, false);
-          }
-        }
-
-        const inVehicleRange = state.speedKmh >= VEHICLE_SHIELD_MIN_KMH && state.speedKmh <= TELEPORT_VIOLATION_KMH;
-        if (inVehicleRange && !state.vehicleShieldOn) {
-          state.vehicleShieldOn = true;
-          deps.showToast(`偵測載具移動 (${Math.round(state.speedKmh)} km/h)：已自動開啟保護裝置`, 2200);
-        } else if (!inVehicleRange && state.vehicleShieldOn) {
-          state.vehicleShieldOn = false;
-        }
-      } else {
-        gpsFilterBuf.length = 0;
-        gpsFilterBuf.push({ lat: nLat, lng: nLng, acc: Math.max(3, acc), ts: now });
-        setPlayerGpsTarget(nLat, nLng, true);
+    (pos) => handleGpsFix(pos, false),
+    (err) => {
+      if (err && err.code === 1) {
+        deps.showToast("定位權限未開啟，請於瀏覽器網址列允許存取位置", 3200);
+        return;
       }
-
-      state.lastGpsLat = nLat; state.lastGpsLng = nLng; state.lastGpsMs = now;
-      state.accuracy = Math.max(3, acc); state.hasGps = true;
-
-      refreshGroundElevation(state.lat, state.lng, false);
-
-      if (now - lastSiteRefreshMs > 20000) {
-        lastSiteRefreshMs = now;
-        refreshNearbyParkSites(state.lat, state.lng, false).then(() => deps.syncDungeonMapPins());
-      }
+      triggerLowAccGpsFallback();
     },
-    () => {},
-    { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }
+    { enableHighAccuracy: true, maximumAge: 4000, timeout: 10000 }
   );
 }
 
@@ -612,6 +646,8 @@ export function stopCamera() {
   if (video) video.srcObject = null;
 }
 
+let lastAbsOrientMs = 0;
+
 function computeCameraOrientation3D(ev) {
   const degToRad = Math.PI / 180;
   const screenAngle = getScreenOrientationAngle();
@@ -628,16 +664,23 @@ function computeCameraOrientation3D(ev) {
   const alphaRad = ev.alpha * degToRad;
   const cA = Math.cos(alphaRad), sA = Math.sin(alphaRad), sB = Math.sin(betaRad), cG = Math.cos(gammaRad), sG = Math.sin(gammaRad);
   const vE = -cA * sG - sA * sB * cG, vN = -sA * sG + cA * sB * cG;
-  if (vE * vE + vN * vN < 0.025) return { heading: null, pitch };
   const baseSrc = ev.absolute ? "3D Matrix Abs" : "3D Matrix Rel";
   state.sensorSrc = isLand ? `${baseSrc} (橫屏)` : baseSrc;
+  if (vE * vE + vN * vN < 0.025) {
+    // 手機接近平放時改以水平羅盤角回退，避免方向讀數凍結
+    return { heading: normDeg(360 - ev.alpha + screenAngle), pitch };
+  }
   return { heading: normDeg((Math.atan2(vE, vN) * 180) / Math.PI), pitch };
 }
 
 function handleOrientationEvent(ev, isAbsEvent) {
-  if (isAbsEvent) hasAbsoluteOrientation = true;
-  if (!isAbsEvent && hasAbsoluteOrientation && typeof ev.webkitCompassHeading !== "number") return;
+  const now = nowMs();
+  if (!isAbsEvent && hasAbsoluteOrientation && (now - lastAbsOrientMs < 1800) && typeof ev.webkitCompassHeading !== "number") return;
   const res = computeCameraOrientation3D(ev);
+  if (isAbsEvent && res.heading != null) {
+    hasAbsoluteOrientation = true;
+    lastAbsOrientMs = now;
+  }
   if (res.heading != null) {
     const targetHead = normDeg(res.heading + state.compassOffset);
     if (state.smoothHeading == null) state.smoothHeading = targetHead;
