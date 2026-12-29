@@ -5,7 +5,7 @@
 // 3. DEM 高程查詢補上 4.5s AbortController 逾時保護，並於行動端輸入框聚焦時略過 resize 引發的 HUD 重繪
 // 4. 完整保留前後鏡頭切換、VR 廣角防呆、GPS 反假造與精度加權濾波、載具 40~180 km/h 保護與 iOS/Android 3D 羅盤融合
 // ==========================================================
-import { $, clamp, normDeg, diffDeg, distMeters, escHtml } from "./utils.js?v=12.0";
+import { $, clamp, normDeg, diffDeg, distMeters, offsetLatLng, escHtml } from "./utils.js?v=12.0";
 import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
 import {
   state, nowMs, ORIENTATION_MODE_KEY, VEHICLE_SHIELD_MIN_KMH, TELEPORT_VIOLATION_KMH,
@@ -219,6 +219,8 @@ let gpsTargetLat = null;
 let gpsTargetLng = null;
 let gpsGlideRaf = 0;
 let gpsGlideLastTs = 0;
+let pdrAccumDistM = 0;
+let lastPdrStepMs = 0;
 
 function stepGpsGlide(ts) {
   gpsGlideRaf = 0;
@@ -232,13 +234,13 @@ function stepGpsGlide(ts) {
   const dLat = gpsTargetLat - state.lat;
   const dLng = gpsTargetLng - state.lng;
   const remM = distMeters(state.lat, state.lng, gpsTargetLat, gpsTargetLng);
-  if (remM <= 0.06 || remM > 22) {
+  if (remM <= 0.04 || remM > 22) {
     state.lat = gpsTargetLat;
     state.lng = gpsTargetLng;
     gpsGlideLastTs = 0;
     return;
   }
-  const alpha = 1 - Math.exp(-8.5 * dt);
+  const alpha = 1 - Math.exp(-12.5 * dt);
   state.lat += dLat * alpha;
   state.lng += dLng * alpha;
   gpsGlideRaf = requestAnimationFrame(stepGpsGlide);
@@ -320,7 +322,7 @@ function handleGpsFix(pos, isFallback = false) {
       || now < state.accelRunUntil
       || stepTel.isWalkingGait
       || (gpsSpdKmh != null && gpsSpdKmh >= 1.6)
-      || (acc <= 18 && rawMovedM >= 2.2);
+      || (acc <= 18 && rawMovedM >= 1.6);
 
     if (!isPhysMoving && !staleGps && acc > Math.max(26, (state.accuracy || 15) * 1.65) && rawMovedM > 14 && rawMovedM < 60) {
       state.gpsDropped += 1;
@@ -333,17 +335,24 @@ function handleGpsFix(pos, isFallback = false) {
     const refLat = gpsTargetLat ?? state.lat;
     const refLng = gpsTargetLng ?? state.lng;
     const dispDist = distMeters(refLat, refLng, fLat, fLng);
-    const deadZoneM = clamp(acc * 0.35, 1.5, 3.2);
+    const deadZoneM = isPhysMoving ? 0.55 : clamp(acc * 0.35, 1.5, 3.2);
+    const recentPdr = (now - lastPdrStepMs) < 2600 && pdrAccumDistM > 0.3;
 
     if (!isPhysMoving && dispDist < deadZoneM) {
       state.speedKmh *= 0.62;
       if (dispDist >= 1.2 && acc <= 16) {
         setPlayerGpsTarget(refLat + (fLat - refLat) * 0.22, refLng + (fLng - refLng) * 0.22, false);
       }
+    } else if (recentPdr && dispDist < Math.max(5.5, acc * 0.45)) {
+      // 剛完成步態慣性推算 (Step-PDR)，與延遲 GPS 柔和融合，避免把玩家往回彈導致目標看起來在跟隨
+      const blend = clamp(dispDist / Math.max(5.5, acc * 0.45), 0.22, 0.58);
+      setPlayerGpsTarget(refLat + (fLat - refLat) * blend, refLng + (fLng - refLng) * blend, false);
+      pdrAccumDistM *= 0.35;
     } else {
       const rawKmh = gpsSpdKmh != null ? gpsSpdKmh : calcKmh;
       state.speedKmh = state.speedKmh * 0.45 + Math.min(220, rawKmh) * 0.55;
-      if (dispDist >= 1.2 || state.speedKmh >= 1.6) state.movingUntil = now + 1600;
+      if (dispDist >= 1.0 || state.speedKmh >= 1.6) state.movingUntil = now + 1600;
+      pdrAccumDistM = 0;
 
       if (dispDist >= 16) {
         setPlayerGpsTarget(fLat, fLng, true);
@@ -363,6 +372,7 @@ function handleGpsFix(pos, isFallback = false) {
   } else {
     gpsFilterBuf.length = 0;
     gpsFilterBuf.push({ lat: nLat, lng: nLng, acc: Math.max(3, acc), ts: now });
+    pdrAccumDistM = 0;
     setPlayerGpsTarget(nLat, nLng, true);
   }
 
@@ -780,6 +790,27 @@ function updateStepGaitFromMotion(ev, now) {
         stepTelemetry.cadenceHz = Number((1000 / dtPeak).toFixed(2));
         stepTelemetry.recentSteps.push(now);
         while (stepTelemetry.recentSteps.length > 16) stepTelemetry.recentSteps.shift();
+
+        // 行動端步態慣性推算 (Step-PDR)：於兩次 GPS 更新間隙即刻依真實邁步向前推進座標，消除敵方生物跟著玩家走的現象
+        if (
+          state.platform !== "pc"
+          && state.inGame
+          && !state.vehicleShieldOn
+          && Number.isFinite(state.lat)
+          && Number.isFinite(state.lng)
+          && (state.lat !== 0 || state.lng !== 0)
+          && pdrAccumDistM < 18
+        ) {
+          const isRunningStep = now < state.accelRunUntil || dtPeak < 460 || vAmp >= 3.2;
+          const strideM = isRunningStep ? 1.12 : 0.72;
+          const baseLat = gpsTargetLat ?? state.lat;
+          const baseLng = gpsTargetLng ?? state.lng;
+          const nextPt = offsetLatLng(baseLat, baseLng, strideM, state.heading || 0);
+          pdrAccumDistM += strideM;
+          lastPdrStepMs = now;
+          state.movingUntil = Math.max(state.movingUntil, now + 950);
+          setPlayerGpsTarget(nextPt.lat, nextPt.lng, false);
+        }
       }
     }
   }
