@@ -175,8 +175,9 @@ export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
   }
 }
 
-// ── 2D Canvas 輕量雨絲／雷光／霧氣覆蓋層（手機 AR 與 PC 虛擬地圖皆適用）──
+// ── 2D Canvas 輕量雨絲／雷光／霧氣覆蓋層（僅限 PC 虛擬地圖模式顯示）──
 export function drawWeatherOverlay2D(ctx, cw, ch, now, pcModeActive = false) {
+  if (!pcModeActive) return;
   const w = getCurrentWeatherState();
   if (w.kind === "rain" || w.kind === "storm") {
     const count = w.kind === "storm" ? 68 : 42;
@@ -198,7 +199,7 @@ export function drawWeatherOverlay2D(ctx, cw, ch, now, pcModeActive = false) {
       ctx.fillRect(0, 0, cw, ch);
     }
     ctx.restore();
-  } else if (w.kind === "fog" && pcModeActive) {
+  } else if (w.kind === "fog") {
     ctx.save();
     ctx.fillStyle = "rgba(148,163,184,0.16)";
     ctx.fillRect(0, 0, cw, ch);
