@@ -4,7 +4,7 @@
 // 2. 輕量追蹤 5 大新手漏斗節點（進大廳 → 通過 GPS → 進戰場 → 開第一槍 → 玩滿 3 分鐘）寫入 Firestore，登入前失敗自動暫存補送
 // 3. 優化 fetchFunnelReport()：優先以時間區間與上限查詢節省 Firestore 讀取配額，無索引時自動退回相容讀取
 // ==========================================================
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 const FUNNEL_SESSION_KEY = "ar_funnel_sid_v11";
 const MAX_PENDING_QUEUE = 12;
@@ -192,7 +192,7 @@ export function trackFunnelStep(stepKey, extra = null) {
   const now = Date.now();
   const payload = {
     sessionId: getOrCreateFunnelSessionId(),
-    ver: "11.5",
+    ver: "12.0",
     os: env.os,
     browser: env.browser,
     isInAppWebView: Boolean(env.isInAppWebView),
