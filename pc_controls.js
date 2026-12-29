@@ -10,7 +10,7 @@
 import { $, clamp, normDeg, distMeters, offsetLatLng, bearingDeg, escHtml, fmtMMSS } from "./utils.js?v=12.0";
 import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 import { resolvePcMovementCollision } from "./pc_world_3d.js?v=12.0";
-import { refreshNearbyBuildings } from "./buildings.js?v=12.0";
+import { refreshNearbyBuildings, snapToNearestRoadOutsideBuildings } from "./buildings.js?v=12.0";
 import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
 import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
@@ -30,6 +30,48 @@ export const HELI_MAX_ALT_M = 58;
 export const PLATFORM_MODE_KEY = "ar_platform_mode_v12";
 export const VEHICLE_BOARD_RANGE_M = 7.5;
 
+// ── PC 載具武裝配置與對應彈藥規則 ──
+// 戰車：主砲(火箭彈) + 同軸機砲(7.62 機槍彈)；步戰車：機砲(7.62) + 反甲火箭(火箭彈)；
+// 運兵車／無人戰車／悍馬／皮卡：機砲／重機槍(7.62 機槍彈)；武裝直升機：機鼻鏈砲(7.62) + 4連裝掛載火箭彈(火箭彈)
+export const PC_VEHICLE_WEAPONS = {
+  tank: [
+    { id: "tank_cannon", name: "120mm 主砲", type: "rocket", ammoKey: "rockets", ammoLabel: "火箭彈", dmg: 245, blastM: 9.5, rpm: 20, range: 650, spread: 0.45, recoil: 1.0, auto: false },
+    { id: "tank_coax", name: "同軸 30mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 34, rpm: 380, range: 450, spread: 1.15, recoil: 0.35, auto: true },
+  ],
+  ifv: [
+    { id: "ifv_autocannon", name: "30mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 38, rpm: 320, range: 480, spread: 1.05, recoil: 0.42, auto: true },
+    { id: "ifv_missile", name: "反甲火箭彈", type: "rocket", ammoKey: "rockets", ammoLabel: "火箭彈", dmg: 215, blastM: 8.5, rpm: 24, range: 600, spread: 0.5, recoil: 0.85, auto: false },
+  ],
+  apc: [
+    { id: "apc_autocannon", name: "20mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 30, rpm: 420, range: 420, spread: 1.2, recoil: 0.32, auto: true },
+  ],
+  ugv: [
+    { id: "ugv_autocannon", name: "遙控機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 28, rpm: 440, range: 380, spread: 1.25, recoil: 0.3, auto: true },
+  ],
+  humvee: [
+    { id: "humvee_hmg", name: "車頂重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 25, rpm: 480, range: 380, spread: 1.35, recoil: 0.28, auto: true },
+  ],
+  pickup: [
+    { id: "pickup_hmg", name: "貨斗重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 23, rpm: 500, range: 350, spread: 1.45, recoil: 0.26, auto: true },
+  ],
+  heli: [
+    { id: "heli_chaingun", name: "30mm 機鼻機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 32, rpm: 450, range: 540, spread: 1.15, recoil: 0.34, auto: true },
+    { id: "heli_rockets", name: "4連裝外掛火箭彈", type: "heli_rocket", ammoKey: "rockets", ammoLabel: "火箭彈", mag: 4, dmg: 205, blastM: 8.8, rpm: 100, range: 620, spread: 0.65, recoil: 0.78, auto: false },
+  ],
+};
+
+export function getPcVehicleWeapons(kind) {
+  return PC_VEHICLE_WEAPONS[kind] || [];
+}
+
+export function getActivePcVehicleWeapon(st) {
+  if (!st || !st.pcVehicleKind) return null;
+  const list = PC_VEHICLE_WEAPONS[st.pcVehicleKind];
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const idx = clamp(Number(st.pcVehicleWeaponIdx || 0), 0, list.length - 1);
+  return list[idx] || list[0];
+}
+
 export const PC_VEHICLE_CATALOG = [
   {
     kind: "pickup",
@@ -42,7 +84,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 180,
     cdMs: 10 * 60 * 1000,
     isHeli: false,
-    desc: "高機動開放式機槍皮卡，適合城市街道快速轉場與偵察。",
+    desc: "高機動開放式機槍皮卡，配貨斗重機槍（機槍彈藥）。",
   },
   {
     kind: "humvee",
@@ -55,7 +97,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 260,
     cdMs: 12 * 60 * 1000,
     isHeli: false,
-    desc: "均衡防彈車體與輕型機槍塔，適合團隊推進與據點壓制。",
+    desc: "防彈裝甲車體配車頂重機槍（機槍彈藥），適合團隊推進。",
   },
   {
     kind: "ugv",
@@ -68,7 +110,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 340,
     cdMs: 12 * 60 * 1000,
     isHeli: false,
-    desc: "低矮輪廓履帶式遙控戰車，正面抗穿甲能力佳。",
+    desc: "低矮履帶遙控戰車，配遙控機砲（機槍彈藥），正面抗穿甲佳。",
   },
   {
     kind: "apc",
@@ -81,7 +123,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 480,
     cdMs: 15 * 60 * 1000,
     isHeli: false,
-    desc: "厚實複合裝甲車身，大幅提升據點突入生存能力。",
+    desc: "厚實八輪裝甲車身，配 20mm 機砲塔（機槍彈藥）。",
   },
   {
     kind: "ifv",
@@ -94,7 +136,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 640,
     cdMs: 16 * 60 * 1000,
     isHeli: false,
-    desc: "重型裝甲與 30mm 機砲火控系統，壓制力極強。",
+    desc: "配 30mm 機砲（機槍彈藥）＋反甲火箭彈（火箭彈），按 1/2 切換。",
   },
   {
     kind: "tank",
@@ -107,7 +149,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 950,
     cdMs: 20 * 60 * 1000,
     isHeli: false,
-    desc: "頂級重裝甲與外掛反應裝甲塊，地面戰場終極堡壘。",
+    desc: "配 120mm 主砲（火箭彈）＋同軸機砲（機槍彈藥），按 1/2 切換。",
   },
   {
     kind: "heli",
@@ -120,7 +162,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 420,
     cdMs: 20 * 60 * 1000,
     isHeli: true,
-    desc: "Space 爬升／Ctrl 或 X 下降最高 58m，手機 AR 玩家抬頭即可於真實天空目擊！",
+    desc: "配 30mm 機砲（機槍彈藥）＋4連裝外掛火箭彈（火箭彈），Space 爬升／Ctrl 下降。",
   },
 ];
 
@@ -142,13 +184,14 @@ const PC_THROW_WHEEL_ITEMS = [
   { id: "cancel", icon: "weapon", label: "收起投擲物" },
 ];
 
+// 預設出生點皆精準對齊車站／地標前主幹道路面（非建物屋頂內部）
 const PC_SPAWN_PRESETS = [
-  { name: "台北車站", lat: 25.0478, lng: 121.5170 },
-  { name: "台中車站", lat: 24.1368, lng: 120.6850 },
-  { name: "高雄車站", lat: 22.6397, lng: 120.3021 },
-  { name: "花蓮車站", lat: 23.9933, lng: 121.6015 },
-  { name: "台北 101", lat: 25.0339, lng: 121.5645 },
-  { name: "台南車站", lat: 22.9971, lng: 120.2129 },
+  { name: "台北車站前路面", lat: 25.0468, lng: 121.5171 },
+  { name: "台中車站前路面", lat: 24.1376, lng: 120.6844 },
+  { name: "高雄車站前路面", lat: 22.6386, lng: 120.3022 },
+  { name: "花蓮車站前路面", lat: 23.9926, lng: 121.6024 },
+  { name: "台北 101 市府路", lat: 25.0345, lng: 121.5637 },
+  { name: "台南車站前路面", lat: 22.9974, lng: 120.2121 },
 ];
 
 export function getPcVehicleMeta(kind) {
@@ -261,13 +304,26 @@ export function releasePcPointerLock() {
   }
 }
 
-function requestPcPointerLock() {
+export function requestPcPointerLock() {
+  const st = deps?.getState?.();
+  if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
   const gs = $("game-screen");
-  if (!gs || !gs.requestPointerLock || isUiOverlayBlocked()) return;
+  if (!gs || !gs.requestPointerLock) return;
   try {
     const p = gs.requestPointerLock();
     if (p && typeof p.catch === "function") p.catch(() => {});
   } catch (_) {}
+}
+
+export function togglePcPointerLock() {
+  const st = deps?.getState?.();
+  if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
+  if (pointerLocked || document.pointerLockElement) {
+    releasePcPointerLock();
+    deps?.showToast?.("已呼出滑鼠游標（再按滑鼠中鍵或點擊戰場收回游標）", 1500);
+  } else {
+    requestPcPointerLock();
+  }
 }
 
 // ── Q（補給品）/ E（投擲物）滑鼠蘑菇頭輪盤 ──
@@ -405,7 +461,7 @@ export function togglePcCameraMode() {
   st.pcCamMode = st.pcCamMode === "third" ? "first" : "third";
   deps?.playTone?.("ok");
   deps?.showToast?.(
-    st.pcCamMode === "third" ? "已切換為【第三人稱追尾視角】（再按 C 切回車內）" : "已切換為【第一人稱車內座艙視野】（再按 C 切第三人稱）",
+    st.pcCamMode === "third" ? "已切換為【第三人稱追尾視角】（再按 C 切回車內）" : "已切換為【第一人稱車內砲手座艙】（再按 C 切第三人稱）",
     1900
   );
   deps?.updateHudDom?.();
@@ -503,8 +559,8 @@ export function dismountPcVehicle(stowCompletely = false) {
       maxArmor: vMaxArm,
       arriveEndAt: 0,
     };
-    // 玩家平滑退至車門左側 2.8m
-    const sidePt = offsetLatLng(vLat, vLng, normDeg(vHead - 90), 2.8);
+    // 修正參數順序：offsetLatLng(lat, lng, distM, bearDeg) 退至車門左側 2.8m
+    const sidePt = offsetLatLng(vLat, vLng, 2.8, normDeg(vHead - 90));
     const safePt = resolvePcMovementCollision(vLat, vLng, sidePt.lat, sidePt.lng, 0);
     st.lat = safePt.lat;
     st.lng = safePt.lng;
@@ -515,6 +571,8 @@ export function dismountPcVehicle(stowCompletely = false) {
   st.pcVehicleKind = "";
   st.pcVehicleHp = 0;
   st.pcVehicleArmor = 0;
+  st.pcVehicleWeaponIdx = 0;
+  st.pcVehicleRecoil = 0;
   st.altitudeM = 0;
   st.pcCamMode = "first";
   deps?.playTone?.("ok");
@@ -549,7 +607,7 @@ export function initPcControls(injectedDeps) {
     if (isTypingTarget(ev.target)) return;
     const code = ev.code || "";
 
-    // Escape 永遠優先關閉彈窗／地圖
+    // Escape 永遠優先關閉彈窗／地圖，並在返回戰場時提示／自動恢復控制
     if (code === "Escape") {
       if (isUiOverlayBlocked()) {
         ev.preventDefault();
@@ -578,12 +636,20 @@ export function initPcControls(injectedDeps) {
     if (code === "KeyR") {
       ev.preventDefault();
       deps.triggerReload?.();
-    } else if (code === "Digit1") {
-      deps.selectWeaponSlot?.(0);
-    } else if (code === "Digit2") {
-      deps.selectWeaponSlot?.(1);
-    } else if (code === "Digit3") {
-      deps.selectWeaponSlot?.(2);
+    } else if (code === "Digit1" || code === "Digit2" || code === "Digit3") {
+      const slotIdx = code === "Digit1" ? 0 : (code === "Digit2" ? 1 : 2);
+      if (st.pcVehicleKind) {
+        const vWeaps = getPcVehicleWeapons(st.pcVehicleKind);
+        if (slotIdx < vWeaps.length) {
+          st.pcVehicleWeaponIdx = slotIdx;
+          const vw = vWeaps[slotIdx];
+          deps.playTone?.("ok");
+          deps.showToast?.(`車載武器切換：${vw.name}（彈藥：${vw.ammoLabel}）`, 1600);
+          deps.updateHudDom?.();
+        }
+      } else {
+        deps.selectWeaponSlot?.(slotIdx);
+      }
     } else if (code === "KeyC" && !ev.repeat) {
       ev.preventDefault();
       togglePcCameraMode();
@@ -647,12 +713,30 @@ export function initPcControls(injectedDeps) {
     syncLockHint();
   });
 
+  // 全域滑鼠中鍵切換呼出／收回滑鼠游標（並阻止瀏覽器中鍵自動捲動）
+  window.addEventListener("mousedown", (ev) => {
+    const st = deps?.getState?.();
+    if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
+    if (ev.button === 1) {
+      ev.preventDefault();
+      togglePcPointerLock();
+    }
+  }, true);
+
+  window.addEventListener("auxclick", (ev) => {
+    const st = deps?.getState?.();
+    if (st?.platform === "pc" && st?.inGame && ev.button === 1) {
+      ev.preventDefault();
+    }
+  });
+
   // 關鍵修復：將滑鼠監聽綁定在 #game-screen（而非 pointer-events:none 的 #ar-canvas）
   const gameScreen = $("game-screen");
   if (gameScreen) {
     gameScreen.addEventListener("mousedown", (ev) => {
       const st = deps?.getState?.();
       if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
+      if (ev.button === 1) return;
       if (isInteractiveClickTarget(ev.target)) return;
 
       // 若正在按住 Q/E 輪盤，左鍵即確認使用／裝備（不開火）
@@ -679,7 +763,18 @@ export function initPcControls(injectedDeps) {
         deps.fireShot?.();
       } else if (ev.button === 2) {
         ev.preventDefault();
-        deps.cycleScopeOrIron?.();
+        if (st.pcVehicleKind) {
+          const vWeaps = getPcVehicleWeapons(st.pcVehicleKind);
+          if (vWeaps.length > 1) {
+            st.pcVehicleWeaponIdx = ((st.pcVehicleWeaponIdx || 0) + 1) % vWeaps.length;
+            const vw = vWeaps[st.pcVehicleWeaponIdx];
+            deps.playTone?.("ok");
+            deps.showToast?.(`車載武器切換：${vw.name}（彈藥：${vw.ammoLabel}）`, 1500);
+            deps.updateHudDom?.();
+          }
+        } else {
+          deps.cycleScopeOrIron?.();
+        }
       }
     });
 
@@ -787,14 +882,31 @@ export function stepPcControls(now, dt) {
         st.pcVehicleMaxHp = pv.maxHp || meta?.hp || 400;
         st.pcVehicleArmor = pv.armor || 0;
         st.pcVehicleMaxArmor = pv.maxArmor || meta?.armor || 200;
+        st.pcVehicleWeaponIdx = 0;
+        st.pcVehicleRecoil = 0;
+        st.pcVehicleFireCdUntil = 0;
+        if (meta?.kind === "heli") {
+          if (st.devTestMode) {
+            st.pcHeliRocketMag = 4;
+          } else {
+            st.pcHeliRocketMag = clamp(Math.floor(Number(st.pcHeliRocketMag || 0)), 0, 4);
+            if (st.pcHeliRocketMag === 0 && (st.rockets || 0) > 0) {
+              const load = Math.min(4, Math.floor(st.rockets || 0));
+              st.rockets = Math.max(0, (st.rockets || 0) - load);
+              st.pcHeliRocketMag = load;
+            }
+          }
+        }
         st.pcCamMode = "first";
         st.altitudeM = meta?.isHeli ? 2.5 : 0;
         st.pcParkedVehicle = null;
         deps.playTone?.("loot");
+        const weapList = getPcVehicleWeapons(pv.kind);
+        const weapHint = weapList.length > 1 ? ` · [1/2] 切換武器` : "";
         deps.showToast?.(
           meta?.isHeli
-            ? `已登機駕駛 ${meta.name}！[C] 切換車內／第三人稱 · Space 上升 / Ctrl 下降 · [F] 下機`
-            : `已上車駕駛 ${meta?.name || "載具"}！按 [C] 切換車內座艙／第三人稱 · [F] 下車`,
+            ? `已登機駕駛 ${meta.name}！[C] 座艙／第三人稱${weapHint} · Space 上升 / Ctrl 下降 · [F] 下機`
+            : `已上車駕駛 ${meta?.name || "載具"}！[C] 座艙／第三人稱${weapHint} · [F] 下車`,
           3000
         );
         deps.updateHudDom?.();
@@ -805,6 +917,11 @@ export function stepPcControls(now, dt) {
       }
     }
     return;
+  }
+
+  // 車載砲管後座平滑回復
+  if (st.pcVehicleRecoil > 0.001) {
+    st.pcVehicleRecoil = Math.max(0, st.pcVehicleRecoil - safeDt * 4.5);
   }
 
   if (now < (st.deadUntil || 0) || isUiOverlayBlocked()) {
@@ -969,10 +1086,12 @@ export function callOrTogglePcVehicle(kind) {
     st.coins = Math.max(0, (st.coins || 0) - meta.callCoins);
   }
 
-  // 召喚載具開至路邊停靠（從 28m 外駛至玩家前方右側 8.5m 處）
+  // 修正參數順序：offsetLatLng(lat, lng, distM, bearDeg) 召喚載具至前方路邊 8.5m 並自動貼齊道路
   const head = Number(st.heading || 0);
-  const targetPt = offsetLatLng(st.lat, st.lng, normDeg(head + 16), 8.5);
-  const startPt = offsetLatLng(st.lat, st.lng, normDeg(head + 22), 28);
+  const rawTarget = offsetLatLng(st.lat, st.lng, 8.5, normDeg(head + 16));
+  const snappedTarget = snapToNearestRoadOutsideBuildings(rawTarget.lat, rawTarget.lng, 32);
+  const targetPt = snappedTarget?.snapped ? snappedTarget : rawTarget;
+  const startPt = offsetLatLng(targetPt.lat, targetPt.lng, 22, normDeg(head + 24));
   const arriveHead = bearingDeg(startPt.lat, startPt.lng, targetPt.lat, targetPt.lng);
 
   st.pcParkedVehicle = {
