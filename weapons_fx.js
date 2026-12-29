@@ -1,17 +1,17 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - weapons_fx.js（47 款實體配件特效同步、防毒面具舉鏡減速透傳、VR 雙眼動作同步與 3D/2D 雙引擎）
-// 1. 全面對齊 ?v=11.5 匯入並透傳 adsSpeedMult 至 weapons_3d.js，同步支援全 9 大類真 3D 眼平機瞄與防毒面具開鏡 -15%
+// GLOBAL AR HUNT V12 - weapons_fx.js（47 款實體配件特效同步、防毒面具舉鏡減速透傳、VR 雙眼動作同步與 3D/2D 雙引擎）
+// 1. 全面對齊 ?v=12.0 匯入並透傳 adsSpeedMult 至 weapons_3d.js，同步支援全 9 大類真 3D 眼平機瞄與防毒面具開鏡 -15%
 // 2. 補齊 VR 雙眼第一人稱動作繪製（補板／針劑／穿脫防毒面具／換濾毒罐雙眼同步裁切）與 2D 備援三種換彈變體左手動作
 // 3. 移除 2D 備援熱路徑中的 ctx.shadowBlur 與冗餘未用匯入，完整保留四發快裝、閒置觀賞、DP-12 兩發一拉與 3D/2D 拋彈殼
 // ==========================================================
-import { drawFirstPersonActionFx } from "./action_fx.js?v=11.5";
-import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=11.5";
+import { drawFirstPersonActionFx } from "./action_fx.js?v=12.0";
+import { updateAndRenderWeapon3D } from "./weapons_3d.js?v=12.0";
 import {
   THROWABLE_IDS, SIDEARM_GL_IDS, REVOLVER_GL_IDS,
   MAG_SHOTGUN_IDS, SILENCED_INTEGRAL_IDS,
   getAttachment3DSpec, getWeaponRecoilProfile,
   resolveReloadType, isPumpShotgunId, makeModSignature,
-} from "./weapons_3d_specs.js?v=11.5";
+} from "./weapons_3d_specs.js?v=12.0";
 
 const W = 320;
 const H = 260;
@@ -1773,7 +1773,7 @@ export function stepAndDrawWeaponFx({
   pumpReloadActive = false, pumpNextShellAt = 0, pumpShellIntervalMs = 480,
   equipUntil = 0, equipMs = 600,
   actionFx = null, riotActive = false, hidden = false,
-  swayMult = 1, leftHand = false,
+  swayMult = 1, leftHand = false, isSprinting = false,
 }) {
   if (!ctx || !Number.isFinite(cw) || !Number.isFinite(ch) || cw <= 0 || ch <= 0) return;
   const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0.016;
@@ -1905,6 +1905,7 @@ export function stepAndDrawWeaponFx({
       glCylinderAngle: fxState.glCylinderAngle,
       beltFeedPhase: fxState.beltFeedPhase,
       pendingShells3D: fxState.pendingShells3D,
+      isSprinting: Boolean(isSprinting),
     });
     if (res3d?.rendered) {
       rendered3D = true;
@@ -1961,6 +1962,11 @@ export function stepAndDrawWeaponFx({
         extraTilt += -pumpSlide * 0.18;
         extraDipY += pumpSlide * 14;
         extraShiftX += -pumpSlide * 8;
+      } else if (isSprinting && !riotActive && zoom <= 1 && !ironSight && fxState.recoil < 0.14) {
+        const rp = now * 0.0115;
+        extraTilt += -0.28 + Math.sin(rp) * 0.06;
+        extraDipY += 26 + Math.abs(Math.cos(rp)) * 12;
+        extraShiftX += -26 + Math.sin(rp) * 14;
       }
 
       const tf = computeWeaponTransform(
