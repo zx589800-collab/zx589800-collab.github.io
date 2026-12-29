@@ -376,6 +376,8 @@ export const state = {
   stamina: 100, staminaExhaustedUntil: 0,
   pcCamMode: "first",
   pcVehicleKind: "", pcVehicleHp: 0, pcVehicleMaxHp: 0, pcVehicleArmor: 0, pcVehicleMaxArmor: 0,
+  pcVehicleWeaponIdx: 0, pcHeliRocketMag: 4, pcVehicleFireCdUntil: 0,
+  pcVehicleRecoil: 0, pcVehicleFlashUntil: 0, pcVehicleReloadUntil: 0,
   pcParkedVehicle: null, pcTaxi: null, pcBoarding: null,
   pcSavedPosValid: false, pcNeedSpawnPick: false,
   pcWheelMode: "", pcWheelSelectedIdx: -1, pcWheelVecX: 0, pcWheelVecY: 0,
