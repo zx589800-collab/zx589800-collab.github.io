@@ -1,24 +1,34 @@
 // ==========================================================
-// GLOBAL AR HUNT V12 - PC 鍵鼠操縱、擁有載具與武裝直升機飛行控制模組 (pc_controls.js)
-// 1. WASD 移動＋Shift 衝刺＋滑鼠 PointerLock／拖曳轉向＋左鍵射擊＋右鍵開鏡＋R 換彈＋1/2/3 切槍
-// 2. 7 款 PC 榮譽積分永久解鎖載具（皮卡／悍馬／無人戰車／裝甲車／步戰車／主戰坦克／武裝直升機）
-// 3. 武裝直升機支援 Q/E（或 Ctrl/Space）0~58m 垂直升降，altitudeM 即時同步至 Firestore 讓手機 AR 玩家抬頭可見
-// 4. 內建建物貼牆滑動碰撞與 28 m/s 移動速度防作弊鉗制
+// GLOBAL AR HUNT V12 - PC 鍵鼠操縱、體力衝刺、Q/E 蘑菇頭輪盤、路邊召喚上車、第一/第三人稱視角與降落地圖 (pc_controls.js)
+// 1. 修復滑鼠事件綁定至 #game-screen：點擊戰場直接進入 PointerLock 360° 轉向、左鍵射擊、右鍵開鏡／機瞄；開任何彈窗／地圖自動釋放游標
+// 2. 新增徒步衝刺體力條（Shift 消耗 22/s、歸零短暫過熱鎖定、待機恢復 17/s），不可無限奔跑
+// 3. 按住 Q（8 格戰術補給品）／按住 E（4 格投擲物）彈出輪盤不跳滑鼠，以滑鼠位移模擬蘑菇頭選向、左鍵確認使用、放開取消
+// 4. 呼叫載具改為「駛向路邊停靠」→ 走近按 F 播放上車動畫 → 支援 [C] 切換車內座艙／第三人稱追尾視角 → [F] 下車停放路邊
+// 5. 直升機垂直升降改為 Space 上升／Ctrl 或 X 下降，與 Q/E 輪盤零衝突
+// 6. 存活登出精準保留原座標；首次 PC 登入或死亡復活開啟 Leaflet 降落地圖供玩家自由選點
 // ==========================================================
-import { $, clamp, normDeg, escHtml, fmtMMSS } from "./utils.js?v=12.0";
+import { $, clamp, normDeg, distMeters, offsetLatLng, bearingDeg, escHtml, fmtMMSS } from "./utils.js?v=12.0";
 import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 import { resolvePcMovementCollision } from "./pc_world_3d.js?v=12.0";
 import { refreshNearbyBuildings } from "./buildings.js?v=12.0";
 import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
+import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
 
 const METERS_PER_DEG_LAT = 111320;
 const PC_FOOT_WALK_MPS = 4.8;
-const PC_FOOT_SPRINT_MPS = 8.2;
+const PC_FOOT_SPRINT_MPS = 8.4;
 const PC_MAX_SPEED_CLAMP_MPS = 28.0;
 const HELI_CLIMB_MPS = 14.0;
+const STAMINA_DRAIN_PER_SEC = 22;
+const STAMINA_REGEN_IDLE_PER_SEC = 18;
+const STAMINA_REGEN_WALK_PER_SEC = 10;
+const STAMINA_EXHAUST_LOCK_MS = 2600;
+const PC_LAST_POS_PREFIX = "ar_pc_last_pos_v12_";
+
 export const HELI_MAX_ALT_M = 58;
 export const PLATFORM_MODE_KEY = "ar_platform_mode_v12";
+export const VEHICLE_BOARD_RANGE_M = 7.5;
 
 export const PC_VEHICLE_CATALOG = [
   {
@@ -110,8 +120,35 @@ export const PC_VEHICLE_CATALOG = [
     armor: 420,
     cdMs: 20 * 60 * 1000,
     isHeli: true,
-    desc: "支援 Q/E 垂直升降最高 58m，手機 AR 玩家抬頭即可於真實天空目擊！",
+    desc: "Space 爬升／Ctrl 或 X 下降最高 58m，手機 AR 玩家抬頭即可於真實天空目擊！",
   },
+];
+
+const PC_SUPPLY_WHEEL_ITEMS = [
+  { id: "med",           icon: "med",            label: "急救針" },
+  { id: "plate",         icon: "plate",          label: "抗彈板" },
+  { id: "sedative",      icon: "sedative",       label: "鎮靜劑" },
+  { id: "apAmmo",        icon: "ap_ammo",        label: "穿甲彈" },
+  { id: "adrA",          icon: "adr_a",          label: "腎上腺A" },
+  { id: "adrB",          icon: "adr_b",          label: "腎上腺B" },
+  { id: "adrC",          icon: "adr_c",          label: "腎上腺C" },
+  { id: "gasFilter",     icon: "gas_filter",     label: "濾毒罐" },
+];
+
+const PC_THROW_WHEEL_ITEMS = [
+  { id: "frag",   icon: "frag",   label: "破片手榴彈" },
+  { id: "flash",  icon: "flash",  label: "閃光彈" },
+  { id: "smoke",  icon: "smoke",  label: "煙霧彈" },
+  { id: "cancel", icon: "weapon", label: "收起投擲物" },
+];
+
+const PC_SPAWN_PRESETS = [
+  { name: "台北車站", lat: 25.0478, lng: 121.5170 },
+  { name: "台中車站", lat: 24.1368, lng: 120.6850 },
+  { name: "高雄車站", lat: 22.6397, lng: 120.3021 },
+  { name: "花蓮車站", lat: 23.9933, lng: 121.6015 },
+  { name: "台北 101", lat: 25.0339, lng: 121.5645 },
+  { name: "台南車站", lat: 22.9971, lng: 120.2129 },
 ];
 
 export function getPcVehicleMeta(kind) {
@@ -133,6 +170,36 @@ export function detectDefaultPlatform() {
   return "mobile";
 }
 
+// ── PC 最後存活座標本機儲存（未死亡登出在哪裡，下次登入就在哪裡）──
+export function savePcLastAlivePos(uid, lat, lng) {
+  if (!uid || !Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+  try {
+    localStorage.setItem(`${PC_LAST_POS_PREFIX}${uid}`, JSON.stringify({
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      savedAt: Date.now(),
+    }));
+  } catch (_) {}
+}
+
+export function loadPcLastAlivePos(uid) {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(`${PC_LAST_POS_PREFIX}${uid}`);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (obj && Number.isFinite(obj.lat) && Number.isFinite(obj.lng) && !(obj.lat === 0 && obj.lng === 0)) {
+      return { lat: obj.lat, lng: obj.lng };
+    }
+  } catch (_) {}
+  return null;
+}
+
+export function clearPcLastAlivePos(uid) {
+  if (!uid) return;
+  try { localStorage.removeItem(`${PC_LAST_POS_PREFIX}${uid}`); } catch (_) {}
+}
+
 let deps = null;
 const keysDown = new Set();
 let mouseDragging = false;
@@ -141,7 +208,14 @@ let lastMouseX = 0;
 let lastMouseY = 0;
 let lastWorldRefreshLat = null;
 let lastWorldRefreshLng = null;
+let lastPosSaveMs = 0;
 let listenersBound = false;
+
+// ── PC 降落／復活地點地圖挑選器狀態 ──
+let spawnPickerMap = null;
+let spawnPickerMarker = null;
+let spawnPickerPos = null;
+let spawnPickerCallback = null;
 
 function isTypingTarget(el) {
   if (!el) return false;
@@ -149,8 +223,311 @@ function isTypingTarget(el) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
 }
 
-function isAnyModalOpen() {
-  return Boolean(document.querySelector(".modal:not(.hidden)"));
+function isUiOverlayBlocked() {
+  const bd = $("modal-backdrop");
+  const mapEl = $("map-overlay");
+  const npcBox = $("npc-dialog-box");
+  const deathBox = $("death-overlay");
+  const wipeBox = $("dg-wipe-overlay");
+  const adBox = $("ad-overlay");
+  return Boolean(
+    (bd && !bd.classList.contains("hidden"))
+    || (mapEl && !mapEl.classList.contains("hidden"))
+    || (npcBox && !npcBox.classList.contains("hidden"))
+    || (deathBox && !deathBox.classList.contains("hidden"))
+    || (wipeBox && !wipeBox.classList.contains("hidden"))
+    || (adBox && !adBox.classList.contains("hidden"))
+  );
+}
+
+function isInteractiveClickTarget(target) {
+  if (!target || typeof target.closest !== "function") return false;
+  return Boolean(target.closest(
+    "button, a, input, textarea, select, label, .modal, .modal-backdrop, .map-overlay, .hud-top, .hud-bottom, .context-dock, .mission-tracker, .death-overlay, .ad-overlay, .tut-box, .pc-wheel-overlay, .pc-hud-strip, .radar-wrap"
+  ));
+}
+
+export function releasePcPointerLock() {
+  if (typeof document !== "undefined" && document.pointerLockElement && document.exitPointerLock) {
+    try { document.exitPointerLock(); } catch (_) {}
+  }
+  pointerLocked = false;
+  mouseDragging = false;
+  keysDown.clear();
+  const st = deps?.getState?.();
+  if (st) {
+    st.firing = false;
+    closePcWheel(st);
+  }
+}
+
+function requestPcPointerLock() {
+  const gs = $("game-screen");
+  if (!gs || !gs.requestPointerLock || isUiOverlayBlocked()) return;
+  try {
+    const p = gs.requestPointerLock();
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch (_) {}
+}
+
+// ── Q（補給品）/ E（投擲物）滑鼠蘑菇頭輪盤 ──
+function getWheelItems(mode) {
+  return mode === "throwable" ? PC_THROW_WHEEL_ITEMS : PC_SUPPLY_WHEEL_ITEMS;
+}
+
+function getWheelItemCount(st, mode, itemId) {
+  if (!st || itemId === "cancel") return "";
+  if (st.devTestMode) return "∞";
+  if (mode === "throwable") {
+    return String(Math.max(0, Number(st.quickThrowables?.[itemId] || 0)));
+  }
+  const qs = ensureQuickSupplies(st);
+  if (itemId === "gasFilter") {
+    return String(Math.max(0, Number(qs.gasFilter || 0) + Number(st.inv?.gasFilter || 0)));
+  }
+  return String(Math.max(0, Number(qs[itemId] || 0)));
+}
+
+function renderPcWheelOverlay(st) {
+  const el = $("pc-wheel-overlay");
+  if (!el) return;
+  const mode = st?.pcWheelMode || "";
+  if (!mode) {
+    el.classList.add("hidden");
+    return;
+  }
+  const items = getWheelItems(mode);
+  const sel = st.pcWheelSelectedIdx;
+  const title = mode === "throwable" ? "投擲物輪盤 [E]" : "戰術補給輪盤 [Q]";
+  const ringR = 116;
+  const nodesHtml = items.map((it, idx) => {
+    const angle = (idx / items.length) * Math.PI * 2 - Math.PI / 2;
+    const x = Math.round(Math.cos(angle) * ringR);
+    const y = Math.round(Math.sin(angle) * ringR);
+    const cnt = getWheelItemCount(st, mode, it.id);
+    const active = idx === sel ? "active" : "";
+    return `
+      <div class="pc-wheel-node ${active}" style="transform:translate(${x}px, ${y}px)">
+        <span class="pwn-ic">${pxIconHtml(it.icon, 18)}</span>
+        <span class="pwn-lbl">${escHtml(it.label)}</span>
+        ${cnt !== "" ? `<span class="pwn-cnt">x${escHtml(cnt)}</span>` : ""}
+      </div>
+    `;
+  }).join("");
+
+  const curItem = (sel >= 0 && sel < items.length) ? items[sel] : null;
+  const dotX = Math.round(clamp(st.pcWheelVecX || 0, -56, 56));
+  const dotY = Math.round(clamp(st.pcWheelVecY || 0, -56, 56));
+  el.innerHTML = `
+    <div class="pc-wheel-ring">
+      <div class="pc-wheel-center">
+        <div class="pwc-title">${escHtml(curItem ? curItem.label : title)}</div>
+        <div class="pwc-sub">${curItem ? "點左鍵確認使用" : "移動滑鼠選向 · 放開取消"}</div>
+        <div class="pc-wheel-stick-dot" style="transform:translate(${dotX}px, ${dotY}px)"></div>
+      </div>
+      ${nodesHtml}
+    </div>
+  `;
+  el.classList.remove("hidden");
+}
+
+function openPcWheel(st, mode) {
+  if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
+  if (st.pcWheelMode === mode) return;
+  st.pcWheelMode = mode;
+  st.pcWheelSelectedIdx = -1;
+  st.pcWheelVecX = 0;
+  st.pcWheelVecY = 0;
+  st.firing = false;
+  renderPcWheelOverlay(st);
+}
+
+function closePcWheel(st) {
+  if (!st) return;
+  if (!st.pcWheelMode) return;
+  st.pcWheelMode = "";
+  st.pcWheelSelectedIdx = -1;
+  st.pcWheelVecX = 0;
+  st.pcWheelVecY = 0;
+  $("pc-wheel-overlay")?.classList.add("hidden");
+}
+
+function updatePcWheelFromDelta(st, dx, dy) {
+  if (!st || !st.pcWheelMode) return;
+  const nx = clamp((st.pcWheelVecX || 0) + dx * 0.65, -80, 80);
+  const ny = clamp((st.pcWheelVecY || 0) + dy * 0.65, -80, 80);
+  const dist = Math.hypot(nx, ny);
+  if (dist > 80) {
+    st.pcWheelVecX = (nx / dist) * 80;
+    st.pcWheelVecY = (ny / dist) * 80;
+  } else {
+    st.pcWheelVecX = nx;
+    st.pcWheelVecY = ny;
+  }
+  const items = getWheelItems(st.pcWheelMode);
+  if (dist < 14) {
+    st.pcWheelSelectedIdx = -1;
+  } else {
+    const rawAng = Math.atan2(st.pcWheelVecY, st.pcWheelVecX) + Math.PI / 2;
+    const normAng = ((rawAng % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    const step = (Math.PI * 2) / items.length;
+    st.pcWheelSelectedIdx = Math.floor((normAng + step * 0.5) / step) % items.length;
+  }
+  renderPcWheelOverlay(st);
+}
+
+function confirmPcWheelSelection(st) {
+  if (!st || !st.pcWheelMode) return false;
+  const mode = st.pcWheelMode;
+  const items = getWheelItems(mode);
+  const sel = st.pcWheelSelectedIdx;
+  const chosen = (sel >= 0 && sel < items.length) ? items[sel] : null;
+  closePcWheel(st);
+  if (!chosen) return true;
+  if (mode === "supply") {
+    if (chosen.id === "gasFilter") deps?.useGasFilter?.();
+    else deps?.useSupplyItem?.(chosen.id);
+  } else if (mode === "throwable") {
+    if (chosen.id === "cancel") deps?.cancelThrowable?.();
+    else deps?.equipThrowable?.(chosen.id);
+  }
+  return true;
+}
+
+// ── 視角切換（車內座艙 vs 第三人稱追尾視角）──
+export function togglePcCameraMode() {
+  const st = deps?.getState?.();
+  if (!st || st.platform !== "pc") return;
+  if (!st.pcVehicleKind) {
+    deps?.showToast?.("請先上車駕駛載具後再按 [C] 切換車內座艙／第三人稱視角", 2000);
+    return;
+  }
+  st.pcCamMode = st.pcCamMode === "third" ? "first" : "third";
+  deps?.playTone?.("ok");
+  deps?.showToast?.(
+    st.pcCamMode === "third" ? "已切換為【第三人稱追尾視角】（再按 C 切回車內）" : "已切換為【第一人稱車內座艙視野】（再按 C 切第三人稱）",
+    1900
+  );
+  deps?.updateHudDom?.();
+}
+
+// ── 啟動上車平滑動畫（自有載具或路邊計程車）──
+export function startPcVehicleBoarding(type = "vehicle") {
+  const st = deps?.getState?.();
+  if (!st || !deps) return false;
+  const now = deps.now ? deps.now() : Date.now();
+  if (st.pcBoarding && now < st.pcBoarding.endAt) return false;
+
+  if (type === "taxi") {
+    const tx = st.pcTaxi;
+    if (!tx) return false;
+    if (tx.arriveEndAt && now < tx.arriveEndAt) {
+      deps.showToast?.("計程車正在停靠路邊，請稍候 1 秒...", 1400);
+      return false;
+    }
+    const d = distMeters(st.lat, st.lng, tx.lat, tx.lng);
+    if (d > VEHICLE_BOARD_RANGE_M) {
+      deps.showToast?.(`請走近路邊計程車 ${VEHICLE_BOARD_RANGE_M}m 內再按 [F] 上車（目前 ${d.toFixed(1)}m）`, 1800);
+      return false;
+    }
+    st.pcBoarding = {
+      type: "taxi",
+      startAt: now,
+      endAt: now + 560,
+      fromLat: st.lat,
+      fromLng: st.lng,
+      toLat: tx.lat,
+      toLng: tx.lng,
+      targetHeading: tx.heading || st.heading,
+      kind: "taxi",
+    };
+    deps.playTone?.("ok");
+    deps.showToast?.("正在拉開車門搭上計程車...", 1200);
+    return true;
+  }
+
+  const pv = st.pcParkedVehicle;
+  if (!pv || !pv.kind) return false;
+  if (pv.arriveEndAt && now < pv.arriveEndAt) {
+    deps.showToast?.(`${pv.name || "載具"} 正駛向路邊停靠，請稍候...`, 1400);
+    return false;
+  }
+  const d = distMeters(st.lat, st.lng, pv.lat, pv.lng);
+  if (d > VEHICLE_BOARD_RANGE_M) {
+    deps.showToast?.(`請走近路邊「${pv.name || pv.kind}」${VEHICLE_BOARD_RANGE_M}m 內再按 [F] 上車（目前 ${d.toFixed(1)}m）`, 1800);
+    return false;
+  }
+  st.pcBoarding = {
+    type: "vehicle",
+    startAt: now,
+    endAt: now + 640,
+    fromLat: st.lat,
+    fromLng: st.lng,
+    toLat: pv.lat,
+    toLng: pv.lng,
+    targetHeading: pv.heading || st.heading,
+    kind: pv.kind,
+  };
+  deps.playTone?.("ok");
+  deps.showToast?.(`正在登車進入「${pv.name || pv.kind}」駕駛座...`, 1200);
+  return true;
+}
+
+// ── 下車並將載具停放於原路邊（保留可再次按 F 上車）──
+export function dismountPcVehicle(stowCompletely = false) {
+  const st = deps?.getState?.();
+  if (!st || !st.pcVehicleKind) return false;
+  const meta = getPcVehicleMeta(st.pcVehicleKind);
+  if (st.pcVehicleKind === "heli" && (st.altitudeM || 0) > 6) {
+    deps?.showToast?.("請先按 Ctrl 或 X 降落至離地 6m 內再下機！", 2000);
+    return false;
+  }
+  const vLat = st.lat;
+  const vLng = st.lng;
+  const vHead = st.heading || 0;
+  const vHp = st.pcVehicleHp || meta?.hp || 400;
+  const vMaxHp = st.pcVehicleMaxHp || meta?.hp || 400;
+  const vArm = st.pcVehicleArmor || 0;
+  const vMaxArm = st.pcVehicleMaxArmor || meta?.armor || 200;
+
+  if (!stowCompletely && meta) {
+    st.pcParkedVehicle = {
+      kind: meta.kind,
+      name: meta.name,
+      lat: vLat,
+      lng: vLng,
+      heading: vHead,
+      hp: vHp,
+      maxHp: vMaxHp,
+      armor: vArm,
+      maxArmor: vMaxArm,
+      arriveEndAt: 0,
+    };
+    // 玩家平滑退至車門左側 2.8m
+    const sidePt = offsetLatLng(vLat, vLng, normDeg(vHead - 90), 2.8);
+    const safePt = resolvePcMovementCollision(vLat, vLng, sidePt.lat, sidePt.lng, 0);
+    st.lat = safePt.lat;
+    st.lng = safePt.lng;
+  } else {
+    st.pcParkedVehicle = null;
+  }
+
+  st.pcVehicleKind = "";
+  st.pcVehicleHp = 0;
+  st.pcVehicleArmor = 0;
+  st.altitudeM = 0;
+  st.pcCamMode = "first";
+  deps?.playTone?.("ok");
+  deps?.showToast?.(
+    stowCompletely
+      ? `已收起 ${meta?.name || "載具"} 返回車庫`
+      : `已下車（${meta?.name || "載具"} 停放路邊，走近可再按 [F] 上車）`,
+    2200
+  );
+  renderPcVehicleModal();
+  deps?.updateHudDom?.();
+  deps?.syncSelf?.(true);
+  return true;
 }
 
 export function initPcControls(injectedDeps) {
@@ -158,17 +535,43 @@ export function initPcControls(injectedDeps) {
   if (listenersBound || typeof window === "undefined") return;
   listenersBound = true;
 
+  const syncLockHint = () => {
+    const hint = $("pc-pointer-hint");
+    const st = deps?.getState?.();
+    if (!hint) return;
+    const show = Boolean(st?.platform === "pc" && st?.inGame && !pointerLocked && !isUiOverlayBlocked());
+    hint.classList.toggle("hidden", !show);
+  };
+
   window.addEventListener("keydown", (ev) => {
     const st = deps?.getState?.();
     if (!st || st.platform !== "pc" || !st.inGame) return;
     if (isTypingTarget(ev.target)) return;
     const code = ev.code || "";
+
+    // Escape 永遠優先關閉彈窗／地圖
+    if (code === "Escape") {
+      if (isUiOverlayBlocked()) {
+        ev.preventDefault();
+        deps.closeMapModal?.();
+        deps.closeAllModals?.();
+        syncLockHint();
+      }
+      return;
+    }
+
+    if (isUiOverlayBlocked()) return;
     keysDown.add(code);
 
-    if (isAnyModalOpen()) {
-      if (code === "Escape") {
-        document.querySelectorAll(".modal:not(.hidden)").forEach((m) => m.classList.add("hidden"));
-      }
+    // 按住 Q／E 開啟戰術輪盤（不跳滑鼠，以滑鼠位移選向）
+    if (code === "KeyQ" && !ev.repeat) {
+      ev.preventDefault();
+      openPcWheel(st, "supply");
+      return;
+    }
+    if (code === "KeyE" && !ev.repeat) {
+      ev.preventDefault();
+      openPcWheel(st, "throwable");
       return;
     }
 
@@ -181,22 +584,31 @@ export function initPcControls(injectedDeps) {
       deps.selectWeaponSlot?.(1);
     } else if (code === "Digit3") {
       deps.selectWeaponSlot?.(2);
-    } else if (code === "KeyB") {
+    } else if (code === "KeyC" && !ev.repeat) {
       ev.preventDefault();
+      togglePcCameraMode();
+    } else if (code === "KeyB" || code === "Tab") {
+      ev.preventDefault();
+      releasePcPointerLock();
       deps.openBagModal?.();
     } else if (code === "KeyM") {
       ev.preventDefault();
+      releasePcPointerLock();
       deps.openMapModal?.();
     } else if (code === "KeyV") {
       ev.preventDefault();
+      releasePcPointerLock();
+      deps.openModal?.("modal-pc-vehicle");
       openPcVehicleModal();
     } else if (code === "KeyT") {
       ev.preventDefault();
+      releasePcPointerLock();
       deps.openTransitModal?.("taxi");
     } else if (code === "KeyG") {
       ev.preventDefault();
+      releasePcPointerLock();
       deps.openGuildModal?.();
-    } else if (code === "KeyF") {
+    } else if (code === "KeyF" && !ev.repeat) {
       ev.preventDefault();
       deps.triggerInteract?.();
     } else if (code === "Space" && st.pcVehicleKind === "heli") {
@@ -205,33 +617,64 @@ export function initPcControls(injectedDeps) {
   });
 
   window.addEventListener("keyup", (ev) => {
-    keysDown.delete(ev.code || "");
+    const code = ev.code || "";
+    keysDown.delete(code);
+    const st = deps?.getState?.();
+    if (!st || st.platform !== "pc") return;
+    if ((code === "KeyQ" && st.pcWheelMode === "supply") || (code === "KeyE" && st.pcWheelMode === "throwable")) {
+      closePcWheel(st);
+    }
   });
 
   window.addEventListener("blur", () => {
     keysDown.clear();
     mouseDragging = false;
     const st = deps?.getState?.();
-    if (st) st.firing = false;
+    if (st) {
+      st.firing = false;
+      closePcWheel(st);
+    }
+    syncLockHint();
   });
 
   document.addEventListener("pointerlockchange", () => {
-    const canvas = $("ar-canvas");
-    pointerLocked = Boolean(canvas && document.pointerLockElement === canvas);
+    const gs = $("game-screen");
+    pointerLocked = Boolean(gs && document.pointerLockElement === gs);
+    if (!pointerLocked) {
+      const st = deps?.getState?.();
+      if (st) st.firing = false;
+    }
+    syncLockHint();
   });
 
-  const canvas = $("ar-canvas");
-  if (canvas) {
-    canvas.addEventListener("mousedown", (ev) => {
+  // 關鍵修復：將滑鼠監聽綁定在 #game-screen（而非 pointer-events:none 的 #ar-canvas）
+  const gameScreen = $("game-screen");
+  if (gameScreen) {
+    gameScreen.addEventListener("mousedown", (ev) => {
       const st = deps?.getState?.();
-      if (!st || st.platform !== "pc" || !st.inGame || isAnyModalOpen()) return;
-      if (ev.button === 0) {
-        if (!pointerLocked && canvas.requestPointerLock && ev.shiftKey) {
-          try { canvas.requestPointerLock(); } catch (_) {}
+      if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
+      if (isInteractiveClickTarget(ev.target)) return;
+
+      // 若正在按住 Q/E 輪盤，左鍵即確認使用／裝備（不開火）
+      if (st.pcWheelMode) {
+        if (ev.button === 0) {
+          ev.preventDefault();
+          confirmPcWheelSelection(st);
+        } else if (ev.button === 2) {
+          ev.preventDefault();
+          closePcWheel(st);
         }
-        mouseDragging = true;
-        lastMouseX = ev.clientX;
-        lastMouseY = ev.clientY;
+        return;
+      }
+
+      if (ev.button === 0) {
+        ev.preventDefault();
+        if (!pointerLocked) {
+          requestPcPointerLock();
+          mouseDragging = true;
+          lastMouseX = ev.clientX;
+          lastMouseY = ev.clientY;
+        }
         st.firing = true;
         deps.fireShot?.();
       } else if (ev.button === 2) {
@@ -240,9 +683,11 @@ export function initPcControls(injectedDeps) {
       }
     });
 
-    canvas.addEventListener("contextmenu", (ev) => {
+    gameScreen.addEventListener("contextmenu", (ev) => {
       const st = deps?.getState?.();
-      if (st?.platform === "pc" && st?.inGame) ev.preventDefault();
+      if (st?.platform === "pc" && st?.inGame && !isUiOverlayBlocked() && !isInteractiveClickTarget(ev.target)) {
+        ev.preventDefault();
+      }
     });
   }
 
@@ -257,13 +702,24 @@ export function initPcControls(injectedDeps) {
 
   window.addEventListener("mousemove", (ev) => {
     const st = deps?.getState?.();
-    if (!st || st.platform !== "pc" || !st.inGame || isAnyModalOpen()) return;
+    if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
+
+    // 輪盤開啟時滑鼠移動直接控制輪盤選向（模擬手把蘑菇頭，不轉動鏡頭）
+    if (st.pcWheelMode) {
+      const dx = pointerLocked ? (ev.movementX || 0) : (ev.clientX - lastMouseX);
+      const dy = pointerLocked ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
+      lastMouseX = ev.clientX;
+      lastMouseY = ev.clientY;
+      updatePcWheelFromDelta(st, dx, dy);
+      return;
+    }
+
     if (!pointerLocked && !mouseDragging) return;
     const dx = pointerLocked ? (ev.movementX || 0) : (ev.clientX - lastMouseX);
     const dy = pointerLocked ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
     lastMouseX = ev.clientX;
     lastMouseY = ev.clientY;
-    const sens = st.scopeIdx > 0 || st.ironSightActive ? 0.14 : 0.24;
+    const sens = st.scopeIdx > 0 || st.ironSightActive ? 0.13 : 0.22;
     st.heading = normDeg((st.heading || 0) + dx * sens);
     st.pitch = clamp((st.pitch || 0) - dy * sens, -75, 75);
   });
@@ -274,15 +730,87 @@ export function stepPcControls(now, dt) {
   if (!st || st.platform !== "pc" || !st.inGame) return;
   const safeDt = clamp(Number(dt) || 0.016, 0.004, 0.08);
 
-  if (now < (st.deadUntil || 0)) {
-    st.speedKmh = 0;
-    st.moveState = "idle";
+  // 更新滑鼠鎖定提示顯示狀態
+  const hint = $("pc-pointer-hint");
+  if (hint) {
+    hint.classList.toggle("hidden", pointerLocked || isUiOverlayBlocked());
+  }
+
+  // 1) 更新路邊召喚載具駛入動畫
+  if (st.pcParkedVehicle && st.pcParkedVehicle.arriveEndAt && now <= st.pcParkedVehicle.arriveEndAt + 60) {
+    const pv = st.pcParkedVehicle;
+    const dur = Math.max(200, (pv.arriveEndAt - pv.calledAt) || 1300);
+    const p = clamp((now - pv.calledAt) / dur, 0, 1);
+    const ease = 1 - Math.pow(1 - p, 3);
+    pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * ease;
+    pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * ease;
+    if (p >= 1) {
+      pv.lat = pv.targetLat;
+      pv.lng = pv.targetLng;
+      pv.arriveEndAt = 0;
+    }
+  }
+
+  // 2) 更新路邊小黃計程車駛入動畫
+  if (st.pcTaxi && st.pcTaxi.arriveEndAt && now <= st.pcTaxi.arriveEndAt + 60) {
+    const tx = st.pcTaxi;
+    const dur = Math.max(200, (tx.arriveEndAt - tx.calledAt) || 1450);
+    const p = clamp((now - tx.calledAt) / dur, 0, 1);
+    const ease = 1 - Math.pow(1 - p, 3);
+    tx.lat = tx.startLat + (tx.targetLat - tx.startLat) * ease;
+    tx.lng = tx.startLng + (tx.targetLng - tx.startLng) * ease;
+    if (p >= 1) {
+      tx.lat = tx.targetLat;
+      tx.lng = tx.targetLng;
+      tx.arriveEndAt = 0;
+      tx.arrived = true;
+      deps.playTone?.("ok");
+      deps.showToast?.("小黃計程車已停妥路邊！請走近按 [F] 上車並於地圖點選目的地", 2600);
+    }
+  }
+
+  // 3) 上車平滑動畫插值
+  if (st.pcBoarding) {
+    const b = st.pcBoarding;
+    const dur = Math.max(150, b.endAt - b.startAt);
+    const p = clamp((now - b.startAt) / dur, 0, 1);
+    const ease = p * p * (3 - 2 * p);
+    st.lat = b.fromLat + (b.toLat - b.fromLat) * ease;
+    st.lng = b.fromLng + (b.toLng - b.fromLng) * ease;
+    if (p >= 1) {
+      st.pcBoarding = null;
+      if (b.type === "vehicle" && st.pcParkedVehicle) {
+        const pv = st.pcParkedVehicle;
+        const meta = getPcVehicleMeta(pv.kind);
+        st.pcVehicleKind = pv.kind;
+        st.pcVehicleHp = pv.hp || meta?.hp || 400;
+        st.pcVehicleMaxHp = pv.maxHp || meta?.hp || 400;
+        st.pcVehicleArmor = pv.armor || 0;
+        st.pcVehicleMaxArmor = pv.maxArmor || meta?.armor || 200;
+        st.pcCamMode = "first";
+        st.altitudeM = meta?.isHeli ? 2.5 : 0;
+        st.pcParkedVehicle = null;
+        deps.playTone?.("loot");
+        deps.showToast?.(
+          meta?.isHeli
+            ? `已登機駕駛 ${meta.name}！[C] 切換車內／第三人稱 · Space 上升 / Ctrl 下降 · [F] 下機`
+            : `已上車駕駛 ${meta?.name || "載具"}！按 [C] 切換車內座艙／第三人稱 · [F] 下車`,
+          3000
+        );
+        deps.updateHudDom?.();
+        deps.syncSelf?.(true);
+      } else if (b.type === "taxi") {
+        releasePcPointerLock();
+        deps.openTaxiMapPicker?.();
+      }
+    }
     return;
   }
 
-  if (isAnyModalOpen()) {
+  if (now < (st.deadUntil || 0) || isUiOverlayBlocked()) {
     st.speedKmh = 0;
     st.moveState = "idle";
+    if (isUiOverlayBlocked() && pointerLocked) releasePcPointerLock();
     return;
   }
 
@@ -302,28 +830,47 @@ export function stepPcControls(now, dt) {
   const veh = st.pcVehicleKind ? getPcVehicleMeta(st.pcVehicleKind) : null;
   const isHeli = Boolean(veh?.isHeli);
 
-  // 武裝直升機 Q/E（或 Ctrl/Space）高度控制
+  // 武裝直升機 Space 爬升／Ctrl 或 X 下降（不與 Q/E 輪盤衝突）
   if (isHeli) {
     let climb = 0;
-    if (keysDown.has("KeyE") || keysDown.has("Space")) climb += 1;
-    if (keysDown.has("KeyQ") || keysDown.has("ControlLeft") || keysDown.has("ControlRight")) climb -= 1;
+    if (keysDown.has("Space")) climb += 1;
+    if (keysDown.has("ControlLeft") || keysDown.has("ControlRight") || keysDown.has("KeyX")) climb -= 1;
     st.altitudeM = clamp((Number(st.altitudeM) || 0) + climb * HELI_CLIMB_MPS * safeDt, 0, HELI_MAX_ALT_M);
   } else if ((st.altitudeM || 0) > 0) {
     st.altitudeM = Math.max(0, (Number(st.altitudeM) || 0) - 18 * safeDt);
   }
 
-  const sprinting = keysDown.has("ShiftLeft") || keysDown.has("ShiftRight");
+  const mag = Math.hypot(fwd, right);
+  const shiftHeld = keysDown.has("ShiftLeft") || keysDown.has("ShiftRight");
+
+  // 徒步衝刺體力條控制（不能無限奔跑）
+  let canFootSprint = false;
+  if (!veh) {
+    const exhausted = now < (st.staminaExhaustedUntil || 0);
+    if (shiftHeld && mag > 0.01 && !exhausted && (st.stamina ?? 100) > 1 && !st.ironSightActive && (st.scopeIdx || 0) === 0) {
+      canFootSprint = true;
+      st.stamina = Math.max(0, Number(st.stamina ?? 100) - STAMINA_DRAIN_PER_SEC * safeDt);
+      if (st.stamina <= 0) {
+        st.staminaExhaustedUntil = now + STAMINA_EXHAUST_LOCK_MS;
+        canFootSprint = false;
+      }
+    } else {
+      const regen = mag > 0.01 ? STAMINA_REGEN_WALK_PER_SEC : STAMINA_REGEN_IDLE_PER_SEC;
+      st.stamina = Math.min(100, Number(st.stamina ?? 100) + regen * safeDt);
+    }
+  } else {
+    st.stamina = Math.min(100, Number(st.stamina ?? 100) + STAMINA_REGEN_IDLE_PER_SEC * safeDt);
+  }
+
   const baseSpeed = veh
-    ? (sprinting ? veh.maxSpeedMps : veh.maxSpeedMps * 0.72)
-    : (sprinting ? PC_FOOT_SPRINT_MPS : PC_FOOT_WALK_MPS);
+    ? (shiftHeld ? veh.maxSpeedMps : veh.maxSpeedMps * 0.72)
+    : (canFootSprint ? PC_FOOT_SPRINT_MPS : PC_FOOT_WALK_MPS);
   const clampedSpeed = Math.min(PC_MAX_SPEED_CLAMP_MPS, baseSpeed);
 
-  const mag = Math.hypot(fwd, right);
   if (mag > 0.01 && Number.isFinite(st.lat) && Number.isFinite(st.lng)) {
     const nf = fwd / mag;
     const nr = right / mag;
     const hRad = ((st.heading || 0) * Math.PI) / 180;
-    // 北向 (north) 與東向 (east) 位移分量
     const northM = (nf * Math.cos(hRad) - nr * Math.sin(hRad)) * clampedSpeed * safeDt;
     const eastM = (nf * Math.sin(hRad) + nr * Math.cos(hRad)) * clampedSpeed * safeDt;
 
@@ -335,9 +882,14 @@ export function stepPcControls(now, dt) {
     st.lat = col.lat;
     st.lng = col.lng;
     st.speedKmh = Number((clampedSpeed * 3.6).toFixed(1));
-    st.moveState = sprinting || veh ? "run" : "walk";
+    st.moveState = veh ? "walk" : (canFootSprint ? "run" : "walk");
     st.movingUntil = now + 450;
-    st.vehicleShieldOn = false; // PC 載具不享手機行車無敵保護
+    st.vehicleShieldOn = false;
+
+    if (now - lastPosSaveMs >= 3000) {
+      lastPosSaveMs = now;
+      savePcLastAlivePos(st.uid, st.lat, st.lng);
+    }
 
     if (lastWorldRefreshLat === null || Math.hypot(st.lat - lastWorldRefreshLat, st.lng - lastWorldRefreshLng) > 0.0012) {
       lastWorldRefreshLat = st.lat;
@@ -359,78 +911,92 @@ export function callOrTogglePcVehicle(kind) {
   const now = deps.now ? deps.now() : Date.now();
 
   if (st.platform !== "pc") {
-    deps.showToast?.("載具駕駛僅支援 PC 虛擬街道模擬模式！", "warn");
+    deps.showToast?.("載具駕駛僅支援 PC 虛擬街道模擬模式！", 2000);
     return false;
   }
   if (st.inIndoorCqb) {
-    deps.showToast?.("室內近戰模式無法呼叫載具！", "warn");
+    deps.showToast?.("室內近戰模式無法呼叫載具！", 2000);
     return false;
   }
   if (st.customRoomId) {
-    deps.showToast?.("自訂對戰房內禁止呼叫 PC 載具！", "warn");
+    deps.showToast?.("自訂對戰房內禁止呼叫 PC 載具！", 2000);
     return false;
   }
 
-  // 收起／下機目前載具
+  // 收起／下車
   if (!kind || st.pcVehicleKind === kind) {
-    if (!st.pcVehicleKind) return false;
-    if (st.pcVehicleKind === "heli" && (st.altitudeM || 0) > 6) {
-      deps.showToast?.("請先按 Q 降落至離地 6m 內再收起直升機！", "warn");
-      return false;
+    if (st.pcVehicleKind) {
+      return dismountPcVehicle(kind === "__stow__");
     }
-    const prevMeta = getPcVehicleMeta(st.pcVehicleKind);
-    st.pcVehicleKind = "";
-    st.pcVehicleHp = 0;
-    st.pcVehicleArmor = 0;
-    st.altitudeM = 0;
-    deps.playTone?.("ok");
-    deps.showToast?.(`已下車並收起 ${prevMeta?.name || "載具"}`, "ok");
-    renderPcVehicleModal();
-    deps.updateHudDom?.();
-    deps.syncSelf?.(true);
-    return true;
+    if (st.pcParkedVehicle) {
+      const prevName = st.pcParkedVehicle.name || "載具";
+      st.pcParkedVehicle = null;
+      deps.playTone?.("ok");
+      deps.showToast?.(`已收回停放於路邊的 ${prevName}`, 1800);
+      renderPcVehicleModal();
+      deps.updateHudDom?.();
+      return true;
+    }
+    return false;
+  }
+
+  if (st.pcVehicleKind) {
+    deps.showToast?.("請先按 [F] 下車或收起目前載具再呼叫其他載具！", 2000);
+    return false;
   }
 
   const meta = getPcVehicleMeta(kind);
   if (!meta) return false;
   if (!Array.isArray(st.ownedPcVehicles)) st.ownedPcVehicles = [];
   if (!st.devTestMode && !st.ownedPcVehicles.includes(kind)) {
-    deps.showToast?.(`尚未解鎖 ${meta.name}，請先至「榮譽積分商店」購買永久解鎖！`, "warn");
+    deps.showToast?.(`尚未解鎖 ${meta.name}，請先至「榮譽積分商店」購買永久解鎖！`, 2200);
     return false;
   }
 
   if (!st.pcVehicleCdUntil || typeof st.pcVehicleCdUntil !== "object") st.pcVehicleCdUntil = {};
   const cdEnd = Number(st.pcVehicleCdUntil[kind] || 0);
   if (!st.devTestMode && now < cdEnd) {
-    deps.showToast?.(`${meta.name} 整修冷卻中（剩餘 ${fmtMMSS(cdEnd - now)}）`, "warn");
+    deps.showToast?.(`${meta.name} 整修冷卻中（剩餘 ${fmtMMSS(cdEnd - now)}）`, 2000);
     return false;
   }
 
   if (!st.devTestMode && (st.coins || 0) < meta.callCoins) {
-    deps.showToast?.(`呼叫 ${meta.name} 需要 ${meta.callCoins} 戰爭信用（目前 ${st.coins || 0}）`, "warn");
+    deps.showToast?.(`呼叫 ${meta.name} 需要 ${meta.callCoins} 戰爭信用（目前 ${st.coins || 0}）`, 2000);
     return false;
   }
 
   if (!st.devTestMode) {
     st.coins = Math.max(0, (st.coins || 0) - meta.callCoins);
   }
-  st.pcVehicleKind = meta.kind;
-  st.pcVehicleHp = meta.hp;
-  st.pcVehicleMaxHp = meta.hp;
-  st.pcVehicleArmor = meta.armor;
-  st.pcVehicleMaxArmor = meta.armor;
-  if (meta.isHeli) st.altitudeM = Math.max(4, Number(st.altitudeM || 0));
-  else st.altitudeM = 0;
+
+  // 召喚載具開至路邊停靠（從 28m 外駛至玩家前方右側 8.5m 處）
+  const head = Number(st.heading || 0);
+  const targetPt = offsetLatLng(st.lat, st.lng, normDeg(head + 16), 8.5);
+  const startPt = offsetLatLng(st.lat, st.lng, normDeg(head + 22), 28);
+  const arriveHead = bearingDeg(startPt.lat, startPt.lng, targetPt.lat, targetPt.lng);
+
+  st.pcParkedVehicle = {
+    kind: meta.kind,
+    name: meta.name,
+    lat: startPt.lat,
+    lng: startPt.lng,
+    startLat: startPt.lat,
+    startLng: startPt.lng,
+    targetLat: targetPt.lat,
+    targetLng: targetPt.lng,
+    heading: arriveHead,
+    hp: meta.hp,
+    maxHp: meta.hp,
+    armor: meta.armor,
+    maxArmor: meta.armor,
+    calledAt: now,
+    arriveEndAt: now + 1350,
+  };
 
   deps.captureAcLedger?.();
   deps.playTone?.("ok");
-  deps.showToast?.(
-    meta.isHeli
-      ? `已起飛 ${meta.name}！按 E/Space 上升、Q/Ctrl 下降（最高 ${HELI_MAX_ALT_M}m）`
-      : `已部署駕駛 ${meta.name}（極速 ${Math.round(meta.maxSpeedMps * 3.6)} km/h）`,
-    "ok",
-  );
-  $("modal-pc-vehicle")?.classList.add("hidden");
+  deps.showToast?.(`已呼叫「${meta.name}」駛往路邊停靠！請走近按 [F] 上車（上車後按 [C] 切換第三人稱）`, 3200);
+  deps.closeAllModals?.();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
   return true;
@@ -447,14 +1013,14 @@ export function onPcVehicleDestroyed() {
   st.pcVehicleHp = 0;
   st.pcVehicleArmor = 0;
   st.altitudeM = 0;
-  deps?.showToast?.(`${meta?.name || "載具"} 已被擊毀！進入整修冷卻。`, "danger");
+  st.pcCamMode = "first";
+  deps?.showToast?.(`${meta?.name || "載具"} 已被擊毀！進入整修冷卻。`, 2400);
   deps?.syncSelf?.(true);
 }
 
 export function openPcVehicleModal() {
   const modal = $("modal-pc-vehicle");
   if (!modal) return;
-  modal.classList.remove("hidden");
   renderPcVehicleModal();
 }
 
@@ -466,16 +1032,38 @@ export function renderPcVehicleModal() {
   const owned = Array.isArray(st.ownedPcVehicles) ? st.ownedPcVehicles : [];
 
   const activeMeta = st.pcVehicleKind ? getPcVehicleMeta(st.pcVehicleKind) : null;
+  const parked = st.pcParkedVehicle;
+  let statusTxt = "徒步狀態";
+  if (activeMeta) {
+    statusTxt = `駕駛中：${activeMeta.name}（${st.pcCamMode === "third" ? "第三人稱" : "車內座艙"}）`;
+  } else if (parked) {
+    const pd = distMeters(st.lat, st.lng, parked.lat, parked.lng);
+    statusTxt = `路邊待命：${parked.name}（距離 ${pd.toFixed(1)}m · 走近按 F 上車）`;
+  }
+
+  let topActions = `<button type="button" class="btn-secondary" id="btn-pc-veh-go-shop">前往積分商店解鎖</button>`;
+  if (activeMeta) {
+    topActions = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn-secondary" id="btn-pc-veh-cam">切換視角 [C]</button>
+        <button type="button" class="btn-secondary" id="btn-pc-veh-dismount">下車停路邊 [F]</button>
+        <button type="button" class="btn-danger" id="btn-pc-veh-stow">收起回車庫</button>
+      </div>
+    `;
+  } else if (parked) {
+    topActions = `<button type="button" class="btn-secondary" id="btn-pc-veh-stow">收回停放載具</button>`;
+  }
+
   let html = `
     <div class="coin-banner" style="margin-bottom:8px;">
       <div>
         <div class="muted">目前載具狀態 · 戰爭信用 ${st.devTestMode ? "∞" : (st.coins || 0)}</div>
-        <div class="coin-balance">${pxIconHtml(activeMeta ? activeMeta.icon : "pc", 16)} <b>${activeMeta ? escHtml(activeMeta.name) : "徒步狀態"}</b>${activeMeta?.isHeli ? ` · 高度 ${Math.round(st.altitudeM || 0)}m` : ""}</div>
+        <div class="coin-balance">${pxIconHtml(activeMeta ? activeMeta.icon : "pc", 16)} <b>${escHtml(statusTxt)}</b>${activeMeta?.isHeli ? ` · 高度 ${Math.round(st.altitudeM || 0)}m` : ""}</div>
       </div>
-      ${activeMeta ? `<button class="btn-outline" id="btn-pc-veh-dismount">下車／收起</button>` : `<button class="btn-outline" id="btn-pc-veh-go-shop">前往積分商店解鎖</button>`}
+      ${topActions}
     </div>
-    <div class="muted" style="font-size:11px;margin-bottom:8px;">
-      操作提示：WASD 移動 · Shift 加速 · 滑鼠拖曳轉向 · 右鍵開鏡 · R 換彈 · 直升機 E/Space 爬升 / Q 下降（手機玩家反載具彈藥對 PC 載具 +30% 傷害）
+    <div class="muted" style="font-size:11px;margin-bottom:8px;line-height:1.5;">
+      操作提示：呼叫載具將駛至路邊 → 走近按 <b>[F]</b> 登車 → 按 <b>[C]</b> 切換車內座艙／第三人稱視角 → 直升機 <b>Space</b> 爬升 / <b>Ctrl</b> 下降 → 按住 <b>Q/E</b> 開補給／投擲輪盤
     </div>
     <div class="shop-grid">
   `;
@@ -483,17 +1071,20 @@ export function renderPcVehicleModal() {
   PC_VEHICLE_CATALOG.forEach((v) => {
     const isOwned = Boolean(st.devTestMode || owned.includes(v.kind));
     const isActive = st.pcVehicleKind === v.kind;
+    const isParked = parked?.kind === v.kind;
     const cdEnd = Number(st.pcVehicleCdUntil?.[v.kind] || 0);
     const onCd = !st.devTestMode && now < cdEnd;
     let btnHtml = "";
     if (!isOwned) {
-      btnHtml = `<button class="btn-outline btn-pc-veh-shop" data-kind="${v.kind}" style="font-size:11px;">需 ${v.pointsCost} 積分</button>`;
+      btnHtml = `<button type="button" class="btn-secondary btn-pc-veh-shop" data-kind="${v.kind}" style="font-size:11px;">需 ${v.pointsCost} 積分</button>`;
     } else if (isActive) {
-      btnHtml = `<button class="btn-primary btn-pc-veh-act" data-kind="${v.kind}" style="font-size:11px;">下車／收起</button>`;
+      btnHtml = `<button type="button" class="btn-secondary btn-pc-veh-act" data-kind="${v.kind}" style="font-size:11px;">下車停路邊</button>`;
+    } else if (isParked) {
+      btnHtml = `<button type="button" class="btn-secondary btn-pc-veh-act" data-kind="__stow__" style="font-size:11px;">已停路邊(收回)</button>`;
     } else if (onCd) {
-      btnHtml = `<button class="btn-outline" disabled style="font-size:11px;">整修 ${fmtMMSS(cdEnd - now)}</button>`;
+      btnHtml = `<button type="button" class="btn-secondary" disabled style="font-size:11px;">整修 ${fmtMMSS(cdEnd - now)}</button>`;
     } else {
-      btnHtml = `<button class="btn-primary btn-pc-veh-act" data-kind="${v.kind}" style="font-size:11px;">呼叫 (${v.callCoins} 幣)</button>`;
+      btnHtml = `<button type="button" class="btn-primary btn-pc-veh-act" data-kind="${v.kind}" style="font-size:11px;">呼叫到路邊 (${v.callCoins} 幣)</button>`;
     }
 
     html += `
@@ -513,18 +1104,105 @@ export function renderPcVehicleModal() {
   html += `</div>`;
   body.innerHTML = html;
 
-  $("btn-pc-veh-dismount")?.addEventListener("click", () => callOrTogglePcVehicle(""));
+  $("btn-pc-veh-cam")?.addEventListener("click", () => { togglePcCameraMode(); renderPcVehicleModal(); });
+  $("btn-pc-veh-dismount")?.addEventListener("click", () => dismountPcVehicle(false));
+  $("btn-pc-veh-stow")?.addEventListener("click", () => {
+    if (st.pcVehicleKind) dismountPcVehicle(true);
+    else callOrTogglePcVehicle("");
+  });
   $("btn-pc-veh-go-shop")?.addEventListener("click", () => {
-    $("modal-pc-vehicle")?.classList.add("hidden");
+    deps.closeAllModals?.();
     deps.openShopPtsTab?.();
   });
   body.querySelectorAll(".btn-pc-veh-shop").forEach((btn) => {
     btn.addEventListener("click", () => {
-      $("modal-pc-vehicle")?.classList.add("hidden");
+      deps.closeAllModals?.();
       deps.openShopPtsTab?.();
     });
   });
   body.querySelectorAll(".btn-pc-veh-act").forEach((btn) => {
     btn.addEventListener("click", () => callOrTogglePcVehicle(btn.dataset.kind || ""));
   });
+}
+
+// ── PC 首次部署／死亡復活：Leaflet 自由選擇降落地點地圖彈窗 ──
+export function openPcSpawnMapModal({ title = "選擇 PC 部署降落地點", subtitle = "點擊地圖上任意位置選擇降落點（未死亡前登出將保留於原處）", initialLat = 25.0478, initialLng = 121.5170, onConfirm = null } = {}) {
+  releasePcPointerLock();
+  spawnPickerCallback = onConfirm;
+  spawnPickerPos = {
+    lat: Number.isFinite(initialLat) ? initialLat : 25.0478,
+    lng: Number.isFinite(initialLng) ? initialLng : 121.5170,
+  };
+
+  const titleEl = $("pc-spawn-map-title");
+  const subEl = $("pc-spawn-map-sub");
+  const presetsEl = $("pc-spawn-presets");
+  const coordEl = $("pc-spawn-coord");
+  if (titleEl) titleEl.textContent = title;
+  if (subEl) subEl.textContent = subtitle;
+  if (coordEl) coordEl.textContent = `已選座標：${spawnPickerPos.lat.toFixed(5)}, ${spawnPickerPos.lng.toFixed(5)}`;
+
+  if (presetsEl) {
+    presetsEl.innerHTML = PC_SPAWN_PRESETS.map((p, idx) =>
+      `<button type="button" class="btn-mini js-pc-spawn-preset" data-idx="${idx}">${escHtml(p.name)}</button>`
+    ).join("");
+    presetsEl.querySelectorAll(".js-pc-spawn-preset").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = PC_SPAWN_PRESETS[Number(btn.dataset.idx)];
+        if (!p) return;
+        setSpawnPickerPoint(p.lat, p.lng, true);
+      });
+    });
+  }
+
+  deps?.openModal?.("modal-pc-spawn-map");
+
+  const confirmBtn = $("btn-pc-spawn-confirm");
+  if (confirmBtn) {
+    const cloned = confirmBtn.cloneNode(true);
+    confirmBtn.parentNode?.replaceChild(cloned, confirmBtn);
+    cloned.addEventListener("click", () => {
+      if (!spawnPickerPos) return;
+      const chosen = { ...spawnPickerPos };
+      const cb = spawnPickerCallback;
+      spawnPickerCallback = null;
+      deps?.closeAllModals?.();
+      if (typeof cb === "function") cb(chosen);
+    });
+  }
+
+  setTimeout(() => {
+    const mapDiv = $("pc-spawn-leaflet");
+    if (!mapDiv || typeof window.L === "undefined") return;
+    if (!spawnPickerMap) {
+      spawnPickerMap = window.L.map(mapDiv, { zoomControl: true }).setView([spawnPickerPos.lat, spawnPickerPos.lng], 13);
+      window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+        attribution: "&copy; OSM &copy; CARTO",
+        maxZoom: 19,
+      }).addTo(spawnPickerMap);
+      spawnPickerMap.on("click", (e) => {
+        if (e?.latlng) setSpawnPickerPoint(e.latlng.lat, e.latlng.lng, false);
+      });
+    } else {
+      spawnPickerMap.invalidateSize();
+      spawnPickerMap.setView([spawnPickerPos.lat, spawnPickerPos.lng], 13);
+    }
+    setSpawnPickerPoint(spawnPickerPos.lat, spawnPickerPos.lng, false);
+  }, 80);
+}
+
+function setSpawnPickerPoint(lat, lng, pan = false) {
+  spawnPickerPos = { lat: Number(lat), lng: Number(lng) };
+  const coordEl = $("pc-spawn-coord");
+  if (coordEl) coordEl.textContent = `已選座標：${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  if (spawnPickerMap && typeof window.L !== "undefined") {
+    if (!spawnPickerMarker) {
+      spawnPickerMarker = window.L.circleMarker([lat, lng], {
+        radius: 9, color: "#2ef2b8", fillColor: "#38bdf8", fillOpacity: 0.85, weight: 2.5,
+      }).addTo(spawnPickerMap);
+    } else {
+      spawnPickerMarker.setLatLng([lat, lng]);
+    }
+    if (pan) spawnPickerMap.setView([lat, lng], Math.max(13, spawnPickerMap.getZoom()));
+  }
 }
