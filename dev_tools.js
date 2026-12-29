@@ -1,22 +1,22 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - Chen 測試者面板、新手漏斗報表與載具／道路演練快照模組 (dev_tools.js)
+// GLOBAL AR HUNT V12 - Chen 測試者面板、新手漏斗報表與載具／道路演練快照模組 (dev_tools.js)
 // 1. 管理測試者全權限模式（無限備彈、全槍械配件與服飾解鎖、無敵模式），關閉即還原原存檔
-// 2. 全面移除 Emoji 改由 pixel_icons.js?v=11.5 繪製原創像素圖示，並補上漏斗報表欄位 escHtml 防呆
+// 2. 全面移除 Emoji 改由 pixel_icons.js?v=12.0 繪製原創像素圖示，並補上漏斗報表欄位 escHtml 防呆
 // 3. 合併測試載具雙還原函式共用邏輯，修復 restoreTestVehicleSession 漏還原 deaths 的問題
 // 4. 完整保留近 7 日新手漏斗報表、測試載具與測試道路委託的狀態備份與結束還原
 // ==========================================================
-import { $, escHtml } from "./utils.js?v=11.5";
-import { playTone } from "./audio.js?v=11.5";
-import { DEFAULT_APPEARANCE } from "./sprites.js?v=11.5";
-import { spawnArmoredVehicle, clearTestVehicles } from "./dungeon.js?v=11.5";
-import { ensureApparelState } from "./bag_ui.js?v=11.5";
-import { fetchFunnelReport } from "./analytics.js?v=11.5";
+import { $, escHtml } from "./utils.js?v=12.0";
+import { playTone } from "./audio.js?v=12.0";
+import { DEFAULT_APPEARANCE } from "./sprites.js?v=12.0";
+import { spawnArmoredVehicle, clearTestVehicles } from "./dungeon.js?v=12.0";
+import { ensureApparelState } from "./bag_ui.js?v=12.0";
+import { fetchFunnelReport } from "./analytics.js?v=12.0";
 import {
   state, nowMs, MAX_HP, MAX_ARMOR_HP, RIOT_MAX_HP, FORCE_PROTECT_MS, HELMET_TIERS,
   getSlotWeapon, clearReloadState, createVitalsSnapshot, applyVitalsSnapshot,
   ensureCraftPartsObj, ensureTierBlueprints,
-} from "./state.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+} from "./state.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 const DEV_BAG_PRESETS = [
   { tier: 1, maxWeight: 35, label: "T1 基礎腰包 (35kg)" },
@@ -109,6 +109,8 @@ export function captureTestRoadSnapshot() {
     state.testRoadSnapshot = {
       ...createVitalsSnapshot(),
       coins: state.coins, points: state.points, kills: state.kills, deaths: state.deaths,
+      mobilePoints: state.mobilePoints, mobileKills: state.mobileKills,
+      pcPoints: state.pcPoints, pcKills: state.pcKills,
     };
   }
 }
@@ -118,6 +120,10 @@ export function restoreTestRoadSnapshot(completed = true) {
   if (s) {
     applyVitalsSnapshot(s);
     state.coins = s.coins; state.points = s.points; state.kills = s.kills; state.deaths = s.deaths;
+    state.mobilePoints = s.mobilePoints ?? state.mobilePoints;
+    state.mobileKills = s.mobileKills ?? state.mobileKills;
+    state.pcPoints = s.pcPoints ?? state.pcPoints;
+    state.pcKills = s.pcKills ?? state.pcKills;
     state.testRoadSnapshot = null;
   }
   state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, nowMs() + FORCE_PROTECT_MS);
@@ -138,6 +144,8 @@ export function enterDevTestMode() {
   ensureApparelState(state);
   state.devBackupSnapshot = {
     coins: state.coins, points: state.points, ...createVitalsSnapshot(),
+    mobilePoints: state.mobilePoints, mobileKills: state.mobileKills,
+    pcPoints: state.pcPoints, pcKills: state.pcKills,
     bagTier: state.bagTier, maxBagWeight: state.maxBagWeight, hasRiotShield: state.hasRiotShield,
     ownedWeapons: state.ownedWeapons.slice(), loadoutIds: state.loadoutIds.slice(),
     equippedMods: JSON.parse(JSON.stringify(state.equippedMods || {})), ownedMods: state.ownedMods.slice(),
@@ -164,6 +172,10 @@ export function exitDevTestMode(silent = false) {
   const b = state.devBackupSnapshot;
   if (b) {
     state.coins = b.coins; state.points = b.points; applyVitalsSnapshot(b);
+    state.mobilePoints = b.mobilePoints ?? state.mobilePoints;
+    state.mobileKills = b.mobileKills ?? state.mobileKills;
+    state.pcPoints = b.pcPoints ?? state.pcPoints;
+    state.pcKills = b.pcKills ?? state.pcKills;
     state.bagTier = b.bagTier; state.maxBagWeight = b.maxBagWeight; state.hasRiotShield = b.hasRiotShield;
     state.ownedWeapons = b.ownedWeapons.slice(); state.loadoutIds = b.loadoutIds.slice();
     state.equippedMods = JSON.parse(JSON.stringify(b.equippedMods || {})); state.ownedMods = b.ownedMods.slice();
