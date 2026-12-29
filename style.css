@@ -3184,3 +3184,178 @@ details.lobby-fold[open] > .lobby-fold-sum .fold-chevron {
   text-overflow: ellipsis;
 }
 
+/* ── V12 補充：深色外框按鈕 (.btn-outline)、奔跑耐力能量條、PC 瞄準提示、Q/E 蘑菇頭輪盤與降落／計程車地圖 ── */
+.btn-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.36);
+  background: rgba(15, 23, 42, 0.88);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-outline:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.72);
+  background: rgba(30, 41, 59, 0.94);
+  color: #f8fafc;
+}
+.btn-outline:disabled { opacity: 0.48; cursor: not-allowed; }
+
+.stamina-bare-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+.stamina-track {
+  position: relative;
+  flex: 1;
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  overflow: hidden;
+}
+.stamina-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #38bdf8, #2ef2b8);
+  transition: width 0.08s linear;
+}
+.stamina-fill.is-low {
+  background: linear-gradient(90deg, #f97316, #ef4444);
+}
+.stamina-num {
+  font-size: 8.5px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.pc-pointer-hint {
+  position: fixed;
+  left: 50%;
+  top: calc(86px + var(--safe-top));
+  transform: translateX(-50%);
+  z-index: 620;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(7, 13, 26, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  max-width: 92vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+
+.pc-wheel-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1520;
+  display: grid;
+  place-items: center;
+  background: rgba(2, 6, 23, 0.38);
+  pointer-events: none;
+}
+.pc-wheel-ring {
+  position: relative;
+  width: 288px;
+  height: 288px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(15, 23, 42, 0.86) 0%, rgba(15, 23, 42, 0.44) 68%, transparent 74%);
+  border: 2px solid rgba(56, 189, 248, 0.52);
+  box-shadow: 0 0 36px rgba(0, 0, 0, 0.68);
+}
+.pc-wheel-center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 124px;
+  height: 124px;
+  border-radius: 50%;
+  background: rgba(7, 13, 26, 0.94);
+  border: 1.5px solid rgba(46, 242, 184, 0.58);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 8px;
+}
+.pwc-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: #fde047;
+  line-height: 1.25;
+}
+.pwc-sub {
+  font-size: 9px;
+  color: #94a3b8;
+  margin-top: 3px;
+}
+.pc-wheel-stick-dot {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #2ef2b8;
+  border: 2px solid #0f172a;
+  box-shadow: 0 0 10px rgba(46, 242, 184, 0.9);
+  pointer-events: none;
+}
+.pc-wheel-node {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin-left: -34px;
+  margin-top: -34px;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1.5px solid rgba(148, 163, 184, 0.44);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  transition: border-color 0.08s ease, background 0.08s ease, box-shadow 0.08s ease;
+}
+.pc-wheel-node.active {
+  border-color: #fde047;
+  background: rgba(217, 119, 6, 0.9);
+  box-shadow: 0 0 20px rgba(250, 204, 21, 0.85);
+  z-index: 4;
+}
+.pwn-lbl {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+}
+.pwn-cnt {
+  font-size: 9px;
+  font-weight: 900;
+  color: #7dd3fc;
+}
+
+.pc-picker-leaflet {
+  width: 100%;
+  height: min(52vh, 380px);
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  overflow: hidden;
+  background: #0f172a;
+}
+
+
