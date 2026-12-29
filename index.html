@@ -13,12 +13,12 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
        crossorigin="anonymous"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=11.5" />
-  <link rel="manifest" href="manifest.json?v=11.5" />
+  <link rel="stylesheet" href="style.css?v=12.0" />
+  <link rel="manifest" href="manifest.json?v=12.0" />
   <link rel="icon" type="image/png" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-192.png" />
   <!--
-    GLOBAL AR HUNT V11.5
+    GLOBAL AR HUNT V12
     未來通過 Google AdSense H5 Games Ads 審核後，解除下方註解並將 ads.js 的 USE_GOOGLE_H5_ADS 改為 true 即可啟用真實獎勵廣告：
     <script>window.adsbygoogle = window.adsbygoogle || []; window.adBreak = window.adConfig = function(o){ adsbygoogle.push(o); };</script>
   -->
@@ -30,7 +30,7 @@
         <div class="login-top-bar">
           <div id="server-pill" class="server-pill">
             <span class="dot"></span>
-            <span id="server-pill-text">GLOBAL SERVER V11.5 · CONNECTING</span>
+            <span id="server-pill-text">GLOBAL SERVER V12 · CONNECTING</span>
           </div>
           <select id="sel-lang" class="lang-select" aria-label="Language">
             <option value="zh">繁體中文</option>
@@ -87,6 +87,17 @@
             </div>
           </div>
         </details>
+
+        <div class="party-box" style="margin-bottom:8px;padding:8px 10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <span class="field-label" style="margin:0;" data-px="pc">遊玩模式（自由跨平台同世界）</span>
+            <span id="lobby-platform-hint" class="muted" style="font-size:10.5px;">手機實境 / PC 街道</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button id="btn-mode-mobile" type="button" class="btn-mini accent" style="flex:1;padding:7px 6px;">手機 AR 實境</button>
+            <button id="btn-mode-pc" type="button" class="btn-mini" style="flex:1;padding:7px 6px;">PC 1:1 虛擬街道</button>
+          </div>
+        </div>
 
         <button id="btn-guest-login" type="button" class="btn-primary" data-i18n="btnGuest" disabled>快速部署至全球戰場（遊客登入）</button>
         <button id="btn-google-login" type="button" class="btn-secondary" data-i18n="btnGoogle" disabled>G 使用 Google 帳號同步戰績</button>
@@ -145,7 +156,7 @@
           <span>·</span>
           <a href="./about.html" data-i18n="about">關於與聯絡我們</a>
         </div>
-        <div class="footer-copy">&copy; 2026 GLOBAL AR HUNT V11.5 · HTML5 GPS + AR/VR Tactical Web Game</div>
+        <div class="footer-copy">&copy; 2026 GLOBAL AR HUNT V12 · HTML5 GPS + AR/VR Tactical Web Game</div>
       </footer>
     </div>
   </main>
@@ -220,6 +231,19 @@
       <span id="custom-room-banner-text">房 #0000 · 等待開戰</span>
       <button id="btn-custom-room-banner-open" type="button" class="dg-exit-btn">房間</button>
     </div>
+    <!-- V12-B 工會據點戰常駐狀態橫幅（獨立位面隔離 · 工事部署／信標／撤離） -->
+    <div id="guild-war-banner" class="dungeon-banner hidden" style="border-color:rgba(250,204,21,0.75);gap:4px;">
+      <span id="guild-war-banner-text">工會據點戰 · 整備中</span>
+      <button id="btn-gw-beacon" type="button" class="dg-exit-btn" style="background:rgba(202,138,4,0.85);">信標</button>
+      <button id="btn-gw-panel" type="button" class="dg-exit-btn" style="background:rgba(2,132,199,0.85);">工事</button>
+      <button id="btn-gw-exit" type="button" class="dg-exit-btn">撤離</button>
+    </div>
+    <!-- V12-C 即時天氣晝夜與 PC 專屬交通／載具快捷條 -->
+    <div id="pc-hud-strip" class="dungeon-banner hidden" style="top:calc(52px + var(--safe-top));border-color:rgba(56,189,248,0.55);gap:5px;padding:4px 8px;font-size:11px;">
+      <span id="hud-weather-tag">晝 12:00 · 晴朗 24°C</span>
+      <button id="btn-pc-vehicle" type="button" class="dg-exit-btn" style="background:rgba(14,116,144,0.85);">載具 [V]</button>
+      <button id="btn-pc-transit" type="button" class="dg-exit-btn" style="background:rgba(37,99,235,0.85);">交通 [T]</button>
+    </div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
 
     <!-- 副本倒地觀戰列（等待 30 秒施打復活針；移動超過 15m 判定退出副本） -->
@@ -281,7 +305,7 @@
               <span id="hud-buff-pill" class="buff-pill hidden"></span>
               <span id="hud-debuff-pill" class="debuff-pill hidden"></span>
             </div>
-            <!-- V11.5：HP 與 Armor 數值直接內嵌至進度條內 -->
+            <!-- V12：HP 與 Armor 數值直接內嵌至進度條內 -->
             <div class="hp-bare-row">
               <span class="bar-lbl">HP</span>
               <div class="hp-track">
@@ -324,37 +348,32 @@
               <span class="bag-edge-icon" data-px="bag" data-px-size="18"></span>
             </button>
 
-            <!-- 相容隱藏舊地圖鈕（地圖統一由左側雷達點擊開啟） -->
+            <!-- 相容隱藏舊地圖鈕與樓層器（地圖由左側雷達開啟，樓層於設定內顯示） -->
             <button id="btn-map" type="button" class="hidden" aria-hidden="true"></button>
-
-            <!-- 第一列：快速矯正（排名旁）｜ 排名（設定左）｜ 設定（原地圖位） -->
-            <div class="right-edge-row">
-              <button id="btn-calib" type="button" class="icon-btn" title="面對面羅盤快速矯正"><span data-px="compass" data-px-size="16"></span></button>
-              <button id="btn-rank" type="button" class="pill-btn" data-i18n="btnRank" data-px="trophy">排名</button>
-              <button id="btn-settings" type="button" class="map-edge-btn settings-edge-btn" data-i18n="btnSettings" data-px="settings" title="系統設定">設定</button>
+            <div id="floor-ctrl-wrap" class="floor-ctrl hidden" aria-hidden="true">
+              <button id="btn-floor-down" type="button">−</button>
+              <span id="hud-floor">1F</span>
+              <button id="btn-floor-up" type="button">+</button>
             </div>
 
-            <!-- 第二列：任務（隊伍左）｜ 隊伍（排名下）｜ 商店（設定下） -->
+            <!-- V12 右上 2x2 精簡矩陣：上排［任務｜選單］、下排［快速校正｜隊伍］ -->
             <div class="right-edge-row">
-              <div id="floor-ctrl-wrap" class="floor-ctrl hidden" aria-hidden="true">
-                <button id="btn-floor-down" type="button">−</button>
-                <span id="hud-floor">1F</span>
-                <button id="btn-floor-up" type="button">+</button>
-              </div>
               <button id="btn-missions" type="button" class="pill-btn mission-pill-btn" title="日／週任務與成就（Switch 右手把 +）">
                 <span data-px="flag" data-px-size="14"></span> <span>任務</span><span id="mission-badge" class="party-badge hidden">!</span>
               </button>
-              <button id="btn-party" type="button" class="pill-btn party-pill-btn" title="小隊管理">
+              <button id="btn-menu" type="button" class="map-edge-btn menu-edge-btn" title="開啟戰術選單（設定／商店／工會／排名／對戰房／快速戰鬥）">
+                <span data-px="menu" data-px-size="14"></span> <span>選單</span><span id="menu-badge" class="party-badge menu-dot-badge hidden">!</span>
+              </button>
+            </div>
+
+            <div class="right-edge-row">
+              <button id="btn-calib" type="button" class="pill-btn calib-pill-btn" title="面對面羅盤快速校正">
+                <span data-px="compass" data-px-size="14"></span> <span>校正</span>
+              </button>
+              <button id="btn-party" type="button" class="map-edge-btn party-edge-btn" title="小隊管理">
                 <span data-px="party" data-px-size="14"></span> <span>隊伍</span><span id="party-badge" class="party-badge hidden">1</span>
               </button>
-              <button id="btn-shop" type="button" class="pill-btn" data-i18n="btnShop" data-px="shop">商店</button>
             </div>
-          </div>
-
-          <!-- 自訂對戰房（獨立位面隔離）＆ 快速戰鬥 -->
-          <div class="btn-row util-row" style="gap:4px;">
-            <button id="btn-custom-room" type="button" class="pill-btn" title="建立或加入 4 碼自訂對戰房（與外界完全隔離）"><span data-px="sword" data-px-size="14"></span> 對戰房</button>
-            <button id="btn-skirmish" type="button" class="pill-btn skirmish-pill-btn" title="快速戰鬥（單人進場 · 遭遇戰 3 輪／喪屍圍城 3 輪）"><span data-px="bolt" data-px-size="14"></span> 快速戰鬥</button>
           </div>
         </div>
       </div>
@@ -445,7 +464,7 @@
         </div>
       </div>
 
-      <!-- V11.5：喪屍模式專屬濾毒罐量條（直橫向置於 3 槍槽正上方；非喪屍模式隱藏；展開戰術輪盤時自動禮讓隱藏） -->
+      <!-- V12：喪屍模式專屬濾毒罐量條（直橫向置於 3 槍槽正上方；非喪屍模式隱藏；展開戰術輪盤時自動禮讓隱藏） -->
       <button id="hud-filter-wrap" type="button" class="hud-filter-bar hidden" title="點擊立即更換濾毒罐">
         <span class="hf-icon" data-px="gasmask" data-px-size="15"></span>
         <span id="hud-filter-tag" class="hf-tag">輕度毒霧</span>
@@ -470,7 +489,7 @@
       <div id="npc-options" class="dg-tool-row"></div>
     </aside>
 
-    <!-- PvP / 一般戰場陣亡重生視窗（V11.5：取消看廣告復活，統一 10 秒冷卻純手動點擊復活） -->
+    <!-- PvP / 一般戰場陣亡重生視窗（V12：取消看廣告復活，統一 10 秒冷卻純手動點擊復活） -->
     <div id="death-overlay" class="death-overlay hidden">
       <div class="death-card">
         <div id="death-taunt-card" class="death-taunt-card hidden">
@@ -528,6 +547,53 @@
   </section>
 
   <div id="modal-backdrop" class="modal-backdrop hidden">
+    <!-- V12 戰術主選單彈窗（收納 設定／商店／工會／排名／對戰房／快速戰鬥） -->
+    <div id="modal-tactical-menu" class="modal hidden">
+      <div class="modal-head">
+        <h3><span data-px="menu" data-px-size="16"></span> 戰術功能選單</h3>
+        <button type="button" class="modal-close" data-close="1">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tac-menu-grid">
+          <button id="btn-settings" type="button" class="tac-menu-tile" title="系統設定">
+            <span class="tac-menu-tile-head"><span data-px="settings" data-px-size="16"></span> <span data-i18n="btnSettings">設定</span></span>
+            <span class="tac-menu-tile-sub">畫面 · AI · VR · 手把 · 帳號</span>
+          </button>
+          <button id="btn-shop" type="button" class="tac-menu-tile" title="戰術補給商店">
+            <span class="tac-menu-tile-head"><span data-px="shop" data-px-size="16"></span> <span data-i18n="btnShop">商店</span></span>
+            <span class="tac-menu-tile-sub">遊戲幣 · 積分 · 造型 · 工會之心</span>
+          </button>
+          <button id="btn-guild" type="button" class="tac-menu-tile is-guild" title="戰術工會與債券金庫">
+            <span class="tac-menu-tile-head"><span data-px="guild" data-px-size="16"></span> <span>工會</span></span>
+            <span id="guild-menu-sub" class="tac-menu-tile-sub">尚未加入工會 · 建立／加入</span>
+            <span id="guild-menu-badge" class="tac-menu-badge hidden">!</span>
+          </button>
+          <button id="btn-rank" type="button" class="tac-menu-tile" title="全球與五大洲戰績排行">
+            <span class="tac-menu-tile-head"><span data-px="trophy" data-px-size="16"></span> <span data-i18n="btnRank">排名</span></span>
+            <span class="tac-menu-tile-sub">全球與五大洲戰績排行</span>
+          </button>
+          <button id="btn-custom-room" type="button" class="tac-menu-tile" title="建立或加入 4 碼自訂對戰房（與外界完全隔離）">
+            <span class="tac-menu-tile-head"><span data-px="sword" data-px-size="16"></span> <span id="cr-menu-title">對戰房</span></span>
+            <span id="cr-menu-sub" class="tac-menu-tile-sub">4 碼獨立位面 · FFA／紅藍對抗</span>
+          </button>
+          <button id="btn-skirmish" type="button" class="tac-menu-tile is-skirmish" title="快速戰鬥（單人進場 · 遭遇戰 3 輪／喪屍圍城 3 輪）">
+            <span class="tac-menu-tile-head"><span data-px="bolt" data-px-size="16"></span> <span id="skirmish-menu-title">快速戰鬥</span></span>
+            <span id="skirmish-menu-sub" class="tac-menu-tile-sub">單人進場 · 遭遇戰／喪屍圍城 3 輪</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- V12 戰術工會系統彈窗 -->
+    <div id="modal-guild" class="modal hidden">
+      <div class="modal-head">
+        <h3 id="guild-modal-title"><span data-px="guild" data-px-size="16"></span> 戰術工會系統</h3>
+        <button type="button" class="modal-close" data-close="1">✕</button>
+      </div>
+      <div id="guild-tabs" class="bag-cat-tabs h-scroll-tabs" style="padding:8px 12px 0;margin:0;flex-wrap:nowrap;overflow-x:auto;"></div>
+      <div id="guild-body" class="modal-body"></div>
+    </div>
+
     <!-- 玩家自訂對戰房彈窗 -->
     <div id="modal-custom-room" class="modal hidden">
       <div class="modal-head">
@@ -832,6 +898,11 @@
         <button type="button" class="style-pill" data-rank-scope="americas" data-i18n="scopeAmericas" data-no-px="1">美洲</button>
         <button type="button" class="style-pill" data-rank-scope="africa" data-i18n="scopeAfrica" data-no-px="1">非洲</button>
         <button type="button" class="style-pill" data-rank-scope="oceania" data-i18n="scopeOceania" data-no-px="1">大洋洲</button>
+      </div>
+      <div id="rank-platform-tabs" class="bag-cat-tabs" style="padding:0 12px 6px;gap:6px;">
+        <button type="button" class="style-pill active" data-rank-platform="all" data-no-px="1">全平台</button>
+        <button type="button" class="style-pill" data-rank-platform="mobile" data-no-px="1">手機實境</button>
+        <button type="button" class="style-pill" data-rank-platform="pc" data-no-px="1">PC 模擬</button>
       </div>
       <div id="rank-scope-info" class="muted center-note rank-scope-info">正在載入排行…</div>
       <div id="rank-list" class="modal-body"></div>
@@ -1150,7 +1221,7 @@
       <div id="calib-list" class="modal-body"></div>
     </div>
 
-    <!-- V11.5 全副本／快速戰鬥 360° 周邊環境掃描與 AI 統一判讀／起始樓層／門框彈窗 -->
+    <!-- V12 全副本／快速戰鬥 360° 周邊環境掃描與 AI 統一判讀／起始樓層／門框彈窗 -->
     <div id="modal-space-scan" class="modal hidden" style="background:rgba(10,16,28,0.86);backdrop-filter:blur(6px);">
       <div class="modal-head">
         <h3 id="scan-mode-title"><span data-px="refresh" data-px-size="16"></span> 360° 周邊環境掃描</h3>
@@ -1227,6 +1298,24 @@
         </div>
       </div>
     </div>
+
+    <!-- V12-C PC 專屬付費大眾交通系統彈窗（計程車／台鐵車站／國內與國際航班） -->
+    <div id="modal-transit" class="modal hidden">
+      <div class="modal-head">
+        <h3><span data-px="train" data-px-size="16"></span> 實境交通系統（計程車／火車／航班）</h3>
+        <button type="button" class="modal-close" data-close="1">✕</button>
+      </div>
+      <div id="transit-modal-body" class="modal-body"></div>
+    </div>
+
+    <!-- V12-C PC 自有載具／武裝直升機出擊管理彈窗 -->
+    <div id="modal-pc-vehicle" class="modal hidden">
+      <div class="modal-head">
+        <h3><span data-px="heli" data-px-size="16"></span> PC 載具庫與武裝直升機出擊</h3>
+        <button type="button" class="modal-close" data-close="1">✕</button>
+      </div>
+      <div id="pc-vehicle-body" class="modal-body"></div>
+    </div>
   </div>
 
   <!-- VR 右眼同步彈窗／輪盤／死亡選單鏡像層 -->
@@ -1234,9 +1323,9 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <!-- 三大資料庫（掛載至 window.ItemDB / window.ApparelDB / window.WeaponDB） -->
-  <script src="items_data.js?v=11.5"></script>
-  <script src="apparel_data.js?v=11.5"></script>
-  <script src="weapons_data.js?v=11.5"></script>
+  <script src="items_data.js?v=12.0"></script>
+  <script src="apparel_data.js?v=12.0"></script>
+  <script src="weapons_data.js?v=12.0"></script>
   <script type="module">
     const showBootErr = (prefix, err) => {
       const box = document.getElementById("boot-error-box");
@@ -1259,7 +1348,7 @@
       }
     });
     async function bootGameModule(attempt = 1) {
-      const url = attempt === 1 ? "./game.js?v=11.5" : `./game.js?v=11.5&r=${Date.now()}`;
+      const url = attempt === 1 ? "./game.js?v=12.0" : `./game.js?v=12.0&r=${Date.now()}`;
       try {
         await import(url);
       } catch (err) {
