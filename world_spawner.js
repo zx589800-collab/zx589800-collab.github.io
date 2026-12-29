@@ -2,23 +2,23 @@
 // GLOBAL AR HUNT V11.5 - 都市鋪裝道路物資生成、防篡改帳本整合、地理分區與排行榜模組 (world_spawner.js)
 // 1. 自 game.js 拆出世界地圖物資與地理分區邏輯，降低主控體積並消除冗餘
 // 2. 醫療包改採都市網格＋已驗證鋪裝道路生成 ({ requireRoad: true })，排除海域／河湖／山區／軍事區，不在登入瞬間於玩家身旁盲刷
-// 3. 整合 anticheat.js?v=11.5（防作弊鎖槍／伺服器對時）與防篡改經濟帳本 (captureAcLedger / verifyAntiTamperIntegrity)
-// 4. 全面移除系統 Emoji，改採 pixel_icons.js?v=11.5 繪製原創像素圖示
+// 3. 整合 anticheat.js?v=12.0（防作弊鎖槍／伺服器對時）與防篡改經濟帳本 (captureAcLedger / verifyAntiTamperIntegrity)
+// 4. 全面移除系統 Emoji，改採 pixel_icons.js?v=12.0 繪製原創像素圖示
 // ==========================================================
-import { $, distMeters, escHtml } from "./utils.js?v=11.5";
+import { $, distMeters, escHtml } from "./utils.js?v=12.0";
 import {
   CLOCK_SKEW_GRACE_MS, VEHICLE_SHIELD_MIN_KMH, TELEPORT_VIOLATION_KMH,
   MAX_AC_VIOLATIONS, state, nowMs,
-} from "./state.js?v=11.5";
-import { pickRoadsidePoint, isNearMilitaryZone } from "./parks_data.js?v=11.5";
+} from "./state.js?v=12.0";
+import { pickRoadsidePoint, isNearMilitaryZone } from "./parks_data.js?v=12.0";
 import {
   calcGeoCell, getNeighborGeoCells, resolveGeoRegion, getCountryFlag, guessContinentByCoords,
-} from "./geo_region.js?v=11.5";
-import { t, getContinentLabel } from "./i18n.js?v=11.5";
+} from "./geo_region.js?v=12.0";
+import { t, getContinentLabel } from "./i18n.js?v=12.0";
 import {
   initAntiCheat, resetAntiCheatSession, getActionLock, calibrateServerTime,
-} from "./anticheat.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+} from "./anticheat.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 const GUEST_EXPIRE_MS = 30 * 24 * 60 * 60 * 1000;
 const MEDKIT_TARGET_COUNT = 2;
@@ -285,8 +285,18 @@ export async function refreshCountryMapData(force = false) {
   } catch (_) {}
 }
 
-export async function loadAndRenderRankModal(scope = "global") {
+let currentRankPlatform = "all"; // "all" | "mobile" | "pc"
+
+export function setRankPlatformFilter(plat) {
+  currentRankPlatform = ["mobile", "pc"].includes(plat) ? plat : "all";
+  return loadAndRenderRankModal(currentRankScope, currentRankPlatform);
+}
+
+export async function loadAndRenderRankModal(scope = "global", platformFilter = null) {
   currentRankScope = scope || "global";
+  if (platformFilter !== null) {
+    currentRankPlatform = ["mobile", "pc"].includes(platformFilter) ? platformFilter : "all";
+  }
   const db = deps.getDb();
   const fb = deps.getFb();
   const list = $("rank-list");
@@ -294,37 +304,44 @@ export async function loadAndRenderRankModal(scope = "global") {
   document.querySelectorAll("#rank-region-tabs [data-rank-scope]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.rankScope === currentRankScope);
   });
+  document.querySelectorAll("#rank-platform-tabs [data-rank-platform]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.rankPlatform === currentRankPlatform);
+  });
   if (infoEl) infoEl.textContent = `${getContinentLabel(currentRankScope)} · ${t("rankLoading")}`;
   if (list) list.innerHTML = `<p class="muted" style="text-align:center;padding:18px 0;">${escHtml(t("rankLoading"))}</p>`;
 
   const now = nowMs();
   const cached = rankCache.get(currentRankScope);
-  let rows = null;
+  let allRows = null;
 
   if (cached && (now - cached.ts) < 60000) {
-    rows = cached.rows;
+    allRows = cached.rows;
   } else {
     const mapByUid = new Map();
-    const putRow = (uid, name, kills, pts, countryCode, continent, self, dead, isGoogle) => {
+    const putRow = (uid, name, kills, pts, countryCode, continent, self, dead, isGoogle, guildName = "", guildIcon = "", platform = "mobile") => {
       if (!uid) return;
       mapByUid.set(uid, {
         uid, name: name || "特勤", kills: Number(kills || 0), pts: Number(pts || 0),
         countryCode: String(countryCode || ""), continent: String(continent || ""),
         self: Boolean(self), dead: Boolean(dead), isGoogle: Boolean(isGoogle),
+        guildName: String(guildName || "").trim(), guildIcon: String(guildIcon || "").trim(),
+        platform: platform === "pc" ? "pc" : "mobile",
       });
     };
 
     if (currentRankScope === "global" || state.continent === currentRankScope) {
       putRow(
         state.uid, state.codename, state.kills, state.points, state.countryCode, state.continent,
-        true, state.manualRevivePending || now < (state.deadUntil || 0), Boolean(state.isGoogle || state.boundCodename)
+        true, state.manualRevivePending || now < (state.deadUntil || 0), Boolean(state.isGoogle || state.boundCodename),
+        state.guildName, state.guildIcon, state.platform
       );
     }
     state.enemies.forEach((e) => {
       if (currentRankScope !== "global" && e.continent && e.continent !== currentRankScope) return;
       putRow(
         e.uid, e.codename, e.kills, e.points, e.countryCode, e.continent,
-        false, (e.deadUntil || 0) > now || (e.hp ?? 100) <= 0, Boolean(e.isGoogle || e.boundCodename)
+        false, (e.deadUntil || 0) > now || (e.hp ?? 100) <= 0, Boolean(e.isGoogle || e.boundCodename),
+        e.guildName, e.guildIcon, e.platform
       );
     });
 
@@ -352,21 +369,25 @@ export async function loadAndRenderRankModal(scope = "global") {
             d.uid, d.codename, d.kills, d.points, d.countryCode, d.continent,
             d.uid === state.uid,
             Boolean(isLiveOnline && ((d.deadUntil || 0) > now || (d.hp ?? 100) <= 0)),
-            isGoogleAcct
+            isGoogleAcct, d.guildName, d.guildIcon, d.platform
           );
         });
       } catch (_) {}
     }
 
-    rows = Array.from(mapByUid.values())
-      .sort((a, b) => (b.pts - a.pts) || (b.kills - a.kills))
-      .slice(0, 30);
-    rankCache.set(currentRankScope, { ts: now, rows });
+    allRows = Array.from(mapByUid.values())
+      .sort((a, b) => (b.pts - a.pts) || (b.kills - a.kills));
+    rankCache.set(currentRankScope, { ts: now, rows: allRows });
   }
 
+  const rows = (currentRankPlatform === "all"
+    ? allRows
+    : allRows.filter((r) => r.platform === currentRankPlatform)).slice(0, 30);
+
+  const platLabel = currentRankPlatform === "pc" ? "PC 模擬" : (currentRankPlatform === "mobile" ? "手機實境" : "全平台");
   if (infoEl) {
     const myRegionCode = String(state.countryCode || getCountryFlag(state.countryCode) || "--").toUpperCase();
-    infoEl.textContent = `${getContinentLabel(currentRankScope)} · Top ${rows.length}（已過濾 30 天未登入遊客 · 本人 ${myRegionCode}）`;
+    infoEl.textContent = `${getContinentLabel(currentRankScope)} · ${platLabel} Top ${rows.length}（已過濾 30 天未登入遊客 · 本人 ${myRegionCode}）`;
   }
   if (!list) return;
   if (!rows.length) {
@@ -381,11 +402,16 @@ export async function loadAndRenderRankModal(scope = "global") {
     const regionTag = r.countryCode
       ? `<span class="rank-region">[${escHtml(getCountryFlag(r.countryCode))}]</span>`
       : "";
+    const platTag = r.platform === "pc"
+      ? `<span class="rank-acct" style="background:rgba(56,189,248,0.22);color:#7dd3fc;">PC</span>`
+      : `<span class="rank-acct" style="background:rgba(34,197,94,0.18);color:#86efac;">AR</span>`;
+    const guildTag = r.guildName
+      ? `<span class="rank-guild">${pxIconHtml(r.guildIcon || "guild", 10)}${escHtml(r.guildName)}</span>`
+      : "";
     const deadTag = r.dead ? `<span class="rank-dead">${deadIcon} 倒地</span>` : "";
     const acctBadge = r.isGoogle
       ? `<span class="rank-acct is-google">G</span>`
       : `<span class="rank-acct is-guest">遊客</span>`;
-    // 僅在測試者模式且目標確實倒地時才顯示強制復活鈕，避免存活玩家列被按鈕擠壓
     const revBtn = (state.devTestMode && r.dead)
       ? `<button type="button" class="btn-mini accent js-dev-revive" data-uid="${escHtml(r.uid)}" data-name="${escHtml(r.name)}">${revIcon} 復活</button>`
       : "";
@@ -394,6 +420,8 @@ export async function loadAndRenderRankModal(scope = "global") {
       + `<span class="rank-pos${posCls}">#${i + 1}</span>`
       + `${r.self ? `<span style="flex-shrink:0;display:inline-flex;align-items:center;">${revIcon}</span>` : ""}`
       + `${regionTag}`
+      + `${platTag}`
+      + `${guildTag}`
       + `<span class="rank-name">${escHtml(r.name)}</span>`
       + `${acctBadge}${deadTag}`
       + `</div>`
