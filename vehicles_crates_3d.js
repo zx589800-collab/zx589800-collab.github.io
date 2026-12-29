@@ -7,7 +7,8 @@
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
   getVoxelMaterial, geoToWorldPos,
-} from "./scene3d.js?v=11.5";
+} from "./scene3d.js?v=12.0";
+import { spawnSmokeOrFirePuff3D, spawnExplosion3D } from "./projectiles_3d.js?v=12.0";
 
 const DEG2RAD = Math.PI / 180;
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -339,8 +340,13 @@ function createHeliRig() {
   addPart(hull, 1.12, 0.72, 1.48, 0x38bdf8, [0, 0.92, -1.78], { emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.2 }, [0.28, 0, 0]);
   addPart(hull, 0.92, 0.56, 0.78, 0x1e293b, [0, 0.58, -2.42], { metalness: 0.55 });
 
-  // 兩側短翼與多管火箭巢
-  addPart(hull, 3.65, 0.16, 0.82, 0x475569, [0, 0.68, -0.15], { metalness: 0.5 });
+  // 兩側短翼、翼尖紅綠航行燈與多管火箭巢
+  addPart(hull, 3.65, 0.16, 0.82, 0x475569, [0, 0.68, -0.15], { metalness: 0.45, roughness: 0.58 });
+  addPart(hull, 0.16, 0.14, 0.16, 0xef4444, [-1.84, 0.70, -0.18], { emissive: 0xef4444, emissiveIntensity: 1.5 });
+  addPart(hull, 0.16, 0.14, 0.16, 0x22c55e, [1.84, 0.70, -0.18], { emissive: 0x22c55e, emissiveIntensity: 1.5 });
+  // 機鼻紅外線熱成像感測球 (FLIR)
+  addPart(hull, 0.42, 0.36, 0.42, 0x1e293b, [0, 0.46, -2.56], { metalness: 0.65, roughness: 0.38 });
+  addPart(hull, 0.20, 0.16, 0.08, 0x38bdf8, [0, 0.46, -2.78], { emissive: 0x0284c7, emissiveIntensity: 1.2 });
   for (const side of [-1, 1]) {
     addPart(hull, 0.44, 0.44, 1.12, 0x1e293b, [side * 1.48, 0.44, -0.20], { metalness: 0.65 });
     addPart(hull, 0.36, 0.36, 0.08, 0xef4444, [side * 1.48, 0.44, -0.78], { emissive: 0xef4444, emissiveIntensity: 1.0 });
@@ -350,9 +356,10 @@ function createHeliRig() {
     addPart(hull, 0.08, 0.48, 0.08, 0x1e293b, [side * 0.72, 0.08, 0.65], { metalness: 0.75 }, [0, 0, side * 0.25]);
   }
 
-  // 尾桁＋垂直尾翼
-  addPart(hull, 0.48, 0.52, 3.45, 0x334155, [0, 0.88, 3.35], { metalness: 0.45 });
-  addPart(hull, 0.18, 1.38, 0.68, 0x475569, [0, 1.36, 4.92], { metalness: 0.5 }, [-0.22, 0, 0]);
+  // 尾桁＋垂直尾翼＋尾部防撞紅燈
+  addPart(hull, 0.48, 0.52, 3.45, 0x334155, [0, 0.88, 3.35], { metalness: 0.42, roughness: 0.62 });
+  addPart(hull, 0.18, 1.38, 0.68, 0x475569, [0, 1.36, 4.92], { metalness: 0.45, roughness: 0.60 }, [-0.22, 0, 0]);
+  addPart(hull, 0.14, 0.14, 0.14, 0xef4444, [0, 2.04, 5.06], { emissive: 0xef4444, emissiveIntensity: 1.8 });
 
   // 外層複合裝甲板
   const armorGroup = new THREE.Group();
@@ -518,12 +525,16 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
   const selfFloor = Number.isFinite(state.floor) ? state.floor : 1;
   const hasSelfElev = state.aiMode !== "indoor" && Number.isFinite(state.groundElev);
 
-  // 1) 同步全 7 種 3D 載具
+  // 1) 同步全 7 種 3D 載具（含 V12-B 直升機 2.5s 旋轉墜毀、殘骸燃燒與 <35% HP 冒黑煙）
   const activeVehKeys = new Set();
   for (let i = 0; i < vehicles.length; i++) {
     const item = vehicles[i];
     const veh = item?.raw;
-    if (!veh || (veh.hp ?? 0) <= 0) continue;
+    if (!veh) continue;
+    const isAlive = (veh.hp ?? 0) > 0;
+    const isCrashing = Boolean(veh.crashing);
+    const isWrecked = Boolean(veh.wrecked);
+    if (!isAlive && !isCrashing && !isWrecked) continue;
     const vLat = veh.dispLat ?? veh.lat;
     const vLng = veh.dispLng ?? veh.lng;
     if (!Number.isFinite(vLat) || !Number.isFinite(vLng)) continue;
@@ -539,6 +550,7 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       if (rig && rig.root.parent === worldRoot) worldRoot.remove(rig.root);
       rig = createVehicleRigByKind(kind);
       rig.hiddenAt = 0;
+      rig.lastSmokeAt = 0;
       worldRoot.add(rig.root);
       vehiclePool.set(key, rig);
     }
@@ -552,9 +564,32 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     const wp = geoToWorldPos(state.lat, state.lng, vLat, vLng, floorDiff, elevDiffM);
 
     const isHeli = kind === "heli";
-    const yOffset = isHeli
-      ? (Number(veh.altitudeM) || 14) + Math.sin(tSec * 2.4 + i) * 0.45
-      : Math.sin(tSec * 22 + i) * 0.015;
+    let yOffset = 0;
+    if (isHeli && isCrashing) {
+      const cProg = Math.min(1, Math.max(0, (now - (veh.crashStartMs || now)) / Math.max(500, veh.crashDurMs || 2500)));
+      const startAlt = Number(veh.crashStartAltM ?? veh.altitudeM) || 16;
+      const curAlt = Math.max(0.35, startAlt * (1 - Math.pow(cProg, 1.55)));
+      veh.crashAltM = curAlt;
+      yOffset = curAlt;
+      // 墜毀觸地瞬間觸發二次劇烈爆炸＋火焰衝擊波！
+      if (cProg >= 1 && !veh.crashImpactDone) {
+        veh.crashImpactDone = true;
+        veh.crashing = false;
+        veh.wrecked = true;
+        spawnExplosion3D(state, vLat, vLng, 0.8, 2.2);
+        if (Array.isArray(state.explosions)) {
+          state.explosions.push({ lat: vLat, lng: vLng, altM: 0.8, scale: 2.2, startMs: now, endMs: now + 950 });
+        }
+      }
+    } else if (isHeli && isWrecked) {
+      yOffset = 0.22;
+    } else if (isHeli) {
+      yOffset = (Number(veh.altitudeM) || 14) + Math.sin(tSec * 2.4 + i) * 0.45;
+    } else if (isWrecked) {
+      yOffset = 0;
+    } else {
+      yOffset = Math.sin(tSec * 22 + i) * 0.015;
+    }
     rig.root.position.set(wp.x, wp.y + yOffset, wp.z);
     rig.root.scale.set(safeBoost, safeBoost, safeBoost);
 
@@ -562,23 +597,40 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     const toPlayerYaw = -Math.atan2(-wp.x, wp.z);
     const targetHullYaw = hullHeading != null && Number.isFinite(hullHeading) ? -hullHeading * DEG2RAD : (toPlayerYaw + 0.45);
     rig.curHullYaw = rig.curHullYaw === null ? targetHullYaw : lerpAngle(rig.curHullYaw, targetHullYaw, Math.min(1, safeDt * 6));
-    rig.hull.rotation.y = rig.curHullYaw;
 
-    if (isHeli) {
-      rig.hull.rotation.x = 0.14;
-      rig.hull.rotation.z = Math.sin(tSec * 1.6 + i) * 0.10;
-      if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * 28;
-      if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * 36;
+    if (isHeli && isCrashing) {
+      const cElapsedSec = Math.max(0, (now - (veh.crashStartMs || now)) * 0.001);
+      // 尾槳失效高速自旋 (+620°/s)＋機頭失控翻滾下墜
+      rig.hull.rotation.y = rig.curHullYaw + cElapsedSec * 10.8;
+      rig.hull.rotation.x = 0.42 + Math.sin(cElapsedSec * 9) * 0.22;
+      rig.hull.rotation.z = Math.cos(cElapsedSec * 11) * 0.48;
+      if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * 14;
+      if (rig.tailRotor) rig.tailRotor.rotation.x = 0;
+    } else if (isWrecked) {
+      rig.hull.rotation.y = rig.curHullYaw;
+      rig.hull.rotation.x = isHeli ? 0.25 : 0.06;
+      rig.hull.rotation.z = isHeli ? 0.55 : -0.08;
+    } else {
+      rig.hull.rotation.y = rig.curHullYaw;
+      if (isHeli) {
+        rig.hull.rotation.x = 0.14;
+        rig.hull.rotation.z = Math.sin(tSec * 1.6 + i) * 0.10;
+        if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * 28;
+        if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * 36;
+      } else {
+        rig.hull.rotation.x = 0;
+        rig.hull.rotation.z = 0;
+      }
     }
 
     const relTurretTarget = toPlayerYaw - rig.curHullYaw;
     rig.curTurretYaw = rig.curTurretYaw === null ? relTurretTarget : lerpAngle(rig.curTurretYaw, relTurretTarget, Math.min(1, safeDt * 5.5));
     rig.turret.rotation.y = rig.curTurretYaw;
 
-    rig.armorGroup.visible = (veh.armor ?? 0) > 0;
+    rig.armorGroup.visible = isAlive && (veh.armor ?? 0) > 0;
 
-    const isCharging = Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
-    const isMgFiring = RAPID_FIRE_KINDS.has(kind) && Boolean(veh.recoilUntil && now < veh.recoilUntil);
+    const isCharging = isAlive && Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
+    const isMgFiring = isAlive && RAPID_FIRE_KINDS.has(kind) && Boolean(veh.recoilUntil && now < veh.recoilUntil);
     rig.chargeGlow.visible = isCharging || isMgFiring;
 
     if (isMgFiring) {
@@ -592,6 +644,26 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     } else {
       rig.chargeGlow.scale.set(1, 1, 1);
       rig.barrelGroup.position.z = rig.barrelBaseZ;
+    }
+
+    // 載具受損 (<35% HP)、墜毀中、或燃燒殘骸持續冒黑煙與火花
+    const hpRatio = (veh.maxHp || 100) > 0 ? (veh.hp / (veh.maxHp || 100)) : 1;
+    const smokeGap = isCrashing ? 65 : (isWrecked ? 120 : 210);
+    if ((isCrashing || isWrecked || hpRatio < 0.35) && now - (rig.lastSmokeAt || 0) >= smokeGap) {
+      rig.lastSmokeAt = now;
+      const sx = wp.x + (Math.random() - 0.5) * 0.8;
+      const sy = wp.y + yOffset + (isHeli ? 0.6 : 1.35);
+      const sz = wp.z + (Math.random() - 0.5) * 0.8;
+      spawnSmokeOrFirePuff3D(sx, sy, sz, {
+        isFire: isCrashing || (isWrecked && Math.random() < 0.48),
+        color: isCrashing ? (Math.random() < 0.5 ? 0xf97316 : 0x1e293b) : (isWrecked ? 0x111827 : 0x334155),
+        radius: isCrashing ? 0.55 : (isWrecked ? 0.65 : 0.38),
+        riseSpeed: isCrashing ? 1.8 : 2.3,
+        spread: 0.7,
+        growRate: 2.2,
+        life: isCrashing ? 1.2 : 1.5,
+        opacity: isWrecked ? 0.72 : 0.58,
+      });
     }
   }
 
