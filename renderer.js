@@ -1124,9 +1124,37 @@ export function renderArFrame({
 
   if (scene3dReady) {
     setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 1.0, convergenceM: 28 });
+    let camOffsetX = 0;
+    let camOffsetY = 0;
+    let camOffsetZ = 0;
+    if (state.platform === "pc") {
+      const altM = Math.max(0, Number(state.altitudeM || 0));
+      camOffsetY += altM;
+      if (state.pcBoarding && now < (state.pcBoarding.endAt || 0)) {
+        const bp = clamp((now - (state.pcBoarding.startAt || now)) / Math.max(100, (state.pcBoarding.endAt - state.pcBoarding.startAt) || 600), 0, 1);
+        camOffsetY += Math.sin(bp * Math.PI) * 0.65;
+      } else if (state.pcVehicleKind) {
+        const isHeliSelf = state.pcVehicleKind === "heli";
+        if (state.pcCamMode === "third") {
+          const hRad = toRad(Number(state.heading || 0));
+          const pRad = toRad(clamp(Number(state.pitch || 0), -45, 45));
+          const backDist = isHeliSelf ? 12.2 : 7.8;
+          const liftY = isHeliSelf ? 3.8 : 2.6;
+          // 視線前向為 (sin(h)*cos(p), sin(p), -cos(h)*cos(p))，相機往反方向退後形成第三人稱追尾視角
+          const cosP = Math.cos(pRad);
+          camOffsetX -= Math.sin(hRad) * cosP * backDist;
+          camOffsetY += liftY - Math.sin(pRad) * backDist * 0.55;
+          camOffsetZ += Math.cos(hRad) * cosP * backDist;
+        } else {
+          // 第一人稱座艙視野略微墊高至駕駛座高度
+          camOffsetY += isHeliSelf ? 0.85 : 0.45;
+        }
+      }
+    }
     syncWorldCamera({
       heading: state.heading, pitch: state.pitch, zoom, cw, ch,
       fovHPortrait: FOV_H_DEG, fovHLandscape: FOV_H_LANDSCAPE_DEG, vrMode,
+      camOffsetX, camOffsetY, camOffsetZ,
     });
   }
 
@@ -1279,6 +1307,68 @@ export function renderArFrame({
         },
       });
     });
+  }
+  // V12：PC 路邊停放自有載具、路邊抵達小黃計程車、以及第三人稱駕駛自身載具 3D 渲染
+  if (state.platform === "pc") {
+    const pv = state.pcParkedVehicle;
+    if (pv && pv.kind && Number.isFinite(pv.lat) && Number.isFinite(pv.lng)) {
+      vehiclesFor3D.push({
+        raw: {
+          id: "pc_self_parked",
+          kind: pv.kind,
+          isHeli: pv.kind === "heli",
+          isTank: pv.kind === "tank",
+          isParked: true,
+          lat: pv.lat,
+          lng: pv.lng,
+          heading: Number(pv.heading || 0),
+          altitudeM: 0,
+          hp: Math.max(1, Number(pv.hp || 300)),
+          maxHp: Math.max(1, Number(pv.maxHp || 300)),
+          armor: Number(pv.armor || 0),
+          floor: 1,
+        },
+      });
+    }
+    const tx = state.pcTaxi;
+    if (tx && Number.isFinite(tx.lat) && Number.isFinite(tx.lng)) {
+      vehiclesFor3D.push({
+        raw: {
+          id: "pc_roadside_taxi",
+          kind: "taxi",
+          isTaxi: true,
+          isParked: true,
+          lat: tx.lat,
+          lng: tx.lng,
+          heading: Number(tx.heading || 0),
+          altitudeM: 0,
+          hp: 500,
+          maxHp: 500,
+          armor: 0,
+          floor: 1,
+        },
+      });
+    }
+    if (state.pcVehicleKind && state.pcCamMode === "third") {
+      vehiclesFor3D.push({
+        raw: {
+          id: "pc_self_driven",
+          kind: state.pcVehicleKind,
+          isHeli: state.pcVehicleKind === "heli",
+          isTank: state.pcVehicleKind === "tank",
+          isSelfVehicle: true,
+          isMoving: (state.speedKmh || 0) > 2,
+          lat: state.lat,
+          lng: state.lng,
+          heading: Number(state.heading || 0),
+          altitudeM: Math.max(0, Number(state.altitudeM || 0)),
+          hp: Math.max(1, Number(state.pcVehicleHp || 400)),
+          maxHp: Math.max(1, Number(state.pcVehicleMaxHp || 400)),
+          armor: Number(state.pcVehicleArmor || 0),
+          floor: 1,
+        },
+      });
+    }
   }
   if (scene3dReady) {
     try {
@@ -1534,7 +1624,11 @@ export function renderArFrame({
       pumpReloadActive: Boolean(state.pumpReloadActive), pumpNextShellAt: state.pumpNextShellAt || 0, pumpShellIntervalMs: state.pumpShellIntervalMs || 480,
       equipUntil: state.equipUntil || 0, equipMs: state.equipMs || 600,
       actionFx: state.actionFx || null, riotActive: state.riotActive,
-      hidden: now < state.deadUntil || isSpectating, swayMult: state.swayMult || 1, leftHand: Boolean(state.leftHand),
+      hidden: now < state.deadUntil || isSpectating
+        || Boolean(state.platform === "pc" && ((state.pcVehicleKind && state.pcCamMode === "third") || (state.pcBoarding && now < state.pcBoarding.endAt))),
+      swayMult: state.swayMult || 1,
+      leftHand: Boolean(state.leftHand),
+      isSprinting: Boolean(state.moveState === "run" && !state.pcVehicleKind && !state.firing && !state.ironSightActive && zoom <= 1),
     });
   } catch (_) {}
 
@@ -2412,9 +2506,101 @@ export function renderArFrame({
       }
     } catch (_) {} finally { ctx.restore(); }
 
-    // I) PC 模式天氣 2D 覆蓋層與 VR 互動提示
+    // I) PC 模式天氣 2D 覆蓋層、載具座艙框架、路邊載具／計程車提示與 VR 互動提示
     if (state.platform === "pc") {
       drawWeatherOverlay2D(ctx, eyeClipW, ch, now, true);
+
+      // 路邊停放載具與小黃計程車 3D 浮動上車提示
+      const drawRoadsideTag = (lat, lng, title, sub, col) => {
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+        const p = projectGeo(state, lat, lng, 0, viewW, ch, zoom, 2.2);
+        if (!p.visible || p.dist > 140) return;
+        ctx.save();
+        ctx.font = "bold 12px sans-serif";
+        ctx.textAlign = "center";
+        drawOutlinedText(ctx, `${title} (${p.dist.toFixed(1)}m)`, p.sx, p.sy - 14, col);
+        if (sub) {
+          ctx.font = "bold 10.5px sans-serif";
+          drawOutlinedText(ctx, sub, p.sx, p.sy + 2, "#fde047");
+        }
+        ctx.restore();
+      };
+      if (state.pcParkedVehicle && !state.pcVehicleKind) {
+        const pv = state.pcParkedVehicle;
+        const pvDist = distMeters(state.lat, state.lng, pv.lat, pv.lng);
+        const arriving = pv.arriveEndAt && now < pv.arriveEndAt;
+        drawRoadsideTag(
+          pv.lat, pv.lng,
+          pv.name || pv.kind.toUpperCase(),
+          arriving ? "正駛向路邊停靠..." : (pvDist <= 7.5 ? "按 [F] 上車駕駛" : "走近按 [F] 上車"),
+          "#38bdf8"
+        );
+      }
+      if (state.pcTaxi && !state.pcVehicleKind) {
+        const tx = state.pcTaxi;
+        const txDist = distMeters(state.lat, state.lng, tx.lat, tx.lng);
+        const arriving = tx.arriveEndAt && now < tx.arriveEndAt;
+        drawRoadsideTag(
+          tx.lat, tx.lng,
+          "台灣小黃計程車",
+          arriving ? "計程車正開往路邊..." : (txDist <= 7.5 ? "按 [F] 上車選目的地" : "走近按 [F] 搭車"),
+          "#facc15"
+        );
+      }
+
+      // 載具駕駛座艙視野框架（第一人稱座艙 vs 第三人稱追尾狀態列）
+      if (state.pcVehicleKind) {
+        const isHeli = state.pcVehicleKind === "heli";
+        const isFirst = state.pcCamMode !== "third";
+        ctx.save();
+        if (isFirst) {
+          // 車內擋風玻璃與防彈鋼樑框架
+          ctx.strokeStyle = isHeli ? "rgba(56, 189, 248, 0.55)" : "rgba(15, 23, 42, 0.88)";
+          ctx.lineWidth = isHeli ? 10 : 18;
+          ctx.strokeRect(4, 4, eyeClipW - 8, ch - 8);
+          ctx.fillStyle = "rgba(10, 16, 28, 0.72)";
+          ctx.fillRect(0, 0, eyeClipW, 24);
+          ctx.fillRect(0, ch - 38, eyeClipW, 38);
+          // 擋風玻璃兩側 A 柱斜樑
+          ctx.strokeStyle = "rgba(15, 23, 42, 0.86)";
+          ctx.lineWidth = 14;
+          ctx.beginPath();
+          ctx.moveTo(eyeClipW * 0.08, 22); ctx.lineTo(0, ch * 0.55);
+          ctx.moveTo(eyeClipW * 0.92, 22); ctx.lineTo(eyeClipW, ch * 0.55);
+          ctx.stroke();
+          if (isHeli) {
+            // 直升機抬頭顯示水平儀刻度
+            const hy = ch * 0.5 + clamp(Number(state.pitch || 0), -30, 30) * 2.2;
+            ctx.strokeStyle = "rgba(46, 242, 184, 0.58)";
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(eyeClipW * 0.34, hy); ctx.lineTo(eyeClipW * 0.43, hy);
+            ctx.moveTo(eyeClipW * 0.57, hy); ctx.lineTo(eyeClipW * 0.66, hy);
+            ctx.stroke();
+          }
+        }
+        // 底部載具儀表列（速度／高度／視角鍵提示）
+        const vBarW = Math.min(460, eyeClipW * 0.74);
+        const vBarX = (eyeClipW - vBarW) * 0.5;
+        const vBarY = ch - 118;
+        ctx.fillStyle = "rgba(7, 13, 24, 0.78)";
+        ctx.fillRect(vBarX, vBarY, vBarW, 26);
+        ctx.strokeStyle = isHeli ? "rgba(56, 189, 248, 0.65)" : "rgba(46, 242, 184, 0.55)";
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(vBarX, vBarY, vBarW, 26);
+        ctx.font = "bold 11.5px ui-monospace, SFMono-Regular, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const camTag = isFirst ? "車內座艙" : "第三人稱";
+        const heliCtrl = isHeli ? ` · ALT ${Math.round(state.altitudeM || 0)}m (Space升/Ctrl降)` : "";
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillText(
+          `${state.pcVehicleKind.toUpperCase()} · ${Math.round(state.speedKmh || 0)} km/h${heliCtrl} · [C] ${camTag} · [F] 下車`,
+          eyeClipW * 0.5,
+          vBarY + 13
+        );
+        ctx.restore();
+      }
     }
     if (vrMode && vrInteractLabels.length > 0) {
       ctx.save();
