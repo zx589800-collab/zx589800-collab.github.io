@@ -1774,6 +1774,7 @@ export function stepAndDrawWeaponFx({
   equipUntil = 0, equipMs = 600,
   actionFx = null, riotActive = false, hidden = false,
   swayMult = 1, leftHand = false, isSprinting = false,
+  pcVehicleKind = "", pcVehicleWeaponId = "", pcVehicleRecoil = 0, pcVehicleFlashActive = false,
 }) {
   if (!ctx || !Number.isFinite(cw) || !Number.isFinite(ch) || cw <= 0 || ch <= 0) return;
   const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0.016;
@@ -1906,6 +1907,10 @@ export function stepAndDrawWeaponFx({
       beltFeedPhase: fxState.beltFeedPhase,
       pendingShells3D: fxState.pendingShells3D,
       isSprinting: Boolean(isSprinting),
+      pcVehicleKind: String(pcVehicleKind || ""),
+      pcVehicleWeaponId: String(pcVehicleWeaponId || ""),
+      pcVehicleRecoil: Number(pcVehicleRecoil || 0),
+      pcVehicleFlashActive: Boolean(pcVehicleFlashActive),
     });
     if (res3d?.rendered) {
       rendered3D = true;
