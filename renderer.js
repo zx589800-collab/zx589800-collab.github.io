@@ -6,8 +6,8 @@
 // 4. 串接 ai_matcher.js V11.5 樓道／近距 ≤18m ±1 層視覺鎖定 (CROSS_FLOOR_VISUAL_MAX_M / crossFloorVisualLock)，同時維持非視線跨層嚴格隱藏
 // 5. 完整保留自訂對戰房位面隔離、FFA/TDM 陣營標記、15m 近距 PvP 貼合、喪屍母巢 3 階段、彈道下墜密位線與同幀投影快取
 // ==========================================================
-import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg, escHtml } from "./utils.js?v=11.5";
-import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=11.5";
+import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg, escHtml } from "./utils.js?v=12.0";
+import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=12.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M,
   INTERACT_RANGE_NPC_M, INTERACT_RANGE_CRATE_M, INTERACT_RANGE_EXTRACT_M,
@@ -15,21 +15,26 @@ import {
   getAllDungeonSites, getSiteVariant, canJoinActiveSlot, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint,
   isPlayerInRandomZombieRange,
-} from "./dungeon.js?v=11.5";
-import { getMedalMeta } from "./missions.js?v=11.5";
+} from "./dungeon.js?v=12.0";
+import { getMedalMeta } from "./missions.js?v=12.0";
 import {
   drawPixelMob, drawArmoredVehicle, drawFieldNPC, drawLootCrate,
   drawPlayerAvatar, resolveViewDir8,
-} from "./sprites.js?v=11.5";
-import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=11.5";
-import { drawGasMaskOverlay } from "./action_fx.js?v=11.5";
-import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=11.5";
+} from "./sprites.js?v=12.0";
+import { MEDKIT_COIN_REWARD, MEDKIT_COIN_DAILY_MAX, ensureDailyReset, getActiveAdrenaline } from "./shop.js?v=12.0";
+import { drawGasMaskOverlay } from "./action_fx.js?v=12.0";
+import { stepAndDrawWeaponFx } from "./weapons_fx.js?v=12.0";
 import {
   initScene3D, isScene3DReady, syncWorldCamera,
   geoToWorldPos, projectWorldPointToScreen, setVrRenderOptions, setViewmodelAimOffset,
-} from "./scene3d.js?v=11.5";
-import { syncCharacters3D } from "./characters_3d.js?v=11.5";
-import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=11.5";
+} from "./scene3d.js?v=12.0";
+import { syncCharacters3D } from "./characters_3d.js?v=12.0";
+import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=12.0";
+import { syncProjectilesAndWar3D, getLauncherBallisticProfile } from "./projectiles_3d.js?v=12.0";
+import { getActiveGuildWar, isGuildWarActive, getGuildWarBeacons } from "./guild_war.js?v=12.0";
+import { syncPcVirtualWorld3D } from "./pc_world_3d.js?v=12.0";
+import { drawWeatherOverlay2D } from "./weather_sky.js?v=12.0";
+import { setFirstPersonHandTheme } from "./weapons_3d.js?v=12.0";
 import {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
   FRAG_BLAST_M, CRATE_RADAR_COLORS, THROW_META,
@@ -37,12 +42,12 @@ import {
   getEffectiveBallisticAim, calcPitchThrowDist, getLauncherRangeMeta,
   calcPitchLauncherDist, calcImpactScatterRadiusM,
   drawRadar,
-} from "./radar.js?v=11.5";
+} from "./radar.js?v=12.0";
 import {
   INDOOR_PRESENCE_MAX_M, INDOOR_CLOTHING_MAX_M, CROSS_FLOOR_VISUAL_MAX_M,
   compareClothingSig, applyAiVisualMatching,
-} from "./ai_matcher.js?v=11.5";
-import { pxIconHtml, pxIconCanvas } from "./pixel_icons.js?v=11.5";
+} from "./ai_matcher.js?v=12.0";
+import { pxIconHtml, pxIconCanvas } from "./pixel_icons.js?v=12.0";
 
 export {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
@@ -1229,17 +1234,63 @@ export function renderArFrame({
     v9.activeContext = nearestNpc || nearestCrate || null;
   }
 
-  // 3) 同步 3D 實體（15m 內近距敵對玩家不畫 3D 假人模型，避免遮擋真人；但 2D 瞄準框仍會繪製）
+  // 3) 同步 3D 實體（含 V12-C PC 1:1 虛擬世界、遠端 PC 玩家載具／直升機與動態第一人稱膚色／衣袖同步）
+  const SKIN_HEX_LIST = [0xf3c6a5, 0xe8b08a, 0xd4946a, 0xa86b43, 0x6f4428];
+  const skinIdx = clamp(Math.floor(Number(state.appearance?.skin ?? 1)), 0, SKIN_HEX_LIST.length - 1);
+  const shirtId = state.equippedApparel?.shirt || "";
+  const shirtItem = (typeof window !== "undefined" && Array.isArray(window.APPAREL_DATA))
+    ? window.APPAREL_DATA.find((a) => a && a.id === shirtId)
+    : null;
+  const sleeveHex = shirtItem?.color ? parseInt(String(shirtItem.color).replace("#", ""), 16) : 0x1e293b;
+  setFirstPersonHandTheme(SKIN_HEX_LIST[skinIdx], Number.isFinite(sleeveHex) ? sleeveHex : 0x1e293b);
+
   let chars3DActive = false;
   let vehCrates3DActive = false;
+  let projectiles3DActive = false;
+  const activeGuildWar = getActiveGuildWar();
+  const vehiclesFor3D = inCustomRoom
+    ? []
+    : (v9?.vehicles || [])
+        .filter((v) => v && (v.hp > 0 || v.crashing || v.wrecked))
+        .map((v) => ({ raw: v }));
+  // 遠端 PC 玩家載具／高空直升機同步投入 3D 渲染（手機 AR 玩家抬頭即可於真實天空目擊 PC 直升機！）
+  if (!inCustomRoom && state.enemies) {
+    state.enemies.forEach((e, uid) => {
+      if (!e || !e.pcVehicleKind || (e.deadUntil || 0) > now) return;
+      if (!isSameCustomRoomPlane(state, e) || !isSameIndoorCqbPlane(e.inIndoorCqb)) return;
+      const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
+      if (!Number.isFinite(eLat) || !Number.isFinite(eLng)) return;
+      if (distMeters(state.lat, state.lng, eLat, eLng) > 650) return;
+      vehiclesFor3D.push({
+        raw: {
+          id: `pcv_${uid}`,
+          kind: e.pcVehicleKind,
+          isHeli: e.pcVehicleKind === "heli",
+          isTank: e.pcVehicleKind === "tank",
+          lat: eLat,
+          lng: eLng,
+          heading: Number(e.heading || 0),
+          altitudeM: Math.max(0, Number(e.altitudeM || 0)),
+          hp: Math.max(1, Number(e.hp || 100)),
+          maxHp: 100,
+          armor: Number(e.armorHp || 0),
+          floor: Number(e.floor || 1),
+          groundElev: e.groundElev,
+        },
+      });
+    });
+  }
   if (scene3dReady) {
     try {
-      const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange && !t.raw?.isNest);
+      syncPcVirtualWorld3D(state, now, safeDt);
+      const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange && !t.raw?.isNest && !t.raw?.pcVehicleKind);
       chars3DActive = Boolean(syncCharacters3D({ state, targets: targetsFor3D, npcs: visibleNpcs, now, dt: safeDt, sizeBoost }));
-      vehCrates3DActive = Boolean(syncVehiclesAndCrates3D({ state, vehicles: visibleVehicles, crates: visibleCrates, now, dt: safeDt, sizeBoost }));
+      vehCrates3DActive = Boolean(syncVehiclesAndCrates3D({ state, vehicles: vehiclesFor3D, crates: visibleCrates, now, dt: safeDt, sizeBoost }));
+      projectiles3DActive = Boolean(syncProjectilesAndWar3D({ state, vehicles: v9?.vehicles || [], guildWar: activeGuildWar, now, dt: safeDt }));
     } catch (_) {
       chars3DActive = false;
       vehCrates3DActive = false;
+      projectiles3DActive = false;
     }
   }
 
@@ -1976,13 +2027,14 @@ export function renderArFrame({
         } else {
           prefix = t.isAlly ? "[隊] " : (t.raw.inExtraction ? "[突圍] " : (t.aiSnapped ? (t.clothingMatchPct > 0 ? "[特徵] " : "[AI] ") : ""));
         }
+        const guildTag = t.raw.guildName ? `[${String(t.raw.guildName).slice(0, 10)}] ` : "";
         const elevTag = !isIndoorMode && Math.abs(t.elevDiffM || 0) >= 2 ? ` [高${t.elevDiffM > 0 ? "+" : ""}${Math.round(t.elevDiffM)}m]` : "";
         const shMark = t.raw.npcSafe ? " [任務保護]" : (hasShield ? " [盾]" : "");
         const helmMark = hasHelmet ? " [盔]" : "";
         const coverMark = t.isAlly && t.raw.inCover && !t.raw.peeking ? " [掩體]" : "";
         const peekMark = t.raw.peeking ? " [探頭]" : "";
         const fireMark = isPlayerFiring ? " [開火]" : "";
-        drawOutlinedText(ctx, `${prefix}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")}${elevTag}${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2, nameCol);
+        drawOutlinedText(ctx, `${prefix}${guildTag}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")}${elevTag}${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2, nameCol);
         const lockSuffix = t.crossFloorVisualLock
           ? " · 樓道鎖定"
           : (t.clothingMatchPct > 0 ? ` · 特徵 ${t.clothingMatchPct}%` : " · AI鎖定");
@@ -2041,33 +2093,89 @@ export function renderArFrame({
         }
       });
 
-      (state.flyingRockets || []).forEach((rk) => {
-        if (!rk) return;
-        const prog = clamp((now - rk.startMs) / Math.max(1, rk.detonateAt - rk.startMs), 0, 1);
-        const tp = Math.max(0, prog - 0.14);
-        const pCur = projectGeo(state, rk.fromLat + (rk.lat - rk.fromLat) * prog, rk.fromLng + (rk.lng - rk.fromLng) * prog, Math.sin(prog * Math.PI) * 0.9, viewW, ch, zoom, 0);
-        const pTail = projectGeo(state, rk.fromLat + (rk.lat - rk.fromLat) * tp, rk.fromLng + (rk.lng - rk.fromLng) * tp, Math.sin(tp * Math.PI) * 0.9, viewW, ch, zoom, 0);
-        if (pCur.visible) {
-          ctx.save();
-          ctx.strokeStyle = "rgba(251, 146, 60, 0.85)"; ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.moveTo(pTail.sx, pTail.sy); ctx.lineTo(pCur.sx, pCur.sy); ctx.stroke();
-          ctx.fillStyle = "#fff7ed"; ctx.beginPath(); ctx.arc(pCur.sx, pCur.sy, 5, 0, Math.PI * 2); ctx.fill();
-          ctx.restore();
-        }
-      });
+      if (!projectiles3DActive) {
+        (state.flyingRockets || []).forEach((rk) => {
+          if (!rk) return;
+          const prog = clamp((now - rk.startMs) / Math.max(1, rk.detonateAt - rk.startMs), 0, 1);
+          const tp = Math.max(0, prog - 0.14);
+          const pCur = projectGeo(state, rk.fromLat + (rk.lat - rk.fromLat) * prog, rk.fromLng + (rk.lng - rk.fromLng) * prog, Math.sin(prog * Math.PI) * 0.9, viewW, ch, zoom, 0);
+          const pTail = projectGeo(state, rk.fromLat + (rk.lat - rk.fromLat) * tp, rk.fromLng + (rk.lng - rk.fromLng) * tp, Math.sin(tp * Math.PI) * 0.9, viewW, ch, zoom, 0);
+          if (pCur.visible) {
+            ctx.save();
+            ctx.strokeStyle = "rgba(251, 146, 60, 0.85)"; ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.moveTo(pTail.sx, pTail.sy); ctx.lineTo(pCur.sx, pCur.sy); ctx.stroke();
+            ctx.fillStyle = "#fff7ed"; ctx.beginPath(); ctx.arc(pCur.sx, pCur.sy, 5, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+          }
+        });
 
-      (state.explosions || []).forEach((ex) => {
-        if (!ex) return;
-        const prog = clamp((now - ex.startMs) / Math.max(1, ex.endMs - ex.startMs), 0, 1);
-        const p = projectGeo(state, ex.lat, ex.lng, GROUND_FLOOR_OFFSET * 0.6, viewW, ch, zoom, 0);
-        if (!p.visible && p.dist > rocketBlastM) return;
-        const cxEx = p.dist < 2 ? viewW / 2 : p.sx, cyEx = p.dist < 2 ? ch / 2 : p.sy;
-        const maxR = clamp((24 / Math.max(p.dist, 2)) * 85, 36, 220);
-        ctx.save(); ctx.globalAlpha = 1 - prog;
-        ctx.fillStyle = "rgba(251, 146, 60, 0.55)"; ctx.beginPath(); ctx.arc(cxEx, cyEx, maxR * prog, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = "#fef08a"; ctx.lineWidth = 4 * (1 - prog); ctx.stroke();
+        (state.explosions || []).forEach((ex) => {
+          if (!ex) return;
+          const prog = clamp((now - ex.startMs) / Math.max(1, ex.endMs - ex.startMs), 0, 1);
+          const p = projectGeo(state, ex.lat, ex.lng, GROUND_FLOOR_OFFSET * 0.6, viewW, ch, zoom, 0);
+          if (!p.visible && p.dist > rocketBlastM) return;
+          const cxEx = p.dist < 2 ? viewW / 2 : p.sx, cyEx = p.dist < 2 ? ch / 2 : p.sy;
+          const maxR = clamp((24 / Math.max(p.dist, 2)) * 85, 36, 220);
+          ctx.save(); ctx.globalAlpha = 1 - prog;
+          ctx.fillStyle = "rgba(251, 146, 60, 0.55)"; ctx.beginPath(); ctx.arc(cxEx, cyEx, maxR * prog, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = "#fef08a"; ctx.lineWidth = 4 * (1 - prog); ctx.stroke();
+          ctx.restore();
+        });
+      }
+
+      // V12-B：工會據點戰 AR 節點／核心／指揮官光柱信標文字標記
+      if (activeGuildWar && activeGuildWar.phase !== "ended") {
+        (activeGuildWar.nodes || []).forEach((nd) => {
+          if (!nd) return;
+          const p = projectGeo(state, nd.lat, nd.lng, 1.8, viewW, ch, zoom, 0);
+          if (!p.visible || p.dist > 260) return;
+          const col = nd.captured ? "#4ade80" : "#facc15";
+          const stTxt = nd.captured ? "已佔領" : `${Math.round(nd.capturePct || 0)}% · HP ${Math.round(nd.hp)}`;
+          drawOutlinedIconText(ctx, "flag", `${nd.label} (${Math.round(p.dist)}m · ${stTxt})`, p.sx, p.sy, col, 11);
+        });
+        if (activeGuildWar.core) {
+          const c = activeGuildWar.core;
+          const p = projectGeo(state, c.lat, c.lng, 2.4, viewW, ch, zoom, 0);
+          if (p.visible && p.dist <= 300) {
+            const col = c.shieldBroken ? "#ef4444" : "#38bdf8";
+            const stTxt = c.shieldBroken ? `護盾破除 · ${Math.round(c.capturePct || 0)}%` : "護盾保護中（先奪外圍節點）";
+            drawOutlinedIconText(ctx, "fortress", `${c.label} (${Math.round(p.dist)}m · ${stTxt})`, p.sx, p.sy, col, 12);
+          }
+        }
+        getGuildWarBeacons(now).forEach((bc) => {
+          const p = projectGeo(state, bc.lat, bc.lng, 5.0, viewW, ch, zoom, 0);
+          if (!p.visible || p.dist > 320) return;
+          const secLeft = Math.max(1, Math.ceil((bc.expiresAt - now) / 1000));
+          drawOutlinedIconText(ctx, "sparkle", `[${bc.label}] ${bc.byName} (${Math.round(p.dist)}m · ${secLeft}s)`, p.sx, p.sy, bc.color || "#facc15", 11);
+        });
+      }
+
+      // V12-B：標槍 (R05) ／ NLAW (R09) 載具與直升機鎖定框＋進度環 HUD
+      const curProf = (isLauncherMode && weapon) ? getLauncherBallisticProfile(weapon.id, weapon.ammo === "40mm") : null;
+      if (curProf?.lockCapable) {
+        const lProg = clamp(Number(state.launcherLockProgress || 0), 0, 1);
+        const lReady = Boolean(state.launcherLockReady);
+        const lCol = lReady ? "#ef4444" : (lProg > 0 ? "#facc15" : "rgba(56,189,248,0.72)");
+        const boxR = lReady ? 34 : (46 - lProg * 12);
+        ctx.save();
+        ctx.strokeStyle = lCol;
+        ctx.lineWidth = lReady ? 2.6 : 1.8;
+        ctx.strokeRect(eyeChX - boxR, eyeChY - boxR, boxR * 2, boxR * 2);
+        if (lProg > 0) {
+          ctx.beginPath();
+          ctx.arc(eyeChX, eyeChY, boxR + 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * lProg);
+          ctx.stroke();
+        }
+        ctx.font = "bold 11px sans-serif";
+        ctx.textAlign = "center";
+        const lockTitle = lReady
+          ? `${curProf.name} 已鎖定【${state.launcherLockTargetName || "載具"}】· 攻頂就緒`
+          : (lProg > 0
+            ? `鎖定中 ${Math.round(lProg * 100)}% · ${state.launcherLockTargetName || "載具"}`
+            : `${curProf.name} 瞄準載具／直升機開始鎖定`);
+        drawOutlinedText(ctx, lockTitle, eyeChX, eyeChY - boxR - 14, lCol);
         ctx.restore();
-      });
+      }
 
       (state.smokes || []).forEach((s) => {
         if (!s) return;
@@ -2305,6 +2413,7 @@ export function renderArFrame({
     } catch (_) {} finally { ctx.restore(); }
 
     // I) VR 互動提示同步顯示於左右雙眼安全區內緣
+    drawWeatherOverlay2D(ctx, eyeClipW, ch, now, state.platform === "pc");
     if (vrMode && vrInteractLabels.length > 0) {
       ctx.save();
       const hintTxt = vrInteractLabels.length > 1
