@@ -10,7 +10,7 @@ const CORE_PRECACHE_URLS = [
   "./",
   "./index.html",
   "./style.css?v=12.0",
-  "./manifest.json",
+  "./manifest.json?v=12.0",
   "./icon-192.png",
   "./icon-512.png",
   "./pixel_icons.js?v=12.0",
