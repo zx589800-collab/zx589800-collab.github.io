@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 (獨立戰術地圖模組 map.js)
+// GLOBAL AR HUNT V12 (獨立戰術地圖模組 map.js)
 // 1. 區分喪屍據點感染等級：26 處固定據點標示「重度感染·PvPvE」，12H 1.5km 隨機據點標示「輕度感染·合作 PvE」
 // 2. 全面移除系統 Emoji，改採 pixel_icons.js?v=12.0 繪製原創像素圖示並對動態名稱進行 escHtml 防護
 // 3. 完整保留自訂對戰房位面隔離與圓形範圍圈、OSM 建物樓層標記、國家視野、視窗拖曳補抓多邊形與 8 秒事件氣泡
@@ -750,6 +750,7 @@ export function openTacMap() {
 }
 
 export function closeTacMap() {
+  const wasOpen = isOpen;
   isOpen = false;
   if (viewportPolyTimer) {
     clearTimeout(viewportPolyTimer);
@@ -758,6 +759,7 @@ export function closeTacMap() {
   clearTimedMapTip();
   $("map-overlay")?.classList.add("hidden");
   $("map-alert-banner")?.classList.add("hidden");
+  if (wasOpen) deps?.onTacMapClosed?.();
 }
 
 export function isTacMapOpen() {
