@@ -2,19 +2,19 @@
 // GLOBAL AR HUNT V11.5 - 玩家自訂對戰房與獨立位面隔離模組 (custom_room.js)
 // 1. 支援 4 碼開房／加房、選填密碼、- [數字] + 自訂時間與擊殺數、8 項多選禁用按鈕與內聯錯誤提示
 // 2. 等候大廳（準備／未準備）與勝利結算共用個人頭像卡（含角色頭像、預留工會圖案／名稱、勳章與自動置中）
-// 3. 全面移除 Emoji 改由 pixel_icons.js?v=11.5 繪製像素圖示，橫幅更新加入字串快取減少每 250ms DOM 重繪
+// 3. 全面移除 Emoji 改由 pixel_icons.js?v=12.0 繪製像素圖示，橫幅更新加入字串快取減少每 250ms DOM 重繪
 // 4. 開戰自動補配合法武器並隔離感染區防毒面具狀態，退房 100% 還原戰前狀態；保留行動端鍵盤聚焦不重繪保護
 // ==========================================================
-import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=11.5";
-import { playTone } from "./audio.js?v=11.5";
-import { getMedalMeta } from "./missions.js?v=11.5";
-import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE, drawPixelAnimeFace } from "./sprites.js?v=11.5";
+import { $, clamp, distMeters, fmtMMSS, escHtml } from "./utils.js?v=12.0";
+import { playTone } from "./audio.js?v=12.0";
+import { getMedalMeta } from "./missions.js?v=12.0";
+import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE, drawPixelAnimeFace } from "./sprites.js?v=12.0";
 import {
   state, nowMs, MAX_HP, MAX_ARMOR_HP, INDOOR_MATCH_KEY,
   WEAPON_MAP, isHeavyWeapon, isLauncherWeapon, getComputedWeaponStats,
   clampAllSlotAmmo, createVitalsSnapshot, applyVitalsSnapshot,
-} from "./state.js?v=11.5";
-import { pxIconHtml } from "./pixel_icons.js?v=11.5";
+} from "./state.js?v=12.0";
+import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 export const ROOM_RADIUS_OPTIONS = [30, 80, 150];
 export const ROOM_OOB_LIMIT_MS = 8000;
@@ -1047,10 +1047,10 @@ function buildPlayerCardHtml(p, rm, isLobby) {
 
   const guildBadgeHtml = guildIcon
     ? (/^(px:)?[a-z0-9_]+$/i.test(guildIcon) ? pxIconHtml(guildIcon, 10) : escHtml(guildIcon.slice(0, 2)))
-    : pxIconHtml("shield", 10);
+    : pxIconHtml("guild", 10);
 
   const guildLine = guildName
-    ? `<div style="font-size:10px;color:#93c5fd;font-weight:700;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${pxIconHtml("shield", 10)} ${escHtml(guildName)}</div>`
+    ? `<div style="font-size:10px;color:#93c5fd;font-weight:700;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${pxIconHtml(guildIcon || "guild", 10)} ${escHtml(guildName)}</div>`
     : "";
   const medalLine = medal
     ? `<div style="font-size:10px;color:${medal.color || "#fde047"};font-weight:800;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${pxIconHtml(resolveIconKey(medal.icon, "medal"), 10, { color: medal.color })} ${escHtml(medal.name)}</div>`
@@ -1067,7 +1067,7 @@ function buildPlayerCardHtml(p, rm, isLobby) {
     <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.72);border:1px solid ${teamBorder};margin-bottom:5px;">
       <div style="position:relative;width:40px;height:40px;flex-shrink:0;">
         <canvas class="js-cr-avatar" data-uid="${escHtml(p.uid)}" width="40" height="40" style="width:40px;height:40px;border-radius:8px;border:1.5px solid ${teamBorder};display:block;"></canvas>
-        <span title="工會圖案（預留）" style="position:absolute;right:-4px;bottom:-4px;width:16px;height:16px;border-radius:50%;background:rgba(7,11,18,0.9);border:1px solid rgba(148,163,184,0.45);display:flex;align-items:center;justify-content:center;font-size:9px;color:#94a3b8;">${guildBadgeHtml}</span>
+        <span title="${escHtml(guildName || "尚未加入工會")}" style="position:absolute;right:-4px;bottom:-4px;width:16px;height:16px;border-radius:50%;background:rgba(7,11,18,0.9);border:1px solid rgba(148,163,184,0.45);display:flex;align-items:center;justify-content:center;font-size:9px;color:#94a3b8;">${guildBadgeHtml}</span>
       </div>
       <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;min-height:40px;">
         ${guildLine}
