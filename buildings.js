@@ -1,11 +1,11 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 即時 OSM 建築物輪廓、樓層快取與戶外建築掩護 AI 模組 (buildings.js)
+// GLOBAL AR HUNT V12 - 即時 OSM 建築物輪廓、樓層快取與戶外建築掩護 AI 模組 (buildings.js)
 // 1. 透過 Overpass API 抓取玩家半徑 320m 內的建築多邊形、名稱、預估半徑與地上／地下樓層標籤
 // 2. 預計算建築半徑 (radiusM) 與快速包圍盒過濾，加速戶外副本敵軍 AI 建築掩護點計算與避障查詢
 // 3. 加入 Overpass 失敗 25 秒退避冷卻，避免行動端網路不穩時重複打爆 API 造成耗電
 // 4. 完整保留 map.js（戰術大地圖）、radar.js（圓形雷達）與 isPointInsideAnyBuilding 避障介面
 // ==========================================================
-import { distMeters, bearingDeg, offsetLatLng, normDeg, clamp } from "./utils.js?v=11.5";
+import { distMeters, bearingDeg, offsetLatLng, normDeg, clamp } from "./utils.js?v=12.0";
 
 export const BUILDING_SCAN_RADIUS_M = 320;
 const REFETCH_MOVE_M = 120;
@@ -21,6 +21,7 @@ const OVERPASS_ENDPOINTS = [
 
 const cacheState = {
   buildings: [],
+  roads: [],
   lastLat: null,
   lastLng: null,
   lastFetchAt: 0,
@@ -33,7 +34,7 @@ const listeners = new Set();
 
 function notifyListeners() {
   listeners.forEach((fn) => {
-    try { fn(cacheState.buildings); } catch (_) {}
+    try { fn(cacheState.buildings, cacheState.roads); } catch (_) {}
   });
 }
 
@@ -44,6 +45,10 @@ export function subscribeBuildingsUpdated(cb) {
 
 export function getCachedBuildings() {
   return cacheState.buildings;
+}
+
+export function getCachedRoads() {
+  return cacheState.roads;
 }
 
 export function getBuildingScanStatus() {
@@ -102,7 +107,7 @@ function parseOverpassBuildings(elements, refLat, refLng) {
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
-    if (!el || el.type !== "way" || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
+    if (!el || el.type !== "way" || !el.tags?.building || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
 
     const pts = [];
     let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
@@ -163,10 +168,62 @@ function parseOverpassBuildings(elements, refLat, refLng) {
   return ranked.slice(0, MAX_BUILDINGS).map((r) => r.item);
 }
 
+const ROAD_WIDTH_BY_CLASS = {
+  motorway: 14.0,
+  trunk: 13.0,
+  primary: 11.8,
+  secondary: 10.2,
+  tertiary: 8.8,
+  unclassified: 7.2,
+  residential: 6.6,
+  living_street: 5.4,
+  service: 4.8,
+};
+
+function parseOverpassRoads(elements, refLat, refLng) {
+  if (!Array.isArray(elements)) return [];
+  const ranked = [];
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    const hw = el?.tags?.highway;
+    if (!el || el.type !== "way" || !hw || !ROAD_WIDTH_BY_CLASS[hw] || !Array.isArray(el.geometry) || el.geometry.length < 2) continue;
+    const pts = [];
+    let sumLat = 0, sumLng = 0;
+    for (let j = 0; j < el.geometry.length; j++) {
+      const lat = Number(el.geometry[j]?.lat);
+      const lng = Number(el.geometry[j]?.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      pts.push([lat, lng]);
+      sumLat += lat;
+      sumLng += lng;
+    }
+    if (pts.length < 2) continue;
+    const cLat = sumLat / pts.length;
+    const cLng = sumLng / pts.length;
+    const dist = distMeters(refLat, refLng, cLat, cLng);
+    const widthM = ROAD_WIDTH_BY_CLASS[hw];
+    const name = String(el.tags["name:zh"] || el.tags.name || "").trim().slice(0, 20);
+    ranked.push({
+      dist,
+      item: {
+        id: `r_${el.id}`,
+        highway: hw,
+        name,
+        widthM,
+        hasCenterline: widthM >= 8.2,
+        isWide: widthM >= 11.0,
+        points: pts,
+      },
+    });
+  }
+  ranked.sort((a, b) => a.dist - b.dist);
+  return ranked.slice(0, 180).map((r) => r.item);
+}
+
 function makeGridCacheKey(lat, lng) {
   const gx = Math.round(lat * 400);
   const gy = Math.round(lng * 400);
-  return `ar_bld_v115_${gx}_${gy}`;
+  return `ar_bld_road_v12_${gx}_${gy}`;
 }
 
 async function fetchFromOverpass(query) {
@@ -215,11 +272,12 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed?.items) && (now - (parsed.ts || 0)) < 15 * 60 * 1000) {
           cacheState.buildings = parsed.items;
+          cacheState.roads = Array.isArray(parsed.roads) ? parsed.roads : [];
           cacheState.lastLat = lat;
           cacheState.lastLng = lng;
           cacheState.lastFetchAt = now;
           const withFloor = parsed.items.filter((b) => b.floorLabel).length;
-          cacheState.statusText = `已快取 ${parsed.items.length} 棟建物（含樓層 ${withFloor} 棟）`;
+          cacheState.statusText = `已快取 ${parsed.items.length} 棟建物 · ${cacheState.roads.length} 條道路（含樓層 ${withFloor} 棟）`;
           notifyListeners();
           return cacheState.buildings;
         }
@@ -228,27 +286,31 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
   }
 
   cacheState.fetching = true;
-  cacheState.statusText = "正在掃描附近建築輪廓…";
+  cacheState.statusText = "正在掃描附近建築與道路圖資…";
 
-  const query = `[out:json][timeout:10];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${lat.toFixed(5)},${lng.toFixed(5)}););out body geom;`;
+  const latS = lat.toFixed(5);
+  const lngS = lng.toFixed(5);
+  const query = `[out:json][timeout:11];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
   try {
     const elements = await fetchFromOverpass(query);
     if (elements) {
       const parsed = parseOverpassBuildings(elements, lat, lng);
+      const parsedRoads = parseOverpassRoads(elements, lat, lng);
       cacheState.buildings = parsed;
+      cacheState.roads = parsedRoads;
       cacheState.lastLat = lat;
       cacheState.lastLng = lng;
       cacheState.lastFetchAt = Date.now();
       cacheState.lastFailAt = 0;
       const withFloor = parsed.filter((b) => b.floorLabel).length;
-      cacheState.statusText = `已載入 ${parsed.length} 棟建物（含樓層 ${withFloor} 棟）`;
+      cacheState.statusText = `已載入 ${parsed.length} 棟建物 · ${parsedRoads.length} 條道路（含樓層 ${withFloor} 棟）`;
       try {
-        sessionStorage.setItem(gridKey, JSON.stringify({ ts: Date.now(), items: parsed }));
+        sessionStorage.setItem(gridKey, JSON.stringify({ ts: Date.now(), items: parsed, roads: parsedRoads }));
       } catch (_) {}
       notifyListeners();
     } else {
       cacheState.lastFailAt = Date.now();
-      cacheState.statusText = "建物圖資暫時忙碌（維持原圖層）";
+      cacheState.statusText = "建物／道路圖資暫時忙碌（維持原圖層）";
     }
   } finally {
     cacheState.fetching = false;
@@ -331,4 +393,65 @@ export function computeBuildingRearCoverPoint(mobLat, mobLng, tgtLat, tgtLng, ma
     }
   }
   return null;
+}
+
+// ── 將出生點／車站／地標自動貼齊至鄰近道路路面，嚴格避開任何建築物內部 ──
+export function snapToNearestRoadOutsideBuildings(lat, lng, maxSearchM = 120) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { lat, lng, snapped: false, roadName: "" };
+  }
+  const inside = isPointInsideAnyBuilding(lat, lng);
+  const roads = cacheState.roads || [];
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+
+  let bestLat = lat;
+  let bestLng = lng;
+  let bestDist = Infinity;
+  let bestRoadName = "";
+
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (!r || !Array.isArray(r.points) || r.points.length < 2) continue;
+    for (let j = 0; j < r.points.length - 1; j++) {
+      const p0 = r.points[j];
+      const p1 = r.points[j + 1];
+      const ax = (p0[1] - lng) * 111320 * cosLat;
+      const ay = (p0[0] - lat) * 111320;
+      const bx = (p1[1] - lng) * 111320 * cosLat;
+      const by = (p1[0] - lat) * 111320;
+      const vx = bx - ax;
+      const vy = by - ay;
+      const lenSq = vx * vx + vy * vy;
+      const t = lenSq > 1e-6 ? clamp(-(ax * vx + ay * vy) / lenSq, 0, 1) : 0;
+      const cx = ax + vx * t;
+      const cy = ay + vy * t;
+      const d = Math.hypot(cx, cy);
+      if (d > maxSearchM || d >= bestDist) continue;
+      const cLat = p0[0] + (p1[0] - p0[0]) * t;
+      const cLng = p0[1] + (p1[1] - p0[1]) * t;
+      if (isPointInsideAnyBuilding(cLat, cLng)) continue;
+      bestDist = d;
+      bestLat = cLat;
+      bestLng = cLng;
+      bestRoadName = r.name || "";
+    }
+  }
+
+  // 若已經在建築外且本來就非常貼近道路，直接採用最精準路點；若在建築內或離道路有距離則強制貼齊最近道路
+  if (bestDist <= maxSearchM && (inside || bestDist >= 2.0)) {
+    return { lat: bestLat, lng: bestLng, snapped: true, roadName: bestRoadName };
+  }
+
+  // 備援：若尚無 OSM 道路資料但點位在建築多邊形內，往 8 方位推出建築外緣 4m
+  if (inside) {
+    const rM = clamp(Number(inside.radiusM || 12), 5, 34) + 4.2;
+    for (let k = 0; k < 8; k++) {
+      const cand = offsetLatLng(inside.centerLat ?? lat, inside.centerLng ?? lng, rM, k * 45);
+      if (!isPointInsideAnyBuilding(cand.lat, cand.lng)) {
+        return { lat: cand.lat, lng: cand.lng, snapped: true, roadName: "" };
+      }
+    }
+  }
+
+  return { lat, lng, snapped: false, roadName: "" };
 }
