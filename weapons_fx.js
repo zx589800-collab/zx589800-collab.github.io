@@ -1926,8 +1926,8 @@ export function stepAndDrawWeaponFx({
 
   fxState.lastRendered3D = rendered3D;
 
-  // ── WebGL 不可用時自動無縫退回高精 2D 像素槍械與 2D 拋殼 ──
-  if (!rendered3D) {
+  // ── WebGL 不可用時自動無縫退回高精 2D 像素槍械與 2D 拋殼（載具模式下絕不畫步兵步槍）──
+  if (!rendered3D && !pcVehicleKind) {
     if (fxState.pendingShells3D.length > 0) {
       while (fxState.pendingShells3D.length > 0) {
         const sh = fxState.pendingShells3D.shift();
