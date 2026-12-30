@@ -31,7 +31,7 @@ import {
   REVIVE_SYRINGE_COOLDOWN_MS, REVIVE_SYRINGE_QUOTA_MAX,
   refillReviveSyringeFromBag, ensureDailyReset, getLootBagSummary, renderSupplyStrip,
 } from "./shop.js?v=12.0";
-import { setVrRenderOptions } from "./scene3d.js?v=12.0";
+import { setVrRenderOptions, getPcQualityPreset, setPcRenderQuality } from "./scene3d.js?v=12.0";
 import { getGamepadStatus } from "./gamepad.js?v=12.0";
 import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
 import { t, getContinentLabel } from "./i18n.js?v=12.0";
@@ -54,7 +54,11 @@ import {
 } from "./combat_pvp.js?v=12.0";
 import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 import { formatWeatherHudTag } from "./weather_sky.js?v=12.0";
-import { getPcVehicleWeapons, getPcVehicleMeta, ensurePcVehicleMags } from "./pc_controls.js?v=12.0";
+import { forceRebuildPcWorld3D } from "./pc_world_3d.js?v=12.0";
+import {
+  getPcVehicleWeapons, getPcVehicleMeta, ensurePcVehicleMags,
+  PC_UI_SCALE_KEY, PC_SHOW_TOUCH_KEY, applyPcUiPreferences,
+} from "./pc_controls.js?v=12.0";
 
 const VR_HUD_POS_KEY = "ar_vr_hud_pos_v11";
 let lastVehWeaponStripSig = "";
@@ -148,9 +152,46 @@ function bindDesktopHorizontalScroll() {
   });
 }
 
+let pcSettingsBound = false;
+function bindPcSettingsControls() {
+  if (pcSettingsBound || typeof document === "undefined") return;
+  pcSettingsBound = true;
+
+  const selQual = $("sel-pc-quality");
+  if (selQual) {
+    selQual.value = getPcQualityPreset().id;
+    selQual.addEventListener("change", () => {
+      const tier = selQual.value;
+      const p = setPcRenderQuality(tier, state.platform === "pc");
+      forceRebuildPcWorld3D();
+      showToast(`PC 3D 畫質已切換為【${p.label}】（視距 ${p.viewDistM}m · ${p.shadows ? "柔和陰影" : "關閉陰影"}）`, 2200);
+    });
+  }
+
+  const selScale = $("sel-pc-ui-scale");
+  if (selScale) {
+    selScale.addEventListener("change", () => {
+      try { localStorage.setItem(PC_UI_SCALE_KEY, String(selScale.value)); } catch (_) {}
+      applyPcUiPreferences();
+      showToast(`PC 介面縮放已調整為 ${Math.round(Number(selScale.value || 1.5) * 100)}%`, 1600);
+    });
+  }
+
+  const chkTouch = $("chk-pc-touch-btns");
+  if (chkTouch) {
+    chkTouch.addEventListener("change", () => {
+      try { localStorage.setItem(PC_SHOW_TOUCH_KEY, chkTouch.checked ? "1" : "0"); } catch (_) {}
+      applyPcUiPreferences();
+      showToast(chkTouch.checked ? "已顯示 PC 畫面觸控按鈕" : "已切換為精簡 PC 鍵鼠彈藥 HUD", 1600);
+    });
+  }
+  applyPcUiPreferences();
+}
+
 export function initHudUi(options = {}) {
   deps = { ...deps, ...options };
   bindDesktopHorizontalScroll();
+  bindPcSettingsControls();
 }
 
 export function getSelectedDungeonSite() {
@@ -1635,6 +1676,69 @@ export function updateHudDom() {
   }
   $("scope-overlay")?.classList.toggle("hidden", zoom <= 1 || Boolean(state.ironSightActive) || state.vrMode);
   if ($("scope-label")) $("scope-label").textContent = `${zoom}x`;
+
+  // V12 PC 右下角精簡彈藥與熱鍵狀態塊同步（支援步兵武器、載具武裝與 Alt 舉盾狀態）
+  if (state.platform === "pc" && $("pc-combat-hud")) {
+    const wTag = $("pc-weapon-tag");
+    const aCur = $("pc-ammo-cur");
+    const aRes = $("pc-ammo-res");
+    const rTag = $("pc-riot-tag");
+    const kRow = $("pc-keybinds-row");
+    if (inPcVeh) {
+      const vWeaps = getPcVehicleWeapons(state.pcVehicleKind);
+      const vw = vWeaps[state.pcVehicleWeaponIdx || 0] || vWeaps[0];
+      const vMags = ensurePcVehicleMags(state, state.pcVehicleKind);
+      const curM = vw ? Number(vMags[vw.id] ?? vw.mag) : 0;
+      const maxM = vw ? Number(vw.mag || 1) : 1;
+      const resCount = vw
+        ? (state.devTestMode ? "∞" : String(Math.floor(vw.ammoKey === "rockets" ? Number(state.rockets || 0) : Number(state.ammoReserve?.[vw.ammoKey] || 0))))
+        : "0";
+      const reloadingV = Boolean(state.pcVehicleReloadUntil && now < state.pcVehicleReloadUntil);
+      if (wTag) wTag.textContent = reloadingV ? `${vw?.name || "車載武器"} · 裝填中` : `${vw?.name || "車載武器"} · ${vw?.ammoLabel || ""}`;
+      if (aCur) {
+        aCur.textContent = String(curM);
+        aCur.classList.toggle("is-low", curM <= Math.max(1, Math.floor(maxM * 0.25)));
+      }
+      if (aRes) aRes.textContent = resCount;
+      if (rTag) rTag.classList.add("hidden");
+      if (kRow) kRow.innerHTML = "左鍵射擊 · 右鍵切砲 · R裝填 · C切換視角<br />E道具 · Tab地圖 · B背包 · F下車";
+    } else {
+      const isRel = Boolean(state.reloadingUntil && now < state.reloadingUntil);
+      const curMag = state.heldThrowable
+        ? (state.devTestMode ? "∞" : String(qt[state.heldThrowable] || 0))
+        : String(Math.max(0, Math.floor(Number(state.ammo?.[state.weaponIdx] ?? 0))));
+      const ammoKey = curW?.ammo || "556";
+      const resTxt = state.heldThrowable
+        ? "投擲"
+        : (state.devTestMode
+          ? "∞"
+          : String(Math.floor(ammoKey === "rocket" ? Number(state.rockets || 0) : Number(state.ammoReserve?.[ammoKey] ?? 0))));
+      const opticTxt = ironEligible ? (state.ironSightActive ? "機瞄" : "1x") : (curW?.cat === "shotgun" ? "無鏡" : `${zoom}x`);
+      if (wTag) {
+        wTag.textContent = state.heldThrowable
+          ? `${gLblMap[state.heldThrowable] || "投擲物"} · ${state.throwPreviewDist}m`
+          : (isRel ? `${curW?.name || "武器"} · 換彈中` : `${curW?.name || "武器"} · ${opticTxt}`);
+      }
+      if (aCur) {
+        aCur.textContent = curMag;
+        const maxMag = Math.max(1, Number(curW?.mag || 1));
+        aCur.classList.toggle("is-low", !state.heldThrowable && Number(curMag) <= Math.max(1, Math.floor(maxMag * 0.25)));
+      }
+      if (aRes) aRes.textContent = resTxt;
+      if (rTag) {
+        rTag.classList.toggle("hidden", !hasShieldAccess);
+        if (hasShieldAccess) {
+          const broken = now < state.riotBrokenUntil || state.riotHp <= 0;
+          rTag.classList.toggle("active", Boolean(state.riotActive));
+          rTag.classList.toggle("broken", broken);
+          rTag.textContent = broken
+            ? `破盾 ${fmtMMSS(Math.max(0, state.riotBrokenUntil - now))}`
+            : (state.riotActive ? `舉盾中 ${Math.round(state.riotHp)}` : `Alt 盾 ${Math.round(state.riotHp)}/${effRiotMax}`);
+        }
+      }
+      if (kRow) kRow.innerHTML = "左鍵射擊 · 右鍵開鏡 · R換彈 · Alt舉盾<br />Q投擲 · E道具 · Tab地圖 · B背包 · F互動";
+    }
+  }
 
   const ac = getAcLockState(), acBanner = $("ac-banner");
   if (acBanner) { acBanner.classList.toggle("hidden", !ac.locked); acBanner.classList.toggle("danger", ac.locked); acBanner.textContent = ac.reason; }
