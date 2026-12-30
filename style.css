@@ -2134,7 +2134,7 @@ body.vr-mode .vr-right-toast-clone {
 .quota-ctrl .btn-mini { min-width: 28px; padding: 4px 7px; text-align: center; }
 .quota-num { min-width: 28px; text-align: center; font-size: 12px; font-family: ui-monospace, monospace; color: #f8fafc; }
 
-/* ── V11.5 統一單排橫式可滑動子選單（包包／服飾／槍械／工作台／商店／排行榜） ── */
+/* ── V12 統一單排橫式可滑動子選單（支援手機滑動、PC 滑鼠滾輪橫移、拖曳與細緻捲軸） ── */
 .h-scroll-tabs,
 .bag-cat-tabs,
 .style-pills {
@@ -2147,14 +2147,51 @@ body.vr-mode .vr-right-toast-clone {
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  scroll-behavior: smooth;
-  padding: 2px 1px 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(56, 189, 248, 0.50) rgba(15, 23, 42, 0.35);
+  scroll-behavior: auto;
+  padding: 2px 2px 7px;
+  cursor: grab;
+}
+.h-scroll-tabs:active,
+.bag-cat-tabs:active,
+.style-pills:active,
+.settings-tabs:active,
+.pers-options-rail:active {
+  cursor: grabbing;
 }
 .h-scroll-tabs::-webkit-scrollbar,
 .bag-cat-tabs::-webkit-scrollbar,
-.style-pills::-webkit-scrollbar {
-  display: none;
+.style-pills::-webkit-scrollbar,
+.settings-tabs::-webkit-scrollbar,
+.pers-options-rail::-webkit-scrollbar {
+  height: 5px;
+}
+.h-scroll-tabs::-webkit-scrollbar-track,
+.bag-cat-tabs::-webkit-scrollbar-track,
+.style-pills::-webkit-scrollbar-track,
+.settings-tabs::-webkit-scrollbar-track,
+.pers-options-rail::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.38);
+  border-radius: 999px;
+}
+.h-scroll-tabs::-webkit-scrollbar-thumb,
+.bag-cat-tabs::-webkit-scrollbar-thumb,
+.style-pills::-webkit-scrollbar-thumb,
+.settings-tabs::-webkit-scrollbar-thumb,
+.pers-options-rail::-webkit-scrollbar-thumb {
+  background: rgba(56, 189, 248, 0.50);
+  border-radius: 999px;
+}
+.h-scroll-tabs::-webkit-scrollbar-thumb:hover,
+.bag-cat-tabs::-webkit-scrollbar-thumb:hover,
+.style-pills::-webkit-scrollbar-thumb:hover,
+.settings-tabs::-webkit-scrollbar-thumb:hover,
+.pers-options-rail::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.80);
+}
+.tac-map-dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
 }
 .bag-cat-tabs { margin-bottom: 8px; }
 .sub-scroll-tabs {
@@ -2907,11 +2944,10 @@ details.lobby-fold[open] > .lobby-fold-sum .fold-chevron {
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(56, 189, 248, 0.50) rgba(15, 23, 42, 0.35);
   flex-shrink: 0;
-}
-.settings-tabs::-webkit-scrollbar {
-  display: none;
+  cursor: grab;
 }
 .settings-tab {
   flex: 1 0 auto;
