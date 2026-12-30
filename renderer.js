@@ -33,6 +33,7 @@ import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=12.0";
 import { syncProjectilesAndWar3D, getLauncherBallisticProfile } from "./projectiles_3d.js?v=12.0";
 import { getActiveGuildWar, isGuildWarActive, getGuildWarBeacons } from "./guild_war.js?v=12.0";
 import { syncPcVirtualWorld3D, isLineOfSightBlockedByBuilding3D } from "./pc_world_3d.js?v=12.0";
+import { getBuildingLoadMeta } from "./buildings.js?v=12.0";
 import { drawWeatherOverlay2D } from "./weather_sky.js?v=12.0";
 import { setFirstPersonHandTheme } from "./weapons_3d.js?v=12.0";
 import {
@@ -2376,7 +2377,7 @@ export function renderArFrame({
         };
 
         ctx.save();
-        if (age < 0.46) {
+        if (!tr.skipLine && age < 0.46) {
           const flyT = clamp(age / 0.32, 0, 1);
           const headT = 0.16 + flyT * 0.84, tailT = Math.max(0.10, headT - 0.24);
           const p0 = evalPt(tailT);
@@ -2835,185 +2836,35 @@ export function renderArFrame({
           ctx.fillText(wt.text, sx + slotW * 0.5, vBarY + 35);
         });
         ctx.restore();
-      } else if (now >= (state.deadUntil || 0)) {
-        // 徒步戰術姿態即時剪影面板（站立／Ctrl 蹲姿／Space 跳躍／Shift 衝刺動作可視化）
-        const cr = clamp(Number(state.crouchBlend || 0), 0, 1);
-        const jOff = Math.max(0, Number(state.jumpOffsetM || 0));
-        const lDip = clamp(Number(state.jumpLandDip || 0), 0, 1);
-        const isJumpAir = Boolean(state.isJumping || jOff > 0.03);
-        const isCrouchSt = !isJumpAir && (Boolean(state.isCrouching) || cr > 0.15);
-        const isRunSt = !isJumpAir && !isCrouchSt && state.moveState === "run";
-        const isWalkSt = !isJumpAir && (state.moveState === "walk" || state.moveState === "crouch_walk");
+      }
 
-        const cardW = 92;
-        const cardH = 82;
-        const cardX = eyeClipW >= 680
-          ? clamp(Math.round(eyeClipW * 0.5 - 278), 112, Math.max(112, eyeClipW - cardW - 16))
-          : 14;
-        const cardY = eyeClipW >= 680 ? ch - 96 : ch - 294;
-
-        const accentCol = isJumpAir
-          ? "#fbbf24"
-          : (isCrouchSt ? "#38bdf8" : (isRunSt ? "#4ade80" : "#cbd5e1"));
-        const statusText = isJumpAir
-          ? "跳躍 Space"
-          : (isCrouchSt ? "蹲姿 Ctrl" : (isRunSt ? "衝刺 Shift" : "站立待命"));
-
-        ctx.save();
-        // 背景玻璃框
-        ctx.fillStyle = "rgba(7, 13, 24, 0.78)";
-        ctx.fillRect(cardX, cardY, cardW, cardH);
-        ctx.strokeStyle = isJumpAir
-          ? "rgba(251, 191, 36, 0.78)"
-          : (isCrouchSt ? "rgba(56, 189, 248, 0.78)" : (isRunSt ? "rgba(74, 222, 128, 0.65)" : "rgba(148, 163, 184, 0.36)"));
-        ctx.lineWidth = 1.25;
-        ctx.strokeRect(cardX, cardY, cardW, cardH);
-
-        const figCx = cardX + cardW * 0.48;
-        const groundY = cardY + 56;
-
-        // 地面基準線與陰影橢圓（跳躍越高陰影越縮淡）
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.30)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(cardX + 12, groundY + 1);
-        ctx.lineTo(cardX + cardW - 12, groundY + 1);
-        ctx.stroke();
-
-        const airNorm = clamp(jOff / 0.98, 0, 1);
-        const shadowRx = (12 - airNorm * 5) + cr * 3;
-        ctx.fillStyle = `rgba(15, 23, 42, ${(0.55 - airNorm * 0.32).toFixed(2)})`;
-        ctx.beginPath();
-        ctx.ellipse(figCx, groundY + 1, shadowRx, 2.2, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // 計算骨架關鍵點（站立 / 蹲下 / 跳躍 / 跑步平滑插值）
-        const tSec = now * 0.001;
-        const stride = isRunSt
-          ? Math.sin(tSec * 12.5)
-          : (isWalkSt ? Math.sin(tSec * (isCrouchSt ? 5.8 : 7.4)) * 0.55 : 0);
-        const jumpLiftPx = airNorm * 14.5;
-        const crouchDropPx = cr * 10.5 + lDip * 3.0;
-        const hipX = figCx + (isRunSt ? 2.5 : cr * 1.5);
-        const hipY = groundY - 19 - jumpLiftPx + crouchDropPx;
-
-        const torsoLeanX = (isRunSt ? 5.5 : (isJumpAir ? 3.5 : cr * 5.2));
-        const torsoLen = 14.5 - cr * 1.2;
-        const shoulderX = hipX + torsoLeanX;
-        const shoulderY = hipY - torsoLen;
-        const headX = shoulderX + (isRunSt ? 1.5 : cr * 1.4);
-        const headY = shoulderY - 5.2;
-
-        // 雙腿關節：前腿與後腿（支援蹲姿屈膝、跳躍收腿、跑步跨步）
-        let fKneeX, fKneeY, fFootX, fFootY;
-        let bKneeX, bKneeY, bFootX, bFootY;
-        if (isJumpAir) {
-          fKneeX = hipX + 7.5;
-          fKneeY = hipY + 3.5;
-          fFootX = hipX + 3.5;
-          fFootY = hipY + 11.5;
-          bKneeX = hipX - 5.5;
-          bKneeY = hipY + 6.5;
-          bFootX = hipX - 9.5;
-          bFootY = hipY + 13.5;
-        } else if (cr > 0.05) {
-          const cwOff = isWalkSt ? stride * 3.6 : 0;
-          fKneeX = hipX + 3.5 + cr * 6.5 + cwOff;
-          fKneeY = hipY + 9.5 - cr * 4.2;
-          fFootX = hipX + 3.0 + cr * 4.2 + cwOff * 1.1;
-          fFootY = groundY;
-          bKneeX = hipX - 3.5 - cr * 2.5 - cwOff;
-          bKneeY = hipY + 9.5 - cr * 1.8;
-          bFootX = hipX - 4.0 - cr * 6.2 - cwOff * 1.1;
-          bFootY = groundY;
-        } else {
-          const stA = stride * 7.5;
-          fKneeX = hipX + 2.6 + stA * 0.65;
-          fKneeY = hipY + 9.5 - Math.max(0, stride) * 2.6;
-          fFootX = hipX + 3.2 + stA;
-          fFootY = groundY - Math.max(0, stride) * (isRunSt ? 3.5 : 1.4);
-          bKneeX = hipX - 2.6 - stA * 0.65;
-          bKneeY = hipY + 9.5 - Math.max(0, -stride) * 2.6;
-          bFootX = hipX - 3.2 - stA;
-          bFootY = groundY - Math.max(0, -stride) * (isRunSt ? 3.5 : 1.4);
+      // PC 角落極簡 OSM 圖資載入狀態提示（區分讀取中／API 限流／此區無資料補齊／已載入，不擋底部武器列）
+      if (!vrMode && now >= (state.deadUntil || 0)) {
+        const lm = getBuildingLoadMeta?.();
+        if (lm?.shortLabel) {
+          ctx.save();
+          ctx.font = "700 10.5px ui-monospace, SFMono-Regular, monospace";
+          const txt = lm.shortLabel;
+          const tw = ctx.measureText(txt).width;
+          const px = 14;
+          const py = 186;
+          const pw = tw + 16;
+          const ph = 20;
+          ctx.fillStyle = "rgba(7, 13, 24, 0.70)";
+          ctx.fillRect(px, py, pw, ph);
+          ctx.strokeStyle = lm.code === "rate_limited"
+            ? "rgba(251, 191, 36, 0.65)"
+            : (lm.fetching ? "rgba(56, 189, 248, 0.65)" : "rgba(148, 163, 184, 0.32)");
+          ctx.lineWidth = 1;
+          ctx.strokeRect(px, py, pw, ph);
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = lm.code === "rate_limited"
+            ? "#fde68a"
+            : (lm.fetching ? "#7dd3fc" : "#cbd5e1");
+          ctx.fillText(txt, px + 8, py + ph * 0.5);
+          ctx.restore();
         }
-
-        // 跳躍動感氣流線
-        if (isJumpAir) {
-          ctx.strokeStyle = "rgba(251, 191, 36, 0.55)";
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(figCx - 10, groundY - 3);
-          ctx.lineTo(figCx - 10, groundY - 3 - airNorm * 8);
-          ctx.moveTo(figCx + 10, groundY - 3);
-          ctx.lineTo(figCx + 10, groundY - 3 - airNorm * 8);
-          ctx.stroke();
-        }
-
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-
-        // 後腿（深色立體層次）
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.72)";
-        ctx.lineWidth = 3.2;
-        ctx.beginPath();
-        ctx.moveTo(hipX, hipY);
-        ctx.lineTo(bKneeX, bKneeY);
-        ctx.lineTo(bFootX, bFootY);
-        ctx.stroke();
-
-        // 軀幹＋戰術背心輪廓
-        ctx.strokeStyle = accentCol;
-        ctx.lineWidth = 4.6;
-        ctx.beginPath();
-        ctx.moveTo(hipX, hipY);
-        ctx.lineTo(shoulderX, shoulderY);
-        ctx.stroke();
-
-        // 前腿
-        ctx.strokeStyle = accentCol;
-        ctx.lineWidth = 3.4;
-        ctx.beginPath();
-        ctx.moveTo(hipX, hipY);
-        ctx.lineTo(fKneeX, fKneeY);
-        ctx.lineTo(fFootX, fFootY);
-        ctx.stroke();
-
-        // 頭部＋頭盔剪影
-        ctx.fillStyle = accentCol;
-        ctx.beginPath();
-        ctx.arc(headX, headY, 4.0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // 持槍手臂與步槍剪影（跑步斜提槍、蹲姿平穩抵肩、跳躍微抬槍口）
-        const gunBaseX = shoulderX + 1.5;
-        const gunBaseY = shoulderY + 3.2;
-        const gunTipX = gunBaseX + (isRunSt ? 10.5 : 14.5);
-        const gunTipY = gunBaseY + (isRunSt ? -5.5 : (isJumpAir ? -2.2 : 0.4));
-        ctx.strokeStyle = "#f8fafc";
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.moveTo(shoulderX - 1.5, shoulderY + 2.5);
-        ctx.lineTo(gunBaseX + 4.5, gunBaseY + 2.2);
-        ctx.lineTo(gunTipX - 4.0, gunTipY + 1.0);
-        ctx.stroke();
-        ctx.strokeStyle = "#94a3b8";
-        ctx.lineWidth = 2.6;
-        ctx.beginPath();
-        ctx.moveTo(gunBaseX - 2.0, gunBaseY + 0.5);
-        ctx.lineTo(gunTipX, gunTipY);
-        ctx.stroke();
-
-        // 底部姿態標籤與按鍵提示
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.font = "800 10.5px ui-monospace, SFMono-Regular, monospace";
-        ctx.fillStyle = accentCol;
-        ctx.fillText(statusText, cardX + cardW * 0.5, cardY + 69);
-        ctx.font = "600 8.5px ui-monospace, SFMono-Regular, monospace";
-        ctx.fillStyle = "rgba(148, 163, 184, 0.85)";
-        ctx.fillText("Ctrl蹲 · Space跳", cardX + cardW * 0.5, cardY + 78);
-        ctx.restore();
       }
     }
     if (vrMode && vrInteractLabels.length > 0) {
