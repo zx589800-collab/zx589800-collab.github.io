@@ -712,7 +712,9 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     rig.root.position.set(wp.x, wp.y + yOffset, wp.z);
     rig.root.scale.set(safeBoost, safeBoost, safeBoost);
 
-    const hullHeading = typeof veh.heading === "number" ? veh.heading : (typeof veh.facing === "number" ? veh.facing : null);
+    const hullHeading = typeof veh.hullHeading === "number"
+      ? veh.hullHeading
+      : (typeof veh.heading === "number" ? veh.heading : (typeof veh.facing === "number" ? veh.facing : null));
     const toPlayerYaw = -Math.atan2(-wp.x, wp.z);
     const targetHullYaw = hullHeading != null && Number.isFinite(hullHeading) ? -hullHeading * DEG2RAD : (toPlayerYaw + 0.45);
     rig.curHullYaw = (rig.curHullYaw === null || veh.isSelfVehicle)
@@ -733,18 +735,30 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     } else {
       rig.hull.rotation.y = rig.curHullYaw;
       if (isHeli) {
-        const hoverPitch = veh.isParked ? 0 : (veh.isSelfVehicle ? (veh.isMoving ? -0.10 : 0.02) : 0.14);
+        const hoverPitch = veh.isParked
+          ? 0
+          : (veh.isSelfVehicle
+            ? (Number.isFinite(veh.pitchTilt) ? veh.pitchTilt : (veh.isMoving ? -0.14 : 0.02))
+            : 0.14);
+        const hoverRoll = veh.isParked
+          ? 0
+          : (veh.isSelfVehicle
+            ? (Number.isFinite(veh.rollTilt) ? veh.rollTilt : Math.sin(tSec * 1.6) * 0.025)
+            : Math.sin(tSec * 1.6 + i) * 0.10);
         rig.hull.rotation.x = hoverPitch;
-        rig.hull.rotation.z = veh.isParked ? 0 : Math.sin(tSec * 1.6 + i) * (veh.isSelfVehicle ? 0.03 : 0.10);
-        if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * (veh.isParked ? 4.5 : 28);
-        if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * (veh.isParked ? 6.0 : 36);
+        rig.hull.rotation.z = hoverRoll;
+        if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * (veh.isParked ? 4.5 : 32);
+        if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * (veh.isParked ? 6.0 : 40);
       } else {
-        rig.hull.rotation.x = 0;
-        rig.hull.rotation.z = 0;
+        rig.hull.rotation.x = veh.isSelfVehicle && Number.isFinite(veh.pitchTilt) ? veh.pitchTilt : 0;
+        rig.hull.rotation.z = veh.isSelfVehicle && Number.isFinite(veh.rollTilt) ? veh.rollTilt : 0;
       }
     }
 
-    if (isParkedOrSelf) {
+    if (veh.isSelfVehicle && typeof veh.turretHeading === "number" && Number.isFinite(veh.turretHeading)) {
+      const targetTurretWorldYaw = -veh.turretHeading * DEG2RAD;
+      rig.turret.rotation.y = targetTurretWorldYaw - rig.curHullYaw;
+    } else if (isParkedOrSelf) {
       rig.turret.rotation.y = 0;
     } else {
       const relTurretTarget = toPlayerYaw - rig.curHullYaw;
