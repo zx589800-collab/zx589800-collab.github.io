@@ -48,7 +48,7 @@ import {
   compareClothingSig, applyAiVisualMatching,
 } from "./ai_matcher.js?v=12.0";
 import { pxIconHtml, pxIconCanvas } from "./pixel_icons.js?v=12.0";
-import { getActivePcVehicleWeapon, getPcVehicleWeapons } from "./pc_controls.js?v=12.0";
+import { getActivePcVehicleWeapon, getPcVehicleWeapons, getPcVehicleMeta } from "./pc_controls.js?v=12.0";
 
 export {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
@@ -84,8 +84,55 @@ let compassCtx = null;
 // 同幀目標投影快取（避免單幀射擊、投擲解算與渲染重複呼叫 3D 投影與 AI 配對）
 let projCache = {
   now: -1, cw: 0, ch: 0, zoom: 0, heading: 0, pitch: 0,
-  floor: 1, vr: false, roomId: "", stairwell: false, list: null,
+  floor: 1, vr: false, roomId: "", stairwell: false,
+  altQ: 0, camMode: "", vehKind: "", list: null,
 };
+
+// ── 統一計算 PC 高空／第三人稱追尾／車內砲手相機位置（供 renderArFrame 與 getProjectedTargets 共用，杜絕被歸零覆蓋）──
+function computeWorldCameraOffsets(state, now = Date.now()) {
+  let camOffsetX = 0;
+  let camOffsetY = 0;
+  let camOffsetZ = 0;
+  let camRoll = 0;
+  if (!state || state.platform !== "pc") {
+    return { camOffsetX, camOffsetY, camOffsetZ, camRoll };
+  }
+  const altM = Math.max(0, Number(state.altitudeM || 0));
+  camOffsetY += altM;
+
+  if (state.pcBoarding && now < (state.pcBoarding.endAt || 0)) {
+    const bp = clamp(
+      (now - (state.pcBoarding.startAt || now)) / Math.max(100, (state.pcBoarding.endAt - state.pcBoarding.startAt) || 600),
+      0, 1
+    );
+    camOffsetY += Math.sin(bp * Math.PI) * 0.65;
+    return { camOffsetX, camOffsetY, camOffsetZ, camRoll };
+  }
+
+  if (state.pcVehicleKind) {
+    const kind = state.pcVehicleKind;
+    const isHeliSelf = kind === "heli";
+    const isHeavy = kind === "tank" || kind === "ifv" || kind === "apc";
+    const velMps = Number(state.pcVehicleVelMps || 0);
+    if (state.pcCamMode === "third") {
+      const hRad = toRad(Number(state.heading || 0));
+      const pRad = toRad(clamp(Number(state.pitch || 0), isHeliSelf ? -60 : -48, isHeliSelf ? 48 : 38));
+      const speedPull = clamp(Math.abs(velMps) * 0.045, 0, isHeliSelf ? 2.2 : 1.35);
+      const backDist = (isHeliSelf ? 11.8 : (isHeavy ? 9.4 : 7.8)) + speedPull;
+      const basePivotY = isHeliSelf ? 2.05 : (isHeavy ? 1.38 : 1.15);
+      const cosP = Math.cos(pRad);
+      camOffsetX -= Math.sin(hRad) * cosP * backDist;
+      camOffsetZ += Math.cos(hRad) * cosP * backDist;
+      camOffsetY = Math.max(-0.85, altM + basePivotY - Math.sin(pRad) * backDist * 0.82);
+      camRoll = clamp(Number(state.pcVehicleRollTilt || 0) * (180 / Math.PI) * 0.28, -5, 5);
+    } else {
+      // 第一人稱座艙／砲手視野：高度同步直升機海拔＋車內砲塔眼高
+      camOffsetY += isHeliSelf ? 0.95 : (isHeavy ? 0.88 : 0.68);
+      camRoll = clamp(Number(state.pcVehicleRollTilt || 0) * (180 / Math.PI) * 0.45, -7, 7);
+    }
+  }
+  return { camOffsetX, camOffsetY, camOffsetZ, camRoll };
+}
 
 function iconKey(raw, fallback = "box") {
   const s = String(raw || "").trim();
@@ -491,8 +538,9 @@ export function projectGeo(state, lat, lng, floorDiff, cw, ch, zoom, elevDiffM =
   }
   const dist = distMeters(state.lat, state.lng, lat, lng);
   const dH = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading);
+  const selfAltM = state?.platform === "pc" ? Math.max(0, Number(state.altitudeM || 0)) : 0;
   const vertM = (Number(floorDiff) || 0) * 3.2 + (Number(elevDiffM) || 0);
-  const dV = toDeg(Math.atan2(vertM, Math.max(dist, 1))) - state.pitch;
+  const dV = toDeg(Math.atan2(vertM - selfAltM, Math.max(dist, 1))) - state.pitch;
   const { fovH, fovV } = getActiveFov(cw, ch, Boolean(state?.vrMode));
 
   if (isScene3DReady()) {
@@ -538,6 +586,9 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
   const curFloor = Math.round(Number(state?.floor ?? 1));
   const curRoomId = String(state?.customRoomId || "");
   const curStairwell = Boolean(state?.onStairwell || state?.floorTransitionDir || (state?.stairwellGraceUntil || 0) > now);
+  const curAltQ = Math.round(Number(state?.altitudeM || 0) * 10);
+  const curCamMode = String(state?.pcCamMode || "first");
+  const curVehKind = String(state?.pcVehicleKind || "");
   if (
     projCache.list
     && Math.abs(now - projCache.now) <= 10
@@ -546,6 +597,9 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     && projCache.floor === curFloor
     && projCache.roomId === curRoomId
     && projCache.stairwell === curStairwell
+    && projCache.altQ === curAltQ
+    && projCache.camMode === curCamMode
+    && projCache.vehKind === curVehKind
     && Math.abs(projCache.heading - (state.heading || 0)) < 0.05
     && Math.abs(projCache.pitch - (state.pitch || 0)) < 0.05
   ) {
@@ -560,9 +614,12 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 
   if (isScene3DReady()) {
     setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 2.2, convergenceM: 12 });
+    const camOff = computeWorldCameraOffsets(state, now);
     syncWorldCamera({
       heading: state.heading, pitch: state.pitch, zoom, cw, ch,
       fovHPortrait: FOV_H_DEG, fovHLandscape: FOV_H_LANDSCAPE_DEG, vrMode,
+      camOffsetX: camOff.camOffsetX, camOffsetY: camOff.camOffsetY,
+      camOffsetZ: camOff.camOffsetZ, camRoll: camOff.camRoll,
     });
   }
 
@@ -717,7 +774,8 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 
   projCache = {
     now, cw, ch, zoom, heading: state.heading || 0, pitch: state.pitch || 0,
-    floor: curFloor, vr: vrMode, roomId: curRoomId, stairwell: curStairwell, list,
+    floor: curFloor, vr: vrMode, roomId: curRoomId, stairwell: curStairwell,
+    altQ: curAltQ, camMode: curCamMode, vehKind: curVehKind, list,
   };
   return list;
 }
@@ -1125,37 +1183,12 @@ export function renderArFrame({
 
   if (scene3dReady) {
     setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 1.0, convergenceM: 28 });
-    let camOffsetX = 0;
-    let camOffsetY = 0;
-    let camOffsetZ = 0;
-    if (state.platform === "pc") {
-      const altM = Math.max(0, Number(state.altitudeM || 0));
-      camOffsetY += altM;
-      if (state.pcBoarding && now < (state.pcBoarding.endAt || 0)) {
-        const bp = clamp((now - (state.pcBoarding.startAt || now)) / Math.max(100, (state.pcBoarding.endAt - state.pcBoarding.startAt) || 600), 0, 1);
-        camOffsetY += Math.sin(bp * Math.PI) * 0.65;
-      } else if (state.pcVehicleKind) {
-        const isHeliSelf = state.pcVehicleKind === "heli";
-        if (state.pcCamMode === "third") {
-          const hRad = toRad(Number(state.heading || 0));
-          const pRad = toRad(clamp(Number(state.pitch || 0), -45, 45));
-          const backDist = isHeliSelf ? 12.2 : 7.8;
-          const liftY = isHeliSelf ? 3.8 : 2.6;
-          // 視線前向為 (sin(h)*cos(p), sin(p), -cos(h)*cos(p))，相機往反方向退後形成第三人稱追尾視角
-          const cosP = Math.cos(pRad);
-          camOffsetX -= Math.sin(hRad) * cosP * backDist;
-          camOffsetY += liftY - Math.sin(pRad) * backDist * 0.55;
-          camOffsetZ += Math.cos(hRad) * cosP * backDist;
-        } else {
-          // 第一人稱座艙視野略微墊高至駕駛座高度
-          camOffsetY += isHeliSelf ? 0.85 : 0.45;
-        }
-      }
-    }
+    const camOff = computeWorldCameraOffsets(state, now);
     syncWorldCamera({
       heading: state.heading, pitch: state.pitch, zoom, cw, ch,
       fovHPortrait: FOV_H_DEG, fovHLandscape: FOV_H_LANDSCAPE_DEG, vrMode,
-      camOffsetX, camOffsetY, camOffsetZ,
+      camOffsetX: camOff.camOffsetX, camOffsetY: camOff.camOffsetY,
+      camOffsetZ: camOff.camOffsetZ, camRoll: camOff.camRoll,
     });
   }
 
@@ -1361,7 +1394,12 @@ export function renderArFrame({
           isMoving: (state.speedKmh || 0) > 2,
           lat: state.lat,
           lng: state.lng,
-          heading: Number(state.heading || 0),
+          heading: Number(state.pcVehicleHullHeading ?? state.heading ?? 0),
+          hullHeading: Number(state.pcVehicleHullHeading ?? state.heading ?? 0),
+          turretHeading: Number(state.heading || 0),
+          pitchTilt: Number(state.pcVehiclePitchTilt || 0),
+          rollTilt: Number(state.pcVehicleRollTilt || 0),
+          recoilUntil: Number(state.pcVehicleFlashUntil || 0),
           altitudeM: Math.max(0, Number(state.altitudeM || 0)),
           hp: Math.max(1, Number(state.pcVehicleHp || 400)),
           maxHp: Math.max(1, Number(state.pcVehicleMaxHp || 400)),
@@ -2633,7 +2671,7 @@ export function renderArFrame({
             }
           }
           ctx.restore();
-          // 中央白三角游標與數值
+          // 中央白三角游標（砲塔／視線方向）
           ctx.fillStyle = "#f8fafc";
           ctx.beginPath();
           ctx.moveTo(tapeCx, tapeY - 1);
@@ -2641,6 +2679,19 @@ export function renderArFrame({
           ctx.lineTo(tapeCx + 5, tapeY - 8);
           ctx.closePath();
           ctx.fill();
+
+          // 車身朝向綠三角標記（方便砲塔獨立瞄準時掌握車頭方向）
+          if (!isHeli && typeof state.pcVehicleHullHeading === "number") {
+            const hullDiff = diffDeg(state.pcVehicleHullHeading, hDeg);
+            const hx = clamp(tapeCx + hullDiff * pxPerDeg, tapeCx - tapeW * 0.48, tapeCx + tapeW * 0.48);
+            ctx.fillStyle = "#4ade80";
+            ctx.beginPath();
+            ctx.moveTo(hx, tapeY + 23);
+            ctx.lineTo(hx - 4.5, tapeY + 29);
+            ctx.lineTo(hx + 4.5, tapeY + 29);
+            ctx.closePath();
+            ctx.fill();
+          }
 
           if (isHeli) {
             // 直升機姿態俯仰水平刻度線
@@ -2672,7 +2723,14 @@ export function renderArFrame({
           };
         });
 
-        const vBarW = Math.min(540, eyeClipW * 0.80);
+        const vMeta = getPcVehicleMeta(state.pcVehicleKind);
+        const maxKmh = vMeta ? Math.round((vMeta.maxSpeedMps || 20) * 3.6) : 90;
+        const curVel = Number(state.pcVehicleVelMps || 0);
+        const gearTag = isHeli
+          ? "AIR"
+          : (curVel > 0.4 ? "D" : (curVel < -0.4 ? "R" : "N"));
+
+        const vBarW = Math.min(580, eyeClipW * 0.84);
         const vBarH = 48;
         const vBarX = (eyeClipW - vBarW) * 0.5;
         const vBarY = ch - 122;
@@ -2686,11 +2744,11 @@ export function renderArFrame({
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         const camTag = isFirst ? "車內砲手視角" : "第三人稱視角";
-        const heliCtrl = isHeli ? ` · ALT ${Math.round(state.altitudeM || 0)}m (Space升/Ctrl降)` : "";
+        const heliCtrl = isHeli ? ` · ALT ${Math.round(state.altitudeM || 0)}m (Space升/Ctrl降)` : " · Space手煞";
         const hpStr = `HP ${Math.round(state.pcVehicleHp || 0)}/${Math.round(state.pcVehicleMaxHp || 0)} · 外甲 ${Math.round(state.pcVehicleArmor || 0)}`;
         ctx.fillStyle = "#cbd5e1";
         ctx.fillText(
-          `${state.pcVehicleKind.toUpperCase()} · ${hpStr} · ${Math.round(state.speedKmh || 0)} km/h${heliCtrl} · [C] ${camTag} · [F] 下車`,
+          `${state.pcVehicleKind.toUpperCase()} · ${hpStr} · [${gearTag}] ${Math.round(state.speedKmh || 0)}/${maxKmh} km/h${heliCtrl} · [C] ${camTag} · [F] 下車`,
           eyeClipW * 0.5,
           vBarY + 14
         );
