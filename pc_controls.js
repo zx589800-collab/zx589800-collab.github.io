@@ -17,9 +17,13 @@ import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
 
 const METERS_PER_DEG_LAT = 111320;
 const PC_FOOT_WALK_MPS = 4.8;
+const PC_FOOT_CROUCH_MPS = 2.85;
 const PC_FOOT_SPRINT_MPS = 8.4;
 const PC_MAX_SPEED_CLAMP_MPS = 45.0; // 162 km/h 上限（容納武裝直升機 145 km/h）
 const HELI_CLIMB_MPS = 16.5;
+const JUMP_STAMINA_COST = 18;
+const JUMP_LAUNCH_MPS = 5.6;
+const JUMP_GRAVITY_MPS2 = 16.0;
 const STAMINA_DRAIN_PER_SEC = 22;
 const STAMINA_REGEN_IDLE_PER_SEC = 18;
 const STAMINA_REGEN_WALK_PER_SEC = 10;
@@ -676,6 +680,17 @@ export function initPcControls(injectedDeps) {
 
     if (isUiOverlayBlocked()) return;
     keysDown.add(code);
+    if (
+      ev.ctrlKey && (
+        code === "KeyW" || code === "KeyA" || code === "KeyS" || code === "KeyD"
+        || code === "KeyR" || code === "KeyF" || code === "KeyG" || code === "KeyT"
+        || code === "KeyB" || code === "KeyM" || code === "KeyV" || code === "KeyC"
+        || code === "KeyQ" || code === "KeyE" || code === "Space"
+        || code === "Digit1" || code === "Digit2" || code === "Digit3"
+      )
+    ) {
+      ev.preventDefault();
+    }
 
     // 按住 Q／E 開啟戰術輪盤（不跳滑鼠，以滑鼠位移選向）
     if (code === "KeyQ" && !ev.repeat) {
@@ -733,8 +748,37 @@ export function initPcControls(injectedDeps) {
     } else if (code === "KeyF" && !ev.repeat) {
       ev.preventDefault();
       deps.triggerInteract?.();
-    } else if (code === "Space" && st.pcVehicleKind) {
+    } else if (code === "Space") {
       ev.preventDefault();
+      if (!st.pcVehicleKind && !ev.repeat && !st.pcBoarding) {
+        const now = deps.now ? deps.now() : Date.now();
+        if (now < (st.deadUntil || 0)) return;
+        const grounded = !st.isJumping && (Number(st.jumpOffsetM || 0) <= 0.02);
+        if (grounded) {
+          const exhausted = now < (st.staminaExhaustedUntil || 0);
+          const curSta = Number(st.stamina ?? 100);
+          if (!st.devTestMode && (exhausted || curSta < JUMP_STAMINA_COST)) {
+            if (now - (st._lastJumpWarnAt || 0) >= 1300) {
+              st._lastJumpWarnAt = now;
+              deps.playTone?.("empty");
+              deps.showToast?.(`能量不足，無法跳躍（需 ${JUMP_STAMINA_COST}% 耐力能量）`, 1400);
+            }
+          } else {
+            if (!st.devTestMode) {
+              st.stamina = Math.max(0, curSta - JUMP_STAMINA_COST);
+              if (st.stamina <= 0) {
+                st.staminaExhaustedUntil = now + STAMINA_EXHAUST_LOCK_MS;
+              }
+            }
+            st.isJumping = true;
+            st.isCrouching = false;
+            st.jumpVelMps = JUMP_LAUNCH_MPS;
+            st.jumpLandDip = 0.26;
+            deps.playTone?.("ok");
+            deps.updateHudDom?.();
+          }
+        }
+      }
     }
   });
 
@@ -1223,11 +1267,17 @@ export function stepPcControls(now, dt) {
 
     st.speedKmh = Number((actualSpeedMps * 3.6).toFixed(1));
     st.moveState = actualSpeedMps > 0.6 ? "walk" : "idle";
+    st.isCrouching = false;
+    st.crouchBlend = 0;
+    st.isJumping = false;
+    st.jumpOffsetM = 0;
+    st.jumpVelMps = 0;
+    st.jumpLandDip = 0;
     if (actualSpeedMps > 0.6) st.movingUntil = now + 450;
     return;
   }
 
-  // ── 徒步移動（非載具狀態）──
+  // ── 徒步移動、Ctrl 蹲下與 Space 跳躍物理（非載具狀態）──
   if ((st.altitudeM || 0) > 0) {
     st.altitudeM = Math.max(0, (Number(st.altitudeM) || 0) - 18 * safeDt);
   }
@@ -1237,24 +1287,54 @@ export function stepPcControls(now, dt) {
   st.pcVehiclePitchTilt = 0;
   st.pcVehicleRollTilt = 0;
 
+  // 1) 跳躍拋物線物理與落地緩衝下沉
+  if (st.isJumping || (st.jumpOffsetM || 0) > 0 || (st.jumpVelMps || 0) !== 0) {
+    st.jumpVelMps = Number(st.jumpVelMps || 0) - JUMP_GRAVITY_MPS2 * safeDt;
+    st.jumpOffsetM = Number(st.jumpOffsetM || 0) + st.jumpVelMps * safeDt;
+    if (st.jumpOffsetM <= 0) {
+      st.jumpOffsetM = 0;
+      st.jumpVelMps = 0;
+      st.isJumping = false;
+      st.jumpLandDip = 1.0;
+    }
+  }
+  if ((st.jumpLandDip || 0) > 0.001) {
+    st.jumpLandDip = Math.max(0, Number(st.jumpLandDip || 0) - safeDt * 5.2);
+  } else {
+    st.jumpLandDip = 0;
+  }
+
+  // 2) Ctrl 蹲姿平滑切換（空中跳躍時自動維持站姿收腿，落地再蹲）
+  const ctrlHeld = keysDown.has("ControlLeft") || keysDown.has("ControlRight");
+  const wantCrouch = !st.isJumping && ctrlHeld;
+  st.isCrouching = wantCrouch;
+  const targetCrouch = wantCrouch ? 1 : 0;
+  st.crouchBlend = Number(st.crouchBlend || 0) + (targetCrouch - Number(st.crouchBlend || 0)) * Math.min(1, safeDt * 12.5);
+  if (st.crouchBlend < 0.004) st.crouchBlend = 0;
+  if (st.crouchBlend > 0.996) st.crouchBlend = 1;
+
   const mag = Math.hypot(fwd, right);
 
-  // 徒步衝刺體力條控制（不能無限奔跑）
+  // 3) 徒步衝刺與跳躍體力條控制（蹲姿無法奔跑；滯空時暫停回體防止連跳）
   let canFootSprint = false;
   const exhausted = now < (st.staminaExhaustedUntil || 0);
-  if (shiftHeld && mag > 0.01 && !exhausted && (st.stamina ?? 100) > 1 && !st.ironSightActive && (st.scopeIdx || 0) === 0) {
+  if (shiftHeld && !wantCrouch && !st.isJumping && mag > 0.01 && !exhausted && (st.stamina ?? 100) > 1 && !st.ironSightActive && (st.scopeIdx || 0) === 0) {
     canFootSprint = true;
-    st.stamina = Math.max(0, Number(st.stamina ?? 100) - STAMINA_DRAIN_PER_SEC * safeDt);
-    if (st.stamina <= 0) {
-      st.staminaExhaustedUntil = now + STAMINA_EXHAUST_LOCK_MS;
-      canFootSprint = false;
+    if (!st.devTestMode) {
+      st.stamina = Math.max(0, Number(st.stamina ?? 100) - STAMINA_DRAIN_PER_SEC * safeDt);
+      if (st.stamina <= 0) {
+        st.staminaExhaustedUntil = now + STAMINA_EXHAUST_LOCK_MS;
+        canFootSprint = false;
+      }
     }
-  } else {
-    const regen = mag > 0.01 ? STAMINA_REGEN_WALK_PER_SEC : STAMINA_REGEN_IDLE_PER_SEC;
+  } else if (!st.isJumping) {
+    const regen = mag > 0.01 && !wantCrouch ? STAMINA_REGEN_WALK_PER_SEC : STAMINA_REGEN_IDLE_PER_SEC;
     st.stamina = Math.min(100, Number(st.stamina ?? 100) + regen * safeDt);
   }
 
-  const footSpeed = canFootSprint ? PC_FOOT_SPRINT_MPS : PC_FOOT_WALK_MPS;
+  const footSpeed = wantCrouch
+    ? PC_FOOT_CROUCH_MPS
+    : (canFootSprint ? PC_FOOT_SPRINT_MPS : PC_FOOT_WALK_MPS);
 
   if (mag > 0.01 && Number.isFinite(st.lat) && Number.isFinite(st.lng)) {
     const nf = fwd / mag;
@@ -1271,7 +1351,7 @@ export function stepPcControls(now, dt) {
     st.lat = col.lat;
     st.lng = col.lng;
     st.speedKmh = Number((footSpeed * 3.6).toFixed(1));
-    st.moveState = canFootSprint ? "run" : "walk";
+    st.moveState = st.isJumping ? "jump" : (wantCrouch ? "crouch_walk" : (canFootSprint ? "run" : "walk"));
     st.movingUntil = now + 450;
     st.vehicleShieldOn = false;
 
@@ -1289,7 +1369,7 @@ export function stepPcControls(now, dt) {
     }
   } else {
     st.speedKmh = 0;
-    st.moveState = "idle";
+    st.moveState = st.isJumping ? "jump" : (wantCrouch ? "crouch" : "idle");
     st.vehicleShieldOn = false;
   }
 }
