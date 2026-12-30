@@ -34,33 +34,32 @@ export const HELI_MAX_ALT_M = 58;
 export const PLATFORM_MODE_KEY = "ar_platform_mode_v12";
 export const VEHICLE_BOARD_RANGE_M = 7.5;
 
-// ── PC 載具武裝配置與對應彈藥規則 ──
-// 戰車：主砲(火箭彈) + 同軸機砲(7.62 機槍彈)；步戰車：機砲(7.62) + 反甲火箭(火箭彈)；
-// 運兵車／無人戰車／悍馬／皮卡：機砲／重機槍(7.62 機槍彈)；武裝直升機：機鼻鏈砲(7.62) + 4連裝掛載火箭彈(火箭彈)
+// ── PC 載具武裝配置與對應彈藥／彈匣／裝填時間規則 ──
+// 所有載具機砲、重機槍、主砲與外掛火箭彈均具真實彈匣容量與裝填時間（不再無限連射或瞬補）
 export const PC_VEHICLE_WEAPONS = {
   tank: [
-    { id: "tank_cannon", name: "120mm 主砲", type: "rocket", ammoKey: "rockets", ammoLabel: "火箭彈", dmg: 245, blastM: 9.5, rpm: 20, range: 650, spread: 0.45, recoil: 1.0, auto: false },
-    { id: "tank_coax", name: "同軸 30mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 34, rpm: 380, range: 450, spread: 1.15, recoil: 0.35, auto: true },
+    { id: "tank_cannon", name: "120mm 主砲", type: "rocket", ammoKey: "rockets", ammoLabel: "火箭彈", mag: 1, reloadMs: 3200, dmg: 245, blastM: 9.5, rpm: 24, range: 650, spread: 0.45, recoil: 1.0, auto: false },
+    { id: "tank_coax", name: "同軸 30mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 40, reloadMs: 2600, dmg: 34, rpm: 380, range: 450, spread: 1.15, recoil: 0.35, auto: true },
   ],
   ifv: [
-    { id: "ifv_autocannon", name: "30mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 38, rpm: 320, range: 480, spread: 1.05, recoil: 0.42, auto: true },
-    { id: "ifv_missile", name: "反甲火箭彈", type: "rocket", ammoKey: "rockets", ammoLabel: "火箭彈", dmg: 215, blastM: 8.5, rpm: 24, range: 600, spread: 0.5, recoil: 0.85, auto: false },
+    { id: "ifv_autocannon", name: "30mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 30, reloadMs: 2500, dmg: 38, rpm: 320, range: 480, spread: 1.05, recoil: 0.42, auto: true },
+    { id: "ifv_missile", name: "反甲火箭彈", type: "rocket", ammoKey: "rockets", ammoLabel: "火箭彈", mag: 2, reloadMs: 3400, dmg: 215, blastM: 8.5, rpm: 40, range: 600, spread: 0.5, recoil: 0.85, auto: false },
   ],
   apc: [
-    { id: "apc_autocannon", name: "20mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 30, rpm: 420, range: 420, spread: 1.2, recoil: 0.32, auto: true },
+    { id: "apc_autocannon", name: "20mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 45, reloadMs: 2600, dmg: 30, rpm: 420, range: 420, spread: 1.2, recoil: 0.32, auto: true },
   ],
   ugv: [
-    { id: "ugv_autocannon", name: "遙控機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 28, rpm: 440, range: 380, spread: 1.25, recoil: 0.3, auto: true },
+    { id: "ugv_autocannon", name: "遙控機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 50, reloadMs: 2400, dmg: 28, rpm: 440, range: 380, spread: 1.25, recoil: 0.3, auto: true },
   ],
   humvee: [
-    { id: "humvee_hmg", name: "車頂重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 25, rpm: 480, range: 380, spread: 1.35, recoil: 0.28, auto: true },
+    { id: "humvee_hmg", name: "車頂重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 60, reloadMs: 2800, dmg: 25, rpm: 480, range: 380, spread: 1.35, recoil: 0.28, auto: true },
   ],
   pickup: [
-    { id: "pickup_hmg", name: "貨斗重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 23, rpm: 500, range: 350, spread: 1.45, recoil: 0.26, auto: true },
+    { id: "pickup_hmg", name: "貨斗重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 50, reloadMs: 2600, dmg: 23, rpm: 500, range: 350, spread: 1.45, recoil: 0.26, auto: true },
   ],
   heli: [
-    { id: "heli_chaingun", name: "30mm 機鼻機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", dmg: 32, rpm: 450, range: 540, spread: 1.15, recoil: 0.34, auto: true },
-    { id: "heli_rockets", name: "4連裝外掛火箭彈", type: "heli_rocket", ammoKey: "rockets", ammoLabel: "火箭彈", mag: 4, dmg: 205, blastM: 8.8, rpm: 100, range: 620, spread: 0.65, recoil: 0.78, auto: false },
+    { id: "heli_chaingun", name: "30mm 機鼻機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 50, reloadMs: 2800, dmg: 32, rpm: 450, range: 540, spread: 1.15, recoil: 0.34, auto: true },
+    { id: "heli_rockets", name: "4連裝外掛火箭彈", type: "heli_rocket", ammoKey: "rockets", ammoLabel: "火箭彈", mag: 4, reloadMs: 3600, dmg: 205, blastM: 8.8, rpm: 100, range: 620, spread: 0.65, recoil: 0.78, auto: false },
   ],
 };
 
@@ -74,6 +73,36 @@ export function getActivePcVehicleWeapon(st) {
   if (!Array.isArray(list) || list.length === 0) return null;
   const idx = clamp(Number(st.pcVehicleWeaponIdx || 0), 0, list.length - 1);
   return list[idx] || list[0];
+}
+
+export function ensurePcVehicleMags(st, kind = null) {
+  if (!st) return {};
+  if (!st.pcVehicleMags || typeof st.pcVehicleMags !== "object") st.pcVehicleMags = {};
+  const vKind = kind || st.pcVehicleKind;
+  const list = PC_VEHICLE_WEAPONS[vKind] || [];
+  for (let i = 0; i < list.length; i++) {
+    const vw = list[i];
+    const maxMag = Math.max(1, Number(vw.mag || 30));
+    if (typeof st.pcVehicleMags[vw.id] !== "number" || !Number.isFinite(st.pcVehicleMags[vw.id])) {
+      if (st.devTestMode) {
+        st.pcVehicleMags[vw.id] = maxMag;
+      } else if (vw.ammoKey === "rockets") {
+        const avail = Math.max(0, Math.floor(Number(st.rockets || 0)));
+        const load = Math.min(maxMag, avail);
+        st.rockets = Math.max(0, avail - load);
+        st.pcVehicleMags[vw.id] = load;
+      } else {
+        const avail = Math.max(0, Math.floor(Number(st.ammoReserve?.["762"] || 0)));
+        const load = Math.min(maxMag, avail);
+        if (st.ammoReserve) st.ammoReserve["762"] = Math.max(0, avail - load);
+        st.pcVehicleMags[vw.id] = load;
+      }
+    } else {
+      st.pcVehicleMags[vw.id] = clamp(Math.floor(st.pcVehicleMags[vw.id]), 0, maxMag);
+    }
+    if (vw.id === "heli_rockets") st.pcHeliRocketMag = st.pcVehicleMags[vw.id];
+  }
+  return st.pcVehicleMags;
 }
 
 export const PC_VEHICLE_CATALOG = [
@@ -712,7 +741,12 @@ export function initPcControls(injectedDeps) {
       if (st.pcVehicleKind) {
         const vWeaps = getPcVehicleWeapons(st.pcVehicleKind);
         if (slotIdx < vWeaps.length) {
-          st.pcVehicleWeaponIdx = slotIdx;
+          if (st.pcVehicleWeaponIdx !== slotIdx) {
+            st.pcVehicleWeaponIdx = slotIdx;
+            st.pcVehicleReloadStartAt = 0;
+            st.pcVehicleReloadUntil = 0;
+            st.pcVehicleReloadWeaponId = "";
+          }
           const vw = vWeaps[slotIdx];
           deps.playTone?.("ok");
           deps.showToast?.(`車載武器切換：${vw.name}（彈藥：${vw.ammoLabel}）`, 1600);
@@ -867,6 +901,9 @@ export function initPcControls(injectedDeps) {
           const vWeaps = getPcVehicleWeapons(st.pcVehicleKind);
           if (vWeaps.length > 1) {
             st.pcVehicleWeaponIdx = ((st.pcVehicleWeaponIdx || 0) + 1) % vWeaps.length;
+            st.pcVehicleReloadStartAt = 0;
+            st.pcVehicleReloadUntil = 0;
+            st.pcVehicleReloadWeaponId = "";
             const vw = vWeaps[st.pcVehicleWeaponIdx];
             deps.playTone?.("ok");
             deps.showToast?.(`車載武器切換：${vw.name}（彈藥：${vw.ammoLabel}）`, 1500);
@@ -1000,18 +1037,11 @@ export function stepPcControls(now, dt) {
         st.pcVehicleWeaponIdx = 0;
         st.pcVehicleRecoil = 0;
         st.pcVehicleFireCdUntil = 0;
-        if (meta?.kind === "heli") {
-          if (st.devTestMode) {
-            st.pcHeliRocketMag = 4;
-          } else {
-            st.pcHeliRocketMag = clamp(Math.floor(Number(st.pcHeliRocketMag || 0)), 0, 4);
-            if (st.pcHeliRocketMag === 0 && (st.rockets || 0) > 0) {
-              const load = Math.min(4, Math.floor(st.rockets || 0));
-              st.rockets = Math.max(0, (st.rockets || 0) - load);
-              st.pcHeliRocketMag = load;
-            }
-          }
-        }
+        st.pcVehicleReloadStartAt = 0;
+        st.pcVehicleReloadUntil = 0;
+        st.pcVehicleReloadWeaponId = "";
+        st.pcVehicleReloadPendingAdd = 0;
+        ensurePcVehicleMags(st, pv.kind);
         st.pcCamMode = "first";
         st.altitudeM = meta?.isHeli ? 2.8 : 0;
         st.pcVehicleHullHeading = Number.isFinite(pv.heading) ? normDeg(pv.heading) : normDeg(st.heading || 0);
