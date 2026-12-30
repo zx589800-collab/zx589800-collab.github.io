@@ -89,8 +89,66 @@ function iconKey(raw, fallback = "box") {
   return s.startsWith("px:") ? s.slice(3) : s;
 }
 
+let hScrollBound = false;
+function bindDesktopHorizontalScroll() {
+  if (hScrollBound || typeof document === "undefined") return;
+  hScrollBound = true;
+  const SEL = ".h-scroll-tabs, .bag-cat-tabs, .style-pills, .settings-tabs, .pers-options-rail";
+
+  // 滑鼠滾輪在橫向標籤列上直接左右捲動
+  document.addEventListener("wheel", (e) => {
+    const el = e.target?.closest?.(SEL);
+    if (!el || el.scrollWidth <= el.clientWidth + 2) return;
+    const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (Math.abs(delta) < 0.5) return;
+    el.scrollLeft += delta;
+    e.preventDefault();
+  }, { passive: false });
+
+  // 支援滑鼠左鍵按住左右拖曳滑動（拖曳超過 6px 才攔截點擊）
+  let dragEl = null;
+  let dragStartX = 0;
+  let dragStartScroll = 0;
+  let didDrag = false;
+
+  document.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const el = e.target?.closest?.(SEL);
+    if (!el || el.scrollWidth <= el.clientWidth + 2) return;
+    dragEl = el;
+    dragStartX = e.clientX;
+    dragStartScroll = el.scrollLeft;
+    didDrag = false;
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!dragEl) return;
+    const dx = e.clientX - dragStartX;
+    if (Math.abs(dx) > 6) didDrag = true;
+    if (didDrag) {
+      dragEl.scrollLeft = dragStartScroll - dx;
+      e.preventDefault();
+    }
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (!dragEl) return;
+    const suppress = didDrag;
+    dragEl = null;
+    if (suppress) {
+      const cancelClick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      };
+      document.addEventListener("click", cancelClick, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener("click", cancelClick, { capture: true }), 80);
+    }
+  });
+}
+
 export function initHudUi(options = {}) {
   deps = { ...deps, ...options };
+  bindDesktopHorizontalScroll();
 }
 
 export function getSelectedDungeonSite() {
