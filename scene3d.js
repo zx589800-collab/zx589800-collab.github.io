@@ -18,6 +18,54 @@ const _vCam = new THREE.Vector3();
 const _origPos = new THREE.Vector3();
 const _origQuat = new THREE.Quaternion();
 
+export const PC_QUALITY_KEY = "ar_pc_quality_v12";
+export const PC_QUALITY_PRESETS = {
+  high: {
+    id: "high",
+    label: "高（完整街景 · 400m）",
+    maxDpr: 1.25,
+    shadows: true,
+    shadowMapSize: 1024,
+    shadowRadiusM: 160,
+    viewDistM: 400,
+    fogBaseDensity: 0.0029,
+    propDensity: 1.0,
+    secondaryProps: true,
+  },
+  medium: {
+    id: "medium",
+    label: "中（預設 · GTX 1050 · 350m）",
+    maxDpr: 1.15,
+    shadows: true,
+    shadowMapSize: 1024,
+    shadowRadiusM: 120,
+    viewDistM: 350,
+    fogBaseDensity: 0.0036,
+    propDensity: 0.65,
+    secondaryProps: true,
+  },
+  low: {
+    id: "low",
+    label: "低（內顯保底 · 260m）",
+    maxDpr: 1.0,
+    shadows: false,
+    shadowMapSize: 512,
+    shadowRadiusM: 0,
+    viewDistM: 260,
+    fogBaseDensity: 0.0049,
+    propDensity: 0.0,
+    secondaryProps: false,
+  },
+};
+
+function readSavedPcQuality() {
+  try {
+    const v = localStorage.getItem(PC_QUALITY_KEY);
+    if (v && PC_QUALITY_PRESETS[v]) return v;
+  } catch (_) {}
+  return "medium";
+}
+
 const engine = {
   ready: false,
   failed: false,
@@ -26,6 +74,8 @@ const engine = {
   worldScene: null,
   worldCamera: null,
   worldRoot: null,
+  worldKeyLight: null,
+  worldHemiLight: null,
   vmScene: null,
   vmCamera: null,
   vmRoot: null,
@@ -35,6 +85,8 @@ const engine = {
   curFovH: 58,
   curFovV: 72,
   vrMode: false,
+  pcMode: false,
+  pcQuality: readSavedPcQuality(),
   ipdMm: 64,
   vrParallaxScale: 1.0,
   vrConvergenceM: 28,
@@ -44,18 +96,74 @@ const engine = {
 
 const materialCache = new Map();
 
-function addTacticalLights(scene) {
-  const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x334155, 1.25);
+function addTacticalLights(scene, isWorldScene = false) {
+  const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x334155, 1.22);
   hemi.position.set(0, 12, 0);
   scene.add(hemi);
 
-  const key = new THREE.DirectionalLight(0xffffff, 1.35);
-  key.position.set(4, 9, 6);
+  const key = new THREE.DirectionalLight(0xfff4e6, 1.38);
+  key.position.set(48, 76, 36);
   scene.add(key);
 
-  const rim = new THREE.DirectionalLight(0x7dd3fc, 0.48);
-  rim.position.set(-6, 4, -5);
+  const rim = new THREE.DirectionalLight(0x7dd3fc, 0.44);
+  rim.position.set(-40, 28, -35);
   scene.add(rim);
+
+  if (isWorldScene) {
+    engine.worldHemiLight = hemi;
+    engine.worldKeyLight = key;
+    scene.add(key.target);
+    key.target.position.set(0, 0, 0);
+  }
+}
+
+export function getPcQualityPreset() {
+  return PC_QUALITY_PRESETS[engine.pcQuality] || PC_QUALITY_PRESETS.medium;
+}
+
+export function applyPcShadowAndCameraBudget() {
+  if (!engine.ready || !engine.renderer) return;
+  const preset = getPcQualityPreset();
+  const useShadows = Boolean(engine.pcMode && preset.shadows);
+  engine.renderer.shadowMap.enabled = useShadows;
+  if (useShadows) {
+    engine.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  }
+  const key = engine.worldKeyLight;
+  if (key) {
+    key.castShadow = useShadows;
+    if (useShadows) {
+      const r = preset.shadowRadiusM || 120;
+      key.shadow.mapSize.set(preset.shadowMapSize || 1024, preset.shadowMapSize || 1024);
+      key.shadow.camera.near = 4;
+      key.shadow.camera.far = Math.max(240, r * 2.6);
+      key.shadow.camera.left = -r;
+      key.shadow.camera.right = r;
+      key.shadow.camera.top = r;
+      key.shadow.camera.bottom = -r;
+      key.shadow.bias = -0.0006;
+      key.shadow.normalBias = 0.06;
+      key.shadow.camera.updateProjectionMatrix();
+    }
+  }
+  if (engine.worldCamera) {
+    const farM = engine.pcMode ? Math.max(460, preset.viewDistM + 140) : 1200;
+    if (Math.abs(engine.worldCamera.far - farM) > 1) {
+      engine.worldCamera.far = farM;
+      engine.worldCamera.updateProjectionMatrix();
+    }
+  }
+  engine.lastDpr = 0; // 觸發下一幀依新畫質重設 pixelRatio
+}
+
+export function setPcRenderQuality(tier, pcModeActive = null) {
+  if (typeof pcModeActive === "boolean") engine.pcMode = pcModeActive;
+  if (tier && PC_QUALITY_PRESETS[tier]) {
+    engine.pcQuality = tier;
+    try { localStorage.setItem(PC_QUALITY_KEY, tier); } catch (_) {}
+  }
+  applyPcShadowAndCameraBudget();
+  return getPcQualityPreset();
 }
 
 export function initScene3D(canvasId = "ar-3d-canvas") {
@@ -78,6 +186,7 @@ export function initScene3D(canvasId = "ar-3d-canvas") {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
+    renderer.shadowMap.enabled = false;
 
     canvas.addEventListener("webglcontextlost", (e) => {
       e.preventDefault();
@@ -97,14 +206,14 @@ export function initScene3D(canvasId = "ar-3d-canvas") {
     worldCamera.rotation.order = "YXZ";
     const worldRoot = new THREE.Group();
     worldScene.add(worldRoot);
-    addTacticalLights(worldScene);
+    addTacticalLights(worldScene, true);
 
     // 2) 第一人稱視角場景（3D 槍械、配件與關節雙手）
     const vmScene = new THREE.Scene();
     const vmCamera = new THREE.PerspectiveCamera(50, 1, 0.04, 20);
     const vmRoot = new THREE.Group();
     vmScene.add(vmRoot);
-    addTacticalLights(vmScene);
+    addTacticalLights(vmScene, false);
 
     engine.canvas = canvas;
     engine.renderer = renderer;
@@ -116,6 +225,7 @@ export function initScene3D(canvasId = "ar-3d-canvas") {
     engine.vmRoot = vmRoot;
     engine.contextLost = false;
     engine.ready = true;
+    applyPcShadowAndCameraBudget();
     return true;
   } catch (err) {
     engine.failed = true;
@@ -218,12 +328,14 @@ export function geoToWorldPos(originLat, originLng, targetLat, targetLng, floorD
   return { x: eastM, y: yM, z: -northM };
 }
 
-// ── 同步畫布尺寸與橫／直屏透視相機（VR、桌機大螢幕與一般模式分別鎖定合理 DPR 降溫省顯存） ──
+// ── 同步畫布尺寸與橫／直屏透視相機（PC 嚴格鎖定 1.0~1.25 DPR 符合 GTX 1050 4GB VRAM 預算）──
 function ensureRendererSize(cw, ch) {
   if (!engine.ready || engine.contextLost) return;
   const w = Math.max(1, Math.round(cw));
   const h = Math.max(1, Math.round(ch));
-  const maxDpr = engine.vrMode ? 1.30 : (w >= 1360 ? 1.35 : 1.45);
+  const maxDpr = engine.pcMode
+    ? clampDpr(getPcQualityPreset().maxDpr, 1.0, 1.25)
+    : (engine.vrMode ? 1.30 : (w >= 1360 ? 1.35 : 1.45));
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   if (w !== engine.lastW || h !== engine.lastH || dpr !== engine.lastDpr) {
     engine.lastW = w;
@@ -232,6 +344,10 @@ function ensureRendererSize(cw, ch) {
     engine.renderer.setPixelRatio(dpr);
     engine.renderer.setSize(w, h, false);
   }
+}
+
+function clampDpr(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, Number(v) || lo));
 }
 
 export function syncWorldCamera({
