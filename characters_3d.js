@@ -1999,13 +1999,15 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
   const items = [];
 
   for (const t of targets) {
-    if (!t || t.dead || t.isVehicle || t.wallBlocked) continue;
+    if (!t) continue;
+    t._has3DRig = false;
+    if (t.dead || t.isVehicle || t.wallBlocked) continue;
     const raw = t.raw;
     const category = t.isMob ? "mob" : (t.isTest ? "test" : "player");
     const id = raw.uid || raw.id || `${category}_${items.length}`;
     const floorDiff = isIndoorMode ? ((raw.floor || state.floor || 1) - (state.floor || 1)) : 0;
     let elevDiffM = 0;
-    if (!isIndoorMode) {
+    if (!isIndoorMode && state?.platform !== "pc") {
       if (typeof t.elevDiffM === "number" && Number.isFinite(t.elevDiffM)) {
         elevDiffM = t.elevDiffM;
       } else if (Number.isFinite(selfElev) && Number.isFinite(raw.groundElev)) {
@@ -2017,6 +2019,7 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
       key: `${category}_${id}`,
       category,
       raw,
+      targetRef: t,
       isAlly: Boolean(t.isAlly),
       lat: t.isTest ? raw.lat : (raw.dispLat ?? raw.lat),
       lng: t.isTest ? raw.lng : (raw.dispLng ?? raw.lng),
@@ -2030,10 +2033,12 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
 
   for (const n of npcs) {
     if (!n || !n.raw) continue;
+    n._has3DRig = false;
     items.push({
       key: `npc_${n.raw.id || items.length}`,
       category: "npc",
       raw: n.raw,
+      targetRef: n,
       isAlly: false,
       lat: n.raw.lat,
       lng: n.raw.lng,
@@ -2045,88 +2050,96 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     });
   }
 
-  // 有未建構新骨架時依距離由近到遠分幀建構（每幀最多 3 隻，杜絕屍潮瞬間生成卡幀）
+  const maxNewPerFrame = state?.platform === "pc" ? 10 : MAX_NEW_RIGS_PER_FRAME;
+  const pcGroundLiftM = (state?.platform === "pc" && !isIndoorMode) ? 0.14 : 0;
+
+  // 有未建構新骨架時依距離由近到遠分幀建構（桌機提高至 10 隻/幀，確保敵群與玩家即時現身）
   let hasUnbuilt = false;
   for (let i = 0; i < items.length; i++) {
     if (!characterPool.has(items[i].key)) { hasUnbuilt = true; break; }
   }
-  if (hasUnbuilt && items.length > MAX_NEW_RIGS_PER_FRAME) {
+  if (hasUnbuilt && items.length > maxNewPerFrame) {
     items.sort((a, b) => (a.dist || 999) - (b.dist || 999));
   }
 
   let createdThisFrame = 0;
   for (const item of items) {
+    if (!Number.isFinite(item.lat) || !Number.isFinite(item.lng)) continue;
     activeKeys.add(item.key);
-    const profile = getCachedEntityProfile(item);
     let rig = characterPool.get(item.key);
-
-    if (!rig || rig.sig !== profile.sig) {
-      if (!rig && createdThisFrame >= MAX_NEW_RIGS_PER_FRAME) continue;
-      if (rig) {
-        if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
-        disposeRigClonedMaterials(rig);
+    try {
+      const profile = getCachedEntityProfile(item);
+      if (!rig || rig.sig !== profile.sig) {
+        if (!rig && createdThisFrame >= maxNewPerFrame) continue;
+        if (rig) {
+          if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+          disposeRigClonedMaterials(rig);
+        }
+        rig = createCharacterRig(profile);
+        rig.hiddenAt = 0;
+        worldRoot.add(rig.root);
+        characterPool.set(item.key, rig);
+        createdThisFrame += 1;
       }
-      rig = createCharacterRig(profile);
+
+      const wasHidden = !rig.root.visible;
+      rig.root.visible = true;
       rig.hiddenAt = 0;
-      worldRoot.add(rig.root);
-      characterPool.set(item.key, rig);
-      createdThisFrame += 1;
-    }
 
-    const wasHidden = !rig.root.visible;
-    rig.root.visible = true;
-    rig.hiddenAt = 0;
+      const wp = (item.aiSnapped && item.aiWorldPos)
+        ? item.aiWorldPos
+        : geoToWorldPos(state.lat, state.lng, item.lat, item.lng, item.floorDiff, item.elevDiffM);
 
-    const wp = (item.aiSnapped && item.aiWorldPos)
-      ? item.aiWorldPos
-      : geoToWorldPos(state.lat, state.lng, item.lat, item.lng, item.floorDiff, item.elevDiffM);
-
-    // 近距離防貼鏡頭穿模保護（水平距 < 0.85m 時微推至安全近距，防止整屏過繪拖垮手機 GPU）
-    let wx = wp.x;
-    let wz = wp.z;
-    if (!item.aiSnapped) {
-      const horizD = Math.hypot(wx, wz);
-      if (horizD > 0.001 && horizD < 0.85) {
-        const push = 0.85 / horizD;
-        wx *= push;
-        wz *= push;
+      // 近距離防貼鏡頭穿模保護（水平距 < 0.85m 時微推至安全近距，防止整屏過繪拖垮手機 GPU）
+      let wx = wp.x;
+      let wz = wp.z;
+      if (!item.aiSnapped) {
+        const horizD = Math.hypot(wx, wz);
+        if (horizD > 0.001 && horizD < 0.85) {
+          const push = 0.85 / horizD;
+          wx *= push;
+          wz *= push;
+        }
       }
-    }
 
-    _targetPos.set(wx, wp.y, wz);
-    // PvE 生物／NPC／標靶本身已以 60FPS 連續移動，直接對齊真實世界座標，杜絕相機相對 lerp 造成的轉向／移動飄移
-    if (item.category !== "player" || !rig.curPos || wasHidden || rig.curPos.distanceTo(_targetPos) > 6) {
-      if (!rig.curPos) rig.curPos = _targetPos.clone();
-      else rig.curPos.copy(_targetPos);
-    } else {
-      const posAlpha = Math.min(1, safeDt * 14);
-      rig.curPos.lerp(_targetPos, posAlpha);
-    }
-    rig.root.position.copy(rig.curPos);
+      _targetPos.set(wx, wp.y + (item.floorDiff === 0 ? pcGroundLiftM : 0), wz);
+      // PvE 生物／NPC／標靶本身已以 60FPS 連續移動，直接對齊真實世界座標，杜絕相機相對 lerp 造成的轉向／移動飄移
+      if (item.category !== "player" || !rig.curPos || wasHidden || rig.curPos.distanceTo(_targetPos) > 6) {
+        if (!rig.curPos) rig.curPos = _targetPos.clone();
+        else rig.curPos.copy(_targetPos);
+      } else {
+        const posAlpha = Math.min(1, safeDt * 14);
+        rig.curPos.lerp(_targetPos, posAlpha);
+      }
+      rig.root.position.copy(rig.curPos);
 
-    const bossMult = item.category === "mob" && (item.raw.isBoss || item.raw.kind === "z_brute")
-      ? 1.35
-      : (item.category === "mob" && item.raw.kind === "juggernaut"
-        ? 1.25
-        : (item.category === "mob" && (item.raw.kind === "heavy_mg" || item.raw.kind === "flamer" || item.raw.kind === "z_bloater") ? 1.14 : 1));
-    const boostMult = (item.category === "npc" || item.isAlly) ? 1 : sizeBoost;
-    const finalScale = bossMult * boostMult;
-    rig.root.scale.set(finalScale, finalScale, finalScale);
+      const bossMult = item.category === "mob" && (item.raw.isBoss || item.raw.kind === "z_brute")
+        ? 1.35
+        : (item.category === "mob" && item.raw.kind === "juggernaut"
+          ? 1.25
+          : (item.category === "mob" && (item.raw.kind === "heavy_mg" || item.raw.kind === "flamer" || item.raw.kind === "z_bloater") ? 1.14 : 1));
+      const boostMult = (item.category === "npc" || item.isAlly) ? 1 : sizeBoost;
+      const finalScale = bossMult * boostMult;
+      rig.root.scale.set(finalScale, finalScale, finalScale);
 
-    let targetHeading = typeof item.raw.facing === "number" ? item.raw.facing : item.raw.heading;
-    if (typeof targetHeading !== "number" || Number.isNaN(targetHeading)) {
-      targetHeading = (Math.atan2(-rig.curPos.x, rig.curPos.z) * 180) / Math.PI;
-    }
-    const targetYaw = -targetHeading * DEG2RAD;
-    if (rig.curYaw === null) {
-      rig.curYaw = targetYaw;
-    } else {
-      let diff = ((targetYaw - rig.curYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-      rig.curYaw += diff * Math.min(1, safeDt * 10);
-    }
-    rig.root.rotation.y = rig.curYaw;
+      let targetHeading = typeof item.raw.facing === "number" ? item.raw.facing : item.raw.heading;
+      if (typeof targetHeading !== "number" || Number.isNaN(targetHeading)) {
+        targetHeading = (Math.atan2(-rig.curPos.x, rig.curPos.z) * 180) / Math.PI;
+      }
+      const targetYaw = -targetHeading * DEG2RAD;
+      if (rig.curYaw === null) {
+        rig.curYaw = targetYaw;
+      } else {
+        let diff = ((targetYaw - rig.curYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+        rig.curYaw += diff * Math.min(1, safeDt * 10);
+      }
+      rig.root.rotation.y = rig.curYaw;
 
-    animateCharacterRig(rig, item, now);
+      animateCharacterRig(rig, item, now);
+      if (item.targetRef) item.targetRef._has3DRig = true;
+    } catch (_) {
+      if (item.targetRef) item.targetRef._has3DRig = false;
+    }
   }
 
   // 離開視野時僅隱藏並保留於熱池 8.5 秒（快速轉身回看零重建、零 GC 停頓）
