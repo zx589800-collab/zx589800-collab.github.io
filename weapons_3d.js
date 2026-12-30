@@ -779,6 +779,7 @@ export function updateAndRenderWeapon3D({
   glCylinderAngle = 0, beltFeedPhase = 0,
   pendingShells3D = null,
   isSprinting = false,
+  crouchBlend = 0, jumpOffsetM = 0, jumpVelMps = 0, jumpLandDip = 0,
   pcVehicleKind = "", pcVehicleWeaponId = "", pcVehicleRecoil = 0, pcVehicleFlashActive = false,
 }) {
   void inspectUntil;
@@ -952,9 +953,15 @@ export function updateAndRenderWeapon3D({
     ? lerp(hipZ, -0.34, adsEase)
     : lerp(hipZ, ironTargetZ, ironEase);
 
+  const cr = clamp01(crouchBlend);
+  const crHip = cr * (1 - combinedEase * 0.85);
+  const airNorm = clamp01(Number(jumpOffsetM || 0) / 0.95);
+  const velNorm = Math.max(-1, Math.min(1, Number(jumpVelMps || 0) / 5.6));
+  const landDip = clamp01(jumpLandDip);
+
   const tSec = now * 0.0022;
   const rawSway = Math.max(0.2, Math.min(3.0, Number(swayMult) || 1));
-  const sw = rawSway * (1 - combinedEase * 0.60);
+  const sw = rawSway * (1 - combinedEase * 0.60) * (1 - cr * 0.32);
   const swayX = Math.cos(tSec) * 0.006 * sw;
   const swayY = Math.sin(tSec * 2) * 0.006 * sw;
 
@@ -978,6 +985,13 @@ export function updateAndRenderWeapon3D({
   const spRotY = (isPistolIron ? 0.38 : 0.62) * sprintEase + Math.cos(runPhase) * 0.06 * sprintEase;
   const spRotZ = (isPistolIron ? -0.22 : -0.34) * sprintEase + Math.sin(runPhase) * 0.05 * sprintEase;
 
+  // V12：Ctrl 蹲姿持槍內收斜托＋Space 跳躍滯空上浮與落地緩衝回彈動作
+  const stanceOffX = -0.028 * crHip;
+  const stanceOffY = -0.032 * crHip + (airNorm * 0.024 - velNorm * 0.028) * (1 - combinedEase * 0.65) - landDip * 0.065 * (1 - combinedEase * 0.55);
+  const stanceOffZ = 0.026 * crHip + landDip * 0.018;
+  const stanceRotX = -0.03 * crHip + (velNorm * 0.065) * (1 - combinedEase * 0.65) - landDip * 0.12 * (1 - combinedEase * 0.5);
+  const stanceRotZ = 0.15 * crHip + landDip * 0.055 * (1 - combinedEase * 0.6);
+
   let equipDipY = 0;
   let equipRotX = 0;
   if (isEquipping) {
@@ -996,18 +1010,18 @@ export function updateAndRenderWeapon3D({
   const recRoll = recEase * rp.rollSnap * shotRollSign * ironRecDamp;
 
   rig.root.position.set(
-    (leftHand ? -1 : 1) * (baseX + swayX + tremX + spOffX),
-    baseY + swayY + tremY + equipDipY + spOffY - actionHide * 0.32,
-    baseZ + recZ + spOffZ
+    (leftHand ? -1 : 1) * (baseX + swayX + tremX + spOffX + stanceOffX),
+    baseY + swayY + tremY + equipDipY + spOffY + stanceOffY - actionHide * 0.32,
+    baseZ + recZ + spOffZ + stanceOffZ
   );
   rig.root.scale.set((leftHand ? -1 : 1) * vrScale, vrScale, vrScale);
 
   const hipRotY = vrMode ? 0.16 : (isLandscape ? 0.12 : 0.10);
   rig.gunGroup.position.set(0, 0, 0);
   rig.gunGroup.rotation.set(
-    lerp(0.04, 0.0, combinedEase) + equipRotX + recPitch + tremPitch + spRotX - actionHide * 0.45,
+    lerp(0.04, 0.0, combinedEase) + equipRotX + recPitch + tremPitch + spRotX + stanceRotX - actionHide * 0.45,
     lerp(hipRotY, 0.0, combinedEase) + tremYaw + spRotY,
-    tremRoll + recRoll + spRotZ
+    tremRoll + recRoll + spRotZ + stanceRotZ
   );
 
   const muzSpec = equippedMods?.muzzle ? getAttachment3DSpec(equippedMods.muzzle) : null;
