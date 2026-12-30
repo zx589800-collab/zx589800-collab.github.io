@@ -182,8 +182,16 @@ if (typeof state.vrPreferWideCam !== "boolean") {
 if (typeof state.vrHudDragMode !== "boolean") state.vrHudDragMode = false;
 
 const getEffectiveRiotMaxHp = () => Math.round(RIOT_MAX_HP * (1 + Math.max(0, Number(state.medalPerks?.riotMaxHpBonus || 0))));
-const isProtectionActive = (now = nowMs()) => Boolean(state.shieldOn || state.vehicleShieldOn || now < state.forcedShieldUntil);
-const isManualUnlockableShield = (now = nowMs()) => Boolean(state.shieldOn && !state.vehicleShieldOn && now >= state.forcedShieldUntil);
+const isProtectionActive = (now = nowMs()) => Boolean(
+  state.shieldOn
+  || (state.platform !== "pc" && state.vehicleShieldOn)
+  || now < state.forcedShieldUntil
+);
+const isManualUnlockableShield = (now = nowMs()) => Boolean(
+  state.shieldOn
+  && !(state.platform !== "pc" && state.vehicleShieldOn)
+  && now >= state.forcedShieldUntil
+);
 
 function applyLanguage(lang) {
   const code = applyI18nToDom(lang);
