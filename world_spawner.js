@@ -209,11 +209,14 @@ export function getAcLockState() {
   if (acMod?.locked && acMod.type === "cheat") {
     return { locked: true, reason: acMod.banner || "[異常定位] 暫時鎖定作戰" };
   }
-  if (state.vehicleShieldOn || (state.speedKmh >= VEHICLE_SHIELD_MIN_KMH && state.speedKmh <= TELEPORT_VIOLATION_KMH)) {
-    return { locked: true, reason: `[載具安全保護] ${Math.round(state.speedKmh)} km/h (40~180)：自動保護已啟動` };
-  }
-  if (acMod?.locked) {
-    return { locked: true, reason: acMod.banner || "[載具保護] 自動保護已啟動" };
+  // 40~180 km/h 真實乘車安全保護僅適用於手機 GPS 實境模式；PC 虛擬載具駕駛不受此限
+  if (state.platform !== "pc") {
+    if (state.vehicleShieldOn || (state.speedKmh >= VEHICLE_SHIELD_MIN_KMH && state.speedKmh <= TELEPORT_VIOLATION_KMH)) {
+      return { locked: true, reason: `[載具安全保護] ${Math.round(state.speedKmh)} km/h (40~180)：自動保護已啟動` };
+    }
+    if (acMod?.locked) {
+      return { locked: true, reason: acMod.banner || "[載具保護] 自動保護已啟動" };
+    }
   }
   return { locked: false, reason: "" };
 }
