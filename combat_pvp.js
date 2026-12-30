@@ -71,7 +71,7 @@ import {
   handlePlayerDownedInGuildWar, recordGuildWarKill,
 } from "./guild_war.js?v=12.0";
 import { isLineOfSightBlockedByBuilding3D } from "./pc_world_3d.js?v=12.0";
-import { onPcVehicleDestroyed, getActivePcVehicleWeapon, getPcVehicleWeapons } from "./pc_controls.js?v=12.0";
+import { onPcVehicleDestroyed, getActivePcVehicleWeapon, getPcVehicleWeapons, ensurePcVehicleMags } from "./pc_controls.js?v=12.0";
 
 export const PVP_MANUAL_RESPAWN_MS = 10 * 1000;
 export const CUSTOM_ROOM_RESPAWN_MS = 5 * 1000;
@@ -696,6 +696,45 @@ export function triggerSupplyAction(itemId) {
 
 // ── V11.5 統一換彈結算（主迴圈、開火與換彈前共用，徹底杜絕換彈尾聲按射擊誤判彈匣為 0 重複換彈） ──
 export function finishReloadIfReady(now = nowMs()) {
+  // PC 載具武裝計時裝填結算（所有載具機砲／主砲／火箭彈皆須走完裝填倒數才補入彈匣）
+  if (state.platform === "pc" && state.pcVehicleKind && (state.pcVehicleReloadUntil || 0) > 0) {
+    if (now < state.pcVehicleReloadUntil) return false;
+    const vWeaps = getPcVehicleWeapons(state.pcVehicleKind);
+    const targetId = state.pcVehicleReloadWeaponId || getActivePcVehicleWeapon(state)?.id || "";
+    const vw = vWeaps.find((w) => w.id === targetId) || getActivePcVehicleWeapon(state);
+    state.pcVehicleReloadStartAt = 0;
+    state.pcVehicleReloadUntil = 0;
+    state.pcVehicleReloadWeaponId = "";
+    state.pcVehicleReloadPendingAdd = 0;
+    if (vw) {
+      const mags = ensurePcVehicleMags(state, state.pcVehicleKind);
+      const maxMag = Math.max(1, Number(vw.mag || 30));
+      const curMag = clamp(Math.floor(Number(mags[vw.id] ?? 0)), 0, maxMag);
+      const need = Math.max(0, maxMag - curMag);
+      if (need > 0) {
+        if (state.devTestMode) {
+          mags[vw.id] = maxMag;
+        } else if (vw.ammoKey === "rockets") {
+          const avail = Math.max(0, Math.floor(Number(state.rockets || 0)));
+          const take = Math.min(need, avail);
+          state.rockets = Math.max(0, avail - take);
+          mags[vw.id] = curMag + take;
+        } else {
+          const avail = Math.max(0, Math.floor(Number(state.ammoReserve?.["762"] || 0)));
+          const take = Math.min(need, avail);
+          if (state.ammoReserve) state.ammoReserve["762"] = Math.max(0, avail - take);
+          mags[vw.id] = curMag + take;
+        }
+        if (vw.id === "heli_rockets") state.pcHeliRocketMag = mags[vw.id];
+      }
+      playReloadStage(vw.ammoKey === "rockets" ? "gl_close" : "mag_in");
+      triggerHaptic("reload_done");
+      deps.showToast(`${vw.name} 裝填完成 (${mags[vw.id]}/${maxMag})`, 1400);
+      deps.requestHudUpdate();
+      return true;
+    }
+  }
+
   if (!state.reloadingUntil || state.reloadingUntil <= 0) return false;
   const w = getCurrentWeapon();
   if (!w) return false;
@@ -751,31 +790,39 @@ export function finishReloadIfReady(now = nowMs()) {
 
 export function startReload() {
   const now = nowMs();
-  // PC 載具武裝裝填（武裝直升機 4 連裝外掛火箭彈消耗背包火箭彈儲備）
+  // PC 全載具武裝計時裝填（機砲／重機槍／主砲／火箭彈皆須走完整裝填時間，不瞬補）
   if (state.platform === "pc" && state.pcVehicleKind) {
-    if (state.pcVehicleKind === "heli") {
-      const curPod = clamp(Math.floor(Number(state.pcHeliRocketMag || 0)), 0, 4);
-      const needPod = 4 - curPod;
-      if (needPod <= 0) {
-        deps.showToast("直升機 4 連裝外掛火箭彈已滿載 (4/4)", 1400);
-        return;
-      }
-      const avail = state.devTestMode ? 99 : Math.max(0, Math.floor(Number(state.rockets || 0)));
-      if (avail <= 0) {
-        playTone("empty");
-        deps.showToast("火箭彈儲備已耗盡！請至商店購買火箭彈", 1700);
-        return;
-      }
-      const take = Math.min(needPod, avail);
-      if (!state.devTestMode) state.rockets = Math.max(0, (state.rockets || 0) - take);
-      state.pcHeliRocketMag = curPod + take;
-      state.pcVehicleReloadUntil = now + 1000;
-      playReloadStage("gl_close");
-      deps.showToast(`外掛火箭巢裝填完成 (${state.pcHeliRocketMag}/4 · 剩餘儲備 ${state.devTestMode ? "∞" : state.rockets})`, 1700);
-      deps.requestHudUpdate();
+    finishReloadIfReady(now);
+    if ((state.pcVehicleReloadUntil || 0) > now) return;
+    const vw = getActivePcVehicleWeapon(state);
+    if (!vw) return;
+    const mags = ensurePcVehicleMags(state, state.pcVehicleKind);
+    const maxMag = Math.max(1, Number(vw.mag || 30));
+    const curMag = clamp(Math.floor(Number(mags[vw.id] ?? 0)), 0, maxMag);
+    const need = maxMag - curMag;
+    if (need <= 0) {
+      deps.showToast(`${vw.name} 彈匣已滿 (${curMag}/${maxMag})`, 1200);
       return;
     }
-    deps.showToast("地面載具直接由隨身火箭彈／7.62 機槍彈藥供彈，無須手動換彈", 1500);
+    const avail = state.devTestMode
+      ? 9999
+      : (vw.ammoKey === "rockets"
+        ? Math.max(0, Math.floor(Number(state.rockets || 0)))
+        : Math.max(0, Math.floor(Number(state.ammoReserve?.["762"] || 0))));
+    if (avail <= 0) {
+      playTone("empty");
+      deps.showToast(`${vw.name} ${vw.ammoLabel}儲備已耗盡！請至商店購買彈藥`, 1700);
+      return;
+    }
+    const reloadMs = Math.max(1200, Number(vw.reloadMs || 2600));
+    state.firing = false;
+    state.pcVehicleReloadStartAt = now;
+    state.pcVehicleReloadUntil = now + reloadMs;
+    state.pcVehicleReloadWeaponId = vw.id;
+    state.pcVehicleReloadPendingAdd = Math.min(need, avail);
+    playReloadStage(vw.ammoKey === "rockets" ? "gl_open" : "mag_out");
+    deps.showToast(`${vw.name} 裝填中… (${(reloadMs / 1000).toFixed(1)} 秒)`, Math.min(reloadMs, 2200));
+    deps.requestHudUpdate();
     return;
   }
   finishReloadIfReady(now);
@@ -973,51 +1020,41 @@ function getMedalMobDmgMult(mob) {
   return mult;
 }
 
-// ── V12 PC 載具功能性武裝開火（戰車主砲火箭彈＋同軸機砲／步戰車機砲＋火箭／皮卡悍馬機槍／直升機機砲＋4連裝掛載火箭）──
+// ── V12 PC 載具功能性武裝開火（全載具彈匣計量＋真實裝填時間＋直升機高空發射海拔）──
 function firePcVehicleWeapon(now) {
+  finishReloadIfReady(now);
   if (now < (state.pcVehicleFireCdUntil || 0) || now < (state.pcVehicleReloadUntil || 0)) return;
   const vw = getActivePcVehicleWeapon(state);
   if (!vw) { state.firing = false; return; }
 
-  // 1) 彈藥檢查與扣除
-  if (vw.type === "heli_rocket") {
-    const curMag = Math.max(0, Math.floor(Number(state.pcHeliRocketMag || 0)));
-    if (curMag <= 0) {
-      if (state.devTestMode || (state.rockets || 0) > 0) {
-        startReload();
-      } else {
-        playTone("empty");
-        deps.showToast("直升機 4 連裝火箭彈已空！請至商店購買火箭彈並按 [R] 裝填", 1800);
-      }
-      state.firing = false;
-      return;
-    }
-    if (!state.devTestMode) state.pcHeliRocketMag = Math.max(0, curMag - 1);
-  } else if (vw.ammoKey === "rockets") {
-    const availRk = Math.max(0, Math.floor(Number(state.rockets || 0)));
-    if (!state.devTestMode && availRk <= 0) {
+  // 1) 彈匣容量檢查與扣除（無論測試模式或一般模式皆遵守彈匣上限與裝填時間）
+  const mags = ensurePcVehicleMags(state, state.pcVehicleKind);
+  const maxMag = Math.max(1, Number(vw.mag || 30));
+  const curMag = clamp(Math.floor(Number(mags[vw.id] ?? 0)), 0, maxMag);
+  if (curMag <= 0) {
+    const avail = state.devTestMode
+      ? 9999
+      : (vw.ammoKey === "rockets"
+        ? Math.max(0, Math.floor(Number(state.rockets || 0)))
+        : Math.max(0, Math.floor(Number(state.ammoReserve?.["762"] || 0))));
+    if (avail > 0) {
+      startReload();
+    } else {
       playTone("empty");
       const allW = getPcVehicleWeapons(state.pcVehicleKind);
       deps.showToast(
         allW.length > 1
-          ? `${vw.name} 火箭彈已耗盡！請按 [2] 切換機砲或購買火箭彈`
-          : `${vw.name} 火箭彈已耗盡！請至商店購買火箭彈`,
+          ? `${vw.name} ${vw.ammoLabel}已耗盡！請按 [1/2] 切換武器或至商店購買`
+          : `${vw.name} ${vw.ammoLabel}已耗盡！請至商店購買彈藥`,
         1800
       );
-      state.firing = false;
-      return;
     }
-    if (!state.devTestMode) state.rockets = Math.max(0, availRk - 1);
-  } else {
-    const avail762 = Math.max(0, Math.floor(Number(state.ammoReserve?.["762"] || 0)));
-    if (!state.devTestMode && avail762 <= 0) {
-      playTone("empty");
-      deps.showToast(`${vw.name} 需要 7.62 機槍彈藥（已耗盡，請至商店購買）`, 1800);
-      state.firing = false;
-      return;
-    }
-    if (!state.devTestMode) state.ammoReserve["762"] = Math.max(0, avail762 - 1);
+    state.firing = false;
+    return;
   }
+
+  mags[vw.id] = Math.max(0, curMag - 1);
+  if (vw.id === "heli_rockets") state.pcHeliRocketMag = mags[vw.id];
 
   state.pcVehicleFireCdUntil = now + Math.round(60000 / Math.max(12, vw.rpm || 60));
   state.lastShotMs = now;
@@ -1038,6 +1075,17 @@ function firePcVehicleWeapon(now) {
   const fb = deps.getFb();
   const inCustomRoom = isCustomRoomActive(state);
   const myFloor = getSelfFloor();
+
+  // 若打空彈匣且仍有備彈，開火完即自動進入裝填倒數（主砲 1 發打完立即進入裝填，機砲打空自動換彈鏈）
+  const autoReloadIfEmpty = () => {
+    if (mags[vw.id] > 0) return;
+    const avail = state.devTestMode
+      ? 9999
+      : (vw.ammoKey === "rockets"
+        ? Math.max(0, Math.floor(Number(state.rockets || 0)))
+        : Math.max(0, Math.floor(Number(state.ammoReserve?.["762"] || 0))));
+    if (avail > 0) startReload();
+  };
 
   // A) 主砲／火箭彈實物拋射（120mm 主砲、IFV 反甲飛彈、直升機 4 連裝外掛火箭彈）
   if (vw.type === "rocket" || vw.type === "heli_rocket") {
@@ -1070,6 +1118,7 @@ function firePcVehicleWeapon(now) {
       targetAltM = 0.8;
     }
 
+    const fromAltM = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind === "heli" ? 0.65 : 1.85);
     const speedMps = vw.id === "tank_cannon" ? 135 : 88;
     const flightMs = clamp(Math.round((fireDistM / speedMps) * 1000), 220, 3200);
     state.flyingRockets.push({
@@ -1080,6 +1129,7 @@ function firePcVehicleWeapon(now) {
       vehDmgMult: vw.id === "tank_cannon" ? 1.55 : 1.35,
       ignoreFrontArmor: vw.id === "tank_cannon",
       lockedVehicleId: bestTgt?.isVehicle ? (bestTgt.raw.id || "") : "",
+      fromAltM,
       targetAltM,
       fromLat: state.lat,
       fromLng: state.lng,
@@ -1103,12 +1153,14 @@ function firePcVehicleWeapon(now) {
     playGunshot("rocket", { rawWeaponId: "R02", silenced: false });
     triggerHaptic("launcher");
     state.firing = false;
+    autoReloadIfEmpty();
     syncSelf(false, true);
     deps.requestHudUpdate();
     return;
   }
 
-  // B) 車載機砲／重機槍連射（消耗 7.62 機槍彈藥）
+  // B) 車載機砲／重機槍連射（消耗彈匣子彈，打空自動進入裝填時間）
+  autoReloadIfEmpty();
   playGunshot("lmg", { rawWeaponId: "L02", silenced: false });
   triggerHaptic("lmg");
 
