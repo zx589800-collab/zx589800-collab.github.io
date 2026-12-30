@@ -13,7 +13,7 @@
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4060077194406226"
        crossorigin="anonymous"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="style.css?v=12.3" />
+  <link rel="stylesheet" href="style.css?v=12.4" />
   <link rel="manifest" href="manifest.json?v=12.0" />
   <link rel="icon" type="image/png" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-192.png" />
@@ -245,7 +245,7 @@
       <button id="btn-pc-transit" type="button" class="dg-exit-btn" style="background:rgba(37,99,235,0.85);">交通 [T]</button>
     </div>
     <!-- V12 PC 滑鼠瞄準鎖定提示與 Q/E 戰術輪盤 -->
-    <div id="pc-pointer-hint" class="pc-pointer-hint hidden">點擊戰場或按【滑鼠中鍵】切換游標 · 左鍵開火 / 右鍵開鏡或切砲 · [1/2] 武器 · [Q/E] 輪盤 · [F] 互動 · [C] 載具視角</div>
+    <div id="pc-pointer-hint" class="pc-pointer-hint hidden">點擊戰場或按【滑鼠中鍵】切換游標 · 左鍵開火 / 右鍵開鏡或切砲 · [1/2] 武器 · [Q] 投擲物 · [E] 道具補給 · [F] 互動 · [C] 載具視角</div>
     <div id="pc-wheel-overlay" class="pc-wheel-overlay hidden" aria-hidden="true"></div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
 
@@ -410,29 +410,54 @@
       </div>
 
       <div id="controls-grid" class="controls-grid">
-        <div class="ctrl-col ctrl-left-col">
-          <div id="slot-radial-left" class="ctrl-radial-slot">
-            <div id="radial-gadget-wrap" class="radial-node" data-side="left">
-              <button id="btn-radial-gadget" type="button" class="radial-origin gadget-origin" title="短按手持預設投擲物 · 長壓滑選煙霧／手榴彈／閃光">
-                <span id="radial-gadget-icon" class="ro-icon" data-px="flash" data-px-size="18"></span>
-                <span id="radial-gadget-lbl" class="ro-lbl" data-i18n="lblGadget">道具</span>
-                <span id="radial-gadget-cnt" class="ro-cnt">2</span>
-              </button>
-              <div id="radial-gadget-fan" class="radial-fan fan-arc hidden">
-                <button type="button" class="fan-item" data-gadget="smoke"><span class="fi-ic" data-px="smoke" data-px-size="16"></span><span class="fi-tx" data-i18n="smoke">煙霧</span><b id="fan-cnt-smoke">2</b></button>
-                <button type="button" class="fan-item" data-gadget="frag"><span class="fi-ic" data-px="frag" data-px-size="16"></span><span class="fi-tx" data-i18n="frag">手榴彈</span><b id="fan-cnt-frag">2</b></button>
-                <button type="button" class="fan-item" data-gadget="flash"><span class="fi-ic" data-px="flash" data-px-size="16"></span><span class="fi-tx" data-i18n="flash">閃光</span><b id="fan-cnt-flash">2</b></button>
+        <div class="ctrl-left-group">
+          <div class="ctrl-col ctrl-left-col">
+            <div id="slot-radial-left" class="ctrl-radial-slot">
+              <div id="radial-gadget-wrap" class="radial-node" data-side="left">
+                <button id="btn-radial-gadget" type="button" class="radial-origin gadget-origin" title="短按手持預設投擲物 · 長壓滑選煙霧／手榴彈／閃光">
+                  <span id="radial-gadget-icon" class="ro-icon" data-px="flash" data-px-size="18"></span>
+                  <span id="radial-gadget-lbl" class="ro-lbl" data-i18n="lblGadget">道具</span>
+                  <span id="radial-gadget-cnt" class="ro-cnt">2</span>
+                </button>
+                <div id="radial-gadget-fan" class="radial-fan fan-arc hidden">
+                  <button type="button" class="fan-item" data-gadget="smoke"><span class="fi-ic" data-px="smoke" data-px-size="16"></span><span class="fi-tx" data-i18n="smoke">煙霧</span><b id="fan-cnt-smoke">2</b></button>
+                  <button type="button" class="fan-item" data-gadget="frag"><span class="fi-ic" data-px="frag" data-px-size="16"></span><span class="fi-tx" data-i18n="frag">手榴彈</span><b id="fan-cnt-frag">2</b></button>
+                  <button type="button" class="fan-item" data-gadget="flash"><span class="fi-ic" data-px="flash" data-px-size="16"></span><span class="fi-tx" data-i18n="flash">閃光</span><b id="fan-cnt-flash">2</b></button>
+                </div>
               </div>
+            </div>
+
+            <div id="ctrl-riot-wrap" class="ctrl-riot-wrap">
+              <div id="riot-pill" class="riot-pill"><span data-px="shield" data-px-size="13"></span> 300/300</div>
+              <button id="btn-riot" type="button" class="round-btn riot-btn">
+                <span class="rb-icon" data-px="shield" data-px-size="20"></span>
+                <span class="rb-title" data-i18n="btnRiot">舉盾</span>
+                <span class="rb-sub" data-i18n="btnRiotSub">副武手槍</span>
+              </button>
             </div>
           </div>
 
-          <div id="ctrl-riot-wrap" class="ctrl-riot-wrap">
-            <div id="riot-pill" class="riot-pill"><span data-px="shield" data-px-size="13"></span> 300/300</div>
-            <button id="btn-riot" type="button" class="round-btn riot-btn">
-              <span class="rb-icon" data-px="shield" data-px-size="20"></span>
-              <span class="rb-title" data-i18n="btnRiot">舉盾</span>
-              <span class="rb-sub" data-i18n="btnRiotSub">副武手槍</span>
-            </button>
+          <!-- V12 PC 載具狀態欄（與左側 道具／舉盾 平行，沿用玩家 HP / Arm 進度條樣式） -->
+          <div id="pc-veh-status-panel" class="pc-veh-status-panel player-bare floating-hud compact-hud hidden">
+            <div class="pc-veh-head">
+              <span id="pc-veh-name" class="pc-veh-name">TANK</span>
+              <span id="pc-veh-speed" class="pc-veh-speed">N 0 km/h</span>
+            </div>
+            <div class="hp-bare-row">
+              <span class="bar-lbl">HP</span>
+              <div class="hp-track">
+                <div id="pc-veh-hp-fill" class="hp-fill"></div>
+                <span id="pc-veh-hp-num" class="hp-num bar-in-val">0/0</span>
+              </div>
+            </div>
+            <div class="armor-bare-row">
+              <span class="bar-lbl">Arm</span>
+              <div class="armor-track">
+                <div id="pc-veh-arm-fill" class="armor-fill"></div>
+                <span id="pc-veh-arm-num" class="armor-num bar-in-val">0/0</span>
+              </div>
+            </div>
+            <div id="pc-veh-hint" class="pc-veh-hint">[C]視角 · [R]裝填 · [F]下車</div>
           </div>
         </div>
 
