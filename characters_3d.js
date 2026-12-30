@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 硬派像素動漫風 3D 關節人物建模、動態臉部貼圖、12 髮型、男女體型、防毒面具、5 大喪屍與雙骨 IK (characters_3d.js)
+// GLOBAL AR HUNT V12 - 硬派像素動漫風 3D 關節人物建模、動態臉部貼圖、12 髮型、男女體型、防毒面具、5 大喪屍與雙骨 IK (characters_3d.js)
 // 1. 全面升級硬派寫實像素動漫風格：移除機械戰警式大護目鏡，改以 32×32 CanvasTexture（NearestFilter）繪製 8 種冷峻表情與 5 種喪屍末日臉部
 // 2. 明確區分男／女特勤比例（肩寬、收腰、骨盆與四肢粗細），並支援 12 款分層 3D 像素髮型＋10 種髮色＋6 種膚色（含戴帽露瀏海／馬尾）
 // 3. 套用至所有玩家、隨機路邊 NPC、敵方戰鬥 NPC 與 5 大喪屍，完整保留防毒面具、積分造型、44 款服飾、雙骨 IK、DEM 高程與隱形材質回收
@@ -7,11 +7,11 @@
 import {
   THREE, initScene3D, isScene3DReady, getScene3D,
   getVoxelMaterial, geoToWorldPos,
-} from "./scene3d.js?v=11.5";
-import { getSkinById } from "./skins_data.js?v=11.5";
+} from "./scene3d.js?v=12.0";
+import { getSkinById } from "./skins_data.js?v=12.0";
 import {
   APPEARANCE_OPTIONS, generateAppearanceFromSeed, drawPixelAnimeFace,
-} from "./sprites.js?v=11.5";
+} from "./sprites.js?v=12.0";
 
 const DEG2RAD = Math.PI / 180;
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -1839,13 +1839,41 @@ function animateCharacterRig(rig, item, now) {
     return;
   }
 
+  const isCrouch = Boolean(raw.isCrouching || moveState === "crouch" || moveState === "crouch_walk");
+  const rawJumpOff = Math.max(0, Number(raw.jumpOffsetM || 0));
+  const isJump = Boolean(raw.isJumping || moveState === "jump" || rawJumpOff > 0.08);
+  const targetCrouch = isCrouch && !isJump ? 1 : 0;
+  rig._crouchBlend = Number.isFinite(rig._crouchBlend)
+    ? rig._crouchBlend + (targetCrouch - rig._crouchBlend) * Math.min(1, 0.26)
+    : targetCrouch;
+  const targetJumpLift = isJump ? Math.max(0.42, Math.min(1.15, rawJumpOff || 0.72)) : 0;
+  rig._jumpLift = Number.isFinite(rig._jumpLift)
+    ? rig._jumpLift + (targetJumpLift - rig._jumpLift) * Math.min(1, 0.34)
+    : targetJumpLift;
+
+  const cb = rig._crouchBlend;
+  const jLift = rig._jumpLift;
+  const isCrouchWalk = moveState === "crouch_walk" || (isCrouch && (moveState === "walk" || moveState === "run"));
+
   let legAmp = 0;
   let kneeAmp = 0;
   let speed = 2.2;
   let leanX = 0;
   let bobY = Math.sin(tSec * 2.4) * 0.012;
 
-  if (moveState === "run") {
+  if (isJump) {
+    legAmp = 0;
+    kneeAmp = 0;
+    speed = 3.0;
+    leanX = -0.14;
+    bobY = 0;
+  } else if (isCrouchWalk) {
+    legAmp = 0.26;
+    kneeAmp = 0.36;
+    speed = 4.6;
+    leanX = -0.06;
+    bobY = Math.abs(Math.sin(tSec * speed)) * 0.022;
+  } else if (moveState === "run") {
     legAmp = 0.68;
     kneeAmp = 0.92;
     speed = 10.2;
@@ -1873,8 +1901,25 @@ function animateCharacterRig(rig, item, now) {
     : 0;
   const rocketLean = isArmed && gType === "rocket" ? 0.05 : 0;
 
-  rig.bodyPivot.position.y = bobY;
-  if (moveState === "idle" && isArmed) {
+  const crouchLean = -0.24 * cb;
+  rig.bodyPivot.position.y = jLift > 0.03 ? jLift : (bobY - 0.36 * cb);
+
+  if (jLift > 0.08) {
+    // 跳躍騰空收腿動作：前腿屈膝上提、後腿微屈蓄力
+    const airFactor = Math.min(1, jLift / 0.45);
+    rig.leftLeg.rotation.set(0.78 * airFactor, 0, -0.06);
+    rig.leftShin.rotation.set(-1.28 * airFactor, 0, 0);
+    rig.rightLeg.rotation.set(-0.32 * airFactor, 0, 0.06);
+    rig.rightShin.rotation.set(-0.84 * airFactor, 0, 0);
+  } else if (cb > 0.04) {
+    // 蹲姿／蹲走：雙膝深彎壓低重心，移動時以低姿碎步前進
+    const walkStrL = isCrouchWalk ? lSwing * 0.85 : 0.14 * cb;
+    const walkStrR = isCrouchWalk ? rSwing * 0.85 : -0.18 * cb;
+    rig.leftLeg.rotation.set(0.86 * cb + walkStrL, 0, -0.07 * cb);
+    rig.leftShin.rotation.set(-(1.38 * cb + lKnee * 0.4), 0, 0);
+    rig.rightLeg.rotation.set(0.76 * cb + walkStrR, 0, 0.07 * cb);
+    rig.rightShin.rotation.set(-(1.32 * cb + rKnee * 0.4), 0, 0);
+  } else if (moveState === "idle" && isArmed) {
     const spreadZ = (gType === "lmg" || gType === "rocket" || gType === "flamer") ? 0.075 : 0.05;
     rig.leftLeg.rotation.set(0.09, 0, -spreadZ);
     rig.leftShin.rotation.set(-0.08, 0, 0);
@@ -1887,8 +1932,9 @@ function animateCharacterRig(rig, item, now) {
     rig.rightShin.rotation.set(-rKnee, 0, 0);
   }
 
-  rig.torso.rotation.set(leanX + rocketLean, baseBladeY + Math.sin(phase) * (legAmp * 0.14), 0);
-  rig.head.rotation.set(-(leanX + rocketLean) * 0.6, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : -baseBladeY, 0);
+  const totalLeanX = leanX + rocketLean + crouchLean;
+  rig.torso.rotation.set(totalLeanX, baseBladeY + Math.sin(phase) * (legAmp * 0.14), 0);
+  rig.head.rotation.set(-totalLeanX * 0.72, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : -baseBladeY, 0);
 
   if (item.category === "npc") {
     rig.leftArm.rotation.set(-lSwing * 0.75, 0, -0.08);
@@ -1914,7 +1960,7 @@ function animateCharacterRig(rig, item, now) {
       : (isCharging ? Math.sin(tSec * 18) * 0.05 : 0);
     applyWeaponPoseCore(rig, { aiming: true, hasShield, sway: 0, kick, applyStance: false });
   } else {
-    const sway = Math.sin(phase) * (moveState === "run" ? 0.10 : (moveState === "walk" ? 0.05 : 0.012));
+    const sway = Math.sin(phase) * (moveState === "run" ? 0.10 : (moveState === "walk" || isCrouchWalk ? 0.045 : 0.012));
     applyWeaponPoseCore(rig, { aiming: false, hasShield, sway, kick: 0, applyStance: false });
   }
 }
