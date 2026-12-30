@@ -81,6 +81,14 @@ export function initScene3D(canvasId = "ar-3d-canvas") {
 
     canvas.addEventListener("webglcontextlost", (e) => {
       e.preventDefault();
+      engine.contextLost = true;
+      console.warn("[scene3d] WebGL context lost，暫停 3D 繪製等待自動恢復");
+    }, false);
+    canvas.addEventListener("webglcontextrestored", () => {
+      engine.contextLost = false;
+      engine.lastW = 0;
+      engine.lastH = 0;
+      console.info("[scene3d] WebGL context restored");
     }, false);
 
     // 1) AR 世界場景（3D 玩家／副本怪／NPC／裝甲車／寶箱）
@@ -106,6 +114,7 @@ export function initScene3D(canvasId = "ar-3d-canvas") {
     engine.vmScene = vmScene;
     engine.vmCamera = vmCamera;
     engine.vmRoot = vmRoot;
+    engine.contextLost = false;
     engine.ready = true;
     return true;
   } catch (err) {
@@ -209,12 +218,12 @@ export function geoToWorldPos(originLat, originLng, targetLat, targetLng, floorD
   return { x: eastM, y: yM, z: -northM };
 }
 
-// ── 同步畫布尺寸與橫／直屏透視相機（VR 與一般模式分別鎖定合理 DPR 降溫省電） ──
+// ── 同步畫布尺寸與橫／直屏透視相機（VR、桌機大螢幕與一般模式分別鎖定合理 DPR 降溫省顯存） ──
 function ensureRendererSize(cw, ch) {
-  if (!engine.ready) return;
+  if (!engine.ready || engine.contextLost) return;
   const w = Math.max(1, Math.round(cw));
   const h = Math.max(1, Math.round(ch));
-  const maxDpr = engine.vrMode ? 1.35 : 1.45;
+  const maxDpr = engine.vrMode ? 1.30 : (w >= 1360 ? 1.35 : 1.45);
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   if (w !== engine.lastW || h !== engine.lastH || dpr !== engine.lastDpr) {
     engine.lastW = w;
@@ -230,7 +239,7 @@ export function syncWorldCamera({
   fovHPortrait = 58, fovHLandscape = 74, vrMode = null,
   camOffsetX = 0, camOffsetY = 0, camOffsetZ = 0, camRoll = 0,
 }) {
-  if (!engine.ready || !cw || !ch) return;
+  if (!engine.ready || engine.contextLost || !cw || !ch) return;
   if (typeof vrMode === "boolean") engine.vrMode = vrMode;
 
   const effW = engine.vrMode ? cw * 0.5 : cw;
@@ -260,7 +269,7 @@ export function syncWorldCamera({
 }
 
 export function syncViewmodelCamera(cw, ch) {
-  if (!engine.ready || !cw || !ch) return;
+  if (!engine.ready || engine.contextLost || !cw || !ch) return;
   const effW = engine.vrMode ? cw * 0.5 : cw;
   const aspect = Math.max(0.2, effW / ch);
   const targetFov = engine.vrMode ? 52 : (cw > ch ? 46 : 56);
@@ -274,7 +283,7 @@ export function syncViewmodelCamera(cw, ch) {
 
 // ── 將 3D 世界座標點投影回 2D 螢幕像素（VR 模式下請傳入單眼寬度 cw/2） ──
 export function projectWorldPointToScreen(x, y, z, cw, ch) {
-  if (!engine.ready || !cw || !ch) return null;
+  if (!engine.ready || engine.contextLost || !cw || !ch) return null;
   const cam = engine.worldCamera;
   _vCam.set(x, y, z).applyMatrix4(cam.matrixWorldInverse);
   const depth = -_vCam.z;
@@ -291,7 +300,7 @@ export function projectWorldPointToScreen(x, y, z, cw, ch) {
 
 // ── 每幀執行雙層 3D 渲染（支援一般單屏與 VR 雙眼 SBS 平行雙視口，零每幀物件配置） ──
 export function renderScene3D(cw, ch) {
-  if (!engine.ready || !cw || !ch) return;
+  if (!engine.ready || engine.contextLost || !cw || !ch) return;
   ensureRendererSize(cw, ch);
   syncViewmodelCamera(cw, ch);
   const r = engine.renderer;
