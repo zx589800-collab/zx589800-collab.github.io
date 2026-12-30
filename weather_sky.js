@@ -1,7 +1,7 @@
 // ==========================================================
 // GLOBAL AR HUNT V12 - 全球各縣市即時天氣與晝夜天空同步引擎 (weather_sky.js)
 // 1. 串接免費免金鑰 Open-Meteo Weather API（0.05° 網格 15 分鐘快取），即時同步各縣市與國際航點天氣與晝夜
-// 2. 動態驅動 Three.js 天空漸層、日光／月光半球照明、霧效 (FogExp2)、建築夜間窗燈強度 (nightFactor) 與雨／雷／霧粒子
+// 2. 程式化天空漸層貼圖（晨／晝／昏／夜＋晴／陰／雨／雷／霧），搭配與地平線同色之 FogExp2 遠景薄霧，營造立體城市氛圍
 // 3. 斷網時自動依目標經度推算當地太陽時角與晝夜，確保零報錯降級
 // ==========================================================
 import { THREE, isScene3DReady, getScene3D } from "./scene3d.js?v=12.0";
@@ -33,7 +33,7 @@ function classifyWmoCode(code, cloudCover = 0) {
   if (c >= 95) return { kind: "storm", label: "雷陣雨" };
   if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return { kind: "rain", label: "降雨" };
   if (c === 45 || c === 48) return { kind: "fog", label: "濃霧" };
-  if (c >= 1 && c <= 3 || cloudCover >= 55) return { kind: "cloudy", label: "多雲陰天" };
+  if ((c >= 1 && c <= 3) || cloudCover >= 55) return { kind: "cloudy", label: "多雲陰天" };
   return { kind: "clear", label: "晴朗" };
 }
 
@@ -124,40 +124,89 @@ export async function refreshLocalWeather(lat, lng, force = false) {
   return getCurrentWeatherState();
 }
 
-const SKY_PALETTES = {
-  day:    { clear: 0x8db3cf, cloudy: 0x7a8796, rain: 0x556270, storm: 0x394352, fog: 0x99a3ad },
-  dawn:   { clear: 0xd99b66, cloudy: 0x846c72, rain: 0x566070, storm: 0x3b4454, fog: 0x969aa4 },
-  dusk:   { clear: 0x8b7e8c, cloudy: 0x6d6170, rain: 0x434f63, storm: 0x253042, fog: 0x6e7684 },
-  night:  { clear: 0x101c30, cloudy: 0x141e30, rain: 0x0c1422, storm: 0x080d17, fog: 0x1f2b3d },
+// 天空漸層色盤（頂端天頂 → 中層過渡 → 地平線薄霧，對齊傍晚冷藍暖橘與白天清朗氛圍）
+const SKY_GRADIENTS = {
+  day: {
+    clear:  { top: "#4b7fb3", mid: "#88b2d6", bot: "#c9d7e3", fog: 0xb8cad8 },
+    cloudy: { top: "#5c6d80", mid: "#8190a1", bot: "#aeb8c4", fog: 0x9aa6b3 },
+    rain:   { top: "#3b4959", mid: "#586778", bot: "#7c8996", fog: 0x6f7d8b },
+    storm:  { top: "#242e3b", mid: "#3b4757", bot: "#576475", fog: 0x4b5766 },
+    fog:    { top: "#7e8a96", mid: "#9ea9b5", bot: "#bcc5ce", fog: 0xb0bac4 },
+  },
+  dawn: {
+    clear:  { top: "#3d557d", mid: "#8b7c96", bot: "#d8a484", fog: 0xc29884 },
+    cloudy: { top: "#46556e", mid: "#736e7d", bot: "#a68f88", fog: 0x968582 },
+    rain:   { top: "#323f52", mid: "#4f5c6e", bot: "#6d7887", fog: 0x626e7d },
+    storm:  { top: "#202938", mid: "#343f52", bot: "#4b5566", fog: 0x434d5e },
+    fog:    { top: "#6f7785", mid: "#9196a1", bot: "#b2b4bc", fog: 0xa4a8b0 },
+  },
+  dusk: {
+    clear:  { top: "#344666", mid: "#63728f", bot: "#c29c84", fog: 0x9c8b86 },
+    cloudy: { top: "#394459", mid: "#5e677a", bot: "#968582", fog: 0x82787b },
+    rain:   { top: "#273345", mid: "#424f63", bot: "#626d7d", fog: 0x576273 },
+    storm:  { top: "#192230", mid: "#2a364a", bot: "#414c5e", fog: 0x384354 },
+    fog:    { top: "#535d6e", mid: "#747d8c", bot: "#959ca8", fog: 0x868e9c },
+  },
+  night: {
+    clear:  { top: "#0b1324", mid: "#15233c", bot: "#283954", fog: 0x1e2c42 },
+    cloudy: { top: "#0f1729", mid: "#1b2840", bot: "#2d3b52", fog: 0x243147 },
+    rain:   { top: "#090f1c", mid: "#121d30", bot: "#212e42", fog: 0x1a2538 },
+    storm:  { top: "#060a12", mid: "#0e1524", bot: "#1a2333", fog: 0x141d2b },
+    fog:    { top: "#162030", mid: "#253347", bot: "#37465c", fog: 0x2e3c52 },
+  },
 };
 
-let skyBgColor = null;
+const skyGradTexCache = new Map();
+let lastSkyKey = "";
 
-// ── 依即時天氣與晝夜同步更新 PC 虛擬世界 Three.js 天空、霧效與燈光 ──
+function getSkyGradientTexture(phase, kind) {
+  const key = `${phase}_${kind}`;
+  if (skyGradTexCache.has(key)) return skyGradTexCache.get(key);
+  const pMap = SKY_GRADIENTS[phase] || SKY_GRADIENTS.day;
+  const spec = pMap[kind] || pMap.clear;
+  const c = document.createElement("canvas");
+  c.width = 4;
+  c.height = 256;
+  const g = c.getContext("2d");
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.00, spec.top);
+  grad.addColorStop(0.38, spec.mid);
+  grad.addColorStop(0.56, spec.bot);
+  grad.addColorStop(1.00, spec.bot);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 4, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  skyGradTexCache.set(key, tex);
+  return tex;
+}
+
+const flashColor = new THREE.Color(0xdbeafe);
+const fogColorObj = new THREE.Color();
+
+// ── 依即時天氣與晝夜同步更新 PC 虛擬世界 Three.js 漸層天空與遠景霧效 ──
 export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
   if (!isScene3DReady()) return;
   const { worldScene, renderer } = getScene3D();
   if (!worldScene) return;
 
   if (!pcModeActive) {
-    // 手機 AR 實境模式維持完全透明背景以顯示相機實景
     if (worldScene.background) worldScene.background = null;
     if (worldScene.fog) worldScene.fog = null;
+    lastSkyKey = "";
     renderer?.setClearColor?.(0x000000, 0);
     return;
   }
 
   const w = getCurrentWeatherState();
-  const pal = SKY_PALETTES[w.phase] || SKY_PALETTES.day;
-  const baseHex = pal[w.kind] ?? pal.clear;
-  if (!skyBgColor) skyBgColor = new THREE.Color(baseHex);
-  else skyBgColor.setHex(baseHex);
+  const pMap = SKY_GRADIENTS[w.phase] || SKY_GRADIENTS.day;
+  const spec = pMap[w.kind] || pMap.clear;
+  const skyKey = `${w.phase}_${w.kind}`;
 
-  // 雷雨偶發閃電亮光
   if (w.kind === "storm") {
     if (w.lightningFlash > 0) {
       w.lightningFlash = Math.max(0, w.lightningFlash - dt * 3.8);
-      skyBgColor.lerp(new THREE.Color(0xe2e8f0), w.lightningFlash * 0.75);
     } else if (Math.random() < dt * 0.12) {
       w.lightningFlash = 1.0;
     }
@@ -165,12 +214,21 @@ export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
     w.lightningFlash = 0;
   }
 
-  worldScene.background = skyBgColor;
-  const fogDensity = w.kind === "fog" ? 0.0085 : (w.kind === "rain" || w.kind === "storm" ? 0.0048 : (w.phase === "night" ? 0.0038 : 0.0029));
+  if (w.lightningFlash > 0.25) {
+    worldScene.background = flashColor;
+    lastSkyKey = "__flash__";
+  } else if (lastSkyKey !== skyKey || !worldScene.background) {
+    worldScene.background = getSkyGradientTexture(w.phase, w.kind);
+    lastSkyKey = skyKey;
+  }
+
+  fogColorObj.setHex(spec.fog);
+  if (w.lightningFlash > 0.1) fogColorObj.lerp(flashColor, w.lightningFlash * 0.55);
+  const fogDensity = w.kind === "fog" ? 0.0082 : (w.kind === "rain" || w.kind === "storm" ? 0.0052 : (w.phase === "night" ? 0.0038 : 0.0031));
   if (!worldScene.fog || !(worldScene.fog instanceof THREE.FogExp2)) {
-    worldScene.fog = new THREE.FogExp2(skyBgColor.getHex(), fogDensity);
+    worldScene.fog = new THREE.FogExp2(fogColorObj.getHex(), fogDensity);
   } else {
-    worldScene.fog.color.copy(skyBgColor);
+    worldScene.fog.color.copy(fogColorObj);
     worldScene.fog.density = fogDensity;
   }
 }
