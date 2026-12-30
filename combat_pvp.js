@@ -70,7 +70,7 @@ import {
   isGuildWarActive, getGuildWarShootableObjects, damageGuildWarObject,
   handlePlayerDownedInGuildWar, recordGuildWarKill,
 } from "./guild_war.js?v=12.0";
-import { isLineOfSightBlockedByBuilding3D } from "./pc_world_3d.js?v=12.0";
+import { isLineOfSightBlockedByBuilding3D, raycastBuilding3DHit } from "./pc_world_3d.js?v=12.0";
 import { onPcVehicleDestroyed, getActivePcVehicleWeapon, getPcVehicleWeapons, ensurePcVehicleMags } from "./pc_controls.js?v=12.0";
 
 export const PVP_MANUAL_RESPAWN_MS = 10 * 1000;
@@ -878,6 +878,10 @@ export function startReload() {
 }
 
 export function equipThrowable(type) {
+  if (state.platform === "pc" && state.pcVehicleKind) {
+    deps.showToast("載具駕駛中無法使用投擲物，僅可使用 [E] 道具補給", 1700);
+    return;
+  }
   const labelMap = { flash: "閃光彈", smoke: "煙霧彈", frag: "破片手榴彈" };
   if (isCustomRoomItemBanned(state, type)) {
     deps.showToast(`此對戰房已禁用${labelMap[type] || "此投擲物"}`, 1600);
@@ -1089,10 +1093,15 @@ function firePcVehicleWeapon(now) {
 
   // A) 主砲／火箭彈實物拋射（120mm 主砲、IFV 反甲飛彈、直升機 4 連裝外掛火箭彈）
   if (vw.type === "rocket" || vw.type === "heli_rocket") {
+    const fromAltM = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind === "heli" ? 0.65 : 1.85);
     let bestTgt = null, bestErr = 105;
     for (const t of projected) {
       if (t.dead || t.isAlly || t.wallBlocked || t.dist > vw.range) continue;
       if ((t.isMob || t.isVehicle) && (t.raw.hp ?? 0) <= 0) continue;
+      const tLatCheck = t.raw?.dispLat ?? t.raw?.lat;
+      const tLngCheck = t.raw?.dispLng ?? t.raw?.lng;
+      const tAltCheck = t.isVehicle && (t.raw?.isHeli || t.raw?.kind === "heli") ? (Number(t.raw.altitudeM) || 14) : 1.3;
+      if (isLineOfSightBlockedByBuilding3D(state.lat, state.lng, fromAltM, tLatCheck, tLngCheck, tAltCheck)) continue;
       const err = Math.hypot(t.sx - chPos.x, t.sy - chPos.y);
       if (err < bestErr) { bestErr = err; bestTgt = t; }
     }
@@ -1118,9 +1127,18 @@ function firePcVehicleWeapon(now) {
       targetAltM = 0.8;
     }
 
-    const fromAltM = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind === "heli" ? 0.65 : 1.85);
+    // 實心 3D 建築物阻擋：砲彈／直射火箭若沿彈道撞擊牆體，直接於建築外牆提前引爆
+    const wallHit = raycastBuilding3DHit(state.lat, state.lng, fromAltM, fireLat, fireLng, targetAltM);
+    if (wallHit) {
+      fireLat = wallHit.lat;
+      fireLng = wallHit.lng;
+      targetAltM = Math.max(0.8, wallHit.altM);
+      fireDistM = Math.max(4, Math.round(wallHit.distM));
+      bestTgt = null;
+    }
+
     const speedMps = vw.id === "tank_cannon" ? 135 : 88;
-    const flightMs = clamp(Math.round((fireDistM / speedMps) * 1000), 220, 3200);
+    const flightMs = clamp(Math.round((fireDistM / speedMps) * 1000), 160, 3200);
     state.flyingRockets.push({
       id: `vrk_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       weaponId: vw.id,
@@ -1169,7 +1187,6 @@ function firePcVehicleWeapon(now) {
   const rad = Math.sqrt(Math.random()) * spreadPx;
   const aimX = chPos.x + Math.cos(ang) * rad;
   const aimY = chPos.y + Math.sin(ang) * rad;
-  // 載具開火曳光彈起點對齊載具真實機鼻／砲塔軸線（徹底移除原本右下角手持步槍起點 cw*0.72, ch*0.78）
   const isThirdCam = state.pcCamMode === "third";
   const isHeliVeh = state.pcVehicleKind === "heli";
   const mzX = isThirdCam
@@ -1179,20 +1196,28 @@ function firePcVehicleWeapon(now) {
     ? (isHeliVeh ? ch * 0.56 : ch * 0.62)
     : ch * 0.87;
 
-  let bestHit = null;
-  for (const t of projected) {
-    if (t.dead || t.isAlly || t.wallBlocked || t.dist > vw.range) continue;
-    if ((t.isMob || t.isVehicle) && (t.raw.hp ?? 0) <= 0) continue;
-    const x0 = t.sx - t.w * 0.52, y0 = t.sy - t.h * 0.52;
-    if (aimX >= x0 && aimX <= x0 + t.w * 1.04 && aimY >= y0 && aimY <= y0 + t.h * 1.04) {
-      if (!bestHit || t.dist < bestHit.dist) bestHit = t;
-    }
-  }
-
   const vehMuzzleFwdM = isHeliVeh ? 3.2 : 2.6;
   const vehMuzzlePos = offsetLatLng(state.lat, state.lng, vehMuzzleFwdM, aim.effHeading);
   const vehMuzzleAltM = Math.max(0, Number(state.altitudeM || 0)) + (isHeliVeh ? 0.45 : 1.95);
   const pitchRad = clamp(Number(state.pitch || 0), -70, 70) * (Math.PI / 180);
+
+  let bestHit = null;
+  let vehHitWall = false;
+  for (const t of projected) {
+    if (t.dead || t.isAlly || t.dist > vw.range) continue;
+    if ((t.isMob || t.isVehicle) && (t.raw.hp ?? 0) <= 0) continue;
+    const x0 = t.sx - t.w * 0.52, y0 = t.sy - t.h * 0.52;
+    if (aimX >= x0 && aimX <= x0 + t.w * 1.04 && aimY >= y0 && aimY <= y0 + t.h * 1.04) {
+      const tLatCheck = t.raw?.dispLat ?? t.raw?.lat;
+      const tLngCheck = t.raw?.dispLng ?? t.raw?.lng;
+      const tAltCheck = Math.max(0.4, Number(t.raw?.altitudeM || 0) + (t.isVehicle ? 1.5 : 1.25));
+      if (t.wallBlocked || isLineOfSightBlockedByBuilding3D(state.lat, state.lng, vehMuzzleAltM, tLatCheck, tLngCheck, tAltCheck)) {
+        vehHitWall = true;
+        continue;
+      }
+      if (!bestHit || t.dist < bestHit.dist) bestHit = t;
+    }
+  }
 
   if (!bestHit) {
     if (isGuildWarActive(state)) {
@@ -1204,7 +1229,9 @@ function firePcVehicleWeapon(now) {
         if (d > vw.range) continue;
         const bear = bearingDeg(state.lat, state.lng, go.lat, go.lng);
         if (Math.abs(diffDeg(bear, aim.effHeading)) <= 6.5 && d < bestGwDist) {
-          bestGw = go; bestGwDist = d;
+          if (!isLineOfSightBlockedByBuilding3D(state.lat, state.lng, vehMuzzleAltM, go.lat, go.lng, 1.4)) {
+            bestGw = go; bestGwDist = d;
+          }
         }
       }
       if (bestGw) {
@@ -1216,9 +1243,17 @@ function firePcVehicleWeapon(now) {
       }
     }
     const missDistM = Math.min(vw.range, 130);
-    const missPt = offsetLatLng(state.lat, state.lng, missDistM, aim.effHeading);
-    const missAltM = Math.max(0.25, vehMuzzleAltM + Math.tan(pitchRad) * missDistM);
+    let missPt = offsetLatLng(state.lat, state.lng, missDistM, aim.effHeading);
+    let missAltM = Math.max(0.25, vehMuzzleAltM + Math.tan(pitchRad) * missDistM);
+    const wallStop = raycastBuilding3DHit(vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, missPt.lat, missPt.lng, missAltM);
+    if (wallStop) {
+      missPt = { lat: wallStop.lat, lng: wallStop.lng };
+      missAltM = Math.max(0.3, wallStop.altM);
+    }
     spawnVehicleTracer3D(state, vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, missPt.lat, missPt.lng, missAltM, 0xfef08a);
+    if (vehHitWall) {
+      state.tracers.push({ x1: mzX, y1: mzY, x2: aimX, y2: aimY, dropPx: 0, color: "rgba(148,163,184,0.7)", label: "牆體阻擋", skipLine: true, endMs: now + 200 });
+    }
     state.lastFireToLat = Number(missPt.lat.toFixed(6));
     state.lastFireToLng = Number(missPt.lng.toFixed(6));
     state.lastFireToFloor = myFloor;
@@ -1499,7 +1534,14 @@ export function fireOneShot() {
       const tLat = t.raw.dispLat ?? t.raw.lat;
       const tLng = t.raw.dispLng ?? t.raw.lng;
       const targetIndoor = (!t.isMob && !t.isVehicle && !t.isTest) ? Boolean(t.raw.inIndoorCqb) : selfIndoor;
+      const pcMyEyeAlt = Math.max(0, Number(state.altitudeM || 0)) + 1.55;
+      const pcTgtAlt = Math.max(0.4, Number(t.raw?.altitudeM || 0) + (t.isVehicle ? 1.55 : (t.raw?.isNest ? 1.6 : 1.25)));
+      const pc3dBlocked = Boolean(
+        state.platform === "pc" && !selfIndoor && !t.raw?.isFlying
+        && isLineOfSightBlockedByBuilding3D(state.lat, state.lng, pcMyEyeAlt, tLat, tLng, pcTgtAlt)
+      );
       const wallBlocked = Boolean(t.wallBlocked)
+        || pc3dBlocked
         || (!t.isMob && !t.isVehicle && !t.isTest && isWallBlockedBetweenCoords(state.lat, state.lng, tLat, tLng, selfIndoor, targetIndoor, myFloor, t.raw.floor ?? 1, allowAdjacent));
 
       const dropPx = calcBulletDropPx(w, t.dist, viewW, ch, zoom, Boolean(state.vrMode), curMods);
@@ -2124,6 +2166,10 @@ export function stepFieldMobsAi(now, dt) {
     stepMobMovement(mob, picked.target, picked.dist, null, now, dt, { isIndoor });
     if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== myFloor) continue;
     if (now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
+      if (state.platform === "pc" && !isIndoor && !mob.isFlying) {
+        const myEyeAlt = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55);
+        if (isLineOfSightBlockedByBuilding3D(mob.lat, mob.lng, 1.35, state.lat, state.lng, myEyeAlt)) continue;
+      }
       mob.nextAttackAt = now + (mob.attackMs || 1500);
       mob.lastAttackAt = now;
       playEnemyAttackSfx(mob, now);
@@ -2199,6 +2245,14 @@ export function stepDungeonAi(now, dt) {
 
     if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== activeFloor) continue;
 
+    const pcMobBlocked = Boolean(
+      state.platform === "pc" && !isIndoor && !mob.isFlying
+      && isLineOfSightBlockedByBuilding3D(
+        mob.lat, mob.lng, 1.35,
+        state.lat, state.lng, Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55)
+      )
+    );
+
     if (mob.isBoss) {
       if (mob.hp / Math.max(1, mob.maxHp) <= 0.35 && !mob.enraged) { mob.enraged = true; deps.showToast("首領進入狂暴狀態！移速與攻速提升！", 2200); }
       if (Array.isArray(mob.summonMarks) && mob.summonMarks.length > 0 && mob.hp / Math.max(1, mob.maxHp) <= mob.summonMarks[0]) {
@@ -2209,11 +2263,11 @@ export function stepDungeonAi(now, dt) {
       if (mob.chargeEndAt && now >= mob.chargeEndAt) {
         mob.chargeEndAt = 0; mob.nextUltAt = now + 11000; mob.lastAttackAt = now;
         playTone("explosion");
-        applyPlayerDamage(mob.ultDmg || 55, `${mob.name}大招`, "torso", { isExplosive: true });
+        if (!pcMobBlocked) applyPlayerDamage(mob.ultDmg || 55, `${mob.name}大招`, "torso", { isExplosive: true });
       } else if (mob.chargeEndAt && now < mob.chargeEndAt) bossCharging = true;
-      else if (now >= (mob.nextUltAt || 0) && picked.dist <= (mob.range || 55)) { mob.chargeEndAt = now + 2200; bossCharging = true; }
+      else if (!pcMobBlocked && now >= (mob.nextUltAt || 0) && picked.dist <= (mob.range || 55)) { mob.chargeEndAt = now + 2200; bossCharging = true; }
     }
-    if (!mob.chargeEndAt && now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
+    if (!pcMobBlocked && !mob.chargeEndAt && now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
       mob.nextAttackAt = now + (mob.attackMs || 1500);
       mob.lastAttackAt = now;
       playEnemyAttackSfx(mob, now);
