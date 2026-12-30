@@ -3461,4 +3461,297 @@ details.lobby-fold[open] > .lobby-fold-sum .fold-chevron {
   background: #0f172a;
 }
 
+/* ==========================================================
+   V12 PC 端戰術介面放大與可讀性強化（嚴格限定 body.pc-mode，零影響手機版）
+   ========================================================== */
+.pc-combat-hud {
+  display: none;
+}
+
+.pc-only-settings {
+  display: none;
+}
+
+body.pc-mode .pc-only-settings {
+  display: block;
+}
+
+body.pc-mode {
+  --pc-ui-scale: 1.5;
+  --pc-k: calc(var(--pc-ui-scale) / 1.5);
+}
+
+/* 1. 左上雷達放大至 196px (隨縮放 160~228px)＋高清晰標籤 */
+body.pc-mode #radar-wrap {
+  width: clamp(160px, calc(196px * var(--pc-k)), 228px);
+  height: clamp(160px, calc(196px * var(--pc-k)), 228px);
+  border-width: 2.5px;
+  box-shadow: 0 8px 26px rgba(2, 6, 23, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+body.pc-mode #radar-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+body.pc-mode #radar-tag {
+  font-size: clamp(12px, calc(13.5px * var(--pc-k)), 16px);
+  padding: 3px 10px;
+  margin-top: 6px;
+}
+
+/* 2. 左上玩家血條 / 護甲 / 耐力能量條卡片放大 */
+body.pc-mode #player-hud-card {
+  width: clamp(205px, calc(238px * var(--pc-k)), 276px);
+  padding: 9px 12px;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: rgba(7, 13, 26, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  backdrop-filter: blur(5px);
+}
+
+body.pc-mode #player-hud-card .player-name {
+  font-size: clamp(14px, calc(15.5px * var(--pc-k)), 18px);
+}
+
+body.pc-mode #player-hud-card .bar-lbl {
+  font-size: clamp(11px, calc(12.5px * var(--pc-k)), 15px);
+  min-width: 32px;
+}
+
+body.pc-mode #player-hud-card .hp-track,
+body.pc-mode #player-hud-card .armor-track,
+body.pc-mode #player-hud-card .stamina-track,
+body.pc-mode #player-hud-card .filter-track {
+  height: clamp(15px, calc(17px * var(--pc-k)), 21px);
+  border-radius: 6px;
+}
+
+body.pc-mode #player-hud-card .bar-in-val {
+  font-size: clamp(11px, calc(12px * var(--pc-k)), 14px);
+}
+
+body.pc-mode #hud-party-roster {
+  width: clamp(205px, calc(238px * var(--pc-k)), 276px);
+  font-size: clamp(12px, calc(13px * var(--pc-k)), 15px);
+}
+
+/* 3. 頂部中央 GPS / 羅盤 / 天氣與載具快捷列放大 */
+body.pc-mode .top-center-col .status-bar {
+  font-size: clamp(13px, calc(14px * var(--pc-k)), 16px);
+  padding: 7px 16px;
+  gap: 14px;
+  border-radius: 999px;
+}
+
+body.pc-mode #pc-hud-strip {
+  top: calc(64px + var(--safe-top)) !important;
+  font-size: clamp(13px, calc(14px * var(--pc-k)), 16px) !important;
+  padding: 6px 14px !important;
+  gap: 10px !important;
+}
+
+body.pc-mode #pc-hud-strip .dg-exit-btn {
+  font-size: clamp(12px, calc(13px * var(--pc-k)), 15px);
+  padding: 5px 12px;
+}
+
+body.pc-mode .pc-pointer-hint {
+  top: calc(108px + var(--safe-top));
+  font-size: clamp(12px, calc(13.5px * var(--pc-k)), 15.5px);
+  padding: 7px 16px;
+}
+
+/* 4. 右上角功能群組（背包 / 任務 / 選單 / 校正 / 隊伍）放大並保留充裕點擊區 */
+body.pc-mode .right-edge-dock {
+  gap: 8px;
+}
+
+body.pc-mode #btn-bag-dock {
+  padding: 9px 16px;
+  min-height: 44px;
+  font-size: clamp(13px, calc(14.5px * var(--pc-k)), 17px);
+  gap: 8px;
+}
+
+body.pc-mode .right-edge-row {
+  gap: 8px;
+}
+
+body.pc-mode .right-edge-row .pill-btn,
+body.pc-mode .right-edge-row .map-edge-btn {
+  min-width: clamp(82px, calc(96px * var(--pc-k)), 114px);
+  min-height: 40px;
+  padding: 7px 13px;
+  font-size: clamp(13px, calc(14px * var(--pc-k)), 16px);
+  gap: 6px;
+}
+
+/* 5. 左下載具狀態欄放大 */
+body.pc-mode #pc-veh-status-panel {
+  width: clamp(235px, calc(268px * var(--pc-k)), 310px);
+  padding: 10px 13px;
+}
+
+body.pc-mode #pc-veh-status-panel .pc-veh-name,
+body.pc-mode #pc-veh-status-panel .pc-veh-speed {
+  font-size: clamp(13px, calc(14px * var(--pc-k)), 16px);
+}
+
+body.pc-mode #pc-veh-status-panel .hp-track,
+body.pc-mode #pc-veh-status-panel .armor-track {
+  height: clamp(15px, calc(17px * var(--pc-k)), 20px);
+}
+
+body.pc-mode #pc-veh-status-panel .bar-in-val,
+body.pc-mode #pc-veh-status-panel .pc-veh-hint {
+  font-size: clamp(11.5px, calc(12.5px * var(--pc-k)), 14.5px);
+}
+
+/* 6. 底部武器列收束置中並放大名稱與射程，避免橫跨 1080p 整條底邊 */
+body.pc-mode #weapon-strip {
+  max-width: clamp(440px, calc(530px * var(--pc-k)), 640px);
+  margin: 8px auto 2px;
+  gap: 10px;
+}
+
+body.pc-mode #weapon-strip .weapon-slot {
+  padding: 9px 12px;
+  border-radius: 12px;
+}
+
+body.pc-mode #weapon-strip .wp-name {
+  font-size: clamp(13px, calc(14.5px * var(--pc-k)), 17px);
+}
+
+body.pc-mode #weapon-strip .wp-range,
+body.pc-mode #weapon-strip .wp-ammo {
+  font-size: clamp(11.5px, calc(13px * var(--pc-k)), 15px);
+}
+
+/* 7. PC 預設隱藏手機觸控按鈕，改以右下角精簡彈藥與快捷鍵狀態塊呈現（保留原 DOM 節點與 ID） */
+body.pc-mode:not(.pc-show-touch) #btn-fire,
+body.pc-mode:not(.pc-show-touch) #btn-reload,
+body.pc-mode:not(.pc-show-touch) #btn-scope,
+body.pc-mode:not(.pc-show-touch) #btn-riot,
+body.pc-mode:not(.pc-show-touch) #riot-pill,
+body.pc-mode:not(.pc-show-touch) #slot-radial-left,
+body.pc-mode:not(.pc-show-touch) #slot-radial-right,
+body.pc-mode:not(.pc-show-touch) .fire-cluster {
+  display: none !important;
+}
+
+body.pc-mode:not(.pc-show-touch) .pc-combat-hud {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  padding: 11px 16px;
+  min-width: clamp(236px, calc(272px * var(--pc-k)), 320px);
+  border-radius: 14px;
+  background: rgba(7, 13, 26, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.56);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+
+.pc-combat-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  width: 100%;
+  gap: 10px;
+}
+
+.pc-weapon-tag {
+  font-size: clamp(13px, calc(14px * var(--pc-k, 1)), 16.5px);
+  font-weight: 800;
+  color: #e2e8f0;
+  letter-spacing: 0.2px;
+}
+
+.pc-riot-tag {
+  font-size: clamp(11.5px, calc(12.5px * var(--pc-k, 1)), 14.5px);
+  font-weight: 800;
+  color: #4ade80;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(74, 222, 128, 0.42);
+}
+
+.pc-riot-tag.active {
+  color: #052e16;
+  background: #4ade80;
+}
+
+.pc-riot-tag.broken {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+.pc-ammo-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1;
+}
+
+.pc-ammo-cur {
+  font-size: clamp(28px, calc(34px * var(--pc-k, 1)), 42px);
+  font-weight: 900;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-ammo-cur.is-low {
+  color: #f97316;
+}
+
+.pc-ammo-sep {
+  font-size: clamp(16px, calc(19px * var(--pc-k, 1)), 23px);
+  color: #64748b;
+  font-weight: 700;
+}
+
+.pc-ammo-res {
+  font-size: clamp(16px, calc(19px * var(--pc-k, 1)), 24px);
+  font-weight: 800;
+  color: #93c5fd;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-keybinds-row {
+  font-size: clamp(11px, calc(12px * var(--pc-k, 1)), 13.5px);
+  color: #cbd5e1;
+  font-weight: 600;
+  text-align: right;
+  line-height: 1.45;
+  opacity: 0.92;
+}
+
+/* 8. Tab 半透明戰術地圖疊層模式（保留邊緣 3D 戰場視野，支援 Tab 立即開關） */
+#map-overlay.translucent-mode {
+  inset: 7% 9%;
+  border-radius: 16px;
+  background: rgba(7, 11, 18, 0.78);
+  border: 1.5px solid rgba(56, 189, 248, 0.62);
+  box-shadow: 0 20px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(14, 165, 233, 0.25);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+}
+
+#map-overlay.translucent-mode .tac-map {
+  opacity: 0.86;
+}
+
+#map-overlay.translucent-mode .map-topbar,
+#map-overlay.translucent-mode .map-bottombar {
+  background: rgba(9, 15, 27, 0.84);
+}
+
+
 
