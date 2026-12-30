@@ -378,6 +378,8 @@ export const state = {
   pcVehicleKind: "", pcVehicleHp: 0, pcVehicleMaxHp: 0, pcVehicleArmor: 0, pcVehicleMaxArmor: 0,
   pcVehicleWeaponIdx: 0, pcHeliRocketMag: 4, pcVehicleFireCdUntil: 0,
   pcVehicleRecoil: 0, pcVehicleFlashUntil: 0, pcVehicleReloadUntil: 0,
+  pcVehicleHullHeading: 0, pcVehicleVelMps: 0, pcVehicleVelRightMps: 0,
+  pcVehicleVertVelMps: 0, pcVehicleSteerAngle: 0, pcVehiclePitchTilt: 0, pcVehicleRollTilt: 0,
   pcParkedVehicle: null, pcTaxi: null, pcBoarding: null,
   pcSavedPosValid: false, pcNeedSpawnPick: false,
   pcWheelMode: "", pcWheelSelectedIdx: -1, pcWheelVecX: 0, pcWheelVecY: 0,
