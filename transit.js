@@ -235,8 +235,8 @@ export function openTaxiDestinationMapModal() {
     if (!mapDiv || typeof window.L === "undefined") return;
     if (!taxiMap) {
       taxiMap = window.L.map(mapDiv, { zoomControl: true }).setView([lat, lng], 13);
-      window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-        attribution: "&copy; OSM &copy; CARTO",
+      window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap",
         maxZoom: 19,
       }).addTo(taxiMap);
       taxiMap.on("click", (e) => {
@@ -246,6 +246,7 @@ export function openTaxiDestinationMapModal() {
       taxiMap.invalidateSize();
       taxiMap.setView([lat, lng], 13);
     }
+    setTimeout(() => { try { taxiMap?.invalidateSize(); } catch (_) {} }, 220);
     if (taxiCircle) taxiCircle.remove();
     if (taxiOriginMarker) taxiOriginMarker.remove();
     if (taxiDestMarker) { taxiDestMarker.remove(); taxiDestMarker = null; }
