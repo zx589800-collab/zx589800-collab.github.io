@@ -228,7 +228,7 @@ function ensureRendererSize(cw, ch) {
 export function syncWorldCamera({
   heading = 0, pitch = 0, zoom = 1, cw, ch,
   fovHPortrait = 58, fovHLandscape = 74, vrMode = null,
-  camOffsetX = 0, camOffsetY = 0, camOffsetZ = 0,
+  camOffsetX = 0, camOffsetY = 0, camOffsetZ = 0, camRoll = 0,
 }) {
   if (!engine.ready || !cw || !ch) return;
   if (typeof vrMode === "boolean") engine.vrMode = vrMode;
@@ -254,7 +254,8 @@ export function syncWorldCamera({
     Number.isFinite(camOffsetY) ? camOffsetY : 0,
     Number.isFinite(camOffsetZ) ? camOffsetZ : 0
   );
-  cam.rotation.set(pitch * DEG2RAD, -heading * DEG2RAD, 0, "YXZ");
+  const rollRad = Number.isFinite(camRoll) ? camRoll * DEG2RAD : 0;
+  cam.rotation.set(pitch * DEG2RAD, -heading * DEG2RAD, rollRad, "YXZ");
   cam.updateMatrixWorld(true);
 }
 
