@@ -16,8 +16,14 @@ const MAX_BUILDINGS = 320;
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
-  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+  "https://lz4.overpass-api.de/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
 ];
+const GRID_CACHE_INDEX_KEY = "ar_bld_road_idx_v12_3";
+const GRID_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const GRID_CACHE_MAX_ITEMS = 24;
+const OVERPASS_TIMEOUT_MS = 8000;
+let endpointCursor = 0;
 
 const cacheState = {
   buildings: [],
@@ -27,14 +33,17 @@ const cacheState = {
   lastFetchAt: 0,
   lastFailAt: 0,
   fetching: false,
+  version: 0,
+  loadCode: "idle", // "idle" | "loading" | "rate_limited" | "empty" | "ok" | "cached"
   statusText: "尚未掃描建物",
 };
 
 const listeners = new Set();
 
 function notifyListeners() {
+  cacheState.version += 1;
   listeners.forEach((fn) => {
-    try { fn(cacheState.buildings, cacheState.roads); } catch (_) {}
+    try { fn(cacheState.buildings, cacheState.roads, cacheState.version); } catch (_) {}
   });
 }
 
@@ -53,6 +62,31 @@ export function getCachedRoads() {
 
 export function getBuildingScanStatus() {
   return cacheState.statusText;
+}
+
+export function getBuildingLoadMeta() {
+  const bCount = cacheState.buildings.length;
+  const rCount = cacheState.roads.length;
+  let shortLabel = "OSM 圖資待命";
+  if (cacheState.fetching || cacheState.loadCode === "loading") {
+    shortLabel = bCount > 0 ? `圖資更新中 (${bCount}棟)` : "圖資讀取中…";
+  } else if (cacheState.loadCode === "rate_limited") {
+    shortLabel = bCount > 0 ? `API 限流重試中 · 沿用 ${bCount}棟` : "API 限流重試中 · 街景補齊";
+  } else if (cacheState.loadCode === "empty" || (cacheState.lastFetchAt > 0 && bCount === 0)) {
+    shortLabel = "此區 OSM 無建築資料 · 已補齊街景";
+  } else if (bCount < 12 && cacheState.lastFetchAt > 0) {
+    shortLabel = `OSM ${bCount}棟/${rCount}路 · 街景補齊`;
+  } else if (bCount > 0) {
+    shortLabel = `OSM ${bCount}棟 · ${rCount}路`;
+  }
+  return {
+    code: cacheState.loadCode,
+    fetching: cacheState.fetching,
+    version: cacheState.version,
+    buildingsCount: bCount,
+    roadsCount: rCount,
+    shortLabel,
+  };
 }
 
 function parseFloorInfo(tags) {
@@ -242,14 +276,54 @@ function parseOverpassRoads(elements, refLat, refLng) {
 function makeGridCacheKey(lat, lng) {
   const gx = Math.round(lat * 400);
   const gy = Math.round(lng * 400);
-  return `ar_bld_road_v12_2_${gx}_${gy}`;
+  return `ar_bld_road_v12_3_${gx}_${gy}`;
+}
+
+function readPersistentGridCache(gridKey) {
+  try {
+    const raw = localStorage.getItem(gridKey) || sessionStorage.getItem(gridKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.items)) return null;
+    if ((Date.now() - (parsed.ts || 0)) > GRID_CACHE_TTL_MS) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writePersistentGridCache(gridKey, items, roads) {
+  const payload = JSON.stringify({ ts: Date.now(), items, roads });
+  try {
+    sessionStorage.setItem(gridKey, payload);
+  } catch (_) {}
+  try {
+    let idx = [];
+    try {
+      const rawIdx = localStorage.getItem(GRID_CACHE_INDEX_KEY);
+      if (rawIdx) idx = JSON.parse(rawIdx);
+      if (!Array.isArray(idx)) idx = [];
+    } catch (_) { idx = []; }
+    idx = idx.filter((k) => k !== gridKey);
+    idx.push(gridKey);
+    while (idx.length > GRID_CACHE_MAX_ITEMS) {
+      const oldest = idx.shift();
+      if (oldest) try { localStorage.removeItem(oldest); } catch (_) {}
+    }
+    localStorage.setItem(gridKey, payload);
+    localStorage.setItem(GRID_CACHE_INDEX_KEY, JSON.stringify(idx));
+  } catch (_) {}
 }
 
 async function fetchFromOverpass(query) {
-  for (let i = 0; i < OVERPASS_ENDPOINTS.length; i++) {
-    const url = OVERPASS_ENDPOINTS[i];
+  let sawRateLimit = false;
+  const n = OVERPASS_ENDPOINTS.length;
+  const startIdx = endpointCursor % n;
+  for (let offset = 0; offset < n; offset++) {
+    const idx = (startIdx + offset) % n;
+    const url = OVERPASS_ENDPOINTS[idx];
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 11000) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), OVERPASS_TIMEOUT_MS) : null;
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -258,14 +332,24 @@ async function fetchFromOverpass(query) {
         signal: ctrl?.signal,
       });
       if (timer) clearTimeout(timer);
+      if (res.status === 429 || res.status === 504 || res.status === 503) {
+        sawRateLimit = true;
+        endpointCursor = (idx + 1) % n;
+        continue;
+      }
       if (!res.ok) continue;
       const json = await res.json();
-      if (json && Array.isArray(json.elements)) return json.elements;
+      if (json && Array.isArray(json.elements)) {
+        endpointCursor = idx;
+        return { elements: json.elements, rateLimited: false };
+      }
     } catch (_) {
       if (timer) clearTimeout(timer);
+      sawRateLimit = true;
+      endpointCursor = (idx + 1) % n;
     }
   }
-  return null;
+  return { elements: null, rateLimited: sawRateLimit };
 }
 
 export async function refreshNearbyBuildings(lat, lng, force = false) {
@@ -283,53 +367,57 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
     }
   }
 
+  // 優先秒讀本機快取（曾經去過的街區 0ms 立即出建築）
   const gridKey = makeGridCacheKey(lat, lng);
-  if (!force) {
-    try {
-      const raw = sessionStorage.getItem(gridKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed?.items) && (now - (parsed.ts || 0)) < 15 * 60 * 1000) {
-          cacheState.buildings = parsed.items;
-          cacheState.roads = Array.isArray(parsed.roads) ? parsed.roads : [];
-          cacheState.lastLat = lat;
-          cacheState.lastLng = lng;
-          cacheState.lastFetchAt = now;
-          const withFloor = parsed.items.filter((b) => b.floorLabel).length;
-          cacheState.statusText = `已快取 ${parsed.items.length} 棟建物 · ${cacheState.roads.length} 條道路（含樓層 ${withFloor} 棟）`;
-          notifyListeners();
-          return cacheState.buildings;
-        }
-      }
-    } catch (_) {}
+  const cached = readPersistentGridCache(gridKey);
+  if (cached && !force) {
+    cacheState.buildings = cached.items;
+    cacheState.roads = Array.isArray(cached.roads) ? cached.roads : [];
+    cacheState.lastLat = lat;
+    cacheState.lastLng = lng;
+    cacheState.lastFetchAt = now;
+    cacheState.loadCode = cached.items.length > 0 ? "cached" : "empty";
+    const withFloor = cached.items.filter((b) => b.floorLabel).length;
+    cacheState.statusText = `已快取 ${cached.items.length} 棟建物 · ${cacheState.roads.length} 條道路（含樓層 ${withFloor} 棟）`;
+    notifyListeners();
+    return cacheState.buildings;
+  }
+  if (cached && cached.items.length > 0 && cacheState.buildings.length === 0) {
+    // 即使 force 重抓，也先立即塞入舊快取避免畫面空白
+    cacheState.buildings = cached.items;
+    cacheState.roads = Array.isArray(cached.roads) ? cached.roads : [];
+    notifyListeners();
   }
 
   cacheState.fetching = true;
+  cacheState.loadCode = "loading";
   cacheState.statusText = "正在掃描附近建築與道路圖資…";
 
   const latS = lat.toFixed(5);
   const lngS = lng.toFixed(5);
-  const query = `[out:json][timeout:11];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
+  const query = `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
   try {
-    const elements = await fetchFromOverpass(query);
-    if (elements) {
-      const parsed = parseOverpassBuildings(elements, lat, lng);
-      const parsedRoads = parseOverpassRoads(elements, lat, lng);
+    const res = await fetchFromOverpass(query);
+    if (res && Array.isArray(res.elements)) {
+      const parsed = parseOverpassBuildings(res.elements, lat, lng);
+      const parsedRoads = parseOverpassRoads(res.elements, lat, lng);
       cacheState.buildings = parsed;
       cacheState.roads = parsedRoads;
       cacheState.lastLat = lat;
       cacheState.lastLng = lng;
       cacheState.lastFetchAt = Date.now();
       cacheState.lastFailAt = 0;
+      cacheState.loadCode = parsed.length > 0 ? "ok" : "empty";
       const withFloor = parsed.filter((b) => b.floorLabel).length;
-      cacheState.statusText = `已載入 ${parsed.length} 棟建物 · ${parsedRoads.length} 條道路（含樓層 ${withFloor} 棟）`;
-      try {
-        sessionStorage.setItem(gridKey, JSON.stringify({ ts: Date.now(), items: parsed, roads: parsedRoads }));
-      } catch (_) {}
+      cacheState.statusText = parsed.length > 0
+        ? `已載入 ${parsed.length} 棟建物 · ${parsedRoads.length} 條道路（含樓層 ${withFloor} 棟）`
+        : `此區 OSM 無建築多邊形（道路 ${parsedRoads.length} 條）`;
+      writePersistentGridCache(gridKey, parsed, parsedRoads);
       notifyListeners();
     } else {
       cacheState.lastFailAt = Date.now();
-      cacheState.statusText = "建物／道路圖資暫時忙碌（維持原圖層）";
+      cacheState.loadCode = "rate_limited";
+      cacheState.statusText = "OSM 圖資 API 限流／逾時，稍後自動重試";
     }
   } finally {
     cacheState.fetching = false;
