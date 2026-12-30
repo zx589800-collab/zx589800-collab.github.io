@@ -1,19 +1,19 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 喪屍模式：5 大喪屍、母巢 3 型態、輕／重度感染區定義、同層防穿牆毒爆與鄉鎮 12H 1.5km 固定隨機據點 (zombie_mode.js)
+// GLOBAL AR HUNT V12 - 喪屍模式：5 大喪屍、母巢 3 型態、輕／重度感染區定義、同層防穿牆毒爆與鄉鎮 12H 1.5km 固定隨機據點 (zombie_mode.js)
 // 1. 補齊 V11.5 輕／重度感染區規格 (ZOMBIE_INFECTION_LEVELS)：12H 隨機據點／喪屍潮為輕度 (180秒濾毒罐、-3 HP/s)，26 處固定據點為重度 (90秒濾毒罐、-6 HP/s)
 // 2. 母巢階段圖示全面改為原創像素鍵值 (px:shield / px:biohazard / px:flame)，通知文字移除 Emoji 維持純淨繁中
 // 3. 保留 0.06° 鄉鎮市區固定地理格 12H 隨機據點、室內嚴格同樓層毒爆／毒霧封堵與道路／門口 ±1 樓座標接口
 // ==========================================================
-import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=11.5";
-import { getEquippedSkinMeta } from "./skins_data.js?v=11.5";
+import { clamp, normDeg, distMeters, offsetLatLng } from "./utils.js?v=12.0";
+import { getEquippedSkinMeta } from "./skins_data.js?v=12.0";
 
 const TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 const HALF_DAY_MS = 12 * 60 * 60 * 1000;
 const TOWNSHIP_GRID_DEG = 0.06; // 約 6.6km x 6.0km，對應台灣各市（區）／鄉鎮尺度
 
-export const FIXED_NEST_UNLOCK_KILLS = 12;        // 固定據點累積擊殺 12 隻解鎖母巢護膜
+export const FIXED_NEST_UNLOCK_KILLS = 80;        // 固定據點累積擊殺 80 隻解鎖母巢護膜
 export const RANDOM_ZOMBIE_RADIUS_M = 1500;       // 12H 隨機喪屍據點半徑 1.5 公里
-export const RANDOM_ZOMBIE_CLEAR_GOAL = 30;       // 12H 隨機據點合作清剿目標擊殺數
+export const RANDOM_ZOMBIE_CLEAR_GOAL = 2500;     // 12H 隨機據點合作清剿目標擊殺數（千隻以上、萬隻以內平衡點）
 export const RANDOM_ZOMBIE_AVOID_SITE_M = 300;    // 隨機中心點與公園／固定據點最小避讓距離
 
 export const ZOMBIE_INFECTION_LEVELS = {
@@ -55,8 +55,8 @@ export const NEST_PHASE_META = {
     color: "#22c55e",
     invulnerable: false,
     dmgTakenMult: 1.0,
-    toxicIntervalMs: 14000,
-    summonIntervalMs: 16000,
+    toxicIntervalMs: 12000,
+    summonIntervalMs: 13000,
   },
   enraged: {
     id: "enraged",
@@ -66,36 +66,36 @@ export const NEST_PHASE_META = {
     color: "#ef4444",
     invulnerable: false,
     dmgTakenMult: 1.35,
-    toxicIntervalMs: 9500,
-    summonIntervalMs: 11500,
+    toxicIntervalMs: 8500,
+    summonIntervalMs: 9500,
   },
 };
 
 export const ZOMBIE_ARCHETYPES = {
   z_walker: {
-    kind: "z_walker", name: "感染行屍", hp: 95, armor: 0, dmg: 10,
-    range: 4.2, preferredRange: 3.2, attackMs: 1450, speedMps: 1.05, minWave: 1,
+    kind: "z_walker", name: "感染行屍", hp: 115, armor: 10, dmg: 12,
+    range: 4.5, preferredRange: 3.2, attackMs: 1400, speedMps: 1.25, minWave: 1,
   },
   z_runner: {
-    kind: "z_runner", name: "狂奔喪屍", hp: 75, armor: 0, dmg: 12,
-    range: 4.0, preferredRange: 3.0, attackMs: 1150, speedMps: 2.35, minWave: 1,
+    kind: "z_runner", name: "狂奔喪屍", hp: 92, armor: 0, dmg: 14,
+    range: 4.2, preferredRange: 3.0, attackMs: 1100, speedMps: 2.65, minWave: 1,
   },
   z_spitter: {
-    kind: "z_spitter", name: "毒液噴吐者", hp: 85, armor: 0, dmg: 13,
-    range: 22, preferredRange: 15, attackMs: 2400, speedMps: 1.25, minWave: 2, isToxic: true,
+    kind: "z_spitter", name: "毒液噴吐者", hp: 108, armor: 15, dmg: 16,
+    range: 28, preferredRange: 17, attackMs: 2250, speedMps: 1.35, minWave: 2, isToxic: true,
   },
   z_bloater: {
-    kind: "z_bloater", name: "自爆毒屍", hp: 130, armor: 20, dmg: 28,
-    range: 4.8, preferredRange: 2.5, attackMs: 1600, speedMps: 1.45, minWave: 2,
+    kind: "z_bloater", name: "自爆毒屍", hp: 185, armor: 40, dmg: 34,
+    range: 5.0, preferredRange: 2.5, attackMs: 1550, speedMps: 1.55, minWave: 2,
     isToxic: true, isBloater: true, isSuicide: true,
   },
   z_brute: {
-    kind: "z_brute", name: "重裝暴君", hp: 360, armor: 140, dmg: 24,
-    range: 5.2, preferredRange: 3.6, attackMs: 1800, speedMps: 1.55, minWave: 3, isBoss: true,
+    kind: "z_brute", name: "重裝暴君", hp: 560, armor: 260, dmg: 32,
+    range: 5.5, preferredRange: 3.6, attackMs: 1700, speedMps: 1.75, minWave: 3, isBoss: true,
   },
   z_nest: {
-    kind: "z_nest", name: "喪屍母巢", hp: 2200, armor: 650, dmg: 22,
-    range: 28, preferredRange: 0, attackMs: 3200, speedMps: 0, minWave: 1,
+    kind: "z_nest", name: "喪屍母巢", hp: 7500, armor: 2400, dmg: 36,
+    range: 55, preferredRange: 0, attackMs: 2800, speedMps: 0, minWave: 1,
     isBoss: true, isNest: true, isToxic: true,
   },
 };
@@ -289,9 +289,10 @@ export function createZombieMob(kind, centerLat, centerLng, wave = 1, floor = 1,
     : offsetLatLng(safeLat, safeLng, dist, bear);
   const spawnFloor = Number.isFinite(opts?.floor) ? Math.round(opts.floor) : (Number.isFinite(floor) ? Math.round(floor) : 1);
 
-  const maxHp = Math.round(cfg.hp * waveScale);
-  const maxArmor = Math.round((cfg.armor || 0) * waveScale);
-  const dmg = Math.round(cfg.dmg * (1 + Math.max(0, wave - 1) * 0.10));
+  const hm = opts?.heavyMult || null;
+  const maxHp = Math.round(cfg.hp * waveScale * (hm?.hp || 1));
+  const maxArmor = Math.round((cfg.armor || 0) * waveScale * (hm?.armor || 1));
+  const dmg = Math.round(cfg.dmg * (1 + Math.max(0, wave - 1) * 0.10) * (hm?.dmg || 1));
 
   return {
     id: `zmb_${Date.now().toString(36)}_${zSeq++}_${idx}`,
@@ -320,7 +321,7 @@ export function createZombieMob(kind, centerLat, centerLng, wave = 1, floor = 1,
     preferredRange: cfg.preferredRange || 3.2,
     attackMs: cfg.attackMs,
     speedMps: cfg.speedMps,
-    nextAttackAt: now + 1500 + idx * 350,
+    nextAttackAt: now + 1500 + (idx % 8) * 260,
     lastAttackAt: 0,
     stunUntil: 0,
     exploded: false,
@@ -329,10 +330,19 @@ export function createZombieMob(kind, centerLat, centerLng, wave = 1, floor = 1,
 
 export function buildZombieWaveMobs(wave, centerLat, centerLng, floor = 1, now = Date.now(), opts = null) {
   const w = Math.max(1, Math.floor(wave));
-  const count = clamp(4 + w, 5, 10);
-  const pool = ["z_walker", "z_walker", "z_runner"];
-  if (w >= 2) pool.push("z_spitter", "z_bloater");
-  if (w >= 4) pool.push("z_runner", "z_spitter");
+  const isDungeonHorde = Boolean(opts?.hordeMode);
+  let count = isDungeonHorde
+    ? clamp(16 + w * 2, 18, 32)
+    : clamp(8 + w * 2, 10, 18);
+  if (Number.isFinite(opts?.maxCount) && opts.maxCount > 0) {
+    count = Math.min(count, Math.max(6, Math.floor(opts.maxCount)));
+  }
+
+  const pool = isDungeonHorde
+    ? ["z_walker", "z_walker", "z_runner", "z_runner", "z_spitter", "z_bloater"]
+    : ["z_walker", "z_walker", "z_runner"];
+  if (!isDungeonHorde && w >= 2) pool.push("z_spitter", "z_bloater");
+  if (w >= 3) pool.push("z_runner", "z_spitter", "z_bloater");
 
   const makeOne = (kind, idx) => {
     const custom = typeof opts?.pickSpawnPos === "function" ? opts.pickSpawnPos(kind, idx) : null;
@@ -340,11 +350,17 @@ export function buildZombieWaveMobs(wave, centerLat, centerLng, floor = 1, now =
       fixedPos: custom && Number.isFinite(custom.lat) && Number.isFinite(custom.lng) ? custom : null,
       floor: custom && Number.isFinite(custom.floor) ? custom.floor : floor,
       isZombieHordeMob: opts?.isZombieHordeMob,
+      heavyMult: opts?.heavyMult || null,
     });
   };
 
   const list = [];
-  if (w % 3 === 0) {
+  if (isDungeonHorde) {
+    const bruteCount = opts?.heavyMult ? clamp(1 + Math.floor(w / 2), 1, 3) : (w % 2 === 0 ? 2 : 1);
+    for (let b = 0; b < bruteCount && list.length < count; b++) {
+      list.push(makeOne("z_brute", list.length));
+    }
+  } else if (w % 3 === 0) {
     list.push(makeOne("z_brute", 0));
   }
   while (list.length < count) {
@@ -401,26 +417,32 @@ export function stepZombieBehaviors(state, now, callbacks = {}) {
           if (mobPosOk && Array.isArray(state.smokes)) {
             state.smokes.push({ lat: mobLat, lng: mobLng, endAt: now + 6500 });
           }
-          if (sameFloor && dist <= 24 && now >= (state.deadUntil || 0)) {
-            const raw = nextMeta.id === "enraged" ? 20 : 14;
+          if (sameFloor && dist <= (mob.range || 55) && now >= (state.deadUntil || 0)) {
+            const raw = nextMeta.id === "enraged" ? 36 : 24;
             const finalDmg = Math.max(1, Math.round(raw * (1 - toxinResist)));
-            callbacks.onPlayerHit?.(finalDmg, "喪屍母巢毒霧", "torso", { isExplosive: true, isPve: true });
+            callbacks.onPlayerHit?.(finalDmg, "喪屍母巢防空毒孢", "torso", { isExplosive: true, isPve: true });
             callbacks.showToast?.(
               toxinResist > 0
-                ? `母巢釋放毒霧！抗毒減傷 -${Math.round(toxinResist * 100)}%`
-                : "喪屍母巢噴發劇毒孢子霧！",
+                ? `母巢噴發防空劇毒孢子！抗毒減傷 -${Math.round(toxinResist * 100)}%`
+                : "喪屍母巢噴發防空劇毒孢子霧！",
               1800
             );
           }
         }
 
         const aliveNormal = state.dungeonEnemies.filter((m) => m && m.hp > 0 && !m.isNest).length;
-        if (mobPosOk && now >= (mob.nextSummonAt || 0) && aliveNormal < 7) {
+        if (mobPosOk && now >= (mob.nextSummonAt || 0) && aliveNormal < 26) {
           mob.nextSummonAt = now + nextMeta.summonIntervalMs;
-          const cnt = nextMeta.id === "enraged" ? 2 : 1;
+          const cnt = Math.min(28 - aliveNormal, nextMeta.id === "enraged" ? 8 : 5);
+          const kinds = ["z_runner", "z_bloater", "z_spitter", "z_walker", "z_brute"];
           for (let i = 0; i < cnt; i++) {
-            const k = nextMeta.id === "enraged" && i === 1 ? "z_bloater" : "z_runner";
-            const add = createZombieMob(k, mobLat, mobLng, nextMeta.id === "enraged" ? 4 : 2, mobFloor, now, i, { isZombieHordeMob: false });
+            const k = (nextMeta.id === "enraged" && i === 0) ? "z_brute" : kinds[i % 4];
+            const pos = offsetLatLng(mobLat, mobLng, 18 + Math.random() * 44, Math.random() * 360);
+            const add = createZombieMob(k, mobLat, mobLng, nextMeta.id === "enraged" ? 5 : 3, mobFloor, now, i, {
+              fixedPos: pos,
+              isZombieHordeMob: false,
+              heavyMult: { hp: 1.45, armor: 1.50, dmg: 1.35 },
+            });
             spawnList.push(add);
           }
         }
