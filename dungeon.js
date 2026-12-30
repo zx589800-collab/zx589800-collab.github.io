@@ -409,7 +409,53 @@ function pickAdjacentFloor(curFloor, maxFloor, minBasement, dir) {
   return clampFloorToBounds(target, maxFloor, minBasement);
 }
 
-function buildZombieSpawnOptions(playerState, centerLat, centerLng, isRandomZombie = false) {
+// ── 於整個副本多邊形或範圍內均勻隨機取點（避開貼臉與 PC 3D 建築內部）──
+function sampleDungeonAreaPoint(site, fallbackLat, fallbackLng, avoidLat = null, avoidLng = null, minAvoidM = 28) {
+  const cLat = Number.isFinite(site?.lat) ? site.lat : fallbackLat;
+  const cLng = Number.isFinite(site?.lng) ? site.lng : fallbackLng;
+  const hasPoly = Array.isArray(site?.polygon) && site.polygon.length >= 3;
+  const baseR = clamp(Number(site?.radiusM || (site?.isLargePark ? 150 : 85)), 40, 260);
+  let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+  if (hasPoly) {
+    site.polygon.forEach((pt) => {
+      const lt = Array.isArray(pt) ? pt[0] : pt.lat;
+      const lg = Array.isArray(pt) ? pt[1] : pt.lng;
+      if (Number.isFinite(lt) && Number.isFinite(lg)) {
+        if (lt < minLat) minLat = lt; if (lt > maxLat) maxLat = lt;
+        if (lg < minLng) minLng = lg; if (lg > maxLng) maxLng = lg;
+      }
+    });
+  }
+
+  let bestFallback = null;
+  for (let attempt = 0; attempt < 18; attempt++) {
+    let pt = null;
+    if (hasPoly && Number.isFinite(minLat) && maxLat > minLat && maxLng > minLng) {
+      const lt = minLat + Math.random() * (maxLat - minLat);
+      const lg = minLng + Math.random() * (maxLng - minLng);
+      if (isPointInPolygon(lt, lg, site.polygon)) pt = { lat: lt, lng: lg };
+    } else {
+      const r = baseR * (0.14 + Math.sqrt(Math.random()) * 0.74);
+      pt = offsetLatLng(cLat, cLng, r, Math.random() * 360);
+    }
+    if (!pt) continue;
+    if (isPointInsidePcBuilding3D(pt.lat, pt.lng, 0.9)) {
+      const pushed = pushOutOfPcBuildings3D(pt.lat, pt.lng, cLat, cLng);
+      if (pushed.pushed) pt = { lat: pushed.lat, lng: pushed.lng };
+    }
+    bestFallback = pt;
+    if (Number.isFinite(avoidLat) && Number.isFinite(avoidLng) && distMeters(avoidLat, avoidLng, pt.lat, pt.lng) < minAvoidM) {
+      continue;
+    }
+    return pt;
+  }
+  return bestFallback || offsetLatLng(cLat, cLng, clamp(baseR * 0.45, 25, 95), Math.random() * 360);
+}
+
+function buildZombieSpawnOptions(playerState, siteOrLat, centerLngOrFlag, isRandomZombie = false, maxCount = null) {
+  const site = (siteOrLat && typeof siteOrLat === "object") ? siteOrLat : (playerState?.dungeon?.site || null);
+  const centerLat = typeof siteOrLat === "number" ? siteOrLat : (site?.lat ?? playerState?.lat);
+  const centerLng = typeof centerLngOrFlag === "number" ? centerLngOrFlag : (site?.lng ?? playerState?.lng);
   const isIndoor = playerState?.aiMode === "indoor";
   const maxF = Math.max(1, Math.round(Number(playerState?.maxFloor || 1)));
   const minB = Math.max(0, Math.round(Number(playerState?.minBasement || 0)));
@@ -420,8 +466,52 @@ function buildZombieSpawnOptions(playerState, centerLat, centerLng, isRandomZomb
   const canDown = isIndoor && ((minB > 0 && curF > -minB) || curF > 1);
   const canUsePortalFloors = isIndoor && portals.length > 0 && (canUp || canDown);
 
+  // 戶外預先建立 3~4 個屍潮集結點（固定據點遍布整個副本範圍；12H 隨機據點落在玩家 55~220m 內且嚴格位於 1.5km 圈內）
+  const clusters = [];
+  if (!isIndoor) {
+    const pLat = Number.isFinite(playerState?.lat) ? playerState.lat : centerLat;
+    const pLng = Number.isFinite(playerState?.lng) ? playerState.lng : centerLng;
+    const clusterCount = isRandomZombie ? 3 : 4;
+    const zoneR = Number(site?.radiusM || RANDOM_ZOMBIE_RADIUS_M);
+    const zoneLat = Number.isFinite(site?.lat) ? site.lat : centerLat;
+    const zoneLng = Number.isFinite(site?.lng) ? site.lng : centerLng;
+
+    for (let c = 0; c < clusterCount; c++) {
+      let cPt = null;
+      if (isRandomZombie) {
+        const baseBear = normDeg((c * (360 / clusterCount)) + Math.random() * 65);
+        for (let t = 0; t < 10; t++) {
+          const distM = 58 + Math.random() * 155; // 58m ~ 213m：既不會貼臉也不會過遠
+          const bear = normDeg(baseBear + t * 28);
+          const cand = pickRoadsidePoint(pLat, pLng, Math.max(52, distM - 25), Math.min(220, distM + 25), bear)
+            || offsetLatLng(pLat, pLng, distM, bear);
+          if (distMeters(cand.lat, cand.lng, zoneLat, zoneLng) <= Math.max(120, zoneR - 35)
+            && distMeters(cand.lat, cand.lng, pLat, pLng) >= 48) {
+            cPt = cand;
+            break;
+          }
+        }
+        if (!cPt) {
+          // 若玩家位在 1.5km 邊緣，朝向據點中心方向 70~170m 生成屍潮
+          const toCenterBear = bearingDeg(pLat, pLng, zoneLat, zoneLng);
+          cPt = offsetLatLng(pLat, pLng, 75 + Math.random() * 95, normDeg(toCenterBear + (Math.random() - 0.5) * 90));
+        }
+      } else {
+        cPt = sampleDungeonAreaPoint(site, centerLat, centerLng, pLat, pLng, 26);
+      }
+      if (cPt && isPointInsidePcBuilding3D(cPt.lat, cPt.lng, 1.0)) {
+        const pushed = pushOutOfPcBuildings3D(cPt.lat, cPt.lng, pLat, pLng);
+        if (pushed.pushed) cPt = { lat: pushed.lat, lng: pushed.lng };
+      }
+      if (cPt) clusters.push(cPt);
+    }
+  }
+
   return {
     isZombieHordeMob: false,
+    hordeMode: true,
+    maxCount: Number.isFinite(maxCount) ? maxCount : null,
+    heavyMult: isRandomZombie ? null : { hp: 1.45, armor: 1.50, dmg: 1.35 },
     pickSpawnPos: (_kind, idx) => {
       if (canUsePortalFloors && (idx % 3 === 1 || idx % 3 === 2)) {
         const portal = portals[idx % portals.length];
@@ -433,9 +523,14 @@ function buildZombieSpawnOptions(playerState, centerLat, centerLng, isRandomZomb
         const pos = offsetLatLng(centerLat, centerLng, 10 + Math.random() * 8, bear);
         return { lat: pos.lat, lng: pos.lng, floor: targetF };
       }
-      if (isRandomZombie && !isIndoor) {
-        const rp = pickRoadsidePoint(centerLat, centerLng, 16, 38) || offsetLatLng(centerLat, centerLng, 22, Math.random() * 360);
-        return { lat: rp.lat, lng: rp.lng, floor: 1 };
+      if (!isIndoor && clusters.length > 0) {
+        const cl = clusters[idx % clusters.length];
+        const scatter = offsetLatLng(cl.lat, cl.lng, 3 + Math.random() * 14, Math.random() * 360);
+        if (isPointInsidePcBuilding3D(scatter.lat, scatter.lng, 0.85)) {
+          const pushed = pushOutOfPcBuildings3D(scatter.lat, scatter.lng, cl.lat, cl.lng);
+          if (pushed.pushed) return { lat: pushed.lat, lng: pushed.lng, floor: 1 };
+        }
+        return { lat: scatter.lat, lng: scatter.lng, floor: 1 };
       }
       return { floor: curF };
     },
@@ -513,13 +608,13 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
   const safeFloor = st && st.aiMode === "indoor"
     ? clampFloorToBounds(floor, st.maxFloor || 1, st.minBasement || 0)
     : 1;
+  const site = st?.dungeon?.site || { lat: siteLat, lng: siteLng };
 
   if (modeId === "zombie") {
-    const spawnOpts = buildZombieSpawnOptions(st, siteLat, siteLng, false);
-    const zMobs = buildZombieWaveMobs(wave, siteLat, siteLng, safeFloor, now, spawnOpts);
+    const spawnOpts = buildZombieSpawnOptions(st, site, siteLng, false, 24);
+    const zMobs = buildZombieWaveMobs(wave, site.lat ?? siteLat, site.lng ?? siteLng, safeFloor, now, spawnOpts);
     zMobs.forEach((m) => { m.isZombieHordeMob = false; m.isFixedZombieMob = true; });
     if (wave === 1) {
-      const site = st?.dungeon?.site;
       const cloud = site?.id ? getZombieZoneDoc(site.id) : null;
       const sharedKills = Math.max(0, Number(cloud?.totalKills || st?.dungeon?.sharedKills || 0));
       const nestLat = site?.lat ?? siteLat;
@@ -538,8 +633,8 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
   }
 
   if (modeId === "random_zombie") {
-    const spawnOpts = buildZombieSpawnOptions(st, siteLat, siteLng, true);
-    const rMobs = buildZombieWaveMobs(wave, siteLat, siteLng, safeFloor, now, spawnOpts);
+    const spawnOpts = buildZombieSpawnOptions(st, site, siteLng, true, 24);
+    const rMobs = buildZombieWaveMobs(wave, site.lat ?? siteLat, site.lng ?? siteLng, safeFloor, now, spawnOpts);
     rMobs.forEach((m) => { m.isZombieHordeMob = false; m.isRandomZombieMob = true; });
     return assignIndoorMobFloors(rMobs, st, { preserveAssignedFloors: true });
   }
@@ -548,6 +643,23 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
     v9Scene.extractionZoneTier = difficulty === "hard" ? 4 : 2;
   }
   const coreMobs = buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, teamCount, safeFloor, now);
+  // 戶外副本（突圍／公園據點）將初始敵軍分散部署於整個據點範圍內，不再全堆在玩家身旁
+  if (st && st.aiMode !== "indoor" && !site?.isTest && Array.isArray(coreMobs)) {
+    const squadAnchors = [
+      sampleDungeonAreaPoint(site, siteLat, siteLng, st.lat, st.lng, 28),
+      sampleDungeonAreaPoint(site, siteLat, siteLng, st.lat, st.lng, 32),
+      sampleDungeonAreaPoint(site, siteLat, siteLng, st.lat, st.lng, 36),
+    ];
+    coreMobs.forEach((m, idx) => {
+      if (!m) return;
+      const anc = squadAnchors[idx % squadAnchors.length];
+      const pos = offsetLatLng(anc.lat, anc.lng, 3 + Math.random() * 12, Math.random() * 360);
+      m.lat = pos.lat;
+      m.lng = pos.lng;
+      m.dispLat = pos.lat;
+      m.dispLng = pos.lng;
+    });
+  }
   return assignIndoorMobFloors(coreMobs, st);
 }
 
@@ -1277,8 +1389,8 @@ function stepFixedZombieNestMode(state, now) {
       ? clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0)
       : 1;
     const freshNest = createZombieNestMob(site.lat, site.lng, dg.teamCount || 1, activeFloor, now, site.unlockKills || FIXED_NEST_UNLOCK_KILLS);
-    const spawnOpts = buildZombieSpawnOptions(state, state.lat, state.lng, false);
-    const waveMobs = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now, spawnOpts);
+    const spawnOpts = buildZombieSpawnOptions(state, site, site.lng, false, 24);
+    const waveMobs = buildZombieWaveMobs(dg.wave, site.lat, site.lng, activeFloor, now, spawnOpts);
     waveMobs.forEach((m) => { m.isZombieHordeMob = false; m.isFixedZombieMob = true; });
     state.dungeonEnemies = assignIndoorMobFloors([freshNest, ...waveMobs], state, { preserveAssignedFloors: true });
     ctx.showToast?.(`新一輪喪屍母巢於「${site.name}」孵化中！累積擊殺解鎖護膜`, 2800);
@@ -1286,17 +1398,25 @@ function stepFixedZombieNestMode(state, now) {
   }
 
   const aliveNormal = (state.dungeonEnemies || []).filter((m) => m && m.hp > 0 && !m.isNest).length;
-  if (!dg.nestSettled && aliveNormal === 0) {
-    dg.wave = (dg.wave || 1) + 1;
-    const activeFloor = state.aiMode === "indoor"
-      ? clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0)
-      : 1;
-    const spawnOpts = buildZombieSpawnOptions(state, state.lat, state.lng, false);
-    const nextWave = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now, spawnOpts);
-    nextWave.forEach((m) => { m.isZombieHordeMob = false; m.isFixedZombieMob = true; });
-    assignIndoorMobFloors(nextWave, state, { preserveAssignedFloors: true });
-    state.dungeonEnemies.push(...nextWave);
-    ctx.showToast?.(`固定據點第 ${dg.wave} 波護衛屍潮來襲`, 2000);
+  if (!dg.nestSettled && aliveNormal <= 10) {
+    if (!v9Scene.fixedZombieNextWaveAt) {
+      v9Scene.fixedZombieNextWaveAt = now + (aliveNormal === 0 ? 1800 : 3500);
+    } else if (now >= v9Scene.fixedZombieNextWaveAt) {
+      v9Scene.fixedZombieNextWaveAt = 0;
+      dg.wave = (dg.wave || 1) + 1;
+      const activeFloor = state.aiMode === "indoor"
+        ? clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0)
+        : 1;
+      const room = clamp(36 - aliveNormal, 14, 28);
+      const spawnOpts = buildZombieSpawnOptions(state, site, site.lng, false, room);
+      const nextWave = buildZombieWaveMobs(dg.wave, site.lat, site.lng, activeFloor, now, spawnOpts);
+      nextWave.forEach((m) => { m.isZombieHordeMob = false; m.isFixedZombieMob = true; });
+      assignIndoorMobFloors(nextWave, state, { preserveAssignedFloors: true });
+      state.dungeonEnemies.push(...nextWave);
+      ctx.showToast?.(`固定據點第 ${dg.wave} 波大規模護衛屍潮（+${nextWave.length} 隻）於據點各處湧現！`, 2200);
+    }
+  } else {
+    v9Scene.fixedZombieNextWaveAt = 0;
   }
 }
 
@@ -1330,22 +1450,25 @@ function stepRandomZombieCoopMode(state, now) {
   }
 
   const aliveCnt = (state.dungeonEnemies || []).filter((m) => m && m.hp > 0).length;
-  if (aliveCnt === 0) {
+  if (aliveCnt <= 10) {
     if (!v9Scene.randomZombieNextWaveAt) {
-      v9Scene.randomZombieNextWaveAt = now + 3000;
+      v9Scene.randomZombieNextWaveAt = now + (aliveCnt === 0 ? 1800 : 3000);
     } else if (now >= v9Scene.randomZombieNextWaveAt) {
       v9Scene.randomZombieNextWaveAt = 0;
       dg.wave = (dg.wave || 1) + 1;
       const activeFloor = state.aiMode === "indoor"
         ? clampFloorToBounds(state.floor || 1, state.maxFloor || 1, state.minBasement || 0)
         : 1;
-      const spawnOpts = buildZombieSpawnOptions(state, state.lat, state.lng, true);
-      const nextWave = buildZombieWaveMobs(dg.wave, state.lat, state.lng, activeFloor, now, spawnOpts);
+      const room = clamp(36 - aliveCnt, 16, 28);
+      const spawnOpts = buildZombieSpawnOptions(state, site, site.lng, true, room);
+      const nextWave = buildZombieWaveMobs(dg.wave, site.lat, site.lng, activeFloor, now, spawnOpts);
       nextWave.forEach((m) => { m.isZombieHordeMob = false; m.isRandomZombieMob = true; });
       assignIndoorMobFloors(nextWave, state, { preserveAssignedFloors: true });
       state.dungeonEnemies.push(...nextWave);
-      ctx.showToast?.(`區域清剿第 ${dg.wave} 波來襲（合作進度 ${dg.sharedKills}/${clearGoal}）`, 2000);
+      ctx.showToast?.(`區域清剿第 ${dg.wave} 波大屍潮（+${nextWave.length} 隻）逼近中（進度 ${dg.sharedKills}/${clearGoal}）`, 2200);
     }
+  } else {
+    v9Scene.randomZombieNextWaveAt = 0;
   }
 }
 
@@ -1680,7 +1803,7 @@ function stepExtractionParkMode(state, now) {
     }
   }
 
-  const maxAliveMobs = 5 + Math.min(4, extraMembers);
+  const maxAliveMobs = 8 + Math.min(4, extraMembers);
   if (now >= (state.forcedShieldUntil || 0) && now >= v9Scene.extractionNextAmbushAt) {
     v9Scene.extractionNextAmbushAt = now + (isTest ? 16000 : 18000) + Math.random() * 14000;
     const roll = Math.random();
@@ -1689,23 +1812,27 @@ function stepExtractionParkMode(state, now) {
     if (!hasVeh && roll < (cyc.isHard ? 0.38 : 0.28)) {
       const vehPool = cyc.isHard ? ["heli", "ifv", "tank", "apc"] : ["humvee", "pickup", "ugv", "apc"];
       const vKind = vehPool[Math.floor(Math.random() * vehPool.length)];
-      spawnArmoredVehicle(vKind, state.lat, state.lng, state.heading || 0, vKind === "heli" ? 38 : (cyc.isHard ? 30 : 26), { isExtractionPatrol: true, isTestEntity: isTest, teamCount });
+      const vAnchor = (!isTest && site) ? sampleDungeonAreaPoint(site, state.lat, state.lng, state.lat, state.lng, 38) : { lat: state.lat, lng: state.lng };
+      spawnArmoredVehicle(vKind, vAnchor.lat, vAnchor.lng, Math.random() * 360, vKind === "heli" ? 28 : 16, { isExtractionPatrol: true, isTestEntity: isTest, teamCount });
     } else if (aliveMobs < maxAliveMobs) {
       const extRange = cyc.isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
       const pool = cyc.isHard
         ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
         : ["grunt", "rusher", "drone", "wardog", "bomber", "flanker", "berserker", "medic", "shield"];
-      const spawnCnt = Math.min(maxAliveMobs - aliveMobs, 1 + Math.floor(Math.random() * 2) + (teamCount >= 3 ? 1 : 0));
+      const spawnCnt = Math.min(maxAliveMobs - aliveMobs, 2 + Math.floor(Math.random() * 3) + (teamCount >= 3 ? 1 : 0));
+      const sqAnchor = (!isTest && site)
+        ? sampleDungeonAreaPoint(site, state.lat, state.lng, state.lat, state.lng, 30)
+        : { lat: state.lat, lng: state.lng };
       const newlySpawned = [];
       for (let i = 0; i < spawnCnt; i++) {
         const k = pool[Math.floor(Math.random() * pool.length)];
-        const mob = createMobFromArchetype(k, state.lat, state.lng, extRange, teamMult, activeFloor, now, 200 + i);
+        const mob = createMobFromArchetype(k, sqAnchor.lat, sqAnchor.lng, extRange, teamMult, activeFloor, now, 200 + i);
         mob.isExtractionMob = true;
         newlySpawned.push(mob);
       }
       assignIndoorMobFloors(newlySpawned, state);
       state.dungeonEnemies.push(...newlySpawned);
-      ctx.showToast?.(cyc.isHard ? "[警告] 困難精銳巡邏隊來襲" : "[警告] 公園巡邏敵軍接近中", 2000);
+      ctx.showToast?.(cyc.isHard ? "[警告] 困難精銳巡邏隊於公園內集結巡邏" : "[警告] 公園巡邏敵軍於據點範圍現蹤", 2000);
     }
   }
 }
