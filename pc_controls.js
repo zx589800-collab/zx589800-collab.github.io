@@ -436,7 +436,7 @@ function renderPcWheelOverlay(st) {
   }
   const items = getWheelItems(mode);
   const sel = st.pcWheelSelectedIdx;
-  const title = mode === "throwable" ? "投擲物輪盤 [E]" : "戰術補給輪盤 [Q]";
+  const title = mode === "throwable" ? "投擲物輪盤 [Q]" : "道具補給輪盤 [E]";
   const ringR = 116;
   const nodesHtml = items.map((it, idx) => {
     const angle = (idx / items.length) * Math.PI * 2 - Math.PI / 2;
@@ -471,6 +471,10 @@ function renderPcWheelOverlay(st) {
 
 function openPcWheel(st, mode) {
   if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
+  if (mode === "throwable" && st.pcVehicleKind) {
+    deps?.showToast?.("載具駕駛中無法使用投擲物，僅可使用 [E] 道具補給", 1700);
+    return;
+  }
   if (st.pcWheelMode === mode) return;
   st.pcWheelMode = mode;
   st.pcWheelSelectedIdx = -1;
@@ -526,6 +530,10 @@ function confirmPcWheelSelection(st) {
     if (chosen.id === "gasFilter") deps?.useGasFilter?.();
     else deps?.useSupplyItem?.(chosen.id);
   } else if (mode === "throwable") {
+    if (st.pcVehicleKind) {
+      deps?.showToast?.("載具駕駛中無法使用投擲物，僅可使用 [E] 道具補給", 1700);
+      return true;
+    }
     if (chosen.id === "cancel") deps?.cancelThrowable?.();
     else deps?.equipThrowable?.(chosen.id);
   }
@@ -721,15 +729,15 @@ export function initPcControls(injectedDeps) {
       ev.preventDefault();
     }
 
-    // 按住 Q／E 開啟戰術輪盤（不跳滑鼠，以滑鼠位移選向）
+    // 按住 Q（投擲物）／按住 E（道具補給）開啟戰術輪盤（不跳滑鼠，以滑鼠位移選向）
     if (code === "KeyQ" && !ev.repeat) {
       ev.preventDefault();
-      openPcWheel(st, "supply");
+      openPcWheel(st, "throwable");
       return;
     }
     if (code === "KeyE" && !ev.repeat) {
       ev.preventDefault();
-      openPcWheel(st, "throwable");
+      openPcWheel(st, "supply");
       return;
     }
 
@@ -821,7 +829,7 @@ export function initPcControls(injectedDeps) {
     keysDown.delete(code);
     const st = deps?.getState?.();
     if (!st || st.platform !== "pc") return;
-    if ((code === "KeyQ" && st.pcWheelMode === "supply") || (code === "KeyE" && st.pcWheelMode === "throwable")) {
+    if ((code === "KeyQ" && st.pcWheelMode === "throwable") || (code === "KeyE" && st.pcWheelMode === "supply")) {
       closePcWheel(st);
     }
   });
@@ -1030,6 +1038,10 @@ export function stepPcControls(now, dt) {
         const pv = st.pcParkedVehicle;
         const meta = getPcVehicleMeta(pv.kind);
         st.pcVehicleKind = pv.kind;
+        st.heldThrowable = null;
+        st.fragEquipped = false;
+        st.riotActive = false;
+        if (st.pcWheelMode === "throwable") closePcWheel(st);
         st.pcVehicleHp = pv.hp || meta?.hp || 400;
         st.pcVehicleMaxHp = pv.maxHp || meta?.hp || 400;
         st.pcVehicleArmor = pv.armor || 0;
@@ -1274,12 +1286,19 @@ export function stepPcControls(now, dt) {
       const cosLat = Math.max(0.2, Math.cos((st.lat * Math.PI) / 180));
       const nextLat = st.lat + northM / METERS_PER_DEG_LAT;
       const nextLng = st.lng + eastM / (METERS_PER_DEG_LAT * cosLat);
-      const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0);
+      const vehRadiusM = isHeli ? 3.2 : 2.1;
+      const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0, vehRadiusM);
       st.lat = col.lat;
       st.lng = col.lng;
-      if (col.collided && !isHeli) {
-        st.pcVehicleVelMps *= 0.25;
-        actualSpeedMps = Math.abs(st.pcVehicleVelMps);
+      if (col.collided) {
+        if (isHeli) {
+          st.pcVehicleVelMps *= 0.15;
+          st.pcVehicleVelRightMps *= 0.15;
+          actualSpeedMps = Math.hypot(st.pcVehicleVelMps, st.pcVehicleVelRightMps);
+        } else {
+          st.pcVehicleVelMps *= 0.18;
+          actualSpeedMps = Math.abs(st.pcVehicleVelMps);
+        }
       }
 
       if (now - lastPosSaveMs >= 3000) {
@@ -1377,7 +1396,7 @@ export function stepPcControls(now, dt) {
     const nextLat = st.lat + northM / METERS_PER_DEG_LAT;
     const nextLng = st.lng + eastM / (METERS_PER_DEG_LAT * cosLat);
 
-    const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0);
+    const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0, 0.75);
     st.lat = col.lat;
     st.lng = col.lng;
     st.speedKmh = Number((footSpeed * 3.6).toFixed(1));
