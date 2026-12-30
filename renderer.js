@@ -658,16 +658,22 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
             ? projectEntityBox3D(state, mLat, mLng, floorDiff, 0.85 * sizeBoost, 1.15, viewW, ch, 22, 150, 20, 120, 0, elevDiffM)
             : projectEntityBox3D(state, mLat, mLng, floorDiff, 1.84 * bossMult * sizeBoost, 0.54, viewW, ch, 18, 160, 24, 240, 0, elevDiffM)));
 
+      const pcMyEyeAlt = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55);
+      const mobWallBlocked = Boolean(
+        state.platform === "pc" && !isDrone
+        && isLineOfSightBlockedByBuilding3D(state.lat, state.lng, pcMyEyeAlt, mLat, mLng, isNest ? 1.6 : 1.25)
+      );
+
       if (box3d) {
         if (!box3d.visible) return;
-        list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, floorDiff, elevDiffM, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked: false, dead: false });
+        list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, floorDiff, elevDiffM, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked: mobWallBlocked, dead: false });
         return;
       }
       if (!p.visible) return;
       const sc = clamp(15 / Math.max(p.dist, 2), 0.14, 1.05) * Math.min(zoom, 2.4) * bossMult;
       const w = clamp((isNest ? 115 : (isDrone || isLow ? 76 : 82)) * sc * sizeBoost, isNest ? 36 : 18, isNest ? 190 : 132);
       const h = clamp((isNest ? 132 : (isDrone || isLow ? 56 : 104)) * sc * sizeBoost, isNest ? 44 : 20, isNest ? 220 : 152);
-      list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, floorDiff, elevDiffM, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked: false, dead: false });
+      list.push({ raw: mob, isMob: true, isVehicle: false, isTest: false, isAlly: false, ...p, floorDiff, elevDiffM, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked: mobWallBlocked, dead: false });
     });
   }
 
@@ -688,17 +694,22 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee" || veh.kind === "pickup");
       const vehH = (veh.isTank ? 2.15 : (isHeli ? 2.3 : (isUgv ? 0.95 : (isHumvee ? 1.85 : 1.95)))) * sizeBoost;
       const altY = isHeli ? (Number(veh.altitudeM) || 14) : 0;
+      const pcMyEyeAlt = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55);
+      const vehWallBlocked = Boolean(
+        state.platform === "pc"
+        && isLineOfSightBlockedByBuilding3D(state.lat, state.lng, pcMyEyeAlt, vLat, vLng, altY + 1.4)
+      );
       const box3d = projectEntityBox3D(state, vLat, vLng, floorDiff, vehH, isHeli ? 1.75 : (isHumvee ? 1.38 : 1.55), viewW, ch, 30, 260, 22, 190, altY, elevDiffM);
       if (box3d) {
         if (!box3d.visible) return;
-        list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, floorDiff: 0, elevDiffM, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked: false, dead: false });
+        list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, floorDiff: 0, elevDiffM, sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true, aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked: vehWallBlocked, dead: false });
         return;
       }
       if (!p.visible) return;
       const sc = clamp(18 / Math.max(p.dist, 3), 0.16, 1.15) * Math.min(zoom, 2.4) * (veh.isTank ? 1.25 : 1.05);
       const w = clamp(128 * sc * sizeBoost, 26, 195);
       const h = clamp(96 * sc * sizeBoost, 20, 146);
-      list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, floorDiff: 0, elevDiffM, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked: false, dead: false });
+      list.push({ raw: veh, isMob: false, isVehicle: true, isTest: false, isAlly: false, ...p, floorDiff: 0, elevDiffM, sx: p.sx, sy: p.sy, w, h, aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked: vehWallBlocked, dead: false });
     });
   }
 
@@ -740,10 +751,10 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     const mult = isAlly ? 1 : sizeBoost;
     const cqbCloseRange = Boolean(state.platform !== "pc" && !isTest && !isAlly && p.dist <= CQB_CLOSE_RANGE_M);
     const pcPlayerWallBlocked = Boolean(
-      state.platform === "pc" && !isTest && !isAlly && !raw.pcVehicleKind
+      state.platform === "pc" && !isTest && !isAlly
       && isLineOfSightBlockedByBuilding3D(
-        state.lat, state.lng, Math.max(0, Number(state.altitudeM || 0)) + 1.5,
-        lat, lng, Math.max(0, Number(raw.altitudeM || 0)) + 1.35
+        state.lat, state.lng, Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55),
+        lat, lng, Math.max(0, Number(raw.altitudeM || 0)) + (raw.pcVehicleKind ? 1.65 : 1.35)
       )
     );
     const isIndoorCandidate = Boolean(aiActive && isIndoor && !isTest && ((floorDiff === 0 && p.dist <= indoorMaxRange) || allowCrossFloorVisual));
@@ -1934,12 +1945,13 @@ export function renderArFrame({
           const mobTheme = getFloorColorTheme(fd, true);
           const mobBehindWall = Boolean(
             state.platform === "pc" && !mob.isFlying
-            && isLineOfSightBlockedByBuilding3D(
-              state.lat, state.lng, Math.max(0, Number(state.altitudeM || 0)) + 1.5,
+            && (t.wallBlocked || isLineOfSightBlockedByBuilding3D(
+              state.lat, state.lng, Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55),
               mob.dispLat ?? mob.lat, mob.dispLng ?? mob.lng, 1.35
-            )
+            ))
           );
-          ctx.globalAlpha = mobBehindWall ? 0.42 : mobTheme.alpha;
+          if (mobBehindWall) return;
+          ctx.globalAlpha = mobTheme.alpha;
 
           const isStunned = now < (mob.stunUntil || 0);
           const isCharging = Boolean(mob.chargeEndAt && now < mob.chargeEndAt);
@@ -2743,98 +2755,6 @@ export function renderArFrame({
             ctx.stroke();
           }
         }
-
-        // 3) 底部載具雙行狀態與武裝彈藥列（全載具統一顯示彈匣容量 curMag/maxMag＋備彈＋即時裝填進度條）
-        const vMags = ensurePcVehicleMags(state, state.pcVehicleKind);
-        const vehReloading = Boolean(state.pcVehicleReloadUntil && now < state.pcVehicleReloadUntil);
-        const reloadWeapId = state.pcVehicleReloadWeaponId || "";
-        const reloadRemMs = vehReloading ? Math.max(0, state.pcVehicleReloadUntil - now) : 0;
-
-        const weapTags = vWeaps.map((vw, idx) => {
-          const maxMag = Math.max(1, Number(vw.mag || 1));
-          const curMag = Math.max(0, Math.floor(Number(vMags[vw.id] ?? maxMag)));
-          const res = state.devTestMode
-            ? "∞"
-            : Math.max(0, Math.floor(Number(vw.ammoKey === "rockets" ? (state.rockets || 0) : (state.ammoReserve?.["762"] || 0))));
-          const isThisReloading = vehReloading && (!reloadWeapId || reloadWeapId === vw.id);
-          const ammoStr = isThisReloading
-            ? `裝填中 ${(reloadRemMs / 1000).toFixed(1)}s`
-            : `${curMag}/${maxMag} (備彈${res})`;
-          return {
-            active: idx === activeIdx,
-            reloading: isThisReloading,
-            empty: curMag <= 0 && !isThisReloading,
-            text: `[${idx + 1}] ${vw.name} · ${ammoStr}`,
-          };
-        });
-
-        const vMeta = getPcVehicleMeta(state.pcVehicleKind);
-        const maxKmh = vMeta ? Math.round((vMeta.maxSpeedMps || 20) * 3.6) : 90;
-        const curVel = Number(state.pcVehicleVelMps || 0);
-        const gearTag = isHeli
-          ? "AIR"
-          : (curVel > 0.4 ? "D" : (curVel < -0.4 ? "R" : "N"));
-
-        const vBarW = Math.min(580, eyeClipW * 0.84);
-        const vBarH = 48;
-        const vBarX = (eyeClipW - vBarW) * 0.5;
-        const vBarY = ch - 122;
-
-        // 裝填中於載具列正上方顯示醒目進度條與倒數秒數
-        if (vehReloading) {
-          const rStart = Number(state.pcVehicleReloadStartAt || (state.pcVehicleReloadUntil - 2500));
-          const rTot = Math.max(300, state.pcVehicleReloadUntil - rStart);
-          const rProg = clamp((now - rStart) / rTot, 0, 1);
-          const rW = Math.min(260, vBarW * 0.52);
-          const rH = 22;
-          const rX = (eyeClipW - rW) * 0.5;
-          const rY = vBarY - 30;
-          const rWeap = vWeaps.find((w) => w.id === reloadWeapId) || vWeaps[activeIdx];
-          ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
-          ctx.fillRect(rX, rY, rW, rH);
-          ctx.fillStyle = "rgba(245, 158, 11, 0.85)";
-          ctx.fillRect(rX + 2, rY + rH - 5, (rW - 4) * rProg, 3);
-          ctx.strokeStyle = "rgba(251, 191, 36, 0.75)";
-          ctx.lineWidth = 1;
-          ctx.strokeRect(rX, rY, rW, rH);
-          ctx.font = "bold 11px ui-monospace, SFMono-Regular, monospace";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillStyle = "#fde68a";
-          ctx.fillText(`${rWeap?.name || "車載武裝"} 裝填中 ${(reloadRemMs / 1000).toFixed(1)}s`, eyeClipW * 0.5, rY + 9);
-        }
-
-        ctx.fillStyle = "rgba(7, 13, 24, 0.84)";
-        ctx.fillRect(vBarX, vBarY, vBarW, vBarH);
-        ctx.strokeStyle = isHeli ? "rgba(56, 189, 248, 0.62)" : "rgba(46, 242, 184, 0.52)";
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(vBarX, vBarY, vBarW, vBarH);
-
-        ctx.font = "bold 11.5px ui-monospace, SFMono-Regular, monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const camTag = isFirst ? "車內砲手視角" : "第三人稱視角";
-        const heliCtrl = isHeli ? ` · ALT ${Math.round(state.altitudeM || 0)}m (Space升/Ctrl降)` : " · Space手煞";
-        const hpStr = `HP ${Math.round(state.pcVehicleHp || 0)}/${Math.round(state.pcVehicleMaxHp || 0)} · 外甲 ${Math.round(state.pcVehicleArmor || 0)}`;
-        ctx.fillStyle = "#cbd5e1";
-        ctx.fillText(
-          `${state.pcVehicleKind.toUpperCase()} · ${hpStr} · [${gearTag}] ${Math.round(state.speedKmh || 0)}/${maxKmh} km/h${heliCtrl} · [C] ${camTag} · [R] 裝填 · [F] 下車`,
-          eyeClipW * 0.5,
-          vBarY + 14
-        );
-
-        // 第二行：各車載武裝與即時彈藥餘量
-        const slotW = vBarW / Math.max(1, weapTags.length);
-        weapTags.forEach((wt, idx) => {
-          const sx = vBarX + slotW * idx;
-          if (wt.active) {
-            ctx.fillStyle = wt.reloading ? "rgba(245, 158, 11, 0.28)" : "rgba(56, 189, 248, 0.22)";
-            ctx.fillRect(sx + 4, vBarY + 25, slotW - 8, 19);
-          }
-          ctx.font = wt.active ? "800 11.5px ui-monospace, SFMono-Regular, monospace" : "700 11px ui-monospace, SFMono-Regular, monospace";
-          ctx.fillStyle = wt.reloading ? "#fbbf24" : (wt.empty ? "#f87171" : (wt.active ? "#fde047" : "#94a3b8"));
-          ctx.fillText(wt.text, sx + slotW * 0.5, vBarY + 35);
-        });
         ctx.restore();
       }
 
