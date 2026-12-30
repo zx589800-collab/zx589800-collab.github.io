@@ -1200,7 +1200,8 @@ export function updateHudDom() {
         $("hud-stamina-fill").classList.toggle("is-low", exhausted || staVal < 25);
       }
       if ($("hud-stamina-num")) {
-        $("hud-stamina-num").textContent = exhausted ? `恢復中 ${staVal}%` : `${staVal}%`;
+        const stanceTag = state.isJumping ? " 跳" : (state.isCrouching ? " 蹲" : "");
+        $("hud-stamina-num").textContent = exhausted ? `恢復中 ${staVal}%` : `${staVal}%${stanceTag}`;
       }
     }
   }
