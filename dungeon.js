@@ -7,6 +7,7 @@
 // ==========================================================
 import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng, addPlatformRankStats } from "./utils.js?v=12.0";
 import { isPointInsideAnyBuilding } from "./buildings.js?v=12.0";
+import { isPointInsidePcBuilding3D, pushOutOfPcBuildings3D } from "./pc_world_3d.js?v=12.0";
 import {
   FALLBACK_PARKS, isPointInPolygon, getDistanceToLargeParkBoundary,
   getOsmSites, getOsmStatus, getMilitaryZonesCount, isNearMilitaryZone,
@@ -455,6 +456,16 @@ function assignIndoorMobFloors(mobs, playerState, opts = null) {
       m.spawnFloor = 1;
       m.floorTransitionDir = "";
       m.floorTransitionUntil = 0;
+      if (!m.isFlying && !m.isNest && Number.isFinite(m.lat) && Number.isFinite(m.lng)
+        && isPointInsidePcBuilding3D(m.lat, m.lng, 0.9)) {
+        const pushed = pushOutOfPcBuildings3D(m.lat, m.lng, playerState.lat, playerState.lng);
+        if (pushed.pushed) {
+          m.lat = pushed.lat;
+          m.lng = pushed.lng;
+          m.dispLat = pushed.lat;
+          m.dispLng = pushed.lng;
+        }
+      }
     });
     return mobs;
   }
@@ -544,7 +555,7 @@ function findClearSlidePos(fromLat, fromLng, baseBear, stepM, checkBuilding) {
   const offsets = [45, -45, 90, -90, 135, -135, 180];
   for (let i = 0; i < offsets.length; i++) {
     const cand = offsetLatLng(fromLat, fromLng, stepM, normDeg(baseBear + offsets[i]));
-    if (!checkBuilding || !isPointInsideAnyBuilding(cand.lat, cand.lng)) {
+    if (!checkBuilding || (!isPointInsideAnyBuilding(cand.lat, cand.lng) && !isPointInsidePcBuilding3D(cand.lat, cand.lng, 0.75))) {
       return cand;
     }
   }
@@ -645,7 +656,6 @@ function stepMobAntiStuckAndFloorClimb(state, now, dt) {
       if (m._flankSlotAngle == null) {
         m._flankSlotAngle = ((i % 7) - 3) * 26;
       }
-      // 攻擊後短暫硬直留在原地，不再用 offsetLatLng(pLat, pLng, MELEE_HOLD_DIST_M) 跟著玩家一起滑移
       if (now < (m._meleeRecoverUntil || 0) && m._lastStableLat != null) {
         m.lat = m._lastStableLat; m.lng = m._lastStableLng;
         m.dispLat = m._lastStableLat; m.dispLng = m._lastStableLng;
@@ -655,7 +665,13 @@ function stepMobAntiStuckAndFloorClimb(state, now, dt) {
     }
 
     const checkBldg = !isIndoor && !m.isFlying;
-    if (checkBldg && isPointInsideAnyBuilding(m.lat, m.lng)) {
+    if (checkBldg && isPointInsidePcBuilding3D(m.lat, m.lng, 0.75)) {
+      const pushed = pushOutOfPcBuildings3D(m.lat, m.lng, pLat, pLng);
+      if (pushed.pushed) {
+        m.lat = pushed.lat; m.lng = pushed.lng;
+        m.dispLat = pushed.lat; m.dispLng = pushed.lng;
+      }
+    } else if (checkBldg && isPointInsideAnyBuilding(m.lat, m.lng)) {
       const toPlayer = bearingDeg(m.lat, m.lng, pLat, pLng);
       const slid = findClearSlidePos(m.lat, m.lng, toPlayer, 3.2, true);
       m.lat = slid.lat; m.lng = slid.lng;
