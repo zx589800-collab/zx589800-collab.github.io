@@ -374,6 +374,8 @@ export const state = {
   guildWarState: null,
   platform: "mobile", altitudeM: 0,
   stamina: 100, staminaExhaustedUntil: 0,
+  isCrouching: false, crouchBlend: 0,
+  isJumping: false, jumpOffsetM: 0, jumpVelMps: 0, jumpLandDip: 0,
   pcCamMode: "first",
   pcVehicleKind: "", pcVehicleHp: 0, pcVehicleMaxHp: 0, pcVehicleArmor: 0, pcVehicleMaxArmor: 0,
   pcVehicleWeaponIdx: 0, pcHeliRocketMag: 4, pcVehicleFireCdUntil: 0,
