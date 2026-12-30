@@ -15,9 +15,9 @@ import {
   isAllyPlayer, initPartyUi, renderPartyModal,
 } from "./party.js?v=12.0";
 import {
-  initTacMap, openTacMap, closeTacMap, isTacMapOpen, showMapAlert, setDungeonMarkers, updateTacMap,
+  initTacMap, openTacMap, closeTacMap, toggleTranslucentTacMap, isTacMapOpen, showMapAlert, setDungeonMarkers, updateTacMap,
 } from "./map.js?v=12.0";
-import { refreshNearbyBuildings, getBuildingScanStatus, snapToNearestRoadOutsideBuildings } from "./buildings.js?v=12.0";
+import { refreshNearbyBuildings, getBuildingScanStatus, snapToNearestRoadOutsideBuildings, setBuildingsPcMode } from "./buildings.js?v=12.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M, INTERACT_RANGE_EXTRACT_M, DUNGEON_MODES,
   isSkirmishActive, isZombieHordeActive, getCurrentRandomZombieZone, getZombieZoneDoc,
@@ -51,7 +51,7 @@ import {
   attachExchangeListeners, detachExchangeListeners,
 } from "./shop.js?v=12.0";
 import { drawRadar, renderArFrame } from "./renderer.js?v=12.0";
-import { setVrRenderOptions } from "./scene3d.js?v=12.0";
+import { setVrRenderOptions, setPcRenderQuality } from "./scene3d.js?v=12.0";
 import {
   initGamepad, stepGamepad, resetSplitAim, triggerGamepadRumble,
 } from "./gamepad.js?v=12.0";
@@ -131,7 +131,7 @@ import {
   detectDefaultPlatform, PLATFORM_MODE_KEY, VEHICLE_BOARD_RANGE_M,
   initPcControls, stepPcControls, openPcVehicleModal, releasePcPointerLock, requestPcPointerLock,
   startPcVehicleBoarding, dismountPcVehicle, savePcLastAlivePos, loadPcLastAlivePos,
-  clearPcLastAlivePos, openPcSpawnMapModal,
+  clearPcLastAlivePos, openPcSpawnMapModal, applyPcUiPreferences,
 } from "./pc_controls.js?v=12.0";
 import {
   initTransitSystem, openTransitModal, openTaxiDestinationMapModal,
@@ -866,6 +866,11 @@ async function enterBattlefield(isGoogle = false) {
   }
 
   state.inGame = true;
+  const isPcSession = state.platform === "pc";
+  document.body.classList.toggle("pc-mode", isPcSession);
+  setBuildingsPcMode(isPcSession);
+  setPcRenderQuality(null, isPcSession);
+  if (isPcSession) applyPcUiPreferences();
   trackFunnelStep("battle_enter", { isGoogle: Boolean(isGoogle) });
   $("login-screen")?.classList.remove("active"); $("game-screen")?.classList.add("active");
   setupChenTesterPanel();
@@ -958,6 +963,9 @@ async function logoutToLobby(isKicked = false) {
   state.pcVehicleKind = ""; state.pcVehicleHp = 0; state.pcVehicleArmor = 0; state.altitudeM = 0;
   state.pcParkedVehicle = null; state.pcTaxi = null; state.pcBoarding = null; state.pcCamMode = "first";
   state.stamina = 100; state.staminaExhaustedUntil = 0;
+  document.body.classList.remove("pc-mode");
+  setBuildingsPcMode(false);
+  setPcRenderQuality(null, false);
   clearPcVirtualWorld3D();
   $("rz-prompt-wrap")?.classList.add("hidden");
   $("btn-join-random-zombie")?.classList.add("hidden");
@@ -1668,28 +1676,42 @@ function bindUiEvents() {
   on("btn-reload", "pointerdown", (e) => { e.preventDefault(); startReload(); });
   on("btn-scope", "pointerdown", (e) => { e.preventDefault(); cycleScopeZoom(); });
 
-  const riotBtn = $("btn-riot");
-  const startRiot = (e) => {
-    e?.preventDefault?.();
-    const now = nowMs();
-    if (isCustomRoomItemBanned(state, "riot")) {
-      showToast("此對戰房已禁用防爆盾", 1500);
+  const setRiotShieldHeld = (held) => {
+    if (held) {
+      const now = nowMs();
+      if (state.pcVehicleKind) {
+        showToast("載具駕駛中無法舉盾", 1300);
+        return;
+      }
+      if (isCustomRoomItemBanned(state, "riot")) {
+        showToast("此對戰房已禁用防爆盾", 1500);
+        return;
+      }
+      if (!state.hasRiotShield && !state.devTestMode) {
+        showToast("尚未解鎖防爆盾（可於榮譽積分商店購買）", 1600);
+        return;
+      }
+      if (now < state.riotBrokenUntil || state.riotHp <= 0) {
+        showToast(`防爆盾已破盾（剩 ${fmtMMSS(Math.max(0, state.riotBrokenUntil - now))} 後才回復）`, 1800);
+        return;
+      }
+      if (!state.riotActive) {
+        state.prevWeaponBeforeRiot = state.weaponIdx; state.weaponIdx = 2;
+        state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
+        startWeaponEquip(getSlotWeapon(2), false); syncDistanceWheelPanel();
+        state.riotActive = true; renderWeaponStrip(); advanceTutorialIf(2); updateHudDom();
+      }
       return;
     }
-    if (!state.hasRiotShield && !state.devTestMode) return;
-    if (now < state.riotBrokenUntil || state.riotHp <= 0) { showToast(`防爆盾已破盾（剩 ${fmtMMSS(Math.max(0, state.riotBrokenUntil - now))} 後才回復）`, 1800); return; }
-    if (!state.riotActive) {
-      state.prevWeaponBeforeRiot = state.weaponIdx; state.weaponIdx = 2;
-      state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
-      startWeaponEquip(getSlotWeapon(2), false); syncDistanceWheelPanel();
-      state.riotActive = true; renderWeaponStrip(); advanceTutorialIf(2); updateHudDom();
-    }
-  };
-  const endRiot = () => {
     if (!state.riotActive) return;
     state.riotActive = false; state.weaponIdx = state.prevWeaponBeforeRiot;
     startWeaponEquip(getCurrentWeapon(), false); syncDistanceWheelPanel(); renderWeaponStrip(); updateHudDom();
   };
+  window.__setRiotShieldHeldV12 = setRiotShieldHeld;
+
+  const riotBtn = $("btn-riot");
+  const startRiot = (e) => { e?.preventDefault?.(); setRiotShieldHeld(true); };
+  const endRiot = () => setRiotShieldHeld(false);
   riotBtn?.addEventListener("contextmenu", (e) => e.preventDefault());
   riotBtn?.addEventListener("pointerdown", startRiot); riotBtn?.addEventListener("pointerup", endRiot);
   riotBtn?.addEventListener("pointercancel", endRiot); riotBtn?.addEventListener("pointerleave", endRiot);
@@ -2001,7 +2023,9 @@ async function boot() {
     },
     openBagModal: () => openBagModal("bag"),
     openMapModal: () => { if (isTacMapOpen()) closeTacMap(); else { syncDungeonMapPins(); openTacMap(); } },
+    toggleQuickMap: () => { syncDungeonMapPins(); toggleTranslucentTacMap(); },
     closeMapModal: () => { if (isTacMapOpen()) closeTacMap(); },
+    setRiotHeld: (held) => { window.__setRiotShieldHeldV12?.(Boolean(held)); },
     openTransitModal: (tab) => openTransitModal(tab || "taxi"),
     openTaxiMapPicker: () => openTaxiDestinationMapModal(),
     openGuildModal: () => openGuildModal(),
