@@ -64,7 +64,7 @@ import {
   captureAcLedger, verifyAntiTamperIntegrity, getAcLockState, setActiveGeoCell,
 } from "./world_spawner.js?v=12.0";
 import {
-  getLauncherBallisticProfile, spawnExplosion3D,
+  getLauncherBallisticProfile, spawnExplosion3D, spawnVehicleTracer3D,
 } from "./projectiles_3d.js?v=12.0";
 import {
   isGuildWarActive, getGuildWarShootableObjects, damageGuildWarObject,
@@ -1169,8 +1169,15 @@ function firePcVehicleWeapon(now) {
   const rad = Math.sqrt(Math.random()) * spreadPx;
   const aimX = chPos.x + Math.cos(ang) * rad;
   const aimY = chPos.y + Math.sin(ang) * rad;
-  const mzX = cw * 0.72;
-  const mzY = ch * 0.78;
+  // 載具開火曳光彈起點對齊載具真實機鼻／砲塔軸線（徹底移除原本右下角手持步槍起點 cw*0.72, ch*0.78）
+  const isThirdCam = state.pcCamMode === "third";
+  const isHeliVeh = state.pcVehicleKind === "heli";
+  const mzX = isThirdCam
+    ? chPos.x
+    : (vw.id === "tank_coax" ? chPos.x + cw * 0.022 : chPos.x);
+  const mzY = isThirdCam
+    ? (isHeliVeh ? ch * 0.56 : ch * 0.62)
+    : ch * 0.87;
 
   let bestHit = null;
   for (const t of projected) {
@@ -1181,6 +1188,11 @@ function firePcVehicleWeapon(now) {
       if (!bestHit || t.dist < bestHit.dist) bestHit = t;
     }
   }
+
+  const vehMuzzleFwdM = isHeliVeh ? 3.2 : 2.6;
+  const vehMuzzlePos = offsetLatLng(state.lat, state.lng, vehMuzzleFwdM, aim.effHeading);
+  const vehMuzzleAltM = Math.max(0, Number(state.altitudeM || 0)) + (isHeliVeh ? 0.45 : 1.95);
+  const pitchRad = clamp(Number(state.pitch || 0), -70, 70) * (Math.PI / 180);
 
   if (!bestHit) {
     if (isGuildWarActive(state)) {
@@ -1199,12 +1211,14 @@ function firePcVehicleWeapon(now) {
         const gwRes = damageGuildWarObject(bestGw, vw.dmg, false, now);
         if (gwRes?.hit) {
           playTone(gwRes.destroyed ? "explosion" : "armor_hit");
-          state.tracers.push({ x1: mzX, y1: mzY, x2: chPos.x, y2: chPos.y, dropPx: 0, color: "#fb923c", label: `${bestGw.name || "工事"} -${gwRes.dmg}`, endMs: now + 220 });
+          state.tracers.push({ x1: mzX, y1: mzY, x2: chPos.x, y2: chPos.y, dropPx: 0, color: "#fb923c", label: `${bestGw.name || "工事"} -${gwRes.dmg}`, skipLine: true, endMs: now + 220 });
         }
       }
     }
-    state.tracers.push({ x1: mzX, y1: mzY, x2: aimX, y2: aimY, dropPx: 0, color: "#fde047", label: "", endMs: now + 150 });
-    const missPt = offsetLatLng(state.lat, state.lng, Math.min(vw.range, 140), aim.effHeading);
+    const missDistM = Math.min(vw.range, 130);
+    const missPt = offsetLatLng(state.lat, state.lng, missDistM, aim.effHeading);
+    const missAltM = Math.max(0.25, vehMuzzleAltM + Math.tan(pitchRad) * missDistM);
+    spawnVehicleTracer3D(state, vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, missPt.lat, missPt.lng, missAltM, 0xfef08a);
     state.lastFireToLat = Number(missPt.lat.toFixed(6));
     state.lastFireToLng = Number(missPt.lng.toFixed(6));
     state.lastFireToFloor = myFloor;
@@ -1214,6 +1228,10 @@ function firePcVehicleWeapon(now) {
     const dmg = vw.dmg;
     const tLat = bestHit.raw.dispLat ?? bestHit.raw.lat;
     const tLng = bestHit.raw.dispLng ?? bestHit.raw.lng;
+    const tAltM = Math.max(0.4, Number(bestHit.raw.altitudeM || 0) + (bestHit.isVehicle ? 1.5 : 1.1));
+    if (Number.isFinite(tLat) && Number.isFinite(tLng)) {
+      spawnVehicleTracer3D(state, vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, tLat, tLng, tAltM, 0xfde047);
+    }
     state.lastFireToLat = Number.isFinite(tLat) ? Number(tLat.toFixed(6)) : null;
     state.lastFireToLng = Number.isFinite(tLng) ? Number(tLng.toFixed(6)) : null;
     state.lastFireToFloor = myFloor;
@@ -1224,7 +1242,7 @@ function firePcVehicleWeapon(now) {
       const res = damageArmoredVehicle(veh, Math.max(1, Math.round(dmg * 0.9)), true, now);
       if (res?.hit) {
         playTone(res.destroyed ? "kill" : (res.armored ? "armor_hit" : "hit_enemy"));
-        state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: res.armored ? "#38bdf8" : "#fb923c", label: `載具 -${res.effDmg}`, endMs: now + 230 });
+        state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: res.armored ? "#38bdf8" : "#fb923c", label: `載具 -${res.effDmg}`, skipLine: true, endMs: now + 230 });
         if (res.destroyed && !veh.isTestEntity) {
           state.kills += 1;
           addPlatformRankStats(state, 0, 1);
@@ -1240,7 +1258,7 @@ function firePcVehicleWeapon(now) {
       }
       mob.hp = Math.max(0, mob.hp - eff);
       playTone(mob.hp <= 0 ? "kill" : "hit_enemy");
-      state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: "#facc15", label: `-${eff}`, endMs: now + 230 });
+      state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: "#facc15", label: `-${eff}`, skipLine: true, endMs: now + 230 });
       if (mob.isNest) recordFixedNestHit(db, fb, state, mob, eff);
       if (mob.hp <= 0 && !state.dungeon?.site?.isTest && !mob.isSkirmishMob && !mob.isZombieHordeMob) {
         state.kills += 1;
@@ -1256,7 +1274,7 @@ function firePcVehicleWeapon(now) {
       const tgt = bestHit.raw;
       tgt.hp = Math.max(0, tgt.hp - dmg);
       playTone(tgt.hp <= 0 ? "kill" : "hit_enemy");
-      state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: "#2ef2b8", label: `-${dmg}`, endMs: now + 230 });
+      state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: "#2ef2b8", label: `-${dmg}`, skipLine: true, endMs: now + 230 });
       if (tgt.hp <= 0 && !tgt._resetting) {
         tgt._resetting = true;
         setTimeout(() => { tgt.hp = 100; tgt._resetting = false; }, 2000);
@@ -1266,7 +1284,7 @@ function firePcVehicleWeapon(now) {
         const platMult = bestHit.raw.platform !== "pc" ? 0.70 : 1.0; // PC 對手機 -30%
         const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT * platMult));
         playTone("hit_enemy");
-        state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: "#ff4d5e", label: `-${pvpDmg}`, endMs: now + 230 });
+        state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: "#ff4d5e", label: `-${pvpDmg}`, skipLine: true, endMs: now + 230 });
         if (!inCustomRoom) {
           state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
         }
