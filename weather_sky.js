@@ -4,7 +4,7 @@
 // 2. 程式化天空漸層貼圖（晨／晝／昏／夜＋晴／陰／雨／雷／霧），搭配與地平線同色之 FogExp2 遠景薄霧，營造立體城市氛圍
 // 3. 斷網時自動依目標經度推算當地太陽時角與晝夜，確保零報錯降級
 // ==========================================================
-import { THREE, isScene3DReady, getScene3D } from "./scene3d.js?v=12.0";
+import { THREE, isScene3DReady, getScene3D, getPcQualityPreset } from "./scene3d.js?v=12.0";
 import { clamp } from "./utils.js?v=12.0";
 
 const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -224,12 +224,36 @@ export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
 
   fogColorObj.setHex(spec.fog);
   if (w.lightningFlash > 0.1) fogColorObj.lerp(flashColor, w.lightningFlash * 0.55);
-  const fogDensity = w.kind === "fog" ? 0.0082 : (w.kind === "rain" || w.kind === "storm" ? 0.0052 : (w.phase === "night" ? 0.0038 : 0.0031));
+  const preset = getPcQualityPreset();
+  const baseDens = Number(preset?.fogBaseDensity || 0.0036);
+  const weatherMult = w.kind === "fog" ? 2.1 : (w.kind === "rain" || w.kind === "storm" ? 1.42 : (w.phase === "night" ? 1.15 : 1.0));
+  const fogDensity = baseDens * weatherMult;
   if (!worldScene.fog || !(worldScene.fog instanceof THREE.FogExp2)) {
     worldScene.fog = new THREE.FogExp2(fogColorObj.getHex(), fogDensity);
   } else {
     worldScene.fog.color.copy(fogColorObj);
     worldScene.fog.density = fogDensity;
+  }
+
+  // 同步柔和黃昏／日間／夜間方向光色溫與入射角（營造低多邊形戰術陰影質感）
+  const { worldKeyLight, worldHemiLight } = getScene3D();
+  if (worldKeyLight) {
+    if (w.phase === "night") {
+      worldKeyLight.color.setHex(0x8bb4e8);
+      worldKeyLight.intensity = 0.65;
+      worldKeyLight.position.set(-45, 72, -32);
+    } else if (w.phase === "dusk" || w.phase === "dawn") {
+      worldKeyLight.color.setHex(0xffc994);
+      worldKeyLight.intensity = 1.32;
+      worldKeyLight.position.set(w.phase === "dusk" ? -68 : 68, 42, 34);
+    } else {
+      worldKeyLight.color.setHex(0xfff6e8);
+      worldKeyLight.intensity = w.kind === "cloudy" || w.kind === "rain" ? 1.02 : 1.38;
+      worldKeyLight.position.set(52, 82, 42);
+    }
+  }
+  if (worldHemiLight) {
+    worldHemiLight.intensity = w.phase === "night" ? 0.58 : (w.phase === "dusk" ? 1.02 : 1.24);
   }
 }
 
