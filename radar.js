@@ -1,5 +1,5 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 戰術圓形雷達、自訂房位面隔離與邊界圈、喪屍毒霧區顯示、異層灰黑／灰紅、OSM 圖磚快取與物理拋射計算 (radar.js)
+// GLOBAL AR HUNT V12 - 戰術圓形雷達、自訂房位面隔離與邊界圈、喪屍毒霧區顯示、異層灰黑／灰紅、OSM 圖磚快取與物理拋射計算 (radar.js)
 // 1. 全版本對齊 V11.5，THROW_META 與發射器圖示全面改為語意像素鍵 (px:*)，零 Emoji 與零外部遊戲名稱
 // 2. 喪屍副本邊界圈依重度／輕度感染區自動著色（出界仍維持紅框警示），同步強化 GPS 與實體座標有限性防呆
 // 3. 完整保留自訂對戰房位面隔離與邊界圈、FFA/TDM 敵我切換、室內異層灰黑／灰紅置底、OSM 圖磚／建物樓層與完整物理拋射演算法
@@ -228,7 +228,7 @@ function getRadarTileImage(z, x, y) {
   return img;
 }
 
-function getOrBakeRadarBgCache(lat, lng, R, compact) {
+function getOrBakeRadarBgCache(lat, lng, R, compact, dpr = 1) {
   const slot = compact ? 1 : 0;
   let cache = radarBgCaches[slot];
   const buildings = getCachedBuildings();
@@ -236,6 +236,7 @@ function getOrBakeRadarBgCache(lat, lng, R, compact) {
   const bFirst = bLen > 0 ? buildings[0] : null;
   const half = Math.ceil(R * 1.15);
   const size = half * 2;
+  const safeDpr = clamp(Number(dpr) || 1, 1, 2);
 
   const movedM = cache && Number.isFinite(cache.lat) && Number.isFinite(cache.lng)
     ? distMeters(cache.lat, cache.lng, lat, lng)
@@ -243,6 +244,7 @@ function getOrBakeRadarBgCache(lat, lng, R, compact) {
 
   const needBake = !cache
     || cache.size !== size
+    || Math.abs((cache.dpr || 1) - safeDpr) > 0.05
     || movedM > 2.2
     || cache.tileRev !== radarTileRev
     || cache.bLen !== bLen
@@ -257,6 +259,7 @@ function getOrBakeRadarBgCache(lat, lng, R, compact) {
       ctx: cvs.getContext("2d"),
       size: 0,
       half: 0,
+      dpr: 1,
       lat: NaN,
       lng: NaN,
       tileRev: -1,
@@ -267,15 +270,17 @@ function getOrBakeRadarBgCache(lat, lng, R, compact) {
     radarBgCaches[slot] = cache;
   }
 
-  if (cache.size !== size) {
-    cache.canvas.width = size;
-    cache.canvas.height = size;
+  const physSize = Math.max(64, Math.round(size * safeDpr));
+  if (cache.canvas.width !== physSize || cache.canvas.height !== physSize || cache.size !== size) {
+    cache.canvas.width = physSize;
+    cache.canvas.height = physSize;
     cache.size = size;
     cache.half = half;
+    cache.dpr = safeDpr;
   }
 
   const bctx = cache.ctx;
-  bctx.setTransform(1, 0, 0, 1, 0, 0);
+  bctx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
   bctx.clearRect(0, 0, size, size);
 
   // 1) 北向固定繪製 3x3 OSM 街道圖磚至離屏快取
@@ -364,9 +369,9 @@ function getOrBakeRadarBgCache(lat, lng, R, compact) {
 }
 
 // ── 單次 GPU 貼圖繪製旋轉底圖與水平正立樓層標記（轉向零卡頓） ──
-function drawRadarCachedMapAndBuildings(ctx, lat, lng, heading, cx, cy, R, compact) {
+function drawRadarCachedMapAndBuildings(ctx, lat, lng, heading, cx, cy, R, compact, dpr = 1) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-  const cache = getOrBakeRadarBgCache(lat, lng, R, compact);
+  const cache = getOrBakeRadarBgCache(lat, lng, R, compact, dpr);
   if (!cache) return;
 
   const theta = -toRad(heading || 0);
@@ -378,17 +383,19 @@ function drawRadarCachedMapAndBuildings(ctx, lat, lng, heading, cx, cy, R, compa
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(theta);
-  ctx.drawImage(cache.canvas, -cache.half, -cache.half);
+  ctx.drawImage(cache.canvas, -cache.half, -cache.half, cache.size, cache.size);
   ctx.restore();
 
   if (!compact && cache.labels.length > 0) {
     const cosT = Math.cos(theta);
     const sinT = Math.sin(theta);
     const placed = [];
-    ctx.font = "bold 7.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const labelPx = R >= 80 ? 9.5 : 7.5;
+    const minSq = R >= 80 ? 320 : 225;
+    ctx.font = `bold ${labelPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = R >= 80 ? 2.6 : 2.2;
     ctx.strokeStyle = "rgba(7, 11, 18, 0.92)";
 
     for (let i = 0; i < cache.labels.length; i++) {
@@ -399,7 +406,7 @@ function drawRadarCachedMapAndBuildings(ctx, lat, lng, heading, cx, cy, R, compa
       for (let k = 0; k < placed.length; k++) {
         const dx = rx - placed[k].x;
         const dy = ry - placed[k].y;
-        if (dx * dx + dy * dy < 225) {
+        if (dx * dx + dy * dy < minSq) {
           overlap = true;
           break;
         }
@@ -416,7 +423,7 @@ function drawRadarCachedMapAndBuildings(ctx, lat, lng, heading, cx, cy, R, compa
 }
 
 // ── 共用圓形雷達繪製器（一般左上角雷達與 VR 雙眼圓形雷達共用） ──
-export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, dungeonSites = null, weapon = null, compact = false) {
+export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, dungeonSites = null, weapon = null, compact = false, dpr = 1) {
   if (!state) return;
   const inCustomRoom = Boolean(state.customRoomId);
   const hasGps = Number.isFinite(state.lat) && Number.isFinite(state.lng);
@@ -430,7 +437,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.restore();
 
   if (hasGps) {
-    drawRadarCachedMapAndBuildings(ctx, state.lat, state.lng, selfHeading, cx, cy, R, compact);
+    drawRadarCachedMapAndBuildings(ctx, state.lat, state.lng, selfHeading, cx, cy, R, compact, dpr);
   }
 
   ctx.save();
@@ -926,9 +933,21 @@ export function drawRadar(state, now, rocketBlastM, dungeonSites = null, weapon 
     radarTagSynced = true;
   }
 
+  const rect = rc.getBoundingClientRect();
+  const cssW = Math.max(96, Math.round(rect.width || rc.clientWidth || 116));
+  const cssH = Math.max(96, Math.round(rect.height || rc.clientHeight || cssW));
+  const maxDpr = state?.platform === "pc" ? 1.5 : 2;
+  const dpr = clamp(window.devicePixelRatio || 1, 1, maxDpr);
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+  if (rc.width !== targetW || rc.height !== targetH) {
+    rc.width = targetW;
+    rc.height = targetH;
+  }
+
   const ctx = rc.getContext("2d");
-  const W = rc.width;
-  const H = rc.height;
-  ctx.clearRect(0, 0, W, H);
-  renderRadarToContext(ctx, W / 2, H / 2, W / 2 - 4, state, now, rocketBlastM, dungeonSites, weapon, false);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  const r = Math.min(cssW, cssH) * 0.5 - 4;
+  renderRadarToContext(ctx, cssW * 0.5, cssH * 0.5, r, state, now, rocketBlastM, dungeonSites, weapon, false, dpr);
 }
