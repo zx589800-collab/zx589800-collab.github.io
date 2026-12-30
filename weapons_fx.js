@@ -1774,6 +1774,7 @@ export function stepAndDrawWeaponFx({
   equipUntil = 0, equipMs = 600,
   actionFx = null, riotActive = false, hidden = false,
   swayMult = 1, leftHand = false, isSprinting = false,
+  crouchBlend = 0, jumpOffsetM = 0, jumpVelMps = 0, jumpLandDip = 0,
   pcVehicleKind = "", pcVehicleWeaponId = "", pcVehicleRecoil = 0, pcVehicleFlashActive = false,
 }) {
   if (!ctx || !Number.isFinite(cw) || !Number.isFinite(ch) || cw <= 0 || ch <= 0) return;
@@ -1907,6 +1908,10 @@ export function stepAndDrawWeaponFx({
       beltFeedPhase: fxState.beltFeedPhase,
       pendingShells3D: fxState.pendingShells3D,
       isSprinting: Boolean(isSprinting),
+      crouchBlend: Number(crouchBlend || 0),
+      jumpOffsetM: Number(jumpOffsetM || 0),
+      jumpVelMps: Number(jumpVelMps || 0),
+      jumpLandDip: Number(jumpLandDip || 0),
       pcVehicleKind: String(pcVehicleKind || ""),
       pcVehicleWeaponId: String(pcVehicleWeaponId || ""),
       pcVehicleRecoil: Number(pcVehicleRecoil || 0),
@@ -1942,9 +1947,9 @@ export function stepAndDrawWeaponFx({
       const swayX = Math.cos(tSec) * 2.5 * sw;
       const swayY = Math.sin(tSec * 2) * 2.8 * sw;
 
-      let extraDipY = actionHide * 220;
-      let extraShiftX = 0;
-      let extraTilt = actionHide * -0.35;
+      let extraDipY = actionHide * 220 + clamp01(crouchBlend) * 14 + clamp01(jumpLandDip) * 26 - clamp01((Number(jumpOffsetM || 0)) / 0.95) * 14;
+      let extraShiftX = -clamp01(crouchBlend) * 12;
+      let extraTilt = actionHide * -0.35 + clamp01(crouchBlend) * 0.12;
 
       if (equipUntil > now && equipMs > 0) {
         const ep = clamp01(1 - (equipUntil - now) / equipMs);
