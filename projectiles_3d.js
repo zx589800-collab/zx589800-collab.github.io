@@ -611,7 +611,61 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
     }
   }
 
+  // 5) 更新 3D 車載機砲／機槍世界空間曳光彈（從真實機鼻／砲塔射出，絕不借用手持槍 2D 線條）
+  for (let i = vehicleTracerBolts.length - 1; i >= 0; i--) {
+    const vb = vehicleTracerBolts[i];
+    vb.age += safeDt;
+    if (vb.age >= vb.life) {
+      if (vb.mesh.parent === worldRoot) worldRoot.remove(vb.mesh);
+      vehicleTracerBolts.splice(i, 1);
+      continue;
+    }
+    const u = Math.min(1, vb.age / vb.life);
+    const curLat = vb.fromLat + (vb.toLat - vb.fromLat) * u;
+    const curLng = vb.fromLng + (vb.toLng - vb.fromLng) * u;
+    const curAlt = vb.fromAltM + (vb.toAltM - vb.fromAltM) * u;
+    const wp = geoToWorldPos(state.lat, state.lng, curLat, curLng, 0, 0);
+    vb.mesh.position.set(wp.x, wp.y + curAlt, wp.z);
+    const nextU = Math.min(1, u + 0.05);
+    const nWp = geoToWorldPos(
+      state.lat, state.lng,
+      vb.fromLat + (vb.toLat - vb.fromLat) * nextU,
+      vb.fromLng + (vb.toLng - vb.fromLng) * nextU,
+      0, 0
+    );
+    vb.mesh.lookAt(nWp.x, nWp.y + (vb.fromAltM + (vb.toAltM - vb.fromAltM) * nextU), nWp.z);
+  }
+
   return true;
+}
+
+const vehicleTracerBolts = [];
+let sharedVehBoltGeo = null;
+let sharedVehBoltMat = null;
+
+export function spawnVehicleTracer3D(state, fromLat, fromLng, fromAltM, toLat, toLng, toAltM, colorHex = 0xfef08a) {
+  if (!isScene3DReady() || !state) return;
+  const { worldRoot } = getScene3D();
+  if (!worldRoot || !Number.isFinite(fromLat) || !Number.isFinite(toLat)) return;
+  if (vehicleTracerBolts.length >= 24) {
+    const old = vehicleTracerBolts.shift();
+    if (old?.mesh?.parent === worldRoot) worldRoot.remove(old.mesh);
+  }
+  if (!sharedVehBoltGeo) {
+    sharedVehBoltGeo = new THREE.BoxGeometry(0.085, 0.085, 2.8);
+  }
+  if (!sharedVehBoltMat) {
+    sharedVehBoltMat = new THREE.MeshBasicMaterial({ color: colorHex });
+  }
+  const mesh = new THREE.Mesh(sharedVehBoltGeo, sharedVehBoltMat);
+  const wp = geoToWorldPos(state.lat, state.lng, fromLat, fromLng, 0, 0);
+  mesh.position.set(wp.x, wp.y + fromAltM, wp.z);
+  worldRoot.add(mesh);
+  const dist = Math.max(8, distMeters(fromLat, fromLng, toLat, toLng));
+  const life = clamp(dist / 260, 0.08, 0.36);
+  vehicleTracerBolts.push({
+    mesh, fromLat, fromLng, fromAltM, toLat, toLng, toAltM, age: 0, life,
+  });
 }
 
 export function clearProjectilesAndWar3D() {
@@ -622,6 +676,8 @@ export function clearProjectilesAndWar3D() {
   smokeParticles.length = 0;
   for (const b of explosionBursts) disposeExplosionBurst(b, worldRoot);
   explosionBursts.length = 0;
+  for (const vb of vehicleTracerBolts) { if (worldRoot && vb.mesh?.parent === worldRoot) worldRoot.remove(vb.mesh); }
+  vehicleTracerBolts.length = 0;
   for (const m of gwStructPool.values()) if (worldRoot && m.parent === worldRoot) worldRoot.remove(m);
   gwStructPool.clear();
   for (const m of gwBeaconPool.values()) { if (worldRoot && m.parent === worldRoot) worldRoot.remove(m); m.material?.dispose?.(); }
