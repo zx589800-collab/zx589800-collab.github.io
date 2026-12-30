@@ -245,7 +245,7 @@
       <button id="btn-pc-transit" type="button" class="dg-exit-btn" style="background:rgba(37,99,235,0.85);">交通 [T]</button>
     </div>
     <!-- V12 PC 滑鼠瞄準鎖定提示與 Q/E 戰術輪盤 -->
-    <div id="pc-pointer-hint" class="pc-pointer-hint hidden">點擊戰場或按【滑鼠中鍵】切換游標 · 左鍵開火 / 右鍵開鏡或切砲 · [1/2] 武器 · [Q] 投擲物 · [E] 道具補給 · [F] 互動 · [C] 載具視角</div>
+    <div id="pc-pointer-hint" class="pc-pointer-hint hidden">點擊戰場或按【滑鼠中鍵】切換游標 · 左鍵開火 / 右鍵開鏡或切砲 · [1/2/3] 武器 · [Alt] 舉盾 · [Q] 投擲物 · [E] 道具補給 · [Tab] 半透明地圖 · [B] 背包 · [F] 互動 · [C] 載具視角</div>
     <div id="pc-wheel-overlay" class="pc-wheel-overlay hidden" aria-hidden="true"></div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
 
@@ -496,6 +496,20 @@
               <span id="fire-title" class="rb-fire">FIRE</span>
               <span id="fire-sub" class="rb-sub">長按連發</span>
             </button>
+          </div>
+
+          <!-- V12 PC 專屬右下角精簡彈藥與鍵鼠操作提示塊（手機版隱藏，PC 預設取代觸控按鈕） -->
+          <div id="pc-combat-hud" class="pc-combat-hud" aria-label="PC 武器與熱鍵狀態">
+            <div class="pc-combat-top">
+              <span id="pc-weapon-tag" class="pc-weapon-tag">M4A1 · 1x</span>
+              <span id="pc-riot-tag" class="pc-riot-tag hidden">盾 300/300</span>
+            </div>
+            <div class="pc-ammo-line">
+              <span id="pc-ammo-cur" class="pc-ammo-cur">30</span>
+              <span class="pc-ammo-sep">/</span>
+              <span id="pc-ammo-res" class="pc-ammo-res">180</span>
+            </div>
+            <div id="pc-keybinds-row" class="pc-keybinds-row">左鍵射擊 · 右鍵開鏡 · R換彈 · Alt舉盾<br />Q投擲 · E道具 · Tab地圖 · B背包 · F互動</div>
           </div>
         </div>
       </div>
@@ -1038,6 +1052,35 @@
             <span>手機射擊與戰鬥震動回饋</span>
             <input id="chk-haptic" type="checkbox" checked />
           </label>
+          <div id="pc-settings-section" class="settings-section-box pc-only-settings" style="margin-top:10px;">
+            <div class="settings-sec-title">PC 畫質預算與介面設定（GTX 1050 穩幀基準）</div>
+            <div class="slider-block compact-block">
+              <div class="slider-head">
+                <span>3D 畫質檔位</span>
+                <select id="sel-pc-quality" class="mini-select">
+                  <option value="high">高（1.25x · 160m 陰影 · 400m 視距）</option>
+                  <option value="medium" selected>中・推薦（1.15x · 120m 陰影 · 350m 視距）</option>
+                  <option value="low">低・省顯存（1.0x · 關陰影 · 260m 視距）</option>
+                </select>
+              </div>
+            </div>
+            <div class="slider-block compact-block">
+              <div class="slider-head">
+                <span>PC 介面縮放（HUD / 雷達 / 武器列）</span>
+                <select id="sel-pc-ui-scale" class="mini-select">
+                  <option value="1">100%（緊湊）</option>
+                  <option value="1.25">125%（適中）</option>
+                  <option value="1.35">135%（舒適）</option>
+                  <option value="1.5" selected>150%（推薦・1080p）</option>
+                  <option value="1.75">175%（大字清晰）</option>
+                </select>
+              </div>
+            </div>
+            <label class="toggle-row" style="border-bottom:none;padding-bottom:2px;">
+              <span>PC 顯示手機觸控按鈕（關閉時改顯示精簡彈藥與熱鍵列）</span>
+              <input id="chk-pc-touch-btns" type="checkbox" />
+            </label>
+          </div>
           <button id="btn-tut-replay" type="button" class="btn-gold small-btn" style="margin-top:10px;">重播互動新手教學</button>
         </div>
 
