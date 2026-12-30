@@ -32,7 +32,7 @@ import { syncCharacters3D } from "./characters_3d.js?v=12.0";
 import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=12.0";
 import { syncProjectilesAndWar3D, getLauncherBallisticProfile } from "./projectiles_3d.js?v=12.0";
 import { getActiveGuildWar, isGuildWarActive, getGuildWarBeacons } from "./guild_war.js?v=12.0";
-import { syncPcVirtualWorld3D } from "./pc_world_3d.js?v=12.0";
+import { syncPcVirtualWorld3D, isLineOfSightBlockedByBuilding3D } from "./pc_world_3d.js?v=12.0";
 import { drawWeatherOverlay2D } from "./weather_sky.js?v=12.0";
 import { setFirstPersonHandTheme } from "./weapons_3d.js?v=12.0";
 import {
@@ -48,7 +48,7 @@ import {
   compareClothingSig, applyAiVisualMatching,
 } from "./ai_matcher.js?v=12.0";
 import { pxIconHtml, pxIconCanvas } from "./pixel_icons.js?v=12.0";
-import { getActivePcVehicleWeapon, getPcVehicleWeapons, getPcVehicleMeta } from "./pc_controls.js?v=12.0";
+import { getActivePcVehicleWeapon, getPcVehicleWeapons, getPcVehicleMeta, ensurePcVehicleMags } from "./pc_controls.js?v=12.0";
 
 export {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
@@ -737,7 +737,14 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     if (!isTest && !isPlayerFloorVisible(state, floorDiff) && !allowCrossFloorVisual) return;
 
     const mult = isAlly ? 1 : sizeBoost;
-    const cqbCloseRange = Boolean(!isTest && !isAlly && p.dist <= CQB_CLOSE_RANGE_M);
+    const cqbCloseRange = Boolean(state.platform !== "pc" && !isTest && !isAlly && p.dist <= CQB_CLOSE_RANGE_M);
+    const pcPlayerWallBlocked = Boolean(
+      state.platform === "pc" && !isTest && !isAlly && !raw.pcVehicleKind
+      && isLineOfSightBlockedByBuilding3D(
+        state.lat, state.lng, Math.max(0, Number(state.altitudeM || 0)) + 1.5,
+        lat, lng, Math.max(0, Number(raw.altitudeM || 0)) + 1.35
+      )
+    );
     const isIndoorCandidate = Boolean(aiActive && isIndoor && !isTest && ((floorDiff === 0 && p.dist <= indoorMaxRange) || allowCrossFloorVisual));
     const box3d = projectEntityBox3D(state, lat, lng, floorDiff, 1.84 * mult, 0.52, viewW, ch, isTest ? 22 : 12, 160, isTest ? 32 : 16, 240, 0, elevDiffM);
 
@@ -769,7 +776,7 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       raw, isMob: false, isVehicle: false, isTest, isAlly, ...p, floorDiff, elevDiffM,
       gpsDist: p.dist, gpsSx: sx, gpsVisible: visible, visible, sx, sy, w, h,
       aiSnapped: false, crossFloorVisualLock: false, aiWorldPos: null, aiDistM: null, clothingMatchPct: 0,
-      cqbCloseRange, wallBlocked: false, dead: !isTest && (raw.deadUntil || 0) > now, _mult: mult,
+      cqbCloseRange, wallBlocked: pcPlayerWallBlocked, dead: !isTest && (raw.deadUntil || 0) > now, _mult: mult,
     });
   };
 
@@ -1422,15 +1429,21 @@ export function renderArFrame({
     }
   }
   if (scene3dReady) {
+    try { syncPcVirtualWorld3D(state, now, safeDt); } catch (_) {}
     try {
-      syncPcVirtualWorld3D(state, now, safeDt);
       const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange && !t.raw?.isNest && !t.raw?.pcVehicleKind);
       chars3DActive = Boolean(syncCharacters3D({ state, targets: targetsFor3D, npcs: visibleNpcs, now, dt: safeDt, sizeBoost }));
-      vehCrates3DActive = Boolean(syncVehiclesAndCrates3D({ state, vehicles: vehiclesFor3D, crates: visibleCrates, now, dt: safeDt, sizeBoost }));
-      projectiles3DActive = Boolean(syncProjectilesAndWar3D({ state, vehicles: v9?.vehicles || [], guildWar: activeGuildWar, now, dt: safeDt }));
     } catch (_) {
       chars3DActive = false;
+    }
+    try {
+      vehCrates3DActive = Boolean(syncVehiclesAndCrates3D({ state, vehicles: vehiclesFor3D, crates: visibleCrates, now, dt: safeDt, sizeBoost }));
+    } catch (_) {
       vehCrates3DActive = false;
+    }
+    try {
+      projectiles3DActive = Boolean(syncProjectilesAndWar3D({ state, vehicles: v9?.vehicles || [], guildWar: activeGuildWar, now, dt: safeDt }));
+    } catch (_) {
       projectiles3DActive = false;
     }
   }
@@ -1815,7 +1828,8 @@ export function renderArFrame({
       } catch (_) {} finally { ctx.restore(); }
     });
 
-    visibleNpcs.forEach(({ raw: npc, p, interactR }) => {
+    visibleNpcs.forEach((npcItem) => {
+      const { raw: npc, p, interactR } = npcItem;
       const effD = Math.max(p.dist, 3.2);
       const sc = clamp(14 / effD, 0.34, 1.02) * Math.min(zoom, 2);
       const nw = p.w || clamp(78 * sc, 30, 108);
@@ -1823,7 +1837,7 @@ export function renderArFrame({
       const nx = p.sx - nw / 2, ny = p.sy - nh / 2;
       ctx.save();
       try {
-        if (!chars3DActive) drawFieldNPC(ctx, npc, nx, ny, nw, nh, now, getEntityViewDir8(state, npc));
+        if (!chars3DActive || !npcItem._has3DRig) drawFieldNPC(ctx, npc, nx, ny, nw, nh, now, getEntityViewDir8(state, npc));
         ctx.font = "bold 10.5px sans-serif";
         ctx.textAlign = "center";
         drawOutlinedIconText(ctx, "npc", String(npc.name || "NPC"), p.sx, ny - 6, "#e9d5ff", 11);
@@ -1917,7 +1931,14 @@ export function renderArFrame({
           }
 
           const mobTheme = getFloorColorTheme(fd, true);
-          ctx.globalAlpha = mobTheme.alpha;
+          const mobBehindWall = Boolean(
+            state.platform === "pc" && !mob.isFlying
+            && isLineOfSightBlockedByBuilding3D(
+              state.lat, state.lng, Math.max(0, Number(state.altitudeM || 0)) + 1.5,
+              mob.dispLat ?? mob.lat, mob.dispLng ?? mob.lng, 1.35
+            )
+          );
+          ctx.globalAlpha = mobBehindWall ? 0.42 : mobTheme.alpha;
 
           const isStunned = now < (mob.stunUntil || 0);
           const isCharging = Boolean(mob.chargeEndAt && now < mob.chargeEndAt);
@@ -1934,7 +1955,7 @@ export function renderArFrame({
           const isThrowing = !isStunned && mob.kind === "grenadier" && timeToAtk < 950;
           const isHealing = !isStunned && mob.kind === "medic" && now < (mob.healFxUntil || 0);
 
-          if (!chars3DActive) {
+          if ((!chars3DActive || !t._has3DRig) && !mobBehindWall) {
             ctx.save();
             try { drawPixelMob(ctx, mob, x, y, t.w, t.h, now, getEntityViewDir8(state, mob)); }
             catch (_) { ctx.fillStyle = "rgba(239, 68, 68, 0.72)"; ctx.fillRect(x + t.w * 0.2, y + t.h * 0.1, t.w * 0.6, t.h * 0.85); ctx.strokeStyle = "#fef08a"; ctx.lineWidth = 2; ctx.strokeRect(x, y, t.w, t.h); }
@@ -2008,6 +2029,7 @@ export function renderArFrame({
           else if (isAiming) stateTag = " [瞄準]";
           else if (isHealing) stateTag = " [治療]";
           else if (isDashing) stateTag = " [突進]";
+          if (mobBehindWall) stateTag += " [牆後]";
 
           const tierLabel = mob.tier ? `[T${mob.tier}] ` : "";
           const mobIconKey = mob.isRoadQuestMob ? "optic" : (mob.isSkirmishMob ? "bolt" : (mob.isBoss ? "boss" : (mob.isZombie ? "zombie" : "skull")));
@@ -2040,7 +2062,7 @@ export function renderArFrame({
         const isPlayerFiring = !t.isTest && (now < (t.raw.localFireUntil || 0) || (t.raw.lastFireAt && (now - t.raw.lastFireAt) < 750));
 
         if (t.isTest) {
-          if (!chars3DActive) {
+          if (!chars3DActive || !t._has3DRig) {
             drawPixelMob(ctx, {
               id: t.raw.id || "test_dummy", kind: (t.raw.riotActive && (t.raw.riotHp || 0) > 0) ? "shield" : (t.raw.kind || "grunt"),
               name: t.raw.codename || "測試標靶", hp: t.raw.hp ?? 100, maxHp: t.raw.maxHp ?? 100,
@@ -2056,7 +2078,7 @@ export function renderArFrame({
           ctx.moveTo(x + 2, legY); ctx.lineTo(x + 9, legY);
           ctx.moveTo(x + t.w - 9, legY); ctx.lineTo(x + t.w - 2, legY);
           ctx.stroke();
-        } else if (!chars3DActive && !t.cqbCloseRange) {
+        } else if ((!chars3DActive || !t._has3DRig) && !t.cqbCloseRange) {
           drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, getEntityViewDir8(state, t.raw), t.isAlly);
         }
 
@@ -2721,20 +2743,26 @@ export function renderArFrame({
           }
         }
 
-        // 3) 底部載具雙行狀態與武裝彈藥列（顯示各武裝槽位與對應火箭彈／7.62 彈藥餘量）
+        // 3) 底部載具雙行狀態與武裝彈藥列（全載具統一顯示彈匣容量 curMag/maxMag＋備彈＋即時裝填進度條）
+        const vMags = ensurePcVehicleMags(state, state.pcVehicleKind);
+        const vehReloading = Boolean(state.pcVehicleReloadUntil && now < state.pcVehicleReloadUntil);
+        const reloadWeapId = state.pcVehicleReloadWeaponId || "";
+        const reloadRemMs = vehReloading ? Math.max(0, state.pcVehicleReloadUntil - now) : 0;
+
         const weapTags = vWeaps.map((vw, idx) => {
-          let ammoStr = "";
-          if (vw.type === "heli_rocket") {
-            const pod = Math.max(0, Math.floor(Number(state.pcHeliRocketMag || 0)));
-            const res = state.devTestMode ? "∞" : Math.max(0, Math.floor(Number(state.rockets || 0)));
-            ammoStr = `${pod}/4 (備彈${res} · R裝填)`;
-          } else if (vw.ammoKey === "rockets") {
-            ammoStr = `火箭彈 ${state.devTestMode ? "∞" : Math.max(0, Math.floor(Number(state.rockets || 0)))}`;
-          } else {
-            ammoStr = `7.62 ${state.devTestMode ? "∞" : Math.max(0, Math.floor(Number(state.ammoReserve?.["762"] || 0)))}`;
-          }
+          const maxMag = Math.max(1, Number(vw.mag || 1));
+          const curMag = Math.max(0, Math.floor(Number(vMags[vw.id] ?? maxMag)));
+          const res = state.devTestMode
+            ? "∞"
+            : Math.max(0, Math.floor(Number(vw.ammoKey === "rockets" ? (state.rockets || 0) : (state.ammoReserve?.["762"] || 0))));
+          const isThisReloading = vehReloading && (!reloadWeapId || reloadWeapId === vw.id);
+          const ammoStr = isThisReloading
+            ? `裝填中 ${(reloadRemMs / 1000).toFixed(1)}s`
+            : `${curMag}/${maxMag} (備彈${res})`;
           return {
             active: idx === activeIdx,
+            reloading: isThisReloading,
+            empty: curMag <= 0 && !isThisReloading,
             text: `[${idx + 1}] ${vw.name} · ${ammoStr}`,
           };
         });
@@ -2750,6 +2778,31 @@ export function renderArFrame({
         const vBarH = 48;
         const vBarX = (eyeClipW - vBarW) * 0.5;
         const vBarY = ch - 122;
+
+        // 裝填中於載具列正上方顯示醒目進度條與倒數秒數
+        if (vehReloading) {
+          const rStart = Number(state.pcVehicleReloadStartAt || (state.pcVehicleReloadUntil - 2500));
+          const rTot = Math.max(300, state.pcVehicleReloadUntil - rStart);
+          const rProg = clamp((now - rStart) / rTot, 0, 1);
+          const rW = Math.min(260, vBarW * 0.52);
+          const rH = 22;
+          const rX = (eyeClipW - rW) * 0.5;
+          const rY = vBarY - 30;
+          const rWeap = vWeaps.find((w) => w.id === reloadWeapId) || vWeaps[activeIdx];
+          ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+          ctx.fillRect(rX, rY, rW, rH);
+          ctx.fillStyle = "rgba(245, 158, 11, 0.85)";
+          ctx.fillRect(rX + 2, rY + rH - 5, (rW - 4) * rProg, 3);
+          ctx.strokeStyle = "rgba(251, 191, 36, 0.75)";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(rX, rY, rW, rH);
+          ctx.font = "bold 11px ui-monospace, SFMono-Regular, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#fde68a";
+          ctx.fillText(`${rWeap?.name || "車載武裝"} 裝填中 ${(reloadRemMs / 1000).toFixed(1)}s`, eyeClipW * 0.5, rY + 9);
+        }
+
         ctx.fillStyle = "rgba(7, 13, 24, 0.84)";
         ctx.fillRect(vBarX, vBarY, vBarW, vBarH);
         ctx.strokeStyle = isHeli ? "rgba(56, 189, 248, 0.62)" : "rgba(46, 242, 184, 0.52)";
@@ -2764,7 +2817,7 @@ export function renderArFrame({
         const hpStr = `HP ${Math.round(state.pcVehicleHp || 0)}/${Math.round(state.pcVehicleMaxHp || 0)} · 外甲 ${Math.round(state.pcVehicleArmor || 0)}`;
         ctx.fillStyle = "#cbd5e1";
         ctx.fillText(
-          `${state.pcVehicleKind.toUpperCase()} · ${hpStr} · [${gearTag}] ${Math.round(state.speedKmh || 0)}/${maxKmh} km/h${heliCtrl} · [C] ${camTag} · [F] 下車`,
+          `${state.pcVehicleKind.toUpperCase()} · ${hpStr} · [${gearTag}] ${Math.round(state.speedKmh || 0)}/${maxKmh} km/h${heliCtrl} · [C] ${camTag} · [R] 裝填 · [F] 下車`,
           eyeClipW * 0.5,
           vBarY + 14
         );
@@ -2774,11 +2827,11 @@ export function renderArFrame({
         weapTags.forEach((wt, idx) => {
           const sx = vBarX + slotW * idx;
           if (wt.active) {
-            ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
+            ctx.fillStyle = wt.reloading ? "rgba(245, 158, 11, 0.28)" : "rgba(56, 189, 248, 0.22)";
             ctx.fillRect(sx + 4, vBarY + 25, slotW - 8, 19);
           }
           ctx.font = wt.active ? "800 11.5px ui-monospace, SFMono-Regular, monospace" : "700 11px ui-monospace, SFMono-Regular, monospace";
-          ctx.fillStyle = wt.active ? "#fde047" : "#94a3b8";
+          ctx.fillStyle = wt.reloading ? "#fbbf24" : (wt.empty ? "#f87171" : (wt.active ? "#fde047" : "#94a3b8"));
           ctx.fillText(wt.text, sx + slotW * 0.5, vBarY + 35);
         });
         ctx.restore();
