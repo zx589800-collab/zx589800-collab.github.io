@@ -1,10 +1,10 @@
 // ==========================================================
-// GLOBAL AR HUNT V11.5 - 防作弊、行車載具保護與封包驗證模組 (anticheat.js)
-// 1. 門檻全面對齊 state.js?v=11.5（載具保護 40~180 km/h、異常瞬移 >180 km/h），消除舊版 v8.6 (60/190) 衝突
+// GLOBAL AR HUNT V12 - 防作弊、行車載具保護與封包驗證模組 (anticheat.js)
+// 1. 門檻全面對齊 state.js?v=12.0（載具保護 40~180 km/h、異常瞬移 >180 km/h），消除舊版 v8.6 (60/190) 衝突
 // 2. 支援伺服器時間校正 (calibrateServerTime / serverNow)、GPS 瞬移檢測與 PvP／組隊共鬥／投擲物封包防偽驗證
 // 3. 全面移除系統 Emoji，保留所有匯出介面供主控與戰鬥模組統一歸檔串接
 // ==========================================================
-import { VEHICLE_SHIELD_MIN_KMH, TELEPORT_VIOLATION_KMH } from "./state.js?v=11.5";
+import { VEHICLE_SHIELD_MIN_KMH, TELEPORT_VIOLATION_KMH } from "./state.js?v=12.0";
 
 const DRIVE_LOCK_KMH = VEHICLE_SHIELD_MIN_KMH; // 40 km/h（與 state.js / sensors.js 單一來源對齊）
 const DRIVE_UNLOCK_KMH = 30;                   // 解除行車保護遲滯門檻（防臨界跳動）
@@ -170,7 +170,8 @@ export function getActionLock(now = serverNow()) {
       toast: `[異常定位] 鎖定中（剩 ${rem}s）`,
     };
   }
-  if (now < driveLockUntil || (currentSpeedKmh >= DRIVE_LOCK_KMH && currentSpeedKmh <= TELEPORT_KMH)) {
+  const st = deps?.getState?.();
+  if (st?.platform !== "pc" && (now < driveLockUntil || (currentSpeedKmh >= DRIVE_LOCK_KMH && currentSpeedKmh <= TELEPORT_KMH))) {
     return {
       locked: true,
       type: "drive",
