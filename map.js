@@ -725,12 +725,16 @@ export function initTacMap(options) {
   updateCountryBtn();
 }
 
-export function openTacMap() {
+let isTranslucentMode = false;
+
+export function openTacMap(opts = null) {
   if (!deps) return;
   const st = deps.getState();
   const overlay = $("map-overlay");
   if (!overlay) return;
 
+  isTranslucentMode = Boolean(opts && opts.translucent);
+  overlay.classList.toggle("translucent-mode", isTranslucentMode);
   overlay.classList.remove("hidden");
   isOpen = true;
   autoFollow = true;
@@ -755,18 +759,42 @@ export function openTacMap() {
 export function closeTacMap() {
   const wasOpen = isOpen;
   isOpen = false;
+  isTranslucentMode = false;
   if (viewportPolyTimer) {
     clearTimeout(viewportPolyTimer);
     viewportPolyTimer = null;
   }
   clearTimedMapTip();
-  $("map-overlay")?.classList.add("hidden");
+  const overlay = $("map-overlay");
+  if (overlay) {
+    overlay.classList.add("hidden");
+    overlay.classList.remove("translucent-mode");
+  }
   $("map-alert-banner")?.classList.add("hidden");
   if (wasOpen) deps?.onTacMapClosed?.();
 }
 
+export function toggleTranslucentTacMap() {
+  if (isOpen && isTranslucentMode) {
+    closeTacMap();
+    return false;
+  }
+  if (isOpen && !isTranslucentMode) {
+    isTranslucentMode = true;
+    $("map-overlay")?.classList.add("translucent-mode");
+    requestAnimationFrame(() => mapInst?.invalidateSize());
+    return true;
+  }
+  openTacMap({ translucent: true });
+  return true;
+}
+
 export function isTacMapOpen() {
   return isOpen;
+}
+
+export function isTacMapTranslucent() {
+  return isOpen && isTranslucentMode;
 }
 
 export function showMapAlert(text) {
