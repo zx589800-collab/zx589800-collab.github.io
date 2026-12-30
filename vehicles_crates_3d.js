@@ -535,32 +535,68 @@ function createTankRig() {
   };
 }
 
-// ── 8) 建立 3D 台灣小黃計程車（圓柱輪胎＋斜擋風玻璃＋發光 TAXI 頂燈） ──
+// ── 8) 建立 3D 台灣小黃計程車（雕塑化低模房車：斜引擎蓋／水箱護罩／輪拱圓胎／A·B·C柱／後視鏡／車牌與發光 TAXI 頂燈）──
 function createTaxiRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
-  const wheelZ = [-1.22, 1.18];
+  const taxiYellow = { roughness: 0.56, metalness: 0.16 };
+  const taxiShade  = { roughness: 0.62, metalness: 0.14 };
+  const darkTrim   = { roughness: 0.80, metalness: 0.25 };
+  const chromeMat  = { roughness: 0.30, metalness: 0.78 };
+  const glassMat   = { roughness: 0.24, metalness: 0.35, emissive: 0x162432, emissiveIntensity: 0.22 };
+
+  // 4 顆寬厚圓柱輪胎＋銀灰鋁圈＋深色輪拱
+  const wheelZ = [-1.24, 1.22];
   for (const side of [-1, 1]) {
     for (const wz of wheelZ) {
-      addWheel(hull, side * 0.84, 0.30, wz, 0.30, 0.24, 0xcbd5e1);
+      addWheel(hull, side * 0.85, 0.33, wz, 0.33, 0.26, 0xcbd5e1);
+      addPart(hull, 0.14, 0.10, 0.76, 0x22262c, [side * 0.86, 0.70, wz], darkTrim);
     }
+    // 側裙防擦條與車門把手
+    addPart(hull, 0.08, 0.12, 1.84, 0x22262c, [side * 0.86, 0.32, 0.0], darkTrim);
+    addPart(hull, 0.04, 0.05, 0.16, 0x1e242c, [side * 0.88, 0.76, -0.26], darkTrim);
+    addPart(hull, 0.04, 0.05, 0.16, 0x1e242c, [side * 0.88, 0.76, 0.44], darkTrim);
+    // 左右後視鏡
+    addPart(hull, 0.18, 0.11, 0.12, 0xeab308, [side * 0.94, 0.94, -0.64], taxiYellow);
   }
-  addPart(hull, 1.68, 0.48, 3.88, 0xeab308, [0, 0.58, 0], { roughness: 0.58, metalness: 0.16 });
-  addPart(hull, 1.70, 0.18, 0.18, 0x181c22, [0, 0.40, -1.96], { roughness: 0.82 });
-  addPart(hull, 1.70, 0.18, 0.18, 0x181c22, [0, 0.40, 1.96], { roughness: 0.82 });
-  addPart(hull, 0.24, 0.12, 0.06, 0xfef9c3, [-0.58, 0.64, -1.97], { emissive: 0xfef08a, emissiveIntensity: 1.3 });
-  addPart(hull, 0.24, 0.12, 0.06, 0xfef9c3, [0.58, 0.64, -1.97], { emissive: 0xfef08a, emissiveIntensity: 1.3 });
-  addPart(hull, 0.26, 0.12, 0.06, 0xef4444, [-0.58, 0.64, 1.97], { emissive: 0xef4444, emissiveIntensity: 1.2 });
-  addPart(hull, 0.26, 0.12, 0.06, 0xef4444, [0.58, 0.64, 1.97], { emissive: 0xef4444, emissiveIntensity: 1.2 });
-  addPart(hull, 1.54, 0.54, 1.88, 0xca8a04, [0, 1.08, 0.08], { roughness: 0.56, metalness: 0.15 });
-  addPart(hull, 1.40, 0.36, 0.08, 0x1b2b38, [0, 1.08, -0.88], { roughness: 0.26, emissive: 0x1e3a4c, emissiveIntensity: 0.25 }, [-0.26, 0, 0]);
-  addPart(hull, 1.40, 0.32, 0.08, 0x1b2b38, [0, 1.08, 1.04], { roughness: 0.26, emissive: 0x1e3a4c, emissiveIntensity: 0.2 }, [0.24, 0, 0]);
-  addPart(hull, 0.05, 0.28, 1.44, 0x18222c, [-0.78, 1.08, 0.08], { roughness: 0.3 });
-  addPart(hull, 0.05, 0.28, 1.44, 0x18222c, [0.78, 1.08, 0.08], { roughness: 0.3 });
-  addPart(hull, 0.54, 0.18, 0.24, 0xfef08a, [0, 1.44, -0.02], { emissive: 0xfacc15, emissiveIntensity: 1.8 });
-  addPart(hull, 0.58, 0.04, 0.28, 0x181c22, [0, 1.35, -0.02], { roughness: 0.72 });
+
+  // 主車身下腰身（含斜切引擎蓋與後行李廂線條）
+  addPart(hull, 1.72, 0.44, 3.86, 0xeab308, [0, 0.56, 0], taxiYellow);
+  addPart(hull, 1.64, 0.16, 1.18, 0xdca407, [0, 0.80, -1.30], taxiShade, [0.09, 0, 0]);  // 微傾引擎蓋
+  addPart(hull, 1.64, 0.14, 0.92, 0xdca407, [0, 0.82, 1.44], taxiShade, [-0.06, 0, 0]);  // 後行李廂蓋
+  // 前後防撞保桿＋下氣壩＋水箱護罩橫條
+  addPart(hull, 1.76, 0.22, 0.22, 0x1b2028, [0, 0.38, -1.96], darkTrim);
+  addPart(hull, 1.76, 0.22, 0.22, 0x1b2028, [0, 0.38, 1.96], darkTrim);
+  addPart(hull, 0.82, 0.22, 0.08, 0x171b22, [0, 0.62, -1.94], darkTrim);
+  addPart(hull, 0.78, 0.04, 0.09, 0xe2e8f0, [0, 0.66, -1.96], chromeMat);
+  addPart(hull, 0.78, 0.04, 0.09, 0xe2e8f0, [0, 0.58, -1.96], chromeMat);
+  // 白底車牌
+  addPart(hull, 0.38, 0.14, 0.04, 0xf1f5f9, [0, 0.40, -2.07], { roughness: 0.5 });
+  addPart(hull, 0.38, 0.14, 0.04, 0xf1f5f9, [0, 0.44, 2.07], { roughness: 0.5 });
+  // 晶亮頭燈＋前霧燈＋環繞式紅尾燈
+  addPart(hull, 0.30, 0.14, 0.08, 0xfef9c3, [-0.62, 0.64, -1.94], { emissive: 0xfef08a, emissiveIntensity: 1.35 });
+  addPart(hull, 0.30, 0.14, 0.08, 0xfef9c3, [0.62, 0.64, -1.94], { emissive: 0xfef08a, emissiveIntensity: 1.35 });
+  addPart(hull, 0.16, 0.08, 0.06, 0xfde68a, [-0.64, 0.42, -2.04], { emissive: 0xfacc15, emissiveIntensity: 0.9 });
+  addPart(hull, 0.16, 0.08, 0.06, 0xfde68a, [0.64, 0.42, -2.04], { emissive: 0xfacc15, emissiveIntensity: 0.9 });
+  addPart(hull, 0.34, 0.14, 0.08, 0xef4444, [-0.60, 0.64, 1.94], { emissive: 0xef4444, emissiveIntensity: 1.25 });
+  addPart(hull, 0.34, 0.14, 0.08, 0xef4444, [0.60, 0.64, 1.94], { emissive: 0xef4444, emissiveIntensity: 1.25 });
+
+  // 雕塑化流線車頂座艙（斜前擋／斜後擋＋深色車窗＋A/B/C 柱框架）
+  addPart(hull, 1.46, 0.12, 1.54, 0xeab308, [0, 1.34, 0.08], taxiYellow); // 車頂板
+  addPart(hull, 1.44, 0.46, 1.50, 0x16212c, [0, 1.07, 0.08], glassMat);   // 內縮深色車窗核
+  addPart(hull, 1.42, 0.48, 0.10, 0x16212c, [0, 1.08, -0.78], glassMat, [-0.46, 0, 0]); // 斜前擋風玻璃
+  addPart(hull, 1.42, 0.44, 0.10, 0x16212c, [0, 1.08, 0.96], glassMat, [0.44, 0, 0]);   // 斜後擋風玻璃
+  for (const side of [-1, 1]) {
+    addPart(hull, 0.09, 0.54, 0.09, 0xdca407, [side * 0.72, 1.07, -0.76], taxiYellow, [-0.46, 0, 0]); // A 柱
+    addPart(hull, 0.09, 0.50, 0.12, 0x22262c, [side * 0.73, 1.07, 0.04], darkTrim);                    // B 柱
+    addPart(hull, 0.10, 0.52, 0.18, 0xdca407, [side * 0.72, 1.07, 0.90], taxiYellow, [0.40, 0, 0]);   // C 柱
+  }
+
+  // 發光 TAXI 頂燈＋磁吸黑底座
+  addPart(hull, 0.58, 0.05, 0.26, 0x181c22, [0, 1.42, -0.02], darkTrim);
+  addPart(hull, 0.52, 0.16, 0.20, 0xfef08a, [0, 1.52, -0.02], { emissive: 0xfacc15, emissiveIntensity: 1.9 });
 
   const armorGroup = new THREE.Group();
   hull.add(armorGroup);
@@ -698,7 +734,8 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     } else if (isHeli && isWrecked) {
       yOffset = 0.22;
     } else if (isHeli && veh.isParked) {
-      yOffset = 0.05;
+      const parkedAlt = Math.max(0.05, Number(veh.altitudeM || 0));
+      yOffset = parkedAlt + (veh.isDescending && parkedAlt > 0.6 ? Math.sin(tSec * 3.5) * 0.14 : 0);
     } else if (isHeli && veh.isSelfVehicle) {
       const selfAlt = Math.max(0, Number(veh.altitudeM || 0));
       yOffset = selfAlt + (selfAlt > 0.6 ? Math.sin(tSec * 2.4) * 0.18 : 0);
@@ -735,20 +772,21 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     } else {
       rig.hull.rotation.y = rig.curHullYaw;
       if (isHeli) {
+        const heliAirborne = Boolean(veh.isDescending || Number(veh.altitudeM || 0) > 0.6);
         const hoverPitch = veh.isParked
-          ? 0
+          ? (veh.isDescending ? 0.09 : 0)
           : (veh.isSelfVehicle
             ? (Number.isFinite(veh.pitchTilt) ? veh.pitchTilt : (veh.isMoving ? -0.14 : 0.02))
             : 0.14);
         const hoverRoll = veh.isParked
-          ? 0
+          ? (veh.isDescending ? Math.sin(tSec * 2.2) * 0.05 : 0)
           : (veh.isSelfVehicle
             ? (Number.isFinite(veh.rollTilt) ? veh.rollTilt : Math.sin(tSec * 1.6) * 0.025)
             : Math.sin(tSec * 1.6 + i) * 0.10);
         rig.hull.rotation.x = hoverPitch;
         rig.hull.rotation.z = hoverRoll;
-        if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * (veh.isParked ? 4.5 : 32);
-        if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * (veh.isParked ? 6.0 : 40);
+        if (rig.mainRotor) rig.mainRotor.rotation.y = tSec * (veh.isParked && !heliAirborne ? 4.5 : 34);
+        if (rig.tailRotor) rig.tailRotor.rotation.x = tSec * (veh.isParked && !heliAirborne ? 6.0 : 42);
       } else {
         rig.hull.rotation.x = veh.isSelfVehicle && Number.isFinite(veh.pitchTilt) ? veh.pitchTilt : 0;
         rig.hull.rotation.z = veh.isSelfVehicle && Number.isFinite(veh.rollTilt) ? veh.rollTilt : 0;
