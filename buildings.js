@@ -142,12 +142,20 @@ function parseOverpassBuildings(elements, refLat, refLng) {
     const floor = parseFloorInfo(tags);
     const name = String(tags["name:zh"] || tags.name || "").trim().slice(0, 18);
 
+    const rawHeightM = tags.height ? parseFloat(String(tags.height).replace(/[^\d.]/g, "")) : NaN;
     ranked.push({
       dist,
       item: {
         id: `b_${el.id}`,
         name,
         buildingType: String(tags.building || "yes"),
+        amenity: String(tags.amenity || ""),
+        tourism: String(tags.tourism || ""),
+        railway: String(tags.railway || ""),
+        historic: String(tags.historic || ""),
+        leisure: String(tags.leisure || ""),
+        roofShape: String(tags["roof:shape"] || ""),
+        heightM: Number.isFinite(rawHeightM) && rawHeightM >= 2.5 && rawHeightM <= 550 ? rawHeightM : null,
         levels: floor.levels,
         underground: floor.underground,
         levelsEstimated: floor.estimated,
@@ -185,8 +193,19 @@ function parseOverpassRoads(elements, refLat, refLng) {
   const ranked = [];
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
-    const hw = el?.tags?.highway;
+    const tags = el?.tags || {};
+    const hw = tags.highway;
     if (!el || el.type !== "way" || !hw || !ROAD_WIDTH_BY_CLASS[hw] || !Array.isArray(el.geometry) || el.geometry.length < 2) continue;
+    // 排除地下隧道、負樓層、建築內通道、停車場車道與建築門前私人引道，避免道路穿插進建築物本體
+    const layerNum = tags.layer !== undefined ? parseFloat(String(tags.layer)) : 0;
+    if (Number.isFinite(layerNum) && layerNum < 0) continue;
+    if (tags.tunnel && tags.tunnel !== "no") continue;
+    if (tags.covered === "yes" || tags.indoor === "yes") continue;
+    if (hw === "service") {
+      const sv = String(tags.service || "");
+      if (sv === "parking_aisle" || sv === "driveway" || sv === "drive-through" || sv === "emergency_access") continue;
+      if (tags.access === "private" || tags.access === "no") continue;
+    }
     const pts = [];
     let sumLat = 0, sumLng = 0;
     for (let j = 0; j < el.geometry.length; j++) {
@@ -202,7 +221,7 @@ function parseOverpassRoads(elements, refLat, refLng) {
     const cLng = sumLng / pts.length;
     const dist = distMeters(refLat, refLng, cLat, cLng);
     const widthM = ROAD_WIDTH_BY_CLASS[hw];
-    const name = String(el.tags["name:zh"] || el.tags.name || "").trim().slice(0, 20);
+    const name = String(tags["name:zh"] || tags.name || "").trim().slice(0, 20);
     ranked.push({
       dist,
       item: {
@@ -223,7 +242,7 @@ function parseOverpassRoads(elements, refLat, refLng) {
 function makeGridCacheKey(lat, lng) {
   const gx = Math.round(lat * 400);
   const gy = Math.round(lng * 400);
-  return `ar_bld_road_v12_${gx}_${gy}`;
+  return `ar_bld_road_v12_2_${gx}_${gy}`;
 }
 
 async function fetchFromOverpass(query) {
