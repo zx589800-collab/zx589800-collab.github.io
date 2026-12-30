@@ -1201,6 +1201,11 @@ body.vr-mode .vr-right-toast-clone {
   display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
   gap: 8px; position: relative;
 }
+.ctrl-left-group {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
 .ctrl-left-col { align-items: flex-start; }
 .ctrl-right-col { align-items: flex-end; }
 .ctrl-center-col {
@@ -1215,10 +1220,48 @@ body.vr-mode .vr-right-toast-clone {
 
 .controls-grid.left-hand .ctrl-right-col { order: 1; align-items: flex-start; }
 .controls-grid.left-hand .ctrl-center-col { order: 2; }
-.controls-grid.left-hand .ctrl-left-col { order: 3; align-items: flex-end; }
+.controls-grid.left-hand .ctrl-left-group { order: 3; flex-direction: row-reverse; }
+.controls-grid.left-hand .ctrl-left-col { align-items: flex-end; }
 .controls-grid.left-hand .ctrl-right-col .ctrl-radial-slot { margin-right: 0; margin-left: 11px; }
 .controls-grid.left-hand .ctrl-left-col .ctrl-radial-slot { margin-left: 0; margin-right: 7px; }
 .controls-grid.left-hand .fire-cluster { flex-direction: row-reverse; }
+
+.pc-veh-status-panel {
+  min-width: 174px;
+  max-width: 215px;
+  padding: 7px 9px;
+  border-radius: 12px;
+  background: rgba(8, 15, 28, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.46);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.pc-veh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.pc-veh-name { color: #38bdf8; letter-spacing: 0.4px; }
+.pc-veh-speed { color: #fde68a; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 10.5px; }
+.pc-veh-hint {
+  font-size: 9.5px;
+  color: #94a3b8;
+  font-weight: 700;
+  white-space: nowrap;
+  letter-spacing: 0.1px;
+}
+.veh-disabled {
+  opacity: 0.34 !important;
+  filter: grayscale(0.75);
+}
 
 .ctrl-riot-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 70px; justify-content: flex-end; }
 .ctrl-riot-wrap.empty-slot { visibility: hidden; pointer-events: none; }
@@ -1584,6 +1627,30 @@ body.vr-mode .vr-right-toast-clone {
 }
 .wp-name { font-size: 11px; font-weight: 800; line-height: 1.2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .wp-range { font-size: 9px; opacity: 0.72; line-height: 1.1; }
+.w-chip.veh-w-chip {
+  position: relative;
+  overflow: hidden;
+  border-color: rgba(56, 189, 248, 0.32);
+}
+.w-chip.veh-w-chip.active {
+  background: rgba(14, 34, 54, 0.90);
+  border-color: #38bdf8;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.36);
+}
+.w-chip.veh-w-chip.reloading {
+  border-color: #f59e0b;
+  background: rgba(45, 30, 12, 0.90);
+}
+.w-chip.veh-w-chip.empty .wp-range { color: #f87171; opacity: 0.95; }
+.w-chip-reload-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #f59e0b, #fde047);
+  transition: width 0.08s linear;
+  pointer-events: none;
+}
 
 .map-overlay {
   position: fixed; inset: 0; z-index: 30; background: #070b12; display: flex; flex-direction: column;
