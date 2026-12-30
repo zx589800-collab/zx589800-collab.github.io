@@ -125,10 +125,10 @@ export async function refreshLocalWeather(lat, lng, force = false) {
 }
 
 const SKY_PALETTES = {
-  day:    { clear: 0x7dd3fc, cloudy: 0x64748b, rain: 0x475569, storm: 0x334155, fog: 0x94a3b8 },
-  dawn:   { clear: 0xf59e0b, cloudy: 0x7c5e63, rain: 0x475569, storm: 0x334155, fog: 0x94a3b8 },
-  dusk:   { clear: 0xd97706, cloudy: 0x6b4f5b, rain: 0x3f4c63, storm: 0x1e293b, fog: 0x64748b },
-  night:  { clear: 0x0b1528, cloudy: 0x0f172a, rain: 0x09111f, storm: 0x070b14, fog: 0x1e293b },
+  day:    { clear: 0x8db3cf, cloudy: 0x7a8796, rain: 0x556270, storm: 0x394352, fog: 0x99a3ad },
+  dawn:   { clear: 0xd99b66, cloudy: 0x846c72, rain: 0x566070, storm: 0x3b4454, fog: 0x969aa4 },
+  dusk:   { clear: 0x8b7e8c, cloudy: 0x6d6170, rain: 0x434f63, storm: 0x253042, fog: 0x6e7684 },
+  night:  { clear: 0x101c30, cloudy: 0x141e30, rain: 0x0c1422, storm: 0x080d17, fog: 0x1f2b3d },
 };
 
 let skyBgColor = null;
@@ -166,7 +166,7 @@ export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
   }
 
   worldScene.background = skyBgColor;
-  const fogDensity = w.kind === "fog" ? 0.0085 : (w.kind === "rain" || w.kind === "storm" ? 0.0046 : (w.phase === "night" ? 0.0034 : 0.0020));
+  const fogDensity = w.kind === "fog" ? 0.0085 : (w.kind === "rain" || w.kind === "storm" ? 0.0048 : (w.phase === "night" ? 0.0038 : 0.0029));
   if (!worldScene.fog || !(worldScene.fog instanceof THREE.FogExp2)) {
     worldScene.fog = new THREE.FogExp2(skyBgColor.getHex(), fogDensity);
   } else {
