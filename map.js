@@ -17,14 +17,16 @@ import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 
 const TILE_URLS = {
   dark: {
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attr: "&copy; OpenStreetMap &copy; CARTO",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attr: "&copy; OpenStreetMap",
     label: "暗黑",
+    darkFilter: true,
   },
   street: {
     url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     attr: "&copy; OpenStreetMap",
     label: "街道",
+    darkFilter: false,
   },
 };
 
@@ -341,8 +343,9 @@ function applyTileLayer() {
   tileLayer = window.L.tileLayer(cfg.url, {
     maxZoom: 19,
     attribution: cfg.attr,
-    subdomains: "abcd",
   }).addTo(mapInst);
+  const container = mapInst.getContainer?.();
+  if (container) container.classList.toggle("tac-map-dark", Boolean(cfg.darkFilter));
   const btn = $("btn-map-style");
   if (btn) {
     btn.innerHTML = `${pxIconHtml("map", 13)} ${tileMode === "dark" ? "街道" : "暗黑"}`;
