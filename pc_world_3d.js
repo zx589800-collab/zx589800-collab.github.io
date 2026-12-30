@@ -12,23 +12,27 @@
 // 4. 匯出 PC 建物碰撞查詢與推出函式 (isPointInsidePcBuilding3D / pushOutOfPcBuildings3D) 供敵軍 AI 與生成使用
 // ==========================================================
 import { THREE, isScene3DReady, getScene3D, getVoxelMaterial, geoToWorldPos } from "./scene3d.js?v=12.0";
-import { getCachedBuildings, getCachedRoads, refreshNearbyBuildings } from "./buildings.js?v=12.0";
+import {
+  getCachedBuildings, getCachedRoads, refreshNearbyBuildings,
+  subscribeBuildingsUpdated, getBuildingLoadMeta,
+} from "./buildings.js?v=12.0";
 import { getCurrentWeatherState, applyWeatherToScene3D } from "./weather_sky.js?v=12.0";
 import { distMeters, clamp } from "./utils.js?v=12.0";
 
 const METERS_PER_DEG_LAT = 111320;
 const EYE_HEIGHT_M = 1.55;
 const TILE_CONCURRENCY_MAX = 4;
-const TILE_CACHE_DB = "ar_hunt_pc_tiles_v12_v3";
+const TILE_CACHE_DB = "ar_hunt_pc_tiles_v12_v4";
 const TILE_CACHE_STORE = "tiles";
 const TILE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TILE_LRU_MAX = 40;
 const FLOATING_ORIGIN_RESET_M = 200;
 const REBUILD_MIN_INTERVAL_MS = 850;
 
+// 免 API Key 之穩定公開圖磚來源（主站 OSM 標準圖磚，備援 OSM HOT 街道圖磚）
 export const TILE_SOURCE_CONFIG = {
-  primary: (z, x, y) => `https://a.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png`,
-  fallback: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+  primary: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+  fallback: (z, x, y) => `https://a.tile.openstreetmap.fr/hot/${z}/${x}/${y}.png`,
 };
 
 let pcWorldRoot = null;
@@ -44,6 +48,11 @@ let lastBuildSig = "";
 let lastNightBucket = -1;
 let lastBldgAutoFetchMs = 0;
 let lastWorldRebuildMs = 0;
+let pendingAsyncRebuild = false;
+
+subscribeBuildingsUpdated(() => {
+  pendingAsyncRebuild = true;
+});
 
 // 簡化建築碰撞資料快取（含精準多邊形與中心點，用於精準貼牆滑動、敵軍防穿牆與 LOS 判定）
 let buildingColliders = []; // [{ minLat, maxLat, minLng, maxLng, cLat, cLng, ring, topM }]
@@ -635,13 +644,15 @@ function rebuildGroundTiles(refLat, refLng, altitudeM = 0, isNight = false) {
     horizonApronMesh.material.color.setHex(0xffffff);
     horizonApronMesh.material.needsUpdate = true;
   }
-  if (altitudeM <= 20) return;
 
+  // 鎖定穩定縮放層級：地面採 Zoom 17（3×3，單格約 300m）、高空 >28m 切換 Zoom 15，避免 Zoom 19 404 與高併發限流
   const now = Date.now();
-  const z = 15;
+  const isHighAlt = altitudeM > 28;
+  const z = isHighAlt ? 15 : 17;
   const rad = 1;
   const center = latLngToTileXY(refLat, refLng, z);
-  const tileTint = isNight ? 0x64748b : 0x94a3b8;
+  const tileTint = isNight ? 0x3b4656 : 0x7c8590;
+  const tileY = isHighAlt ? -0.18 : -0.022;
   for (let dx = -rad; dx <= rad; dx++) {
     for (let dy = -rad; dy <= rad; dy++) {
       const tx = center.x + dx;
@@ -664,7 +675,7 @@ function rebuildGroundTiles(refLat, refLng, altitudeM = 0, isNight = false) {
       });
       mat._pcOwned = true;
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set((nw.x + se.x) * 0.5, -0.22, (nw.z + se.z) * 0.5);
+      mesh.position.set((nw.x + se.x) * 0.5, tileY, (nw.z + se.z) * 0.5);
       tileLayerGroup.add(mesh);
 
       if (!rec || (rec.state === "err" && now >= (rec.nextTryAt || 0))) {
@@ -1194,6 +1205,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
   const roofHousePositions = [];
   const acUnitPositions = [];
   const awningPositions = [];
+  const balconyPositions = [];
 
   const roofMat = getVoxelMaterial(isNight ? 0x333c48 : 0x5c646e, { roughness: 0.90, metalness: 0.06 });
   const roofHouseMat = getVoxelMaterial(isNight ? 0x475569 : 0x8b929a, { roughness: 0.88, metalness: 0.06 });
@@ -1359,23 +1371,33 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
               yaw: faceYaw, len: clamp(elen * 0.52, 3.2, 7.0), colIdx: styleIdx,
             });
           }
+          // 立體外推混凝土陽台層板（強化台灣街屋深淺光影與立體輪廓）
+          if (balconyPositions.length < 220 && elen >= 5.2 && heightM >= 9.4 && hashSeed(mx * 0.21, mz * 0.19) > 0.36) {
+            const bLen = clamp(elen * 0.78, 3.6, 11.5);
+            for (let by = 6.2; by <= Math.min(heightM - 2.6, 16.0); by += 3.2) {
+              if (balconyPositions.length >= 220) break;
+              balconyPositions.push({ x: mx + nx * 0.42, y: by, z: mz + nz * 0.42, yaw: faceYaw, len: bLen });
+            }
+          }
         }
       }
     } catch (_) {}
   }
 
-  // 2) 稀疏區補間街屋（增大與路面間距至 roadW/2 + 3.2m，確保人行道完整、馬路絕不貼牆）
-  if (buildingColliders.length < 22) {
+  // 2) 稀疏區補間街屋（修正寬度／深度判定避免誤剔除，確保花蓮等非台北區或載入中也保有豐富街屋走廊）
+  if (buildingColliders.length < 28) {
     const addInfillBlock = (cx, cz, wM, dM, hM, styleIdx, yaw = 0) => {
-      if (Math.hypot(cx, cz) < 16 || Math.hypot(cx, cz) > 210) return;
-      if (isNearAnyRoadXZ(cx, cz, Math.max(wM, dM) * 0.56 + 2.8)) return;
+      const dOrigin = Math.hypot(cx, cz);
+      if (dOrigin < 12 || dOrigin > 215) return false;
+      // 修正：以垂直路面的實際半寬 wM*0.5 + 1.5m 檢查，避免長條街屋被誤判壓馬路而全部消失
+      if (isNearAnyRoadXZ(cx, cz, Math.min(wM, dM) * 0.48 + 1.35)) return false;
       const bLat = refLat - cz / METERS_PER_DEG_LAT;
       const bLng = refLng + cx / (METERS_PER_DEG_LAT * cosLat);
       const overlap = buildingColliders.some((c) =>
-        bLat >= c.minLat - 0.00012 && bLat <= c.maxLat + 0.00012
-        && bLng >= c.minLng - 0.00012 && bLng <= c.maxLng + 0.00012
+        bLat >= c.minLat - 0.00009 && bLat <= c.maxLat + 0.00009
+        && bLng >= c.minLng - 0.00009 && bLng <= c.maxLng + 0.00009
       );
-      if (overlap) return;
+      if (overlap) return false;
 
       const boxGeo = new THREE.BoxGeometry(wM, hM, dM);
       boxGeo._pcOwned = true;
@@ -1400,34 +1422,103 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
       });
       buildingColliders.push({ minLat: minLt, maxLat: maxLt, minLng: minLg, maxLng: maxLg, cLat: bLat, cLng: bLng, ring: corners, topM: hM });
 
-      if (Math.hypot(cx, cz) <= 150) {
+      if (dOrigin <= 155) {
         roofTankPositions.push({ x: cx + 1.2, y: hM, z: cz + 0.8 });
-        if (roofHousePositions.length < 100) {
+        if (roofHousePositions.length < 110) {
           roofHousePositions.push({ x: cx - 1.0, y: hM, z: cz - 0.6, w: wM * 0.34, d: dM * 0.34, h: 2.3 });
         }
+        // 補間街屋也掛上 3D 陽台層板與冷氣機，與 OSM 真實街屋無縫融合
+        if (balconyPositions.length < 220 && hM >= 9.4) {
+          const faceNx = Math.cos(yaw), faceNz = -Math.sin(yaw);
+          const sideSign = (cx * faceNx + cz * faceNz) > 0 ? -1 : 1;
+          const bx = cx + faceNx * (hw + 0.38) * sideSign;
+          const bz = cz + faceNz * (hw + 0.38) * sideSign;
+          const bYaw = Math.atan2(faceNx * sideSign, faceNz * sideSign);
+          for (let by = 6.2; by <= Math.min(hM - 2.6, 15.8); by += 3.2) {
+            if (balconyPositions.length >= 220) break;
+            balconyPositions.push({ x: bx, y: by, z: bz, yaw: bYaw, len: clamp(dM * 0.76, 4.5, 11.0) });
+          }
+          if (acUnitPositions.length < 160) {
+            acUnitPositions.push({ x: bx + faceNx * 0.08 * sideSign, y: 4.1, z: bz + faceNz * 0.08 * sideSign, yaw: bYaw });
+          }
+        }
       }
+      return true;
     };
 
-    for (let i = 0; i < lastRoadSegments.length && buildingColliders.length < 52; i++) {
+    // 沿現有道路兩側緊密排布透天與公寓街屋
+    for (let i = 0; i < lastRoadSegments.length && buildingColliders.length < 64; i++) {
       const s = lastRoadSegments[i];
-      if (s.len < 16) continue;
+      if (s.len < 10) continue;
       const nx = s.dx / s.len, nz = s.dz / s.len;
       const px = nz, pz = -nx;
-      const count = Math.min(4, Math.floor(s.len / 20));
-      for (let k = 0; k < count && buildingColliders.length < 52; k++) {
+      const count = Math.max(1, Math.min(6, Math.floor(s.len / 14.5)));
+      for (let k = 0; k < count && buildingColliders.length < 64; k++) {
         const frac = (k + 0.5) / count;
         const rx = s.x1 + s.dx * frac;
         const rz = s.z1 + s.dz * frac;
         for (const side of [-1, 1]) {
           const seed = hashSeed(rx * 0.08 + side, rz * 0.08 + k);
-          if (seed < 0.28) continue;
-          const wM = 9 + Math.floor(seed * 7);
-          const dM = 11 + Math.floor(((seed * 13) % 1) * 8);
-          const levels = 3 + Math.floor(((seed * 29) % 1) * 4);
-          const offDist = s.roadW * 0.5 + 3.2 + wM * 0.5;
+          if (seed < 0.14) continue;
+          const wM = 10 + Math.floor(seed * 5);
+          const dM = 10 + Math.floor(((seed * 13) % 1) * 6);
+          const levels = 3 + Math.floor(((seed * 29) % 1) * 5);
+          const offDist = s.roadW * 0.5 + 2.8 + wM * 0.5;
           addInfillBlock(rx + px * offDist * side, rz + pz * offDist * side, wM, dM, levels * 3.2, Math.floor(seed * 17) % 6, s.yaw);
         }
       }
+    }
+
+    // 若附近道路仍極為稀疏（如剛傳送至郊區），以確定性環狀街區補齊中遠景建築，避免出現一片空地
+    if (buildingColliders.length < 24) {
+      for (let ringR of [36, 68, 108, 148]) {
+        const nSlots = Math.floor(ringR / 5.5);
+        for (let si = 0; si < nSlots && buildingColliders.length < 56; si++) {
+          const ang = (si / nSlots) * Math.PI * 2 + ringR * 0.07;
+          const seed = hashSeed(refLat * 100 + ringR, refLng * 100 + si);
+          if (seed < 0.22) continue;
+          const cx = Math.cos(ang) * ringR;
+          const cz = Math.sin(ang) * ringR;
+          const wM = 10 + Math.floor(seed * 6);
+          const dM = 10 + Math.floor(((seed * 17) % 1) * 6);
+          const levels = 3 + Math.floor(((seed * 31) % 1) * 5);
+          addInfillBlock(cx, cz, wM, dM, levels * 3.2, Math.floor(seed * 23) % 6, ang);
+        }
+      }
+    }
+  }
+
+  // 2.5) 遠景城市天際線輪廓圈（175m~245m 淡化霧氣剪影大樓，杜絕地平線突然斷成空曠灰線）
+  {
+    const skylineMat = getVoxelMaterial(isNight ? 0x243247 : 0x6f7c8a, { roughness: 0.94, metalness: 0.04 });
+    const skyGeo = new THREE.BoxGeometry(1, 1, 1); skyGeo._pcOwned = true;
+    const skylineSlots = [];
+    for (let si = 0; si < 24; si++) {
+      const ang = (si / 24) * Math.PI * 2;
+      const seed = hashSeed(Math.round(refLat * 500) + si, Math.round(refLng * 500) + si * 3);
+      const r = 182 + seed * 58;
+      const sx = Math.cos(ang) * r;
+      const sz = Math.sin(ang) * r;
+      if (isNearAnyRoadXZ(sx, sz, 10)) continue;
+      skylineSlots.push({
+        x: sx, z: sz,
+        w: 14 + seed * 16,
+        d: 14 + ((seed * 19) % 1) * 14,
+        h: 22 + ((seed * 37) % 1) * 34,
+        yaw: ang,
+      });
+    }
+    if (skylineSlots.length > 0) {
+      const instSky = new THREE.InstancedMesh(skyGeo, skylineMat, skylineSlots.length);
+      const skyDummy = new THREE.Object3D();
+      skylineSlots.forEach((p, idx) => {
+        skyDummy.position.set(p.x, p.h * 0.5, p.z);
+        skyDummy.rotation.set(0, p.yaw, 0);
+        skyDummy.scale.set(p.w, p.h, p.d);
+        skyDummy.updateMatrix();
+        instSky.setMatrixAt(idx, skyDummy.matrix);
+      });
+      bldgLayerGroup.add(instSky);
     }
   }
 
@@ -1655,7 +1746,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     propLayerGroup.add(instAc, instFan);
   }
 
-  // G) 一樓店面遮雨棚
+  // G) 一樓店面遮雨棚與各樓層 3D 外推混凝土陽台層板
   if (awningPositions.length > 0) {
     const awGeo = new THREE.BoxGeometry(1, 0.10, 1.05); awGeo._pcOwned = true;
     const awMat = getVoxelMaterial(isNight ? 0x6b2c25 : 0x9e4234, { roughness: 0.82, metalness: 0.06 });
@@ -1668,6 +1759,28 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
       instAw.setMatrixAt(idx, dummy.matrix);
     });
     propLayerGroup.add(instAw);
+  }
+
+  if (balconyPositions.length > 0) {
+    const balSlabGeo = new THREE.BoxGeometry(1, 0.34, 0.78); balSlabGeo._pcOwned = true;
+    const balWallGeo = new THREE.BoxGeometry(1, 0.62, 0.14); balWallGeo._pcOwned = true;
+    const balMat = getVoxelMaterial(isNight ? 0x525b66 : 0x8f969e, { roughness: 0.88, metalness: 0.04 });
+    const balRailMat = getVoxelMaterial(isNight ? 0x3a434e : 0x69717a, { roughness: 0.86, metalness: 0.06 });
+    const instSlab = new THREE.InstancedMesh(balSlabGeo, balMat, balconyPositions.length);
+    const instWall = new THREE.InstancedMesh(balWallGeo, balRailMat, balconyPositions.length);
+    balconyPositions.forEach((p, idx) => {
+      const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+      dummy.rotation.set(0, p.yaw, 0);
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.scale.set(p.len, 1, 1);
+      dummy.updateMatrix();
+      instSlab.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(p.x + fx * 0.32, p.y + 0.44, p.z + fz * 0.32);
+      dummy.updateMatrix();
+      instWall.setMatrixAt(idx, dummy.matrix);
+    });
+    propLayerGroup.add(instSlab, instWall);
   }
 
   // H) 頂樓不鏽鋼水塔與樓梯間小屋
@@ -1699,7 +1812,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
 }
 
 // ==========================================================
-// 5. 每幀同步 PC 3D 世界（含重建節流防高速飛行過載）
+// 5. 每幀同步 PC 3D 世界（追蹤非同步圖資版本＋最新原點重建＋重建節流）
 // ==========================================================
 export function syncPcVirtualWorld3D(state, now, dt) {
   const pcActive = Boolean(state?.platform === "pc" && state?.inGame);
@@ -1718,9 +1831,10 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   const altM = Math.max(0, Number(state.altitudeM || 0));
   const weather = getCurrentWeatherState();
   const nightBucket = weather.nightFactor >= 0.55 ? 1 : 0;
-  const bldgCount = (getCachedBuildings?.() || []).length;
-  const roadCount = (getCachedRoads?.() || []).length;
-  const highAltFlag = altM > 20 ? 1 : 0;
+  const loadMeta = getBuildingLoadMeta?.() || { version: 0, buildingsCount: 0, roadsCount: 0 };
+  const bldgCount = loadMeta.buildingsCount;
+  const roadCount = loadMeta.roadsCount;
+  const highAltFlag = altM > 28 ? 1 : 0;
 
   if ((bldgCount === 0 || roadCount === 0) && (now - lastBldgAutoFetchMs) >= 12000) {
     lastBldgAutoFetchMs = now;
@@ -1730,14 +1844,15 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   const isFirstBuild = originLat === null || originLng === null;
   const needOriginReset = isFirstBuild
     || distMeters(originLat, originLng, lat, lng) >= FLOATING_ORIGIN_RESET_M;
-  const sig = `${bldgCount}_${roadCount}_${nightBucket}_${highAltFlag}`;
-  const wantsRebuild = needOriginReset || sig !== lastBuildSig || nightBucket !== lastNightBucket;
+  const sig = `${loadMeta.version}_${bldgCount}_${roadCount}_${nightBucket}_${highAltFlag}`;
+  const wantsRebuild = needOriginReset || pendingAsyncRebuild || sig !== lastBuildSig || nightBucket !== lastNightBucket;
 
   if (wantsRebuild && (isFirstBuild || (now - lastWorldRebuildMs) >= REBUILD_MIN_INTERVAL_MS)) {
     if (needOriginReset) {
       originLat = lat;
       originLng = lng;
     }
+    pendingAsyncRebuild = false;
     lastBuildSig = sig;
     lastNightBucket = nightBucket;
     lastWorldRebuildMs = now;
