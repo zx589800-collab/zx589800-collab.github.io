@@ -1692,8 +1692,8 @@ export function openPcSpawnMapModal({ title = "選擇 PC 部署降落地點", su
     if (!mapDiv || typeof window.L === "undefined") return;
     if (!spawnPickerMap) {
       spawnPickerMap = window.L.map(mapDiv, { zoomControl: true }).setView([spawnPickerPos.lat, spawnPickerPos.lng], 13);
-      window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-        attribution: "&copy; OSM &copy; CARTO",
+      window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap",
         maxZoom: 19,
       }).addTo(spawnPickerMap);
       spawnPickerMap.on("click", (e) => {
@@ -1703,6 +1703,7 @@ export function openPcSpawnMapModal({ title = "選擇 PC 部署降落地點", su
       spawnPickerMap.invalidateSize();
       spawnPickerMap.setView([spawnPickerPos.lat, spawnPickerPos.lng], 13);
     }
+    setTimeout(() => { try { spawnPickerMap?.invalidateSize(); } catch (_) {} }, 220);
     setSpawnPickerPoint(spawnPickerPos.lat, spawnPickerPos.lng, false);
   }, 80);
 }
