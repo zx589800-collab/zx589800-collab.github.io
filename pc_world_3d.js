@@ -11,14 +11,19 @@
 //    - 依 OSM 語意標籤自動呈現高層玻璃帷幕大樓、車站拱頂雨棚、宮廟／古蹟斜瓦屋頂、醫院停機坪、體育館巨蛋屋頂
 // 4. 匯出 PC 建物碰撞查詢與推出函式 (isPointInsidePcBuilding3D / pushOutOfPcBuildings3D) 供敵軍 AI 與生成使用
 // ==========================================================
-import { THREE, isScene3DReady, getScene3D, getVoxelMaterial, geoToWorldPos } from "./scene3d.js?v=12.0";
 import {
-  getCachedBuildings, getCachedRoads, refreshNearbyBuildings,
-  subscribeBuildingsUpdated, getBuildingLoadMeta,
+  THREE, isScene3DReady, getScene3D, getVoxelMaterial, geoToWorldPos,
+  getPcQualityPreset, setPcRenderQuality,
+} from "./scene3d.js?v=12.0";
+import {
+  getCachedBuildings, getCachedElevatedParts, getCachedRoads,
+  getCachedLanduses, getCachedLandmarkPois, refreshNearbyBuildings,
+  subscribeBuildingsUpdated, getBuildingLoadMeta, postWorldWorkerTask,
 } from "./buildings.js?v=12.0";
 import { getCurrentWeatherState, applyWeatherToScene3D } from "./weather_sky.js?v=12.0";
 import { FALLBACK_PARKS, getOsmSites, isPointInPolygon } from "./parks_data.js?v=12.0";
 import { OPEN_ZOMBIE_CLEAR_SITES } from "./zombie_sites_data.js?v=12.0";
+import { guessContinentByCoords } from "./geo_region.js?v=12.0";
 import { distMeters, clamp } from "./utils.js?v=12.0";
 
 const METERS_PER_DEG_LAT = 111320;
@@ -27,7 +32,8 @@ const TILE_CONCURRENCY_MAX = 4;
 const TILE_CACHE_DB = "ar_hunt_pc_tiles_v12_v4";
 const TILE_CACHE_STORE = "tiles";
 const TILE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const TILE_LRU_MAX = 40;
+const TILE_LRU_MAX = 36;
+const EVICT_DISTANCE_M = 500;
 const FLOATING_ORIGIN_RESET_M = 200;
 const REBUILD_MIN_INTERVAL_MS = 850;
 
@@ -40,18 +46,25 @@ export const TILE_SOURCE_CONFIG = {
 let pcWorldRoot = null;
 let horizonApronMesh = null;
 let tileLayerGroup = null;
+let landuseLayerGroup = null;
 let parkLayerGroup = null;
-let bldgLayerGroup = null;
 let roadLayerGroup = null;
+let bldgLayerGroup = null;
+let chunkBldgLayerGroup = null;
 let propLayerGroup = null;
+let poiLayerGroup = null;
+let heroLandmarkGroup = null;
 
 let originLat = null;
 let originLng = null;
+let originVersion = 0;
+let activeRegionPack = "tw_east_asia";
 let lastBuildSig = "";
 let lastNightBucket = -1;
 let lastBldgAutoFetchMs = 0;
 let lastWorldRebuildMs = 0;
 let pendingAsyncRebuild = false;
+let workerChunkReqId = 0;
 
 subscribeBuildingsUpdated(() => {
   pendingAsyncRebuild = true;
@@ -69,8 +82,166 @@ const facadeMatCache = new Map();
 const roadMatCache = new Map();
 const specialMatCache = new Map();
 const parkMatCache = new Map();
+const mergedMatCache = new Map();
+const poiSignMatCache = new Map();
 let cachedCrosswalkMat = null;
 let cachedNightBulbMat = null;
+
+// ── 全球五大區域風格包（依 geo_region.js 與經緯度自動切換）──
+export function resolveRegionalStylePack(lat, lng, countryCode = "") {
+  const cc = String(countryCode || "").toUpperCase();
+  if (cc === "JP" || (lat >= 24.0 && lat <= 46.0 && lng >= 128.0 && lng <= 146.5)) return "japan";
+  if (cc === "TW" || cc === "HK" || cc === "MO" || cc === "KR" || cc === "CN"
+    || (lat >= 21.5 && lat <= 42.0 && lng >= 100.0 && lng <= 128.0)) return "tw_east_asia";
+  const cont = guessContinentByCoords(lat, lng);
+  if (cont === "europe") return "europe";
+  if (cc === "US" || cc === "CA" || (cont === "americas" && lat >= 24.0)) return "north_america";
+  if (Math.abs(lat) < 23.5 || (lat >= 12 && lat <= 34 && lng >= -15 && lng <= 60) || cont === "oceania" || cont === "africa") {
+    return "tropical_desert";
+  }
+  return "tw_east_asia";
+}
+
+const REGION_PALETTES = {
+  tw_east_asia: [
+    { wall1f: "#69717a", shutter: "#464d56", wallUp: "#9aa0a6", band: "#7c838a", win: "#2c343d", awning: "#b45309" },
+    { wall1f: "#756a60", shutter: "#4a433d", wallUp: "#b5a695", band: "#968776", win: "#312e2b", awning: "#991b1b" },
+    { wall1f: "#506173", shutter: "#374151", wallUp: "#7b8d9e", band: "#637485", win: "#1e293b", awning: "#1d4ed8" },
+    { wall1f: "#6b655e", shutter: "#44403c", wallUp: "#a89886", band: "#8c7c6c", win: "#2d2622", awning: "#0f766e" },
+  ],
+  japan: [
+    { wall1f: "#6e7278", shutter: "#454a52", wallUp: "#c9c4ba", band: "#a9a398", win: "#28303b", awning: "#1e3a5f" },
+    { wall1f: "#5d646b", shutter: "#383e45", wallUp: "#b3b8be", band: "#90979e", win: "#252c36", awning: "#7c2d12" },
+    { wall1f: "#787066", shutter: "#4e4942", wallUp: "#d4cbbd", band: "#b5ab9c", win: "#2d2a26", awning: "#155e75" },
+    { wall1f: "#666b73", shutter: "#3f444d", wallUp: "#a6aeb8", band: "#858d96", win: "#1f2937", awning: "#991b1b" },
+  ],
+  europe: [
+    { wall1f: "#8d8272", shutter: "#5c5346", wallUp: "#d9c6a5", band: "#bda988", win: "#2e2a24", awning: "#7f1d1d" },
+    { wall1f: "#877565", shutter: "#594a3d", wallUp: "#cfb095", band: "#b09278", win: "#30261e", awning: "#14532d" },
+    { wall1f: "#7a7772", shutter: "#504d49", wallUp: "#cfc9be", band: "#b0aa9f", win: "#2b2b29", awning: "#1e3a8a" },
+    { wall1f: "#8f7d6c", shutter: "#5e4f42", wallUp: "#d6ba96", band: "#b59a77", win: "#2e271f", awning: "#78350f" },
+  ],
+  north_america: [
+    { wall1f: "#5c342e", shutter: "#332220", wallUp: "#8f4e43", band: "#733c33", win: "#1f2937", awning: "#1e3a8a" },
+    { wall1f: "#4b5563", shutter: "#2b323c", wallUp: "#7b8794", band: "#616d7a", win: "#1e293b", awning: "#065f46" },
+    { wall1f: "#6b5d50", shutter: "#3d352e", wallUp: "#9c8d7d", band: "#7f7162", win: "#262320", awning: "#991b1b" },
+    { wall1f: "#3e4c5c", shutter: "#222b36", wallUp: "#647a91", band: "#4d6175", win: "#17212b", awning: "#374151" },
+  ],
+  tropical_desert: [
+    { wall1f: "#a6957c", shutter: "#6e614e", wallUp: "#e0d2b8", band: "#c4b59b", win: "#3a3228", awning: "#0f766e" },
+    { wall1f: "#9e8873", shutter: "#665546", wallUp: "#d9c2ab", band: "#bda68f", win: "#382e25", awning: "#b45309" },
+    { wall1f: "#8f9894", shutter: "#565e5b", wallUp: "#cfd8d3", band: "#b2bcb7", win: "#2b3632", awning: "#0369a1" },
+    { wall1f: "#a89276", shutter: "#6b5b47", wallUp: "#e3cca8", band: "#c7b08c", win: "#3b3022", awning: "#9a3412" },
+  ],
+};
+
+// ── 分離式 1F（鐵捲門／店面／騎樓）與樓上（窗格／陽台／夜間微光）程式化貼圖池 ──
+function getMergedChunkMaterial(matKey, isNight) {
+  const fullKey = `${matKey}_${isNight ? "n" : "d"}`;
+  if (mergedMatCache.has(fullKey)) return mergedMatCache.get(fullKey);
+
+  const makeMat = (mat) => { mergedMatCache.set(fullKey, mat); return mat; };
+
+  if (matKey === "roof_concrete") return makeMat(getVoxelMaterial(isNight ? 0x333c48 : 0x5c646e, { roughness: 0.90, metalness: 0.06 }));
+  if (matKey === "roof_terracotta") return makeMat(getVoxelMaterial(isNight ? 0x6b281c : 0xa8432a, { roughness: 0.80, metalness: 0.06 }));
+  if (matKey === "roof_slate") return makeMat(getVoxelMaterial(isNight ? 0x263242 : 0x455568, { roughness: 0.78, metalness: 0.14 }));
+  if (matKey === "roof_copper") return makeMat(getVoxelMaterial(isNight ? 0x1e5c52 : 0x388e7c, { roughness: 0.56, metalness: 0.34 }));
+  if (matKey === "roof_trim") return makeMat(getVoxelMaterial(isNight ? 0x27303b : 0x454e59, { roughness: 0.86, metalness: 0.12 }));
+  if (matKey === "canopy_metal") return makeMat(getVoxelMaterial(isNight ? 0x475569 : 0x94a3b8, { roughness: 0.48, metalness: 0.42 }));
+  if (matKey === "temple_wall") return makeMat(getVoxelMaterial(isNight ? 0x733228 : 0xb34d3d, { roughness: 0.82, metalness: 0.05 }));
+  if (matKey === "glass_wall") {
+    const mat = getSpecialFacadeMaterial("glass_tower", isNight);
+    return makeMat(mat);
+  }
+  if (matKey === "station_1f" || matKey === "station_upper") {
+    const mat = getSpecialFacadeMaterial("station", isNight);
+    return makeMat(mat);
+  }
+
+  // 解析 wall_1f_<region>_<idx> 或 wall_up_<region>_<idx>
+  const m = /^wall_(1f|up)_([a-z_]+)_(\d+)$/.exec(matKey);
+  if (!m) return makeMat(getVoxelMaterial(isNight ? 0x475569 : 0x8b929a, { roughness: 0.88, metalness: 0.06 }));
+
+  const floorBand = m[1]; // "1f" | "up"
+  const region = REGION_PALETTES[m[2]] ? m[2] : "tw_east_asia";
+  const vIdx = Number(m[3]) % 4;
+  const pal = REGION_PALETTES[region][vIdx];
+
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const g = c.getContext("2d");
+
+  if (floorBand === "1f") {
+    // 1F：騎樓柱子、鐵捲門／店面櫥窗、遮雨棚與小招牌
+    g.fillStyle = pal.wall1f;
+    g.fillRect(0, 0, 256, 256);
+    // 左右騎樓柱
+    g.fillStyle = pal.band;
+    g.fillRect(0, 0, 22, 256);
+    g.fillRect(234, 0, 22, 256);
+    g.fillRect(118, 0, 20, 256);
+    // 頂部店面看板／遮雨棚
+    g.fillStyle = pal.awning;
+    g.fillRect(0, 0, 256, 36);
+    g.fillStyle = "rgba(0,0,0,0.28)";
+    g.fillRect(0, 36, 256, 12);
+    // 雙間店面：左鐵捲門、右微亮玻璃櫥窗
+    g.fillStyle = pal.shutter;
+    g.fillRect(26, 56, 86, 194);
+    g.fillStyle = "rgba(255,255,255,0.10)";
+    for (let sy = 64; sy < 246; sy += 12) g.fillRect(28, sy, 82, 2);
+
+    g.fillStyle = isNight ? "#59482a" : "#303d4d";
+    g.fillRect(142, 62, 88, 160);
+    g.fillStyle = isNight ? "rgba(253,224,138,0.52)" : "rgba(186,230,253,0.24)";
+    g.fillRect(148, 70, 76, 118);
+    // 底部踢腳水泥牆
+    g.fillStyle = "rgba(15,23,42,0.45)";
+    g.fillRect(0, 240, 256, 16);
+  } else {
+    // 2F+：獨立窗格、水平樓層線、陽台陰影與夜間微弱溫暖窗光
+    g.fillStyle = pal.wallUp;
+    g.fillRect(0, 0, 256, 256);
+    // 水平磚縫／磁磚肌理
+    g.fillStyle = "rgba(0,0,0,0.06)";
+    for (let y = 0; y < 256; y += 16) g.fillRect(0, y, 256, 2);
+    // 樓板腰帶與陽台欄杆陰影
+    g.fillStyle = pal.band;
+    g.fillRect(0, 0, 256, 22);
+    g.fillRect(0, 228, 256, 28);
+    g.fillStyle = "rgba(0,0,0,0.22)";
+    g.fillRect(0, 22, 256, 8);
+
+    // 3 扇窗戶
+    const winXs = [22, 100, 178];
+    winXs.forEach((wx, wi) => {
+      g.fillStyle = pal.win;
+      g.fillRect(wx, 52, 56, 118);
+      const lit = isNight && ((vIdx + wi) % 2 === 0);
+      g.fillStyle = lit ? "rgba(253,230,138,0.68)" : (isNight ? "#1a2333" : "#4b6278");
+      g.fillRect(wx + 5, 58, 46, 106);
+      // 窗框十字格
+      g.fillStyle = pal.win;
+      g.fillRect(wx + 26, 58, 4, 106);
+      g.fillRect(wx + 5, 112, 46, 4);
+      // 窗台下方陰影
+      g.fillStyle = "rgba(0,0,0,0.28)";
+      g.fillRect(wx - 2, 170, 60, 10);
+    });
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  const mat = new THREE.MeshLambertMaterial({
+    map: tex,
+    color: isNight ? 0x8ea0b8 : 0xffffff,
+  });
+  return makeMat(mat);
+}
 
 function getTaiwanFacadeTexture(styleIdx, isNight) {
   const key = `v3_${styleIdx}_${isNight ? "n" : "d"}`;
@@ -339,8 +510,11 @@ function getUrbanBaseTexture(isNight) {
 }
 
 const asphaltTexCache = new Map();
-function getAsphaltRoadTexture(hasCenterline, isWide, isNight) {
-  const key = `${hasCenterline ? 1 : 0}_${isWide ? 1 : 0}_${isNight ? "n" : "d"}`;
+function getAsphaltRoadTexture(hasCenterline, isWide, isNight, regionPack = "tw_east_asia") {
+  const isNA = regionPack === "north_america";
+  const isEU = regionPack === "europe";
+  const regKey = isNA ? "na" : (isEU ? "eu" : "as");
+  const key = `${hasCenterline ? 1 : 0}_${isWide ? 1 : 0}_${isNight ? "n" : "d"}_${regKey}`;
   if (asphaltTexCache.has(key)) return asphaltTexCache.get(key);
   const c = document.createElement("canvas");
   c.width = 256;
@@ -360,7 +534,21 @@ function getAsphaltRoadTexture(hasCenterline, isWide, isNight) {
   g.fillStyle = isNight ? "rgba(226,232,240,0.68)" : "rgba(235,240,245,0.86)";
   g.fillRect(10, 0, 5, 256);
   g.fillRect(241, 0, 5, 256);
-  if (hasCenterline) {
+  if (isNA) {
+    // 北美道路雙黃中線（即使較窄雙向道亦以雙黃線為主）
+    g.fillStyle = isNight ? "#ca8a04" : "#facc15";
+    g.fillRect(120, 0, 5, 256);
+    g.fillRect(131, 0, 5, 256);
+  } else if (isEU) {
+    // 歐洲道路白色長虛線與雙白實線
+    g.fillStyle = isNight ? "rgba(226,232,240,0.72)" : "rgba(248,250,252,0.90)";
+    if (hasCenterline) {
+      g.fillRect(123, 0, 4, 256);
+      g.fillRect(130, 0, 4, 256);
+    } else {
+      for (let y = 8; y < 256; y += 44) g.fillRect(126, y, 4, 24);
+    }
+  } else if (hasCenterline) {
     g.fillStyle = isNight ? "#c88a1e" : "#eab308";
     g.fillRect(122, 0, 4, 256);
     g.fillRect(130, 0, 4, 256);
@@ -385,11 +573,14 @@ function getAsphaltRoadTexture(hasCenterline, isWide, isNight) {
 }
 
 // 共用道路材質（搭配 polygonOffset 杜絕十字路口重疊破圖閃爍，零 Texture.clone）
-function getAsphaltRoadMaterial(hasCenterline, isWide, isNight) {
-  const key = `${hasCenterline ? 1 : 0}_${isWide ? 1 : 0}_${isNight ? "n" : "d"}`;
+function getAsphaltRoadMaterial(hasCenterline, isWide, isNight, regionPack = "tw_east_asia") {
+  const isNA = regionPack === "north_america";
+  const isEU = regionPack === "europe";
+  const regKey = isNA ? "na" : (isEU ? "eu" : "as");
+  const key = `${hasCenterline ? 1 : 0}_${isWide ? 1 : 0}_${isNight ? "n" : "d"}_${regKey}`;
   if (roadMatCache.has(key)) return roadMatCache.get(key);
   const mat = new THREE.MeshLambertMaterial({
-    map: getAsphaltRoadTexture(hasCenterline, isWide, isNight),
+    map: getAsphaltRoadTexture(hasCenterline, isWide, isNight, regionPack),
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -582,16 +773,339 @@ function ensurePcWorldGroups() {
     const apronMat = new THREE.MeshLambertMaterial({ map: getUrbanBaseTexture(false) });
     horizonApronMesh = new THREE.Mesh(apronGeo, apronMat);
     horizonApronMesh.position.set(0, -0.04, 0);
+    horizonApronMesh.receiveShadow = true;
 
     tileLayerGroup = new THREE.Group();
+    landuseLayerGroup = new THREE.Group();
     parkLayerGroup = new THREE.Group();
     roadLayerGroup = new THREE.Group();
     bldgLayerGroup = new THREE.Group();
+    chunkBldgLayerGroup = new THREE.Group();
     propLayerGroup = new THREE.Group();
-    pcWorldRoot.add(horizonApronMesh, tileLayerGroup, parkLayerGroup, roadLayerGroup, bldgLayerGroup, propLayerGroup);
+    poiLayerGroup = new THREE.Group();
+    heroLandmarkGroup = new THREE.Group();
+    pcWorldRoot.add(
+      horizonApronMesh,
+      tileLayerGroup,
+      landuseLayerGroup,
+      parkLayerGroup,
+      roadLayerGroup,
+      bldgLayerGroup,
+      chunkBldgLayerGroup,
+      propLayerGroup,
+      poiLayerGroup,
+      heroLandmarkGroup
+    );
     worldRoot.add(pcWorldRoot);
   }
   return true;
+}
+
+// ── 嚴格 500m 顯存回收（圖磚貼圖與超出距離之區塊一律 .dispose() 釋放）──
+function evictFarGpuResources(playerLat, playerLng) {
+  if (!Number.isFinite(playerLat) || !Number.isFinite(playerLng)) return;
+  tileTexMap.forEach((rec, key) => {
+    const parts = key.split("/");
+    if (parts.length !== 3) return;
+    const z = Number(parts[0]), tx = Number(parts[1]), ty = Number(parts[2]);
+    if (!Number.isFinite(z) || !Number.isFinite(tx) || !Number.isFinite(ty)) return;
+    const b = tileXYToLatLngBounds(tx, ty, z);
+    const cLat = (b.north + b.south) * 0.5;
+    const cLng = (b.east + b.west) * 0.5;
+    const tileRadiusM = z <= 15 ? 780 : EVICT_DISTANCE_M;
+    if (distMeters(playerLat, playerLng, cLat, cLng) > tileRadiusM) {
+      if (rec?.tex) { try { rec.tex.dispose(); } catch (_) {} }
+      tileTexMap.delete(key);
+    }
+  });
+  if (chunkBldgLayerGroup && Number.isFinite(originLat) && Number.isFinite(originLng)) {
+    const pLoc = latLngToLocalXZ(playerLat, playerLng, originLat, originLng);
+    for (let i = chunkBldgLayerGroup.children.length - 1; i >= 0; i--) {
+      const ch = chunkBldgLayerGroup.children[i];
+      const cx = (ch.userData?.centerX || 0) + ch.position.x;
+      const cz = (ch.userData?.centerZ || 0) + ch.position.z;
+      if (Math.hypot(cx - pLoc.x, cz - pLoc.z) > EVICT_DISTANCE_M + 120) {
+        chunkBldgLayerGroup.remove(ch);
+        disposeObjectDeep(ch);
+      }
+    }
+  }
+}
+
+// ── 偏鄉與無 OSM 建築區 landuse 地景鋪設（農田／林地／草地／水域／沙地＋固定種子林木）──
+function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
+  if (!landuseLayerGroup) return;
+  clearGroupChildren(landuseLayerGroup);
+  const landuses = getCachedLanduses?.() || [];
+  const cosLat = Math.max(0.25, Math.cos((refLat * Math.PI) / 180));
+  const useShadows = Boolean(preset?.shadows);
+  const forestTrees = [];
+
+  const colorByKind = {
+    forest: isNight ? 0x173620 : 0x356936,
+    farmland: isNight ? 0x364422 : 0x7b9648,
+    grass: isNight ? 0x1f3f28 : 0x528f47,
+    water: isNight ? 0x0e3b52 : 0x2689a8,
+    sand: isNight ? 0x5e5340 : 0xcab68d,
+  };
+
+  const toXZ = (lt, lg) => [
+    (lg - refLng) * METERS_PER_DEG_LAT * cosLat,
+    -(lt - refLat) * METERS_PER_DEG_LAT,
+  ];
+
+  for (let i = 0; i < landuses.length && i < 72; i++) {
+    const lu = landuses[i];
+    if (!lu || !Array.isArray(lu.polygon) || lu.polygon.length < 3) continue;
+    if (distMeters(refLat, refLng, lu.centerLat, lu.centerLng) > (preset?.viewDistM || 350) + 120) continue;
+    const pts = lu.polygon.map(([lt, lg]) => toXZ(lt, lg));
+    try {
+      const shape = new THREE.Shape();
+      shape.moveTo(pts[0][0], -pts[0][1]);
+      for (let k = 1; k < pts.length; k++) shape.lineTo(pts[k][0], -pts[k][1]);
+      shape.closePath();
+      const geo = new THREE.ShapeGeometry(shape);
+      geo.rotateX(-Math.PI * 0.5);
+      geo._pcOwned = true;
+      const mat = getVoxelMaterial(colorByKind[lu.kind] || colorByKind.grass, {
+        roughness: lu.kind === "water" ? 0.25 : 0.92,
+        metalness: lu.kind === "water" ? 0.14 : 0.02,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.y = lu.kind === "water" ? 0.032 : 0.042;
+      mesh.receiveShadow = useShadows;
+      landuseLayerGroup.add(mesh);
+
+      // 林地／農田以固定座標種子生成低耗能樹木群（確保多裝置同位置一致）
+      if ((lu.kind === "forest" || lu.kind === "grass") && preset?.propDensity > 0 && forestTrees.length < 90) {
+        const [cx, cz] = toXZ(lu.centerLat, lu.centerLng);
+        const cnt = lu.kind === "forest" ? 6 : 2;
+        for (let ti = 0; ti < cnt && forestTrees.length < 90; ti++) {
+          const s1 = hashSeed(lu.centerLat * 1000 + ti * 5.3, lu.centerLng * 1000 + i * 3.1);
+          const s2 = hashSeed(lu.centerLat * 1000 + i * 7.1, lu.centerLng * 1000 + ti * 2.7);
+          const tx = cx + (s1 - 0.5) * 34;
+          const tz = cz + (s2 - 0.5) * 34;
+          if (Math.hypot(tx, tz) < 10) continue;
+          forestTrees.push({ x: tx, z: tz, sc: 0.85 + s1 * 0.55 });
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (forestTrees.length > 0) {
+    const tGeo = new THREE.CylinderGeometry(0.22, 0.34, 2.6, 5); tGeo._pcOwned = true;
+    const cGeo = new THREE.DodecahedronGeometry(2.05, 0); cGeo._pcOwned = true;
+    const tMat = getVoxelMaterial(isNight ? 0x3b2a1c : 0x6b4c32, { roughness: 0.94, metalness: 0.02 });
+    const cMat = getVoxelMaterial(isNight ? 0x1a4224 : 0x3b7d3b, { roughness: 0.88, metalness: 0.02 });
+    const instT = new THREE.InstancedMesh(tGeo, tMat, forestTrees.length);
+    const instC = new THREE.InstancedMesh(cGeo, cMat, forestTrees.length);
+    const dummy = new THREE.Object3D();
+    forestTrees.forEach((p, idx) => {
+      dummy.rotation.set(0, idx * 0.9, 0);
+      dummy.scale.set(p.sc, p.sc, p.sc);
+      dummy.position.set(p.x, 1.3 * p.sc, p.z);
+      dummy.updateMatrix();
+      instT.setMatrixAt(idx, dummy.matrix);
+      dummy.position.set(p.x, 3.6 * p.sc, p.z);
+      dummy.updateMatrix();
+      instC.setMatrixAt(idx, dummy.matrix);
+    });
+    landuseLayerGroup.add(instT, instC);
+  }
+}
+
+// ── 車站／景點／大型公園風格化站名燈箱與戰術地標牌 ──
+function getPoiSignMaterial(labelText, subText, accentHex, isNight) {
+  const key = `${labelText}|${subText}|${accentHex}|${isNight ? "n" : "d"}`;
+  if (poiSignMatCache.has(key)) return poiSignMatCache.get(key);
+  if (poiSignMatCache.size > 48) {
+    const firstKey = poiSignMatCache.keys().next().value;
+    const old = poiSignMatCache.get(firstKey);
+    if (old?.map) { try { old.map.dispose(); } catch (_) {} }
+    if (old) { try { old.dispose(); } catch (_) {} }
+    poiSignMatCache.delete(firstKey);
+  }
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 84;
+  const g = c.getContext("2d");
+  g.fillStyle = isNight ? "rgba(8, 17, 32, 0.94)" : "rgba(15, 23, 42, 0.90)";
+  g.fillRect(0, 0, 256, 84);
+  g.fillStyle = accentHex;
+  g.fillRect(0, 0, 256, 8);
+  g.strokeStyle = accentHex;
+  g.lineWidth = 4;
+  g.strokeRect(2, 2, 252, 80);
+  g.fillStyle = "#f8fafc";
+  g.font = "bold 26px sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(labelText.slice(0, 11), 128, subText ? 36 : 46);
+  if (subText) {
+    g.fillStyle = "#93c5fd";
+    g.font = "600 15px monospace";
+    g.fillText(subText.slice(0, 22), 128, 64);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+  poiSignMatCache.set(key, mat);
+  return mat;
+}
+
+function rebuildLandmarkSigns3D(refLat, refLng, isNight, preset) {
+  if (!poiLayerGroup) return;
+  clearGroupChildren(poiLayerGroup);
+  if (preset?.id === "low") return;
+
+  const pois = [];
+  const rawPois = getCachedLandmarkPois?.() || [];
+  rawPois.forEach((p) => {
+    if (p && p.name && Number.isFinite(p.lat) && Number.isFinite(p.lng)) pois.push(p);
+  });
+  const bldgs = getCachedBuildings?.() || [];
+  bldgs.forEach((b) => {
+    if (!b || !b.name) return;
+    if (b.railway || /車站|高鐵|捷運|醫院|博物館|廣場|公園|紀念|Station|Park|Plaza/i.test(b.name)) {
+      pois.push({ name: b.name, nameEn: b.nameEn || "", cls: b.railway ? "station" : "landmark", lat: b.centerLat, lng: b.centerLng, hM: b.heightM || 12 });
+    }
+  });
+  const used = [];
+  const maxD = Math.min(280, preset?.viewDistM || 260);
+  for (let i = 0; i < pois.length && used.length < 14; i++) {
+    const p = pois[i];
+    const d = distMeters(refLat, refLng, p.lat, p.lng);
+    if (d > maxD) continue;
+    if (used.some((u) => distMeters(u.lat, u.lng, p.lat, p.lng) < 42)) continue;
+    used.push(p);
+    const loc = latLngToLocalXZ(p.lat, p.lng, refLat, refLng);
+    const isSt = /station|rail|subway/i.test(String(p.cls || "")) || /車站|高鐵|捷運|Station/i.test(p.name);
+    const accent = isSt ? "#38bdf8" : "#f59e0b";
+    const mat = getPoiSignMaterial(p.name, p.nameEn || (isSt ? "TRANSIT STATION" : "LANDMARK"), accent, isNight);
+    const sp = new THREE.Sprite(mat);
+    const baseY = Math.min(32, Math.max(9.5, Number(p.hM || 10) + 3.5));
+    sp.position.set(loc.x, baseY, loc.z);
+    sp.scale.set(11.5, 3.8, 1);
+    poiLayerGroup.add(sp);
+  }
+}
+
+// ── Hero Landmarks (landmarks_registry.json) Draco .glb 動態串流與 500m 顯存釋放槽 ──
+let landmarksRegistryData = null;
+let landmarksRegistryLoading = false;
+let gltfLoaderPromise = null;
+const loadedHeroLandmarks = new Map(); // id -> { state: "loading"|"ready"|"err", entry, root }
+
+function ensureLandmarksRegistryLoaded() {
+  if (landmarksRegistryData || landmarksRegistryLoading) return;
+  landmarksRegistryLoading = true;
+  fetch("./landmarks_registry.json")
+    .then((r) => (r && r.ok ? r.json() : null))
+    .then((j) => {
+      if (j && Array.isArray(j.landmarks)) landmarksRegistryData = j;
+      pendingAsyncRebuild = true;
+    })
+    .catch(() => {})
+    .finally(() => { landmarksRegistryLoading = false; });
+}
+
+function getActiveHeroHideZones(refLat, refLng) {
+  const zones = [];
+  if (!landmarksRegistryData || !Array.isArray(landmarksRegistryData.landmarks)) return zones;
+  landmarksRegistryData.landmarks.forEach((lm) => {
+    if (!lm || !lm.glbUrl) return;
+    const d = distMeters(refLat, refLng, lm.lat, lm.lng);
+    if (d <= Number(lm.loadRadiusM || 450)) {
+      zones.push({ lat: lm.lat, lng: lm.lng, radiusM: Number(lm.hideOsmRadiusM || 55) });
+    }
+  });
+  return zones;
+}
+
+async function getDracoGltfLoader(dracoPath) {
+  if (gltfLoaderPromise) return gltfLoaderPromise;
+  gltfLoaderPromise = (async () => {
+    const [{ GLTFLoader }, { DRACOLoader }] = await Promise.all([
+      import("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/GLTFLoader.js"),
+      import("https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/DRACOLoader.js"),
+    ]);
+    const draco = new DRACOLoader();
+    draco.setDecoderPath(dracoPath || "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/");
+    const loader = new GLTFLoader();
+    loader.setDRACOLoader(draco);
+    return loader;
+  })();
+  return gltfLoaderPromise;
+}
+
+function disposeGltfDeep(root) {
+  if (!root) return;
+  root.traverse((obj) => {
+    if (obj.geometry) { try { obj.geometry.dispose(); } catch (_) {} }
+    const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+    mats.forEach((m) => {
+      if (!m) return;
+      ["map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap", "aoMap"].forEach((k) => {
+        if (m[k] && typeof m[k].dispose === "function") { try { m[k].dispose(); } catch (_) {} }
+      });
+      try { m.dispose(); } catch (_) {}
+    });
+  });
+}
+
+function syncHeroLandmarksRegistry3D(playerLat, playerLng, refLat, refLng) {
+  ensureLandmarksRegistryLoaded();
+  if (!heroLandmarkGroup || !landmarksRegistryData?.landmarks) return;
+  const list = landmarksRegistryData.landmarks;
+
+  for (let i = 0; i < list.length; i++) {
+    const lm = list[i];
+    if (!lm || !lm.id || !lm.glbUrl) continue;
+    const d = distMeters(playerLat, playerLng, lm.lat, lm.lng);
+    const loadR = Number(lm.loadRadiusM || 450);
+    const unloadR = Number(lm.unloadRadiusM || Math.max(500, loadR + 60));
+    const rec = loadedHeroLandmarks.get(lm.id);
+
+    if (d > unloadR) {
+      if (rec?.root) {
+        heroLandmarkGroup.remove(rec.root);
+        disposeGltfDeep(rec.root);
+      }
+      loadedHeroLandmarks.delete(lm.id);
+      continue;
+    }
+
+    if (d <= loadR && !rec) {
+      const slot = { state: "loading", entry: lm, root: null };
+      loadedHeroLandmarks.set(lm.id, slot);
+      getDracoGltfLoader(landmarksRegistryData.dracoDecoderPath)
+        .then((loader) => new Promise((res, rej) => loader.load(lm.glbUrl, res, undefined, rej)))
+        .then((gltf) => {
+          const cur = loadedHeroLandmarks.get(lm.id);
+          if (!cur || !gltf?.scene) {
+            if (gltf?.scene) disposeGltfDeep(gltf.scene);
+            return;
+          }
+          const root = gltf.scene;
+          const sc = Number(lm.scale || 1);
+          root.scale.set(sc, sc, sc);
+          root.rotation.y = ((Number(lm.yawDeg) || 0) * Math.PI) / 180;
+          const loc = latLngToLocalXZ(lm.lat, lm.lng, originLat ?? refLat, originLng ?? refLng);
+          root.position.set(loc.x, Number(lm.yOffsetM || 0), loc.z);
+          cur.state = "ready";
+          cur.root = root;
+          heroLandmarkGroup.add(root);
+        })
+        .catch(() => {
+          const cur = loadedHeroLandmarks.get(lm.id);
+          if (cur) cur.state = "err";
+        });
+    } else if (rec?.state === "ready" && rec.root) {
+      const loc = latLngToLocalXZ(lm.lat, lm.lng, refLat, refLng);
+      rec.root.position.set(loc.x, Number(lm.yOffsetM || 0), loc.z);
+    }
+  }
 }
 
 // ── 公園專屬材質池（草坪／石板步道／噴水池水面／涼亭瓦頂）──
@@ -1445,9 +1959,11 @@ function isPointInAnyLocalMask(x, z, masks) {
   return false;
 }
 
-function rebuildRoads3D(refLat, refLng, isNight) {
+function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
   clearGroupChildren(roadLayerGroup);
   lastRoadSegments = [];
+  const useShadows = Boolean(preset?.shadows);
+  const propDensity = Number.isFinite(preset?.propDensity) ? preset.propDensity : 1.0;
 
   const bldgMasks = buildLocalBldgMasks(refLat, refLng);
   const osmRoads = getCachedRoads?.() || [];
@@ -1457,22 +1973,24 @@ function rebuildRoads3D(refLat, refLng, isNight) {
     for (let i = 0; i < osmRoads.length; i++) {
       const r = osmRoads[i];
       if (!r || !Array.isArray(r.points) || r.points.length < 2) continue;
+      const isRail = Boolean(r.isRail);
+      const isBridge = Boolean(r.isBridge || (Number(r.elevM || 0) >= 2.2));
+      const elevM = isBridge ? clamp(Number(r.elevM || 5.2), 2.5, 22) : 0;
       for (let j = 0; j < r.points.length - 1; j++) {
         let p0 = latLngToLocalXZ(r.points[j][0], r.points[j][1], refLat, refLng);
         let p1 = latLngToLocalXZ(r.points[j + 1][0], r.points[j + 1][1], refLat, refLng);
         const midDist = Math.hypot((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5);
-        if (midDist > 265) continue;
+        if (midDist > 290) continue;
         let len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
         if (len < 1.2) continue;
 
-        // 道路與建築多邊形防穿插過濾與端點裁切（避免道路直接插進車站／大樓內部）
-        if (bldgMasks.length > 0) {
+        // 道路與建築多邊形防穿插過濾與端點裁切（高架橋與鐵路略過地面建物遮罩）
+        if (!isBridge && !isRail && bldgMasks.length > 0) {
           const in0 = isPointInAnyLocalMask(p0.x, p0.z, bldgMasks);
           const in1 = isPointInAnyLocalMask(p1.x, p1.z, bldgMasks);
           const inM = isPointInAnyLocalMask((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5, bldgMasks);
           if (inM || (in0 && in1)) continue;
           if (in0 !== in1) {
-            // 二分法將插進建築的那一端退回建築外緣並保留 1.4m 人行道間距
             let outPt = in0 ? p1 : p0;
             let inPt = in0 ? p0 : p1;
             let lo = 0, hi = 1;
@@ -1496,9 +2014,12 @@ function rebuildRoads3D(refLat, refLng, isNight) {
 
         segments.push({
           x1: p0.x, z1: p0.z, x2: p1.x, z2: p1.z,
-          widthM: clamp(Number(r.widthM || 8.0), 4.6, 15.0),
+          widthM: clamp(Number(r.widthM || (isRail ? 4.4 : 8.0)), isRail ? 3.2 : 4.6, 15.0),
           hasCenterline: Boolean(r.hasCenterline),
           isWide: Boolean(r.isWide),
+          isRail,
+          isBridge,
+          elevM,
         });
       }
     }
@@ -1508,16 +2029,22 @@ function rebuildRoads3D(refLat, refLng, isNight) {
     const offsets = [-140, -70, 0, 70, 140];
     offsets.forEach((off) => {
       const isMain = off === 0;
-      segments.push({ x1: -220, z1: off, x2: 220, z2: off, widthM: isMain ? 12.0 : 8.4, hasCenterline: true, isWide: isMain });
-      segments.push({ x1: off, z1: -220, x2: off, z2: 220, widthM: isMain ? 12.0 : 8.4, hasCenterline: true, isWide: isMain });
+      segments.push({ x1: -220, z1: off, x2: 220, z2: off, widthM: isMain ? 12.0 : 8.4, hasCenterline: true, isWide: isMain, isRail: false, isBridge: false, elevM: 0 });
+      segments.push({ x1: off, z1: -220, x2: off, z2: 220, widthM: isMain ? 12.0 : 8.4, hasCenterline: true, isWide: isMain, isRail: false, isBridge: false, elevM: 0 });
     });
   }
 
   const curbMat = getVoxelMaterial(isNight ? 0x3b4454 : 0x8b929a, { roughness: 0.9, metalness: 0.04 });
+  const bridgeMat = getVoxelMaterial(isNight ? 0x475569 : 0x9ca3af, { roughness: 0.88, metalness: 0.06 });
+  const ballastMat = getVoxelMaterial(isNight ? 0x333840 : 0x6b655c, { roughness: 0.95, metalness: 0.02 });
+  const railSteelMat = getVoxelMaterial(isNight ? 0x64748b : 0x94a3b8, { roughness: 0.42, metalness: 0.65 });
+  const sleeperMat = getVoxelMaterial(isNight ? 0x3b2d22 : 0x5c4636, { roughness: 0.92, metalness: 0.02 });
   const cwMat = getCrosswalkMaterial();
   const barrierPositions = [];
+  const bridgePiers = [];
+  const railSleepers = [];
 
-  const maxSegs = Math.min(segments.length, 320);
+  const maxSegs = Math.min(segments.length, 340);
   for (let i = 0; i < maxSegs; i++) {
     const s = segments[i];
     const dx = s.x2 - s.x1;
@@ -1528,23 +2055,87 @@ function rebuildRoads3D(refLat, refLng, isNight) {
     const midZ = (s.z1 + s.z2) * 0.5;
     const yaw = Math.atan2(dx, dz);
     const roadW = s.widthM;
+    const baseY = s.isBridge ? s.elevM : 0;
 
-    lastRoadSegments.push({
-      x1: s.x1, z1: s.z1, x2: s.x2, z2: s.z2,
-      midX, midZ, len, dx, dz, yaw, roadW,
-      hasCenterline: s.hasCenterline,
-    });
+    if (!s.isRail && !s.isBridge) {
+      lastRoadSegments.push({
+        x1: s.x1, z1: s.z1, x2: s.x2, z2: s.z2,
+        midX, midZ, len, dx, dz, yaw, roadW,
+        hasCenterline: s.hasCenterline,
+      });
+    }
 
-    // 1) 立體水泥人行道（頂面嚴格鎖定在 y = 0.100m，低於柏油面 0.115m+，杜絕 Z-fighting）
-    const swGeo = new THREE.BoxGeometry(roadW + 3.6, 0.14, len + 0.4);
-    swGeo._pcOwned = true;
-    const swMesh = new THREE.Mesh(swGeo, curbMat);
-    swMesh.position.set(midX, 0.03, midZ);
-    swMesh.rotation.y = yaw;
-    roadLayerGroup.add(swMesh);
+    if (s.isRail) {
+      // 鐵路／高鐵碎石道碴＋雙鋼軌＋批次枕木
+      const balGeo = new THREE.BoxGeometry(roadW, 0.24, len + 0.3); balGeo._pcOwned = true;
+      const balMesh = new THREE.Mesh(balGeo, ballastMat);
+      balMesh.position.set(midX, baseY + 0.12, midZ);
+      balMesh.rotation.y = yaw;
+      balMesh.receiveShadow = useShadows;
+      roadLayerGroup.add(balMesh);
 
-    // 2) 深灰瀝青柏油路面（共用材質＋直接寫入 PlaneGeometry UV 重複，零 Texture.clone 記憶體外洩！）
-    const rMat = getAsphaltRoadMaterial(s.hasCenterline, s.isWide, isNight);
+      const railGeo = new THREE.BoxGeometry(0.14, 0.16, len + 0.2); railGeo._pcOwned = true;
+      const perpX = dz / len, perpZ = -dx / len;
+      for (const side of [-0.72, 0.72]) {
+        const rMesh = new THREE.Mesh(railGeo, railSteelMat);
+        rMesh.position.set(midX + perpX * side, baseY + 0.28, midZ + perpZ * side);
+        rMesh.rotation.y = yaw;
+        roadLayerGroup.add(rMesh);
+      }
+      if (railSleepers.length < 280) {
+        const step = 1.65;
+        const cnt = Math.min(24, Math.floor(len / step));
+        for (let k = 0; k < cnt && railSleepers.length < 280; k++) {
+          const frac = (k + 0.5) / cnt;
+          railSleepers.push({ x: s.x1 + dx * frac, y: baseY + 0.23, z: s.z1 + dz * frac, yaw });
+        }
+      }
+      if (s.isBridge && bridgePiers.length < 70) {
+        const nPiers = Math.max(1, Math.floor(len / 20));
+        for (let p = 0; p < nPiers && bridgePiers.length < 70; p++) {
+          const frac = (p + 0.5) / nPiers;
+          bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY, yaw });
+        }
+      }
+      continue;
+    }
+
+    if (s.isBridge) {
+      // 高架橋橋面板、兩側混凝土防撞護欄與每 18m 一座橋墩
+      const deckGeo = new THREE.BoxGeometry(roadW + 1.4, 0.65, len + 0.4); deckGeo._pcOwned = true;
+      const deckMesh = new THREE.Mesh(deckGeo, bridgeMat);
+      deckMesh.position.set(midX, baseY - 0.32, midZ);
+      deckMesh.rotation.y = yaw;
+      deckMesh.receiveShadow = useShadows;
+      deckMesh.castShadow = useShadows;
+      roadLayerGroup.add(deckMesh);
+
+      const paraGeo = new THREE.BoxGeometry(0.42, 0.95, len + 0.35); paraGeo._pcOwned = true;
+      const perpX = dz / len, perpZ = -dx / len;
+      for (const side of [-1, 1]) {
+        const pMesh = new THREE.Mesh(paraGeo, curbMat);
+        pMesh.position.set(midX + perpX * (roadW * 0.5 + 0.48) * side, baseY + 0.48, midZ + perpZ * (roadW * 0.5 + 0.48) * side);
+        pMesh.rotation.y = yaw;
+        roadLayerGroup.add(pMesh);
+      }
+      const nPiers = Math.max(1, Math.floor(len / 18));
+      for (let p = 0; p < nPiers && bridgePiers.length < 70; p++) {
+        const frac = (p + 0.5) / nPiers;
+        bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY - 0.32, yaw });
+      }
+    } else {
+      // 1) 立體水泥人行道（頂面嚴格鎖定在 y = 0.100m，低於柏油面 0.115m+，杜絕 Z-fighting）
+      const swGeo = new THREE.BoxGeometry(roadW + 3.6, 0.14, len + 0.4);
+      swGeo._pcOwned = true;
+      const swMesh = new THREE.Mesh(swGeo, curbMat);
+      swMesh.position.set(midX, 0.03, midZ);
+      swMesh.rotation.y = yaw;
+      swMesh.receiveShadow = useShadows;
+      roadLayerGroup.add(swMesh);
+    }
+
+    // 2) 深灰瀝青柏油路面（依區域套用北美雙黃線／歐洲白線／亞洲標線＋UV 烘焙零 Texture.clone）
+    const rMat = getAsphaltRoadMaterial(s.hasCenterline, s.isWide, isNight, activeRegionPack);
     const rGeo = new THREE.PlaneGeometry(roadW, len + 0.35);
     const uvAttr = rGeo.attributes.uv;
     const vRep = Math.max(1, len / 14);
@@ -1555,13 +2146,13 @@ function rebuildRoads3D(refLat, refLng, isNight) {
     rGeo._pcOwned = true;
     rGeo.rotateX(-Math.PI * 0.5);
     const rMesh = new THREE.Mesh(rGeo, rMat);
-    // 24 階微高差 (0.115 ~ 0.166m) 搭配 polygonOffset 徹底消除交叉路口閃爍破圖
-    rMesh.position.set(midX, 0.115 + (i % 24) * 0.0022, midZ);
+    rMesh.position.set(midX, baseY + 0.115 + (i % 24) * 0.0022, midZ);
     rMesh.rotation.y = yaw;
+    rMesh.receiveShadow = useShadows;
     roadLayerGroup.add(rMesh);
 
-    // 3) 斑馬線（已徹底移除原本造成馬路上圓盤的 CylinderGeometry capMesh！）
-    if (len >= 18 && s.hasCenterline) {
+    // 3) 斑馬線（僅平面道路）
+    if (!s.isBridge && len >= 18 && s.hasCenterline) {
       const nx = dx / len;
       const nz = dz / len;
       const cwDist = Math.min(len * 0.25, roadW * 0.62 + 2.4);
@@ -1575,7 +2166,8 @@ function rebuildRoads3D(refLat, refLng, isNight) {
     }
 
     // 4) 沿主幹道與路口人行道邊緣放置斜角紐澤西水泥護欄
-    if (len >= 16 && barrierPositions.length < 56 && (i % 2 === 0)) {
+    const maxBarriers = Math.round(56 * propDensity);
+    if (!s.isBridge && len >= 16 && barrierPositions.length < maxBarriers && (i % 2 === 0)) {
       const perpX = dz / len;
       const perpZ = -dx / len;
       const side = (i % 4 === 0) ? 1 : -1;
@@ -1587,6 +2179,36 @@ function rebuildRoads3D(refLat, refLng, isNight) {
     }
   }
 
+  const dummy = new THREE.Object3D();
+
+  if (railSleepers.length > 0) {
+    const slGeo = new THREE.BoxGeometry(2.35, 0.10, 0.26); slGeo._pcOwned = true;
+    const instSl = new THREE.InstancedMesh(slGeo, sleeperMat, railSleepers.length);
+    railSleepers.forEach((sp, idx) => {
+      dummy.rotation.set(0, sp.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.position.set(sp.x, sp.y, sp.z);
+      dummy.updateMatrix();
+      instSl.setMatrixAt(idx, dummy.matrix);
+    });
+    roadLayerGroup.add(instSl);
+  }
+
+  if (bridgePiers.length > 0) {
+    const pierGeo = new THREE.BoxGeometry(1.6, 1, 1.6); pierGeo._pcOwned = true;
+    const instPier = new THREE.InstancedMesh(pierGeo, bridgeMat, bridgePiers.length);
+    instPier.castShadow = useShadows;
+    bridgePiers.forEach((bp, idx) => {
+      const h = Math.max(2.0, bp.h);
+      dummy.rotation.set(0, bp.yaw, 0);
+      dummy.scale.set(1, h, 1);
+      dummy.position.set(bp.x, h * 0.5, bp.z);
+      dummy.updateMatrix();
+      instPier.setMatrixAt(idx, dummy.matrix);
+    });
+    roadLayerGroup.add(instPier);
+  }
+
   if (barrierPositions.length > 0) {
     const baseGeo = new THREE.BoxGeometry(0.68, 0.34, 2.4); baseGeo._pcOwned = true;
     const topGeo = new THREE.BoxGeometry(0.32, 0.56, 2.34); topGeo._pcOwned = true;
@@ -1594,7 +2216,6 @@ function rebuildRoads3D(refLat, refLng, isNight) {
     const bDark = getVoxelMaterial(isNight ? 0x4b5563 : 0x8a847a, { roughness: 0.94, metalness: 0.04 });
     const instBase = new THREE.InstancedMesh(baseGeo, bDark, barrierPositions.length);
     const instTop = new THREE.InstancedMesh(topGeo, bMat, barrierPositions.length);
-    const dummy = new THREE.Object3D();
     barrierPositions.forEach((bp, idx) => {
       dummy.rotation.set(0, bp.yaw, 0);
       dummy.scale.set(1, 1, 1);
@@ -1696,17 +2317,74 @@ function classifyBuildingArchetype(b, levels) {
   return "taiwan_default";
 }
 
-function rebuildBuildingsAndProps(refLat, refLng, isNight) {
+function buildFallbackExtrudedBuildings(refLat, refLng, isNight, preset, bldgs, hideZones, roofMat) {
+  const useShadows = Boolean(preset?.shadows);
+  const maxDist = Math.min(360, (preset?.viewDistM || 350) + 20);
+  for (let i = 0; i < bldgs.length; i++) {
+    const b = bldgs[i];
+    const ring = Array.isArray(b?.polygon) ? b.polygon : (Array.isArray(b?.ring) ? b.ring : null);
+    if (!ring || ring.length < 3) continue;
+    const bCenterLat = b.centerLat ?? ring[0][0];
+    const bCenterLng = b.centerLng ?? ring[0][1];
+    if (distMeters(refLat, refLng, bCenterLat, bCenterLng) > maxDist) continue;
+    if (hideZones.some((hz) => distMeters(bCenterLat, bCenterLng, hz.lat, hz.lng) < hz.radiusM)) continue;
+
+    let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+    const shape = new THREE.Shape();
+    ring.forEach((pt, idx) => {
+      const lat = pt[0], lng = pt[1];
+      if (lat < minLat) minLat = lat; if (lat > maxLat) maxLat = lat;
+      if (lng < minLng) minLng = lng; if (lng > maxLng) maxLng = lng;
+      const loc = latLngToLocalXZ(lat, lng, refLat, refLng);
+      if (idx === 0) shape.moveTo(loc.x, -loc.z);
+      else shape.lineTo(loc.x, -loc.z);
+    });
+    shape.closePath();
+
+    const levels = clamp(Number(b.levels || (3 + Math.floor(hashSeed(minLat, minLng) * 4))), 2, 36);
+    const heightM = Number.isFinite(b.heightM) && b.heightM >= 4 ? clamp(b.heightM, 4, 150) : Math.max(6.4, levels * 3.2);
+    const archetype = classifyBuildingArchetype(b, levels);
+    const styleIdx = Math.floor(hashSeed(minLat, minLng) * 6);
+    const wallMat = archetype === "taiwan_default"
+      ? getTaiwanFacadeMaterial(styleIdx, isNight)
+      : getSpecialFacadeMaterial(archetype, isNight);
+    try {
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: heightM,
+        bevelEnabled: false,
+        UVGenerator: makeTaiwanExtrudeUvGen(heightM),
+      });
+      geo._pcOwned = true;
+      geo.rotateX(-Math.PI * 0.5);
+      const mesh = new THREE.Mesh(geo, [roofMat, wallMat]);
+      mesh.castShadow = useShadows;
+      mesh.receiveShadow = useShadows;
+      bldgLayerGroup.add(mesh);
+    } catch (_) {}
+  }
+}
+
+function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
   clearGroupChildren(bldgLayerGroup);
   clearGroupChildren(propLayerGroup);
   buildingColliders = [];
 
+  const effPreset = preset || getPcQualityPreset();
+  const useShadows = Boolean(effPreset?.shadows);
+  const propDensity = Number.isFinite(effPreset?.propDensity) ? effPreset.propDensity : 1.0;
+  const allowSecondaryProps = effPreset?.secondaryProps !== false;
+  const maxViewDist = Math.min(390, Number(effPreset?.viewDistM || 350) + 30);
+
   const bldgs = getCachedBuildings?.() || [];
+  const elevParts = getCachedElevatedParts?.() || [];
   const treePositions = [];
+  const palmPositions = [];
   const lampPositions = [];
   const polePositions = [];
   const scooterPositions = [];
   const utilBoxPositions = [];
+  const vendingPositions = [];
+  const hydrantPositions = [];
   const roofTankPositions = [];
   const roofHousePositions = [];
   const acUnitPositions = [];
@@ -1718,8 +2396,9 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
   const parapetMat = getVoxelMaterial(isNight ? 0x3d4652 : 0x565e68, { roughness: 0.84, metalness: 0.14 });
   const cosLat = Math.max(0.2, Math.cos((refLat * Math.PI) / 180));
 
-  // 0) 優先放置 320m 內的 1:1 台灣代表性地標建築（並記錄覆蓋區避免通用 OSM 擠出重疊破圖）
+  // 0) 優先放置 320m 內的 1:1 代表性地標建築＋已註冊 Hero .glb 覆蓋區，避免通用 OSM 重疊破圖
   const activeLandmarks = [];
+  const hideZones = getActiveHeroHideZones(refLat, refLng);
   for (let i = 0; i < FAMOUS_LANDMARKS.length; i++) {
     const lm = FAMOUS_LANDMARKS[i];
     if (distMeters(refLat, refLng, lm.lat, lm.lng) > 320) continue;
@@ -1727,6 +2406,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     const meshGrp = buildFamousLandmarkMesh(lm, loc, isNight);
     bldgLayerGroup.add(meshGrp);
     activeLandmarks.push(lm);
+    hideZones.push({ lat: lm.lat, lng: lm.lng, radiusM: lm.radiusM });
 
     const dLat = (lm.dM * 0.5) / METERS_PER_DEG_LAT;
     const dLng = (lm.wM * 0.5) / (METERS_PER_DEG_LAT * cosLat);
@@ -1743,7 +2423,8 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     });
   }
 
-  // 1) 渲染 OSM 真實多邊形建築（共用快取材質池＋語意外觀與屋頂特徵）
+  // 1) 同步建立 OSM 建物碰撞與外牆道具點位（幾何擠出交由 Web Worker 150m 區塊合併以壓低 Draw Call）
+  const visibleBldgs = [];
   for (let i = 0; i < bldgs.length; i++) {
     const b = bldgs[i];
     const ring = Array.isArray(b?.polygon) ? b.polygon : (Array.isArray(b?.ring) ? b.ring : null);
@@ -1751,94 +2432,63 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     const bCenterLat = b.centerLat ?? ring[0][0];
     const bCenterLng = b.centerLng ?? ring[0][1];
     const dist = distMeters(refLat, refLng, bCenterLat, bCenterLng);
-    if (dist > 280) continue;
-
-    // 若與 1:1 專屬地標重疊，略過通用方塊擠出
-    let overlapsFamous = false;
-    for (let li = 0; li < activeLandmarks.length; li++) {
-      if (distMeters(bCenterLat, bCenterLng, activeLandmarks[li].lat, activeLandmarks[li].lng) < activeLandmarks[li].radiusM) {
-        overlapsFamous = true;
-        break;
-      }
-    }
-    if (overlapsFamous) continue;
+    if (dist > maxViewDist) continue;
+    if (hideZones.some((hz) => distMeters(bCenterLat, bCenterLng, hz.lat, hz.lng) < hz.radiusM)) continue;
 
     let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
-    const shape = new THREE.Shape();
     const localPts = [];
-    ring.forEach((pt, idx) => {
+    ring.forEach((pt) => {
       const lat = pt[0], lng = pt[1];
       if (lat < minLat) minLat = lat; if (lat > maxLat) maxLat = lat;
       if (lng < minLng) minLng = lng; if (lng > maxLng) maxLng = lng;
-      const loc = latLngToLocalXZ(lat, lng, refLat, refLng);
-      localPts.push(loc);
-      if (idx === 0) shape.moveTo(loc.x, -loc.z);
-      else shape.lineTo(loc.x, -loc.z);
+      localPts.push(latLngToLocalXZ(lat, lng, refLat, refLng));
     });
-    shape.closePath();
-
     const cLat = (minLat + maxLat) * 0.5;
     const cLng = (minLng + maxLng) * 0.5;
     const levels = clamp(Number(b.levels || (3 + Math.floor(hashSeed(minLat, minLng) * 4))), 2, 36);
     const heightM = Number.isFinite(b.heightM) && b.heightM >= 4 ? clamp(b.heightM, 4, 150) : Math.max(6.4, levels * 3.2);
     buildingColliders.push({ minLat, maxLat, minLng, maxLng, cLat, cLng, ring, topM: heightM });
+    visibleBldgs.push({
+      ...b,
+      polygon: ring,
+      centerLat: cLat,
+      centerLng: cLng,
+      minLat, maxLat, minLng, maxLng,
+      levels,
+      heightM,
+      minHeightM: 0,
+      isElevatedPart: false,
+    });
 
     const archetype = classifyBuildingArchetype(b, levels);
     const styleIdx = Math.floor(hashSeed(minLat, minLng) * 6);
-    const wallMat = archetype === "taiwan_default"
-      ? getTaiwanFacadeMaterial(styleIdx, isNight)
-      : getSpecialFacadeMaterial(archetype, isNight);
+    const cLoc = latLngToLocalXZ(cLat, cLng, refLat, refLng);
+    const spanX = Math.abs(maxLng - minLng) * METERS_PER_DEG_LAT * cosLat;
+    const spanZ = Math.abs(maxLat - minLat) * METERS_PER_DEG_LAT;
 
-    try {
-      const geo = new THREE.ExtrudeGeometry(shape, {
-        depth: heightM,
-        bevelEnabled: false,
-        UVGenerator: makeTaiwanExtrudeUvGen(heightM),
-      });
-      geo._pcOwned = true;
-      geo.rotateX(-Math.PI * 0.5);
-      const mesh = new THREE.Mesh(geo, [roofMat, wallMat]);
-      bldgLayerGroup.add(mesh);
+    // 語意建築專屬屋頂造型（醫院紅十字與體育館巨蛋）
+    if (archetype === "hospital" && spanX >= 8 && spanZ >= 8) {
+      const crossMat = getVoxelMaterial(0xdc2626, { roughness: 0.4 });
+      const c1Geo = new THREE.BoxGeometry(4.2, 0.25, 1.3); c1Geo._pcOwned = true;
+      const c2Geo = new THREE.BoxGeometry(1.3, 0.25, 4.2); c2Geo._pcOwned = true;
+      const c1 = new THREE.Mesh(c1Geo, crossMat); c1.position.set(cLoc.x, heightM + 0.18, cLoc.z);
+      const c2 = new THREE.Mesh(c2Geo, crossMat); c2.position.set(cLoc.x, heightM + 0.18, cLoc.z);
+      bldgLayerGroup.add(c1, c2);
+    } else if (archetype === "stadium" && spanX >= 14 && spanZ >= 14) {
+      const dGeo = new THREE.CylinderGeometry(clamp(Math.min(spanX, spanZ) * 0.34, 6, 36), clamp(Math.min(spanX, spanZ) * 0.46, 8, 46), 4.2, 12);
+      dGeo._pcOwned = true;
+      const dMat = getVoxelMaterial(isNight ? 0x475569 : 0xb8c2cc, { roughness: 0.5, metalness: 0.38 });
+      const dome = new THREE.Mesh(dGeo, dMat);
+      dome.position.set(cLoc.x, heightM + 2.1, cLoc.z);
+      bldgLayerGroup.add(dome);
+    }
 
-      const cLoc = latLngToLocalXZ(cLat, cLng, refLat, refLng);
-      const spanX = Math.abs(maxLng - minLng) * METERS_PER_DEG_LAT * cosLat;
-      const spanZ = Math.abs(maxLat - minLat) * METERS_PER_DEG_LAT;
-
-      // 語意建築專屬屋頂造型（車站拱頂、宮廟重檐瓦頂、醫院十字標誌、體育館巨蛋、高樓冠頂）
-      if (archetype === "station" && spanX >= 8 && spanZ >= 8) {
-        const canopyGeo = new THREE.BoxGeometry(clamp(spanX * 0.85, 8, 42), 2.2, clamp(spanZ * 0.85, 8, 42));
-        canopyGeo._pcOwned = true;
-        const canopyMat = getVoxelMaterial(isNight ? 0x1e3a5f : 0x3b6c9e, { roughness: 0.45, metalness: 0.35 });
-        const canopy = new THREE.Mesh(canopyGeo, canopyMat);
-        canopy.position.set(cLoc.x, heightM + 1.1, cLoc.z);
-        bldgLayerGroup.add(canopy);
-      } else if (archetype === "temple" && spanX >= 6 && spanZ >= 6) {
-        const rGeo = new THREE.ConeGeometry(clamp(Math.min(spanX, spanZ) * 0.58, 4, 24), 4.8, 4);
-        rGeo._pcOwned = true;
-        const rMat = getVoxelMaterial(isNight ? 0x6b281e : 0xb3432b, { roughness: 0.65, metalness: 0.1 });
-        const rMesh = new THREE.Mesh(rGeo, rMat);
-        rMesh.position.set(cLoc.x, heightM + 2.4, cLoc.z);
-        rMesh.rotation.y = Math.PI * 0.25;
-        bldgLayerGroup.add(rMesh);
-      } else if (archetype === "hospital" && spanX >= 8 && spanZ >= 8) {
-        const crossMat = getVoxelMaterial(0xdc2626, { roughness: 0.4 });
-        const c1Geo = new THREE.BoxGeometry(4.2, 0.25, 1.3); c1Geo._pcOwned = true;
-        const c2Geo = new THREE.BoxGeometry(1.3, 0.25, 4.2); c2Geo._pcOwned = true;
-        const c1 = new THREE.Mesh(c1Geo, crossMat); c1.position.set(cLoc.x, heightM + 0.18, cLoc.z);
-        const c2 = new THREE.Mesh(c2Geo, crossMat); c2.position.set(cLoc.x, heightM + 0.18, cLoc.z);
-        bldgLayerGroup.add(c1, c2);
-      } else if (archetype === "stadium" && spanX >= 14 && spanZ >= 14) {
-        const dGeo = new THREE.CylinderGeometry(clamp(Math.min(spanX, spanZ) * 0.34, 6, 36), clamp(Math.min(spanX, spanZ) * 0.46, 8, 46), 4.2, 12);
-        dGeo._pcOwned = true;
-        const dMat = getVoxelMaterial(isNight ? 0x475569 : 0xb8c2cc, { roughness: 0.5, metalness: 0.38 });
-        const dome = new THREE.Mesh(dGeo, dMat);
-        dome.position.set(cLoc.x, heightM + 2.1, cLoc.z);
-        bldgLayerGroup.add(dome);
-      } else if (dist <= 160 && archetype === "taiwan_default") {
-        if (hashSeed(maxLat, maxLng) > 0.28) {
+    if (allowSecondaryProps && archetype === "taiwan_default") {
+      if (dist <= 160) {
+        if (activeRegionPack === "tw_east_asia" && hashSeed(maxLat, maxLng) > 0.28 && roofTankPositions.length < Math.round(90 * propDensity)) {
           roofTankPositions.push({ x: cLoc.x + 1.4, y: heightM, z: cLoc.z + 1.1 });
         }
-        if (spanX >= 8 && spanZ >= 8 && roofHousePositions.length < 85 && hashSeed(minLat, maxLng) > 0.34) {
+        if (spanX >= 8 && spanZ >= 8 && roofHousePositions.length < Math.round(75 * propDensity) && hashSeed(minLat, maxLng) > 0.34) {
           roofHousePositions.push({
             x: cLoc.x - 1.2, y: heightM, z: cLoc.z - 0.8,
             w: clamp(spanX * 0.32, 3.2, 6.4),
@@ -1848,8 +2498,11 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
         }
       }
 
-      if (dist <= 115 && archetype === "taiwan_default" && localPts.length >= 3) {
+      if (dist <= 115 && localPts.length >= 3) {
         const maxEdges = Math.min(localPts.length, 6);
+        const maxAc = Math.round(140 * propDensity);
+        const maxAw = Math.round(75 * propDensity);
+        const maxBal = Math.round(180 * propDensity);
         for (let e = 0; e < maxEdges; e++) {
           const p0 = localPts[e];
           const p1 = localPts[(e + 1) % localPts.length];
@@ -1862,40 +2515,100 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
           if ((mx - cLoc.x) * nx + (mz - cLoc.z) * nz < 0) { nx = -nx; nz = -nz; }
           const faceYaw = Math.atan2(nx, nz);
 
-          if (acUnitPositions.length < 160 && heightM >= 6.4) {
+          if ((activeRegionPack === "tw_east_asia" || activeRegionPack === "japan") && acUnitPositions.length < maxAc && heightM >= 6.4) {
             const acSeed = hashSeed(mx * 0.1, mz * 0.1);
-            if (acSeed > 0.25) {
+            if (acSeed > 0.28) {
               acUnitPositions.push({ x: mx + nx * 0.22, y: 4.1, z: mz + nz * 0.22, yaw: faceYaw });
-              if (heightM >= 9.6 && acSeed > 0.55) {
+              if (heightM >= 9.6 && acSeed > 0.58) {
                 acUnitPositions.push({ x: mx + nx * 0.22 + (edx / elen) * 1.8, y: 7.3, z: mz + nz * 0.22 + (edz / elen) * 1.8, yaw: faceYaw });
               }
             }
           }
-          if (awningPositions.length < 85 && elen >= 5.5 && hashSeed(mz * 0.15, mx * 0.15) > 0.42) {
+          if (awningPositions.length < maxAw && elen >= 5.5 && hashSeed(mz * 0.15, mx * 0.15) > 0.44) {
             awningPositions.push({
               x: mx + nx * 0.58, y: 3.15, z: mz + nz * 0.58,
               yaw: faceYaw, len: clamp(elen * 0.52, 3.2, 7.0), colIdx: styleIdx,
             });
           }
-          // 立體外推混凝土陽台層板（強化台灣街屋深淺光影與立體輪廓）
-          if (balconyPositions.length < 220 && elen >= 5.2 && heightM >= 9.4 && hashSeed(mx * 0.21, mz * 0.19) > 0.36) {
+          if (balconyPositions.length < maxBal && elen >= 5.2 && heightM >= 9.4 && hashSeed(mx * 0.21, mz * 0.19) > 0.38) {
             const bLen = clamp(elen * 0.78, 3.6, 11.5);
             for (let by = 6.2; by <= Math.min(heightM - 2.6, 16.0); by += 3.2) {
-              if (balconyPositions.length >= 220) break;
+              if (balconyPositions.length >= maxBal) break;
               balconyPositions.push({ x: mx + nx * 0.42, y: by, z: mz + nz * 0.42, yaw: faceYaw, len: bLen });
             }
           }
         }
       }
-    } catch (_) {}
+    }
   }
 
-  // 2) 稀疏區補間街屋（修正寬度／深度判定避免誤剔除，確保花蓮等非台北區或載入中也保有豐富街屋走廊）
+  // 1.5) 派發 Web Worker 執行 150m × 150m 區塊幾何合併（離主執行緒三角化，附 Floating Origin 漂移補償）
+  const reqId = ++workerChunkReqId;
+  const reqOriginVer = originVersion;
+  if (visibleBldgs.length > 0 || elevParts.length > 0) {
+    postWorldWorkerTask({
+      type: "build_merged_chunks",
+      refLat,
+      refLng,
+      originVersion: reqOriginVer,
+      chunkSizeM: 150,
+      buildings: visibleBldgs,
+      elevatedParts: elevParts,
+      regionPack: activeRegionPack,
+      hideZones,
+      maxDistM: maxViewDist,
+    }).then((res) => {
+      if (reqId !== workerChunkReqId || !chunkBldgLayerGroup) return;
+      if (!res || !Array.isArray(res.chunks)) {
+        buildFallbackExtrudedBuildings(refLat, refLng, isNight, effPreset, visibleBldgs, hideZones, roofMat);
+        return;
+      }
+      clearGroupChildren(chunkBldgLayerGroup);
+      // 若 Worker 運算期間發生 Floating Origin 重設，計算差值補齊座標不丟失建築
+      const shift = (Number.isFinite(originLat) && Number.isFinite(originLng) && Number.isFinite(res.refLat) && Number.isFinite(res.refLng))
+        ? latLngToLocalXZ(res.refLat, res.refLng, originLat, originLng)
+        : { x: 0, z: 0 };
+
+      for (let ci = 0; ci < res.chunks.length; ci++) {
+        const ch = res.chunks[ci];
+        if (!ch || !Array.isArray(ch.meshes) || ch.meshes.length === 0) continue;
+        const chGrp = new THREE.Group();
+        chGrp.position.set(shift.x, 0, shift.z);
+        chGrp.userData = {
+          chunkKey: ch.chunkKey,
+          centerX: Number(ch.centerX || 0),
+          centerZ: Number(ch.centerZ || 0),
+        };
+        for (let mi = 0; mi < ch.meshes.length; mi++) {
+          const m = ch.meshes[mi];
+          if (!m || !m.positions || m.positions.length === 0) continue;
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
+          geo.setAttribute("normal", new THREE.BufferAttribute(m.normals, 3));
+          geo.setAttribute("uv", new THREE.BufferAttribute(m.uvs, 2));
+          geo._pcOwned = true;
+          const mat = getMergedChunkMaterial(m.matKey, isNight);
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.castShadow = useShadows;
+          mesh.receiveShadow = useShadows;
+          chGrp.add(mesh);
+        }
+        chunkBldgLayerGroup.add(chGrp);
+      }
+    }).catch(() => {
+      if (reqId === workerChunkReqId) {
+        buildFallbackExtrudedBuildings(refLat, refLng, isNight, effPreset, visibleBldgs, hideZones, roofMat);
+      }
+    });
+  } else if (chunkBldgLayerGroup) {
+    clearGroupChildren(chunkBldgLayerGroup);
+  }
+
+  // 2) 稀疏區補間街屋（無 OSM 建物區域保持基本街道輪廓）
   if (buildingColliders.length < 28) {
     const addInfillBlock = (cx, cz, wM, dM, hM, styleIdx, yaw = 0) => {
       const dOrigin = Math.hypot(cx, cz);
       if (dOrigin < 12 || dOrigin > 215) return false;
-      // 修正：以垂直路面的實際半寬 wM*0.5 + 1.5m 檢查，避免長條街屋被誤判壓馬路而全部消失
       if (isNearAnyRoadXZ(cx, cz, Math.min(wM, dM) * 0.48 + 1.35)) return false;
       const bLat = refLat - cz / METERS_PER_DEG_LAT;
       const bLng = refLng + cx / (METERS_PER_DEG_LAT * cosLat);
@@ -1909,10 +2622,12 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
       const boxGeo = new THREE.BoxGeometry(wM, hM, dM);
       boxGeo._pcOwned = true;
       applyBoxFacadeUvs(boxGeo, wM, hM, dM);
-      const wallMat = getTaiwanFacadeMaterial(styleIdx, isNight);
+      const wallMat = getMergedChunkMaterial(`wall_up_${activeRegionPack}_${styleIdx % 4}`, isNight);
       const mesh = new THREE.Mesh(boxGeo, [wallMat, wallMat, roofMat, roofMat, wallMat, wallMat]);
       mesh.position.set(cx, hM * 0.5, cz);
       mesh.rotation.y = yaw;
+      mesh.castShadow = useShadows;
+      mesh.receiveShadow = useShadows;
       bldgLayerGroup.add(mesh);
 
       const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
@@ -1929,31 +2644,17 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
       });
       buildingColliders.push({ minLat: minLt, maxLat: maxLt, minLng: minLg, maxLng: maxLg, cLat: bLat, cLng: bLng, ring: corners, topM: hM });
 
-      if (dOrigin <= 155) {
-        roofTankPositions.push({ x: cx + 1.2, y: hM, z: cz + 0.8 });
-        if (roofHousePositions.length < 110) {
-          roofHousePositions.push({ x: cx - 1.0, y: hM, z: cz - 0.6, w: wM * 0.34, d: dM * 0.34, h: 2.3 });
+      if (allowSecondaryProps && dOrigin <= 155) {
+        if (activeRegionPack === "tw_east_asia" && roofTankPositions.length < Math.round(90 * propDensity)) {
+          roofTankPositions.push({ x: cx + 1.2, y: hM, z: cz + 0.8 });
         }
-        // 補間街屋也掛上 3D 陽台層板與冷氣機，與 OSM 真實街屋無縫融合
-        if (balconyPositions.length < 220 && hM >= 9.4) {
-          const faceNx = Math.cos(yaw), faceNz = -Math.sin(yaw);
-          const sideSign = (cx * faceNx + cz * faceNz) > 0 ? -1 : 1;
-          const bx = cx + faceNx * (hw + 0.38) * sideSign;
-          const bz = cz + faceNz * (hw + 0.38) * sideSign;
-          const bYaw = Math.atan2(faceNx * sideSign, faceNz * sideSign);
-          for (let by = 6.2; by <= Math.min(hM - 2.6, 15.8); by += 3.2) {
-            if (balconyPositions.length >= 220) break;
-            balconyPositions.push({ x: bx, y: by, z: bz, yaw: bYaw, len: clamp(dM * 0.76, 4.5, 11.0) });
-          }
-          if (acUnitPositions.length < 160) {
-            acUnitPositions.push({ x: bx + faceNx * 0.08 * sideSign, y: 4.1, z: bz + faceNz * 0.08 * sideSign, yaw: bYaw });
-          }
+        if (roofHousePositions.length < Math.round(80 * propDensity)) {
+          roofHousePositions.push({ x: cx - 1.0, y: hM, z: cz - 0.6, w: wM * 0.34, d: dM * 0.34, h: 2.3 });
         }
       }
       return true;
     };
 
-    // 沿現有道路兩側緊密排布透天與公寓街屋
     for (let i = 0; i < lastRoadSegments.length && buildingColliders.length < 64; i++) {
       const s = lastRoadSegments[i];
       if (s.len < 10) continue;
@@ -1976,9 +2677,8 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
       }
     }
 
-    // 若附近道路仍極為稀疏（如剛傳送至郊區），以確定性環狀街區補齊中遠景建築，避免出現一片空地
     if (buildingColliders.length < 24) {
-      for (let ringR of [36, 68, 108, 148]) {
+      for (const ringR of [36, 68, 108, 148]) {
         const nSlots = Math.floor(ringR / 5.5);
         for (let si = 0; si < nSlots && buildingColliders.length < 56; si++) {
           const ang = (si / nSlots) * Math.PI * 2 + ringR * 0.07;
@@ -1995,7 +2695,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     }
   }
 
-  // 2.5) 遠景城市天際線輪廓圈（175m~245m 淡化霧氣剪影大樓，杜絕地平線突然斷成空曠灰線）
+  // 2.5) 遠景城市天際線輪廓圈（180m~255m 淡化霧氣剪影大樓，自然融入 FogExp2 地平線）
   {
     const skylineMat = getVoxelMaterial(isNight ? 0x243247 : 0x6f7c8a, { roughness: 0.94, metalness: 0.04 });
     const skyGeo = new THREE.BoxGeometry(1, 1, 1); skyGeo._pcOwned = true;
@@ -2003,7 +2703,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     for (let si = 0; si < 24; si++) {
       const ang = (si / 24) * Math.PI * 2;
       const seed = hashSeed(Math.round(refLat * 500) + si, Math.round(refLng * 500) + si * 3);
-      const r = 182 + seed * 58;
+      const r = 188 + seed * 64;
       const sx = Math.cos(ang) * r;
       const sz = Math.sin(ang) * r;
       if (isNearAnyRoadXZ(sx, sz, 10)) continue;
@@ -2029,7 +2729,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     }
   }
 
-  // 3) 沿真實人行道排列台灣街景物件（行道樹、彎臂路燈、水泥電線桿、路邊機車、變電箱）
+  // 3) 沿真實人行道配置五大區域專屬街景物件（全 InstancedMesh 批次繪製，固定座標種子確保跨裝置一致）
   const isClearProp = (x, z) => {
     const d0 = Math.hypot(x, z);
     if (d0 < 6 || d0 > 155) return false;
@@ -2040,6 +2740,14 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     }
     return !isNearAnyRoadXZ(x, z, 0.35);
   };
+
+  const maxTrees = Math.round(135 * propDensity);
+  const maxLamps = Math.round(95 * propDensity);
+  const maxPoles = Math.round(70 * propDensity);
+  const maxScooters = allowSecondaryProps ? Math.round(68 * propDensity) : 0;
+  const maxUtils = allowSecondaryProps ? Math.round(40 * propDensity) : 0;
+  const maxVending = allowSecondaryProps ? Math.round(42 * propDensity) : 0;
+  const maxHydrants = allowSecondaryProps ? Math.round(44 * propDensity) : 0;
 
   for (let i = 0; i < lastRoadSegments.length; i++) {
     const s = lastRoadSegments[i];
@@ -2060,15 +2768,25 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
         const r = hashSeed(ox * 0.13 + side, oz * 0.13);
         const faceRoadYaw = Math.atan2(-px * side, -pz * side);
 
-        if (r < 0.38 && treePositions.length < 135) {
-          treePositions.push({ x: ox, z: oz, sc: 0.85 + (r / 0.38) * 0.38, yaw: r * Math.PI * 2 });
-        } else if (r < 0.56 && lampPositions.length < 95) {
+        if (r < 0.38) {
+          if (activeRegionPack === "tropical_desert" && palmPositions.length < maxTrees) {
+            palmPositions.push({ x: ox, z: oz, sc: 0.9 + (r / 0.38) * 0.38, yaw: r * Math.PI * 2 });
+          } else if (treePositions.length < maxTrees) {
+            treePositions.push({ x: ox, z: oz, sc: 0.85 + (r / 0.38) * 0.38, yaw: r * Math.PI * 2 });
+          }
+        } else if (r < 0.56 && lampPositions.length < maxLamps) {
           lampPositions.push({ x: ox, z: oz, yaw: faceRoadYaw });
-        } else if (r < 0.70 && polePositions.length < 75) {
+        } else if (r < 0.70 && activeRegionPack !== "europe" && polePositions.length < maxPoles) {
           polePositions.push({ x: ox, z: oz, yaw: s.yaw });
-        } else if (r < 0.86 && scooterPositions.length < 70) {
-          scooterPositions.push({ x: ox - px * 0.35 * side, z: oz - pz * 0.35 * side, yaw: s.yaw + (r > 0.78 ? Math.PI : 0), colIdx: Math.floor(r * 100) % 4 });
-        } else if (utilBoxPositions.length < 44) {
+        } else if (r < 0.86) {
+          if (activeRegionPack === "japan" && vendingPositions.length < maxVending) {
+            vendingPositions.push({ x: ox + px * 0.32 * side, z: oz + pz * 0.32 * side, yaw: faceRoadYaw, colIdx: Math.floor(r * 100) % 3 });
+          } else if (activeRegionPack === "north_america" && hydrantPositions.length < maxHydrants) {
+            hydrantPositions.push({ x: ox - px * 0.25 * side, z: oz - pz * 0.25 * side, yaw: faceRoadYaw });
+          } else if (scooterPositions.length < maxScooters) {
+            scooterPositions.push({ x: ox - px * 0.35 * side, z: oz - pz * 0.35 * side, yaw: s.yaw + (r > 0.78 ? Math.PI : 0), colIdx: Math.floor(r * 100) % 4 });
+          }
+        } else if (utilBoxPositions.length < maxUtils) {
           utilBoxPositions.push({ x: ox + px * 0.25 * side, z: oz + pz * 0.25 * side, yaw: faceRoadYaw });
         }
       }
@@ -2078,14 +2796,19 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
   const stepDeg = 0.00022;
   const baseLatI = Math.floor(refLat / stepDeg);
   const baseLngI = Math.floor(refLng / stepDeg);
-  for (let di = -4; di <= 4 && treePositions.length < 165; di++) {
-    for (let dj = -4; dj <= 4 && treePositions.length < 165; dj++) {
+  const extraTreeCap = Math.round(160 * propDensity);
+  for (let di = -4; di <= 4 && (treePositions.length + palmPositions.length) < extraTreeCap; di++) {
+    for (let dj = -4; dj <= 4 && (treePositions.length + palmPositions.length) < extraTreeCap; dj++) {
       const pLat = (baseLatI + di + 0.5) * stepDeg;
       const pLng = (baseLngI + dj + 0.5) * stepDeg;
       const loc = latLngToLocalXZ(pLat, pLng, refLat, refLng);
       const r = hashSeed(pLat, pLng);
-      if (r < 0.36 && isClearProp(loc.x, loc.z) && !isNearAnyRoadXZ(loc.x, loc.z, 2.8)) {
-        treePositions.push({ x: loc.x, z: loc.z, sc: 0.9 + r * 0.5, yaw: r * 12 });
+      if (r < 0.34 && isClearProp(loc.x, loc.z) && !isNearAnyRoadXZ(loc.x, loc.z, 2.8)) {
+        if (activeRegionPack === "tropical_desert") {
+          palmPositions.push({ x: loc.x, z: loc.z, sc: 0.95 + r * 0.45, yaw: r * 12 });
+        } else {
+          treePositions.push({ x: loc.x, z: loc.z, sc: 0.9 + r * 0.5, yaw: r * 12 });
+        }
       }
     }
   }
@@ -2099,6 +2822,8 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     const trunks = new THREE.InstancedMesh(trunkGeo, getVoxelMaterial(0x5c4028, { roughness: 0.92, metalness: 0.03 }), treePositions.length);
     const leafMain = new THREE.InstancedMesh(blobGeo, getVoxelMaterial(isNight ? 0x1c4a2e : 0x557038, { roughness: 0.88, metalness: 0.02 }), treePositions.length * 2);
     const leafAccent = new THREE.InstancedMesh(blobGeo, getVoxelMaterial(isNight ? 0x245a38 : 0x6c8747, { roughness: 0.86, metalness: 0.02 }), treePositions.length);
+    trunks.castShadow = useShadows;
+    leafMain.castShadow = useShadows;
     treePositions.forEach((p, idx) => {
       const sc = p.sc || 1;
       dummy.rotation.set(0, p.yaw || 0, 0);
@@ -2127,37 +2852,73 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     propLayerGroup.add(trunks, leafMain, leafAccent);
   }
 
-  // B) 彎臂街道路燈
+  // A2) 熱帶與沙漠區棕櫚樹（InstancedMesh）
+  if (palmPositions.length > 0) {
+    const pTrunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 5.2, 6); pTrunkGeo._pcOwned = true;
+    const frondGeo = new THREE.BoxGeometry(0.45, 0.12, 2.45); frondGeo._pcOwned = true;
+    const pTrunks = new THREE.InstancedMesh(pTrunkGeo, getVoxelMaterial(0x7c5a3a, { roughness: 0.92 }), palmPositions.length);
+    const pFronds = new THREE.InstancedMesh(frondGeo, getVoxelMaterial(isNight ? 0x1d5230 : 0x4b8f3c, { roughness: 0.85 }), palmPositions.length * 4);
+    palmPositions.forEach((p, idx) => {
+      const sc = p.sc || 1;
+      dummy.rotation.set(0.06, p.yaw || 0, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.position.set(p.x, 2.55 * sc, p.z);
+      dummy.updateMatrix();
+      pTrunks.setMatrixAt(idx, dummy.matrix);
+      for (let f = 0; f < 4; f++) {
+        const fa = (p.yaw || 0) + f * (Math.PI * 0.5);
+        dummy.position.set(p.x + Math.sin(fa) * 0.9 * sc, 5.0 * sc, p.z + Math.cos(fa) * 0.9 * sc);
+        dummy.rotation.set(0.32, fa, 0);
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        pFronds.setMatrixAt(idx * 4 + f, dummy.matrix);
+      }
+    });
+    propLayerGroup.add(pTrunks, pFronds);
+  }
+
+  // B) 街道路燈（歐洲區切換古典圓球鑄鐵燈柱，其餘為現代彎臂路燈）
   if (lampPositions.length > 0) {
-    const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 5.8, 6); poleGeo._pcOwned = true;
+    const isEuroLamp = activeRegionPack === "europe";
+    const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, isEuroLamp ? 4.6 : 5.8, 6); poleGeo._pcOwned = true;
     const armGeo = new THREE.BoxGeometry(0.10, 0.10, 1.25); armGeo._pcOwned = true;
-    const bulbGeo = new THREE.BoxGeometry(0.28, 0.12, 0.46); bulbGeo._pcOwned = true;
+    const bulbGeo = isEuroLamp
+      ? new THREE.DodecahedronGeometry(0.28, 0)
+      : new THREE.BoxGeometry(0.28, 0.12, 0.46);
+    bulbGeo._pcOwned = true;
     const poles = new THREE.InstancedMesh(poleGeo, parapetMat, lampPositions.length);
-    const arms = new THREE.InstancedMesh(armGeo, parapetMat, lampPositions.length);
     const bulbMat = isNight
       ? getNightBulbMaterial()
       : getVoxelMaterial(0xdbeafe, { roughness: 0.3, metalness: 0.2, emissive: 0xfef08a, emissiveIntensity: 0.35 });
     const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, lampPositions.length);
+    const arms = isEuroLamp ? null : new THREE.InstancedMesh(armGeo, parapetMat, lampPositions.length);
     lampPositions.forEach((p, idx) => {
       dummy.rotation.set(0, p.yaw, 0);
       dummy.scale.set(1, 1, 1);
-      dummy.position.set(p.x, 2.9, p.z);
+      dummy.position.set(p.x, isEuroLamp ? 2.3 : 2.9, p.z);
       dummy.updateMatrix();
       poles.setMatrixAt(idx, dummy.matrix);
 
-      const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
-      dummy.position.set(p.x + fx * 0.56, 5.75, p.z + fz * 0.56);
-      dummy.updateMatrix();
-      arms.setMatrixAt(idx, dummy.matrix);
+      if (isEuroLamp) {
+        dummy.position.set(p.x, 4.78, p.z);
+        dummy.updateMatrix();
+        bulbs.setMatrixAt(idx, dummy.matrix);
+      } else {
+        const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+        dummy.position.set(p.x + fx * 0.56, 5.75, p.z + fz * 0.56);
+        dummy.updateMatrix();
+        arms.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(p.x + fx * 1.05, 5.66, p.z + fz * 1.05);
-      dummy.updateMatrix();
-      bulbs.setMatrixAt(idx, dummy.matrix);
+        dummy.position.set(p.x + fx * 1.05, 5.66, p.z + fz * 1.05);
+        dummy.updateMatrix();
+        bulbs.setMatrixAt(idx, dummy.matrix);
+      }
     });
-    propLayerGroup.add(poles, arms, bulbs);
+    if (arms) propLayerGroup.add(poles, arms, bulbs);
+    else propLayerGroup.add(poles, bulbs);
   }
 
-  // C) 台灣水泥電線桿
+  // C) 水泥電線桿
   if (polePositions.length > 0) {
     const pGeo = new THREE.CylinderGeometry(0.13, 0.18, 7.6, 7); pGeo._pcOwned = true;
     const xGeo = new THREE.BoxGeometry(1.75, 0.11, 0.11); xGeo._pcOwned = true;
@@ -2214,7 +2975,53 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
     propLayerGroup.add(instB, instF, instS);
   }
 
-  // E) 台電變電箱
+  // D2) 日本街頭飲料自動販賣機（InstancedMesh）
+  if (vendingPositions.length > 0) {
+    const vBodyGeo = new THREE.BoxGeometry(1.05, 1.85, 0.72); vBodyGeo._pcOwned = true;
+    const vWinGeo = new THREE.BoxGeometry(0.86, 0.78, 0.08); vWinGeo._pcOwned = true;
+    const vBodyMat = getVoxelMaterial(isNight ? 0xb91c1c : 0xdc2626, { roughness: 0.55, metalness: 0.18 });
+    const vWinMat = isNight
+      ? getNightBulbMaterial()
+      : getVoxelMaterial(0xe0f2fe, { roughness: 0.25, metalness: 0.1 });
+    const instVB = new THREE.InstancedMesh(vBodyGeo, vBodyMat, vendingPositions.length);
+    const instVW = new THREE.InstancedMesh(vWinGeo, vWinMat, vendingPositions.length);
+    vendingPositions.forEach((p, idx) => {
+      const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+      dummy.rotation.set(0, p.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.position.set(p.x, 0.96, p.z);
+      dummy.updateMatrix();
+      instVB.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(p.x + fx * 0.36, 1.24, p.z + fz * 0.36);
+      dummy.updateMatrix();
+      instVW.setMatrixAt(idx, dummy.matrix);
+    });
+    propLayerGroup.add(instVB, instVW);
+  }
+
+  // D3) 北美紅色消防栓（InstancedMesh）
+  if (hydrantPositions.length > 0) {
+    const hGeo = new THREE.CylinderGeometry(0.16, 0.20, 0.82, 7); hGeo._pcOwned = true;
+    const hCapGeo = new THREE.BoxGeometry(0.46, 0.16, 0.16); hCapGeo._pcOwned = true;
+    const hMat = getVoxelMaterial(isNight ? 0x991b1b : 0xdc2626, { roughness: 0.52, metalness: 0.25 });
+    const instH = new THREE.InstancedMesh(hGeo, hMat, hydrantPositions.length);
+    const instHC = new THREE.InstancedMesh(hCapGeo, hMat, hydrantPositions.length);
+    hydrantPositions.forEach((p, idx) => {
+      dummy.rotation.set(0, p.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.position.set(p.x, 0.48, p.z);
+      dummy.updateMatrix();
+      instH.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(p.x, 0.68, p.z);
+      dummy.updateMatrix();
+      instHC.setMatrixAt(idx, dummy.matrix);
+    });
+    propLayerGroup.add(instH, instHC);
+  }
+
+  // E) 路邊變電箱
   if (utilBoxPositions.length > 0) {
     const uGeo = new THREE.BoxGeometry(1.15, 1.38, 0.82); uGeo._pcOwned = true;
     const uMat = getVoxelMaterial(isNight ? 0x1e4635 : 0x3b6e52, { roughness: 0.78, metalness: 0.18 });
@@ -2318,11 +3125,23 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
   }
 }
 
+let lastSyncedPcActive = null;
+
+export function forceRebuildPcWorld3D() {
+  pendingAsyncRebuild = true;
+  lastBuildSig = "";
+  lastWorldRebuildMs = 0;
+}
+
 // ==========================================================
-// 5. 每幀同步 PC 3D 世界（追蹤非同步圖資版本＋最新原點重建＋重建節流）
+// 5. 每幀同步 PC 3D 世界（追蹤非同步圖資版本＋區域風格＋500m 顯存回收＋畫質預算）
 // ==========================================================
 export function syncPcVirtualWorld3D(state, now, dt) {
   const pcActive = Boolean(state?.platform === "pc" && state?.inGame);
+  if (pcActive !== lastSyncedPcActive) {
+    lastSyncedPcActive = pcActive;
+    setPcRenderQuality(null, pcActive);
+  }
   applyWeatherToScene3D(pcActive, dt);
 
   if (!pcActive) {
@@ -2335,11 +3154,15 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   const lat = state.lat, lng = state.lng;
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
 
+  const preset = getPcQualityPreset();
+  activeRegionPack = resolveRegionalStylePack(lat, lng, state.countryCode || "");
+
   const altM = Math.max(0, Number(state.altitudeM || 0));
   const weather = getCurrentWeatherState();
   const nightBucket = weather.nightFactor >= 0.55 ? 1 : 0;
-  const loadMeta = getBuildingLoadMeta?.() || { version: 0, buildingsCount: 0, roadsCount: 0 };
+  const loadMeta = getBuildingLoadMeta?.() || { version: 0, buildingsCount: 0, elevatedCount: 0, roadsCount: 0 };
   const bldgCount = loadMeta.buildingsCount;
+  const elevCount = loadMeta.elevatedCount || 0;
   const roadCount = loadMeta.roadsCount;
   const highAltFlag = altM > 28 ? 1 : 0;
 
@@ -2352,22 +3175,27 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   const needOriginReset = isFirstBuild
     || distMeters(originLat, originLng, lat, lng) >= FLOATING_ORIGIN_RESET_M;
   const osmParkCount = typeof getOsmSites === "function" ? (getOsmSites()?.length || 0) : 0;
-  const sig = `${loadMeta.version}_${bldgCount}_${roadCount}_${osmParkCount}_${nightBucket}_${highAltFlag}`;
+  const sig = `${loadMeta.version}_${bldgCount}_${elevCount}_${roadCount}_${osmParkCount}_${nightBucket}_${highAltFlag}_${preset.id}_${activeRegionPack}`;
   const wantsRebuild = needOriginReset || pendingAsyncRebuild || sig !== lastBuildSig || nightBucket !== lastNightBucket;
 
   if (wantsRebuild && (isFirstBuild || (now - lastWorldRebuildMs) >= REBUILD_MIN_INTERVAL_MS)) {
     if (needOriginReset) {
       originLat = lat;
       originLng = lng;
+      originVersion += 1;
     }
     pendingAsyncRebuild = false;
     lastBuildSig = sig;
     lastNightBucket = nightBucket;
     lastWorldRebuildMs = now;
+    evictFarGpuResources(lat, lng);
     rebuildGroundTiles(originLat, originLng, altM, nightBucket === 1);
+    rebuildLanduseTerrain3D(originLat, originLng, nightBucket === 1, preset);
     rebuildParks3D(originLat, originLng, nightBucket === 1);
-    rebuildRoads3D(originLat, originLng, nightBucket === 1);
-    rebuildBuildingsAndProps(originLat, originLng, nightBucket === 1);
+    rebuildRoads3D(originLat, originLng, nightBucket === 1, preset);
+    rebuildBuildingsAndProps(originLat, originLng, nightBucket === 1, preset);
+    rebuildLandmarkSigns3D(originLat, originLng, nightBucket === 1, preset);
+    syncHeroLandmarksRegistry3D(lat, lng, originLat, originLng);
   }
 
   const wp = geoToWorldPos(lat, lng, originLat, originLng, 0, 0);
@@ -2403,7 +3231,6 @@ export function pushOutOfPcBuildings3D(lat, lng, preferLat = null, preferLng = n
   if (!hit) return { lat, lng, pushed: false };
 
   const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
-  // 優先朝向玩家位置方向推離建築，其次沿 8 方位由近至遠尋找第一個室外點
   const dirs = [];
   if (Number.isFinite(preferLat) && Number.isFinite(preferLng)) {
     const pDlat = preferLat - lat;
@@ -2529,11 +3356,24 @@ export function isLineOfSightBlockedByBuilding3D(lat1, lng1, alt1, lat2, lng2, a
 }
 
 export function clearPcVirtualWorld3D() {
+  workerChunkReqId += 1;
   if (tileLayerGroup) clearGroupChildren(tileLayerGroup);
+  if (landuseLayerGroup) clearGroupChildren(landuseLayerGroup);
   if (parkLayerGroup) clearGroupChildren(parkLayerGroup);
   if (roadLayerGroup) clearGroupChildren(roadLayerGroup);
   if (bldgLayerGroup) clearGroupChildren(bldgLayerGroup);
+  if (chunkBldgLayerGroup) clearGroupChildren(chunkBldgLayerGroup);
   if (propLayerGroup) clearGroupChildren(propLayerGroup);
+  if (poiLayerGroup) clearGroupChildren(poiLayerGroup);
+  if (heroLandmarkGroup) {
+    loadedHeroLandmarks.forEach((rec) => {
+      if (rec?.root) {
+        heroLandmarkGroup.remove(rec.root);
+        disposeGltfDeep(rec.root);
+      }
+    });
+    loadedHeroLandmarks.clear();
+  }
   buildingColliders = [];
   activeParksMeta = [];
   lastRoadSegments = [];
@@ -2541,4 +3381,5 @@ export function clearPcVirtualWorld3D() {
   originLng = null;
   lastBuildSig = "";
   lastWorldRebuildMs = 0;
+  lastSyncedPcActive = null;
 }
