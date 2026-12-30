@@ -33,6 +33,25 @@ const PC_LAST_POS_PREFIX = "ar_pc_last_pos_v12_";
 export const HELI_MAX_ALT_M = 58;
 export const PLATFORM_MODE_KEY = "ar_platform_mode_v12";
 export const VEHICLE_BOARD_RANGE_M = 7.5;
+export const PC_UI_SCALE_KEY = "ar_pc_ui_scale_v12";
+export const PC_SHOW_TOUCH_KEY = "ar_pc_show_touch_v12";
+
+export function applyPcUiPreferences() {
+  if (typeof document === "undefined") return;
+  let scale = 1.5;
+  let showTouch = false;
+  try {
+    const rawScale = Number(localStorage.getItem(PC_UI_SCALE_KEY));
+    if (Number.isFinite(rawScale) && rawScale >= 1.0 && rawScale <= 1.75) scale = rawScale;
+    showTouch = localStorage.getItem(PC_SHOW_TOUCH_KEY) === "1";
+  } catch (_) {}
+  document.body.style.setProperty("--pc-ui-scale", String(scale));
+  document.body.classList.toggle("pc-show-touch", showTouch);
+  const selScale = $("sel-pc-ui-scale");
+  if (selScale) selScale.value = String(scale);
+  const chkTouch = $("chk-pc-touch-btns");
+  if (chkTouch) chkTouch.checked = showTouch;
+}
 
 // ── PC 載具武裝配置與對應彈藥／彈匣／裝填時間規則 ──
 // 所有載具機砲、重機槍、主砲與外掛火箭彈均具真實彈匣容量與裝填時間（不再無限連射或瞬補）
@@ -715,6 +734,39 @@ export function initPcControls(injectedDeps) {
       return;
     }
 
+    // Tab：開關半透明戰術地圖疊層（即使地圖已開啟亦可再按 Tab 立即關閉並回到戰場）
+    if (code === "Tab" && !ev.repeat) {
+      const mapEl = $("map-overlay");
+      const mapOpen = Boolean(mapEl && !mapEl.classList.contains("hidden"));
+      const modalBd = $("modal-backdrop");
+      const otherModalOpen = Boolean(modalBd && !modalBd.classList.contains("hidden"));
+      if (!otherModalOpen) {
+        ev.preventDefault();
+        if (mapOpen) {
+          deps.toggleQuickMap?.();
+        } else {
+          releasePcPointerLock();
+          deps.toggleQuickMap?.();
+        }
+        syncLockHint();
+      }
+      return;
+    }
+
+    // M：開關全畫面戰術地圖（地圖開啟時再按 M 關閉）
+    if (code === "KeyM" && !ev.repeat) {
+      const mapEl = $("map-overlay");
+      const mapOpen = Boolean(mapEl && !mapEl.classList.contains("hidden"));
+      const modalBd = $("modal-backdrop");
+      const otherModalOpen = Boolean(modalBd && !modalBd.classList.contains("hidden"));
+      if (!otherModalOpen && mapOpen) {
+        ev.preventDefault();
+        deps.closeMapModal?.();
+        syncLockHint();
+        return;
+      }
+    }
+
     if (isUiOverlayBlocked()) return;
     keysDown.add(code);
     if (
@@ -727,6 +779,19 @@ export function initPcControls(injectedDeps) {
       )
     ) {
       ev.preventDefault();
+    }
+
+    // Alt（左／右 Alt）：按住舉起防爆盾，放開收盾（防止觸發瀏覽器選單列失焦；載具內禁用）
+    if (code === "AltLeft" || code === "AltRight") {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        if (st.pcVehicleKind) {
+          deps.showToast?.("載具駕駛中無法舉盾", 1300);
+        } else {
+          deps.setRiotHeld?.(true);
+        }
+      }
+      return;
     }
 
     // 按住 Q（投擲物）／按住 E（道具補給）開啟戰術輪盤（不跳滑鼠，以滑鼠位移選向）
@@ -766,7 +831,7 @@ export function initPcControls(injectedDeps) {
     } else if (code === "KeyC" && !ev.repeat) {
       ev.preventDefault();
       togglePcCameraMode();
-    } else if (code === "KeyB" || code === "Tab") {
+    } else if (code === "KeyB") {
       ev.preventDefault();
       releasePcPointerLock();
       deps.openBagModal?.();
@@ -829,6 +894,10 @@ export function initPcControls(injectedDeps) {
     keysDown.delete(code);
     const st = deps?.getState?.();
     if (!st || st.platform !== "pc") return;
+    if (code === "AltLeft" || code === "AltRight") {
+      ev.preventDefault();
+      deps.setRiotHeld?.(false);
+    }
     if ((code === "KeyQ" && st.pcWheelMode === "throwable") || (code === "KeyE" && st.pcWheelMode === "supply")) {
       closePcWheel(st);
     }
@@ -841,6 +910,7 @@ export function initPcControls(injectedDeps) {
     if (st) {
       st.firing = false;
       closePcWheel(st);
+      deps.setRiotHeld?.(false);
     }
     syncLockHint();
   });
