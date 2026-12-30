@@ -1,17 +1,28 @@
 // ==========================================================
-// GLOBAL AR HUNT V12 - 即時 OSM 建築物輪廓、樓層快取與戶外建築掩護 AI 模組 (buildings.js)
-// 1. 透過 Overpass API 抓取玩家半徑 320m 內的建築多邊形、名稱、預估半徑與地上／地下樓層標籤
-// 2. 預計算建築半徑 (radiusM) 與快速包圍盒過濾，加速戶外副本敵軍 AI 建築掩護點計算與避障查詢
-// 3. 加入 Overpass 失敗 25 秒退避冷卻，避免行動端網路不穩時重複打爆 API 造成耗電
-// 4. 完整保留 map.js（戰術大地圖）、radar.js（圓形雷達）與 isPointInsideAnyBuilding 避障介面
+// GLOBAL AR HUNT V12 - 全球向量圖磚優先、IndexedDB 快取、Overpass 多節點備援與建築碰撞分表引擎 (buildings.js)
+// 1. PC 模擬模式優先讀取 OpenFreeMap 全球向量圖磚 (MVT Zoom 14) 並交由 world_tile_worker.js 背景解析，搭配 IndexedDB 7 天快取秒載入
+// 2. Overpass 4 組公開鏡像輪替備援（8 秒 AbortController 逾時＋同區塊冷卻防連打），補齊 building:part、屋頂、鐵道月台、高架橋與地景標籤
+// 3. 嚴格碰撞分表紅線：min_height > 0 之 building:part（雨棚／空橋／高架）僅存於 elevatedParts，嚴禁寫入 2D 地面碰撞表避免手機誤判室內
+// 4. 手機 AR/VR 模式嚴格隔離：不建立 world_tile_worker.js 亦不下載向量圖磚 3D 資源，維持既有輕量運作
 // ==========================================================
 import { distMeters, bearingDeg, offsetLatLng, normDeg, clamp } from "./utils.js?v=12.0";
 
-export const BUILDING_SCAN_RADIUS_M = 320;
+export const BUILDING_SCAN_RADIUS_M = 360;
 const REFETCH_MOVE_M = 120;
 const REFETCH_COOLDOWN_MS = 45 * 1000;
-const FAIL_BACKOFF_MS = 25 * 1000;
-const MAX_BUILDINGS = 320;
+const FAIL_BACKOFF_MS = 22 * 1000;
+const MAX_BUILDINGS = 420;
+const VECTOR_TILE_ZOOM = 14;
+const VECTOR_TILE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const VECTOR_IDB_NAME = "ar_hunt_vec_tiles_v12";
+const VECTOR_IDB_STORE = "tiles";
+const VECTOR_IDB_MAX_ENTRIES = 64;
+
+const OPENFREEMAP_TILEJSON_URLS = [
+  "https://tiles.openfreemap.org/planet",
+];
+let cachedVectorTileTemplate = null;
+let vectorTemplateFailedAt = 0;
 
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
@@ -19,22 +30,157 @@ const OVERPASS_ENDPOINTS = [
   "https://lz4.overpass-api.de/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
 ];
-const GRID_CACHE_INDEX_KEY = "ar_bld_road_idx_v12_3";
+const GRID_CACHE_INDEX_KEY = "ar_bld_road_idx_v12_4";
 const GRID_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const GRID_CACHE_MAX_ITEMS = 24;
 const OVERPASS_TIMEOUT_MS = 8000;
 let endpointCursor = 0;
+let pcModeEnabled = false;
 
+// ── 共用 Web Worker（僅 PC 模擬模式惰性建立，手機端永不啟動）──
+let tileWorker = null;
+let tileWorkerFailed = false;
+let workerSeq = 1;
+const workerPending = new Map();
+
+export function setBuildingsPcMode(enabled) {
+  pcModeEnabled = Boolean(enabled);
+}
+
+export function getWorldTileWorker() {
+  if (!pcModeEnabled || tileWorkerFailed || typeof Worker === "undefined") return null;
+  if (tileWorker) return tileWorker;
+  try {
+    tileWorker = new Worker("./world_tile_worker.js");
+    tileWorker.onmessage = (ev) => {
+      const msg = ev.data || {};
+      const rec = workerPending.get(msg.id);
+      if (!rec) return;
+      workerPending.delete(msg.id);
+      if (msg.ok) rec.resolve(msg.result);
+      else rec.reject(new Error(msg.error || "worker_error"));
+    };
+    tileWorker.onerror = () => {
+      tileWorkerFailed = true;
+      workerPending.forEach((rec) => rec.reject(new Error("worker_crashed")));
+      workerPending.clear();
+      try { tileWorker.terminate(); } catch (_) {}
+      tileWorker = null;
+    };
+    return tileWorker;
+  } catch (_) {
+    tileWorkerFailed = true;
+    return null;
+  }
+}
+
+export function postWorldWorkerTask(payload, transferables = []) {
+  const w = getWorldTileWorker();
+  if (!w) return Promise.reject(new Error("worker_unavailable"));
+  const id = workerSeq++;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (workerPending.has(id)) {
+        workerPending.delete(id);
+        reject(new Error("worker_timeout"));
+      }
+    }, 12000);
+    workerPending.set(id, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
+    try {
+      w.postMessage({ ...payload, id }, transferables);
+    } catch (err) {
+      clearTimeout(timer);
+      workerPending.delete(id);
+      reject(err);
+    }
+  });
+}
+
+// ── IndexedDB 向量圖磚與區塊本機快取（7 天 TTL、LRU 上限）──
+let vecDbPromise = null;
+function openVecIdb() {
+  if (vecDbPromise) return vecDbPromise;
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  vecDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(VECTOR_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(VECTOR_IDB_STORE)) {
+          db.createObjectStore(VECTOR_IDB_STORE, { keyPath: "key" });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch (_) {
+      resolve(null);
+    }
+  });
+  return vecDbPromise;
+}
+
+async function idbGetVec(key) {
+  const db = await openVecIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_IDB_STORE, "readonly");
+      const req = tx.objectStore(VECTOR_IDB_STORE).get(key);
+      req.onsuccess = () => {
+        const rec = req.result;
+        if (!rec || (Date.now() - (rec.ts || 0)) > VECTOR_TILE_TTL_MS) {
+          resolve(null);
+          return;
+        }
+        resolve(rec.data || null);
+      };
+      req.onerror = () => resolve(null);
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+async function idbPutVec(key, data) {
+  const db = await openVecIdb();
+  if (!db) return;
+  try {
+    const tx = db.transaction(VECTOR_IDB_STORE, "readwrite");
+    const store = tx.objectStore(VECTOR_IDB_STORE);
+    store.put({ key, ts: Date.now(), data });
+    const countReq = store.count();
+    countReq.onsuccess = () => {
+      if ((countReq.result || 0) <= VECTOR_IDB_MAX_ENTRIES) return;
+      const allReq = store.getAll();
+      allReq.onsuccess = () => {
+        const rows = (allReq.result || []).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        const over = rows.length - VECTOR_IDB_MAX_ENTRIES;
+        for (let i = 0; i < over; i++) {
+          try { store.delete(rows[i].key); } catch (_) {}
+        }
+      };
+    };
+  } catch (_) {}
+}
+
+// ── 狀態與訂閱器 ──
 const cacheState = {
-  buildings: [],
-  roads: [],
+  buildings: [],       // 嚴格僅含落地建物（min_height <= 0），供 2D 室內外判定與掩體使用
+  elevatedParts: [],   // 嚴格存放 min_height > 0 懸空結構（車站雨棚／空橋／高架建築部位），僅供 PC 3D 渲染與高空 LOS
+  roads: [],           // 道路、鐵軌、高架橋段
+  landuses: [],        // 農田／林地／草地／水域／沙地（偏鄉無建物區兜底）
+  pois: [],            // 車站／景點／公園地標名稱（自動生成站名燈箱與戰術地標牌）
   lastLat: null,
   lastLng: null,
   lastFetchAt: 0,
   lastFailAt: 0,
   fetching: false,
   version: 0,
-  loadCode: "idle", // "idle" | "loading" | "rate_limited" | "empty" | "ok" | "cached"
+  source: "none",      // "vector" | "overpass" | "cache" | "none"
+  loadCode: "idle",    // "idle" | "loading" | "rate_limited" | "empty" | "ok" | "cached"
   statusText: "尚未掃描建物",
 };
 
@@ -52,43 +198,190 @@ export function subscribeBuildingsUpdated(cb) {
   return () => listeners.delete(cb);
 }
 
-export function getCachedBuildings() {
-  return cacheState.buildings;
-}
-
-export function getCachedRoads() {
-  return cacheState.roads;
-}
-
-export function getBuildingScanStatus() {
-  return cacheState.statusText;
-}
+export function getCachedBuildings() { return cacheState.buildings; }
+export function getCachedElevatedParts() { return cacheState.elevatedParts; }
+export function getCachedRoads() { return cacheState.roads; }
+export function getCachedLanduses() { return cacheState.landuses; }
+export function getCachedLandmarkPois() { return cacheState.pois; }
+export function getBuildingScanStatus() { return cacheState.statusText; }
 
 export function getBuildingLoadMeta() {
   const bCount = cacheState.buildings.length;
   const rCount = cacheState.roads.length;
-  let shortLabel = "OSM 圖資待命";
+  const srcTag = cacheState.source === "vector" ? "向量圖磚" : "OSM";
+  let shortLabel = "圖資待命";
   if (cacheState.fetching || cacheState.loadCode === "loading") {
-    shortLabel = bCount > 0 ? `圖資更新中 (${bCount}棟)` : "圖資讀取中…";
+    shortLabel = bCount > 0 ? `圖磚載入中 (${bCount}棟)` : "圖磚載入中…";
   } else if (cacheState.loadCode === "rate_limited") {
-    shortLabel = bCount > 0 ? `API 限流重試中 · 沿用 ${bCount}棟` : "API 限流重試中 · 街景補齊";
+    shortLabel = bCount > 0 ? `節點重試中 · 沿用 ${bCount}棟` : "節點重試中…";
   } else if (cacheState.loadCode === "empty" || (cacheState.lastFetchAt > 0 && bCount === 0)) {
-    shortLabel = "此區 OSM 無建築資料 · 已補齊街景";
-  } else if (bCount < 12 && cacheState.lastFetchAt > 0) {
-    shortLabel = `OSM ${bCount}棟/${rCount}路 · 街景補齊`;
+    shortLabel = "此區 OSM 無建築資料";
+  } else if (bCount < 10 && cacheState.lastFetchAt > 0) {
+    shortLabel = `${srcTag} ${bCount}棟/${rCount}路 · 地景補齊`;
   } else if (bCount > 0) {
-    shortLabel = `OSM ${bCount}棟 · ${rCount}路`;
+    shortLabel = `${srcTag} ${bCount}棟 · ${rCount}路`;
   }
   return {
     code: cacheState.loadCode,
+    source: cacheState.source,
     fetching: cacheState.fetching,
     version: cacheState.version,
     buildingsCount: bCount,
+    elevatedCount: cacheState.elevatedParts.length,
     roadsCount: rCount,
+    landuseCount: cacheState.landuses.length,
     shortLabel,
   };
 }
 
+// ── 經緯度轉 Slippy Tile XY ──
+function latLngToTileXY(lat, lng, z) {
+  const n = Math.pow(2, z);
+  const x = Math.floor(((lng + 180) / 360) * n);
+  const rad = (lat * Math.PI) / 180;
+  const y = Math.floor((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) * 0.5 * n);
+  return { x: clamp(x, 0, n - 1), y: clamp(y, 0, n - 1) };
+}
+
+async function resolveVectorTileTemplate() {
+  if (cachedVectorTileTemplate) return cachedVectorTileTemplate;
+  if (Date.now() - vectorTemplateFailedAt < 90000) return null;
+  for (let i = 0; i < OPENFREEMAP_TILEJSON_URLS.length; i++) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+    try {
+      const res = await fetch(OPENFREEMAP_TILEJSON_URLS[i], ctrl ? { signal: ctrl.signal } : undefined);
+      if (timer) clearTimeout(timer);
+      if (!res || !res.ok) continue;
+      const json = await res.json();
+      if (Array.isArray(json?.tiles) && json.tiles[0]) {
+        cachedVectorTileTemplate = String(json.tiles[0]);
+        return cachedVectorTileTemplate;
+      }
+    } catch (_) {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  vectorTemplateFailedAt = Date.now();
+  return null;
+}
+
+const vecTileFailMap = new Map();
+
+async function fetchAndDecodeOneVectorTile(z, x, y) {
+  const tileKey = `mvt_${z}_${x}_${y}`;
+  const cached = await idbGetVec(tileKey);
+  if (cached) return { data: cached, fromCache: true };
+
+  const lastFail = vecTileFailMap.get(tileKey) || 0;
+  if (Date.now() - lastFail < 30000) return null;
+
+  const tpl = await resolveVectorTileTemplate();
+  if (!tpl) return null;
+  const url = tpl.replace("{z}", String(z)).replace("{x}", String(x)).replace("{y}", String(y));
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 6500) : null;
+  try {
+    const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+    if (timer) clearTimeout(timer);
+    if (!res || !res.ok) {
+      vecTileFailMap.set(tileKey, Date.now());
+      return null;
+    }
+    const buf = await res.arrayBuffer();
+    if (!buf || buf.byteLength < 8) return null;
+    const decoded = await postWorldWorkerTask({ type: "decode_mvt", z, x, y, buffer: buf }, [buf]);
+    if (decoded) {
+      idbPutVec(tileKey, decoded);
+      return { data: decoded, fromCache: false };
+    }
+  } catch (_) {
+    if (timer) clearTimeout(timer);
+    vecTileFailMap.set(tileKey, Date.now());
+  }
+  return null;
+}
+
+async function fetchFromVectorTiles(lat, lng) {
+  if (!pcModeEnabled || !getWorldTileWorker()) return null;
+  const center = latLngToTileXY(lat, lng, VECTOR_TILE_ZOOM);
+  // 抓中心格與若接近邊緣則補抓相鄰 1 格（最多 2~4 格，避免高併發）
+  const n = Math.pow(2, VECTOR_TILE_ZOOM);
+  const fx = ((lng + 180) / 360) * n - center.x;
+  const rad = (lat * Math.PI) / 180;
+  const fy = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) * 0.5 * n - center.y;
+  const dxList = fx < 0.25 ? [0, -1] : (fx > 0.75 ? [0, 1] : [0]);
+  const dyList = fy < 0.25 ? [0, -1] : (fy > 0.75 ? [0, 1] : [0]);
+
+  const coords = [];
+  for (const dx of dxList) {
+    for (const dy of dyList) {
+      coords.push([center.x + dx, center.y + dy]);
+    }
+  }
+
+  const results = await Promise.all(
+    coords.slice(0, 4).map(([tx, ty]) => fetchAndDecodeOneVectorTile(VECTOR_TILE_ZOOM, tx, ty))
+  );
+  const valid = results.filter((r) => r && r.data);
+  if (valid.length === 0) return null;
+
+  const allBldgs = [];
+  const allElev = [];
+  const allRoads = [];
+  const allLand = [];
+  const allPois = [];
+  let allFromCache = true;
+
+  valid.forEach((r) => {
+    if (!r.fromCache) allFromCache = false;
+    const d = r.data;
+    if (Array.isArray(d.buildings)) {
+      for (let i = 0; i < d.buildings.length; i++) {
+        const b = d.buildings[i];
+        const dist = distMeters(lat, lng, b.centerLat, b.centerLng);
+        if (dist <= BUILDING_SCAN_RADIUS_M + 80) allBldgs.push({ dist, item: b });
+      }
+    }
+    if (Array.isArray(d.elevatedParts)) {
+      for (let i = 0; i < d.elevatedParts.length; i++) {
+        const b = d.elevatedParts[i];
+        if (distMeters(lat, lng, b.centerLat, b.centerLng) <= BUILDING_SCAN_RADIUS_M + 80) allElev.push(b);
+      }
+    }
+    if (Array.isArray(d.roads)) {
+      for (let i = 0; i < d.roads.length; i++) {
+        const rd = d.roads[i];
+        const p0 = rd.points?.[0];
+        if (p0 && distMeters(lat, lng, p0[0], p0[1]) <= BUILDING_SCAN_RADIUS_M + 140) allRoads.push(rd);
+      }
+    }
+    if (Array.isArray(d.landuses)) {
+      for (let i = 0; i < d.landuses.length; i++) {
+        const lu = d.landuses[i];
+        if (distMeters(lat, lng, lu.centerLat, lu.centerLng) <= BUILDING_SCAN_RADIUS_M + 180) allLand.push(lu);
+      }
+    }
+    if (Array.isArray(d.pois)) {
+      for (let i = 0; i < d.pois.length; i++) {
+        const p = d.pois[i];
+        if (distMeters(lat, lng, p.lat, p.lng) <= BUILDING_SCAN_RADIUS_M + 120) allPois.push(p);
+      }
+    }
+  });
+
+  allBldgs.sort((a, b) => a.dist - b.dist);
+  return {
+    buildings: allBldgs.slice(0, MAX_BUILDINGS).map((r) => r.item),
+    elevatedParts: allElev.slice(0, 120),
+    roads: allRoads.slice(0, 240),
+    landuses: allLand.slice(0, 100),
+    pois: allPois.slice(0, 48),
+    fromCache: allFromCache,
+  };
+}
+
+// ── Overpass 解析（完整支援 building:part、屋頂、鐵道車站雨棚、高架橋與 landuse）──
 function parseFloorInfo(tags) {
   if (!tags) return { levels: null, underground: 0, estimated: false, label: "" };
   let levels = null;
@@ -132,21 +425,23 @@ function computePolygonRadiusM(centerLat, centerLng, pts) {
     const r = distMeters(centerLat, centerLng, pts[i][0], pts[i][1]);
     if (r > maxR) maxR = r;
   }
-  return Number(clamp(maxR, 4, 24).toFixed(1));
+  return Number(clamp(maxR, 4, 28).toFixed(1));
 }
 
-function parseOverpassBuildings(elements, refLat, refLng) {
-  if (!Array.isArray(elements)) return [];
-  const ranked = [];
+function parseOverpassBuildingsAndParts(elements, refLat, refLng) {
+  if (!Array.isArray(elements)) return { buildings: [], elevatedParts: [] };
+  const rankedGround = [];
+  const elevatedParts = [];
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
-    if (!el || el.type !== "way" || !el.tags?.building || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
+    const tags = el?.tags || {};
+    const isBldg = Boolean(tags.building || tags["building:part"] || tags.public_transport === "platform");
+    if (!el || el.type !== "way" || !isBldg || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
 
     const pts = [];
     let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
     let sumLat = 0, sumLng = 0;
-
     const rawLen = el.geometry.length;
     const lastIsDup = rawLen > 3
       && el.geometry[0].lat === el.geometry[rawLen - 1].lat
@@ -172,42 +467,62 @@ function parseOverpassBuildings(elements, refLat, refLng) {
     const centerLat = sumLat / pts.length;
     const centerLng = sumLng / pts.length;
     const dist = distMeters(refLat, refLng, centerLat, centerLng);
-    const tags = el.tags || {};
     const floor = parseFloorInfo(tags);
-    const name = String(tags["name:zh"] || tags.name || "").trim().slice(0, 18);
+    const name = String(tags["name:zh"] || tags.name || "").trim().slice(0, 22);
+    const nameEn = String(tags["name:en"] || "").trim().slice(0, 24);
 
     const rawHeightM = tags.height ? parseFloat(String(tags.height).replace(/[^\d.]/g, "")) : NaN;
-    ranked.push({
-      dist,
-      item: {
-        id: `b_${el.id}`,
-        name,
-        buildingType: String(tags.building || "yes"),
-        amenity: String(tags.amenity || ""),
-        tourism: String(tags.tourism || ""),
-        railway: String(tags.railway || ""),
-        historic: String(tags.historic || ""),
-        leisure: String(tags.leisure || ""),
-        roofShape: String(tags["roof:shape"] || ""),
-        heightM: Number.isFinite(rawHeightM) && rawHeightM >= 2.5 && rawHeightM <= 550 ? rawHeightM : null,
-        levels: floor.levels,
-        underground: floor.underground,
-        levelsEstimated: floor.estimated,
-        floorLabel: floor.label,
-        centerLat,
-        centerLng,
-        radiusM: computePolygonRadiusM(centerLat, centerLng, pts),
-        minLat,
-        maxLat,
-        minLng,
-        maxLng,
-        polygon: pts,
-      },
-    });
+    const rawMinH = tags.min_height ? parseFloat(String(tags.min_height).replace(/[^\d.]/g, "")) : 0;
+    const isCanopy = tags.public_transport === "platform" || tags.building === "roof" || tags["building:part"] === "roof";
+    const minHeightM = Number.isFinite(rawMinH) && rawMinH > 0 ? rawMinH : (isCanopy ? 3.2 : 0);
+    const heightM = Number.isFinite(rawHeightM) && rawHeightM >= 2.4 && rawHeightM <= 550
+      ? rawHeightM
+      : (isCanopy ? minHeightM + 1.4 : null);
+
+    const item = {
+      id: `b_${el.id}`,
+      name,
+      nameEn,
+      buildingType: String(tags.building || tags["building:part"] || (isCanopy ? "roof" : "yes")),
+      amenity: String(tags.amenity || ""),
+      tourism: String(tags.tourism || ""),
+      railway: String(tags.railway || (tags.public_transport === "platform" ? "platform" : "")),
+      historic: String(tags.historic || ""),
+      leisure: String(tags.leisure || ""),
+      roofShape: String(tags["roof:shape"] || ""),
+      roofColour: String(tags["roof:colour"] || ""),
+      buildingColour: String(tags["building:colour"] || ""),
+      buildingMaterial: String(tags["building:material"] || ""),
+      heightM,
+      minHeightM,
+      levels: floor.levels,
+      underground: floor.underground,
+      levelsEstimated: floor.estimated,
+      floorLabel: floor.label,
+      centerLat,
+      centerLng,
+      radiusM: computePolygonRadiusM(centerLat, centerLng, pts),
+      minLat,
+      maxLat,
+      minLng,
+      maxLng,
+      polygon: pts,
+      isElevatedPart: minHeightM > 0.35,
+    };
+
+    // 紅線：凡 min_height > 0 懸空結構（車站雨棚／空橋／屋頂）嚴禁寫入 2D 地面碰撞表！
+    if (item.isElevatedPart) {
+      elevatedParts.push(item);
+    } else {
+      rankedGround.push({ dist, item });
+    }
   }
 
-  ranked.sort((a, b) => a.dist - b.dist);
-  return ranked.slice(0, MAX_BUILDINGS).map((r) => r.item);
+  rankedGround.sort((a, b) => a.dist - b.dist);
+  return {
+    buildings: rankedGround.slice(0, MAX_BUILDINGS).map((r) => r.item),
+    elevatedParts: elevatedParts.slice(0, 120),
+  };
 }
 
 const ROAD_WIDTH_BY_CLASS = {
@@ -222,15 +537,17 @@ const ROAD_WIDTH_BY_CLASS = {
   service: 4.8,
 };
 
-function parseOverpassRoads(elements, refLat, refLng) {
+function parseOverpassRoadsAndRails(elements, refLat, refLng) {
   if (!Array.isArray(elements)) return [];
   const ranked = [];
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
     const tags = el?.tags || {};
     const hw = tags.highway;
-    if (!el || el.type !== "way" || !hw || !ROAD_WIDTH_BY_CLASS[hw] || !Array.isArray(el.geometry) || el.geometry.length < 2) continue;
-    // 排除地下隧道、負樓層、建築內通道、停車場車道與建築門前私人引道，避免道路穿插進建築物本體
+    const rw = tags.railway;
+    const isRail = Boolean(rw && /^(rail|light_rail|subway|tram|monorail)$/.test(rw));
+    if (!el || el.type !== "way" || (!ROAD_WIDTH_BY_CLASS[hw] && !isRail) || !Array.isArray(el.geometry) || el.geometry.length < 2) continue;
+
     const layerNum = tags.layer !== undefined ? parseFloat(String(tags.layer)) : 0;
     if (Number.isFinite(layerNum) && layerNum < 0) continue;
     if (tags.tunnel && tags.tunnel !== "no") continue;
@@ -240,6 +557,7 @@ function parseOverpassRoads(elements, refLat, refLng) {
       if (sv === "parking_aisle" || sv === "driveway" || sv === "drive-through" || sv === "emergency_access") continue;
       if (tags.access === "private" || tags.access === "no") continue;
     }
+
     const pts = [];
     let sumLat = 0, sumLng = 0;
     for (let j = 0; j < el.geometry.length; j++) {
@@ -254,29 +572,94 @@ function parseOverpassRoads(elements, refLat, refLng) {
     const cLat = sumLat / pts.length;
     const cLng = sumLng / pts.length;
     const dist = distMeters(refLat, refLng, cLat, cLng);
-    const widthM = ROAD_WIDTH_BY_CLASS[hw];
+    const widthM = isRail ? 5.6 : ROAD_WIDTH_BY_CLASS[hw];
+    const isBridge = tags.bridge === "yes" || (Number.isFinite(layerNum) && layerNum > 0);
+    const elevM = isBridge ? Math.max(4.5, (Number.isFinite(layerNum) && layerNum > 0 ? layerNum : 1) * 5.0) : 0;
     const name = String(tags["name:zh"] || tags.name || "").trim().slice(0, 20);
+
     ranked.push({
       dist,
       item: {
         id: `r_${el.id}`,
-        highway: hw,
+        highway: isRail ? "rail" : hw,
         name,
         widthM,
-        hasCenterline: widthM >= 8.2,
-        isWide: widthM >= 11.0,
+        hasCenterline: !isRail && widthM >= 8.2,
+        isWide: !isRail && widthM >= 11.0,
+        isRail,
+        isBridge,
+        elevM,
         points: pts,
       },
     });
   }
   ranked.sort((a, b) => a.dist - b.dist);
-  return ranked.slice(0, 180).map((r) => r.item);
+  return ranked.slice(0, 220).map((r) => r.item);
+}
+
+function parseOverpassLanduseAndPois(elements) {
+  if (!Array.isArray(elements)) return { landuses: [], pois: [] };
+  const landuses = [];
+  const pois = [];
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    const tags = el?.tags || {};
+    if (el?.type === "node" && (tags.name || tags["name:zh"] || tags["name:en"])) {
+      const isImp = Boolean(tags.railway === "station" || tags.public_transport === "station" || tags.tourism || tags.historic);
+      if (isImp && Number.isFinite(el.lat) && Number.isFinite(el.lon)) {
+        pois.push({
+          id: `op_poi_${el.id}`,
+          name: String(tags["name:zh"] || tags.name || tags["name:en"]).trim().slice(0, 22),
+          nameEn: String(tags["name:en"] || "").trim().slice(0, 24),
+          cls: String(tags.railway || tags.tourism || tags.historic || "landmark"),
+          lat: el.lat,
+          lng: el.lon,
+        });
+      }
+      continue;
+    }
+    if (el?.type !== "way" || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
+    const lu = String(tags.landuse || tags.natural || "");
+    if (!lu) continue;
+    let kind = "";
+    if (lu === "water" || lu === "basin" || lu === "reservoir") kind = "water";
+    else if (lu === "forest" || lu === "wood") kind = "forest";
+    else if (lu === "farmland" || lu === "orchard" || lu === "meadow") kind = "farmland";
+    else if (lu === "grass" || lu === "recreation_ground" || lu === "village_green") kind = "grass";
+    else if (lu === "sand" || lu === "beach") kind = "sand";
+    if (!kind) continue;
+
+    const pts = [];
+    let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+    let sumLat = 0, sumLng = 0;
+    const step = Math.max(1, Math.floor(el.geometry.length / 24));
+    for (let j = 0; j < el.geometry.length; j += step) {
+      const lt = Number(el.geometry[j]?.lat);
+      const lg = Number(el.geometry[j]?.lon);
+      if (!Number.isFinite(lt) || !Number.isFinite(lg)) continue;
+      pts.push([lt, lg]);
+      if (lt < minLat) minLat = lt; if (lt > maxLat) maxLat = lt;
+      if (lg < minLng) minLng = lg; if (lg > maxLng) maxLng = lg;
+      sumLat += lt; sumLng += lg;
+    }
+    if (pts.length < 3) continue;
+    landuses.push({
+      id: `op_lu_${el.id}`,
+      kind,
+      name: String(tags["name:zh"] || tags.name || "").trim().slice(0, 20),
+      centerLat: sumLat / pts.length,
+      centerLng: sumLng / pts.length,
+      minLat, maxLat, minLng, maxLng,
+      polygon: pts,
+    });
+  }
+  return { landuses: landuses.slice(0, 80), pois: pois.slice(0, 40) };
 }
 
 function makeGridCacheKey(lat, lng) {
   const gx = Math.round(lat * 400);
   const gy = Math.round(lng * 400);
-  return `ar_bld_road_v12_3_${gx}_${gy}`;
+  return `ar_bld_road_v12_4_${gx}_${gy}`;
 }
 
 function readPersistentGridCache(gridKey) {
@@ -292,11 +675,9 @@ function readPersistentGridCache(gridKey) {
   }
 }
 
-function writePersistentGridCache(gridKey, items, roads) {
-  const payload = JSON.stringify({ ts: Date.now(), items, roads });
-  try {
-    sessionStorage.setItem(gridKey, payload);
-  } catch (_) {}
+function writePersistentGridCache(gridKey, items, roads, elevatedParts = [], landuses = [], pois = []) {
+  const payload = JSON.stringify({ ts: Date.now(), items, roads, elevatedParts, landuses, pois });
+  try { sessionStorage.setItem(gridKey, payload); } catch (_) {}
   try {
     let idx = [];
     try {
@@ -367,15 +748,18 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
     }
   }
 
-  // 優先秒讀本機快取（曾經去過的街區 0ms 立即出建築）
   const gridKey = makeGridCacheKey(lat, lng);
   const cached = readPersistentGridCache(gridKey);
   if (cached && !force) {
     cacheState.buildings = cached.items;
+    cacheState.elevatedParts = Array.isArray(cached.elevatedParts) ? cached.elevatedParts : [];
     cacheState.roads = Array.isArray(cached.roads) ? cached.roads : [];
+    cacheState.landuses = Array.isArray(cached.landuses) ? cached.landuses : [];
+    cacheState.pois = Array.isArray(cached.pois) ? cached.pois : [];
     cacheState.lastLat = lat;
     cacheState.lastLng = lng;
     cacheState.lastFetchAt = now;
+    cacheState.source = "cache";
     cacheState.loadCode = cached.items.length > 0 ? "cached" : "empty";
     const withFloor = cached.items.filter((b) => b.floorLabel).length;
     cacheState.statusText = `已快取 ${cached.items.length} 棟建物 · ${cacheState.roads.length} 條道路（含樓層 ${withFloor} 棟）`;
@@ -383,41 +767,76 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
     return cacheState.buildings;
   }
   if (cached && cached.items.length > 0 && cacheState.buildings.length === 0) {
-    // 即使 force 重抓，也先立即塞入舊快取避免畫面空白
     cacheState.buildings = cached.items;
+    cacheState.elevatedParts = Array.isArray(cached.elevatedParts) ? cached.elevatedParts : [];
     cacheState.roads = Array.isArray(cached.roads) ? cached.roads : [];
+    cacheState.landuses = Array.isArray(cached.landuses) ? cached.landuses : [];
+    cacheState.pois = Array.isArray(cached.pois) ? cached.pois : [];
     notifyListeners();
   }
 
   cacheState.fetching = true;
   cacheState.loadCode = "loading";
-  cacheState.statusText = "正在掃描附近建築與道路圖資…";
+  cacheState.statusText = pcModeEnabled ? "正在載入全球向量圖磚…" : "正在掃描附近建築與道路圖資…";
 
-  const latS = lat.toFixed(5);
-  const lngS = lng.toFixed(5);
-  const query = `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
   try {
+    // 1) PC 模擬模式優先走 OpenFreeMap 全球向量圖磚 ＋ Web Worker 解析 ＋ IndexedDB 快取
+    if (pcModeEnabled) {
+      const vec = await fetchFromVectorTiles(lat, lng);
+      if (vec && (vec.buildings.length > 0 || vec.roads.length > 0 || vec.landuses.length > 0)) {
+        cacheState.buildings = vec.buildings;
+        cacheState.elevatedParts = vec.elevatedParts;
+        cacheState.roads = vec.roads;
+        cacheState.landuses = vec.landuses;
+        cacheState.pois = vec.pois;
+        cacheState.lastLat = lat;
+        cacheState.lastLng = lng;
+        cacheState.lastFetchAt = Date.now();
+        cacheState.lastFailAt = 0;
+        cacheState.source = "vector";
+        cacheState.loadCode = vec.buildings.length > 0 ? (vec.fromCache ? "cached" : "ok") : "empty";
+        cacheState.statusText = vec.buildings.length > 0
+          ? `向量圖磚 ${vec.buildings.length} 棟建物 · ${vec.roads.length} 條道路`
+          : `此區向量圖磚無建物（已載入 ${vec.landuses.length} 處地景）`;
+        writePersistentGridCache(gridKey, vec.buildings, vec.roads, vec.elevatedParts, vec.landuses, vec.pois);
+        notifyListeners();
+        return cacheState.buildings;
+      }
+    }
+
+    // 2) Overpass 4 組鏡像輪替備援（手機端主路徑 ＋ PC 端向量圖磚失敗降級）
+    const latS = lat.toFixed(5);
+    const lngS = lng.toFixed(5);
+    const query = pcModeEnabled
+      ? `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["building:part"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["public_transport"="platform"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["railway"~"^(rail|light_rail|subway|tram)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"~"^(forest|farmland|grass|meadow|orchard|recreation_ground|basin|reservoir)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["natural"~"^(water|wood|sand|beach)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});node["railway"="station"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`
+      : `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
+
     const res = await fetchFromOverpass(query);
     if (res && Array.isArray(res.elements)) {
-      const parsed = parseOverpassBuildings(res.elements, lat, lng);
-      const parsedRoads = parseOverpassRoads(res.elements, lat, lng);
+      const { buildings: parsed, elevatedParts } = parseOverpassBuildingsAndParts(res.elements, lat, lng);
+      const parsedRoads = parseOverpassRoadsAndRails(res.elements, lat, lng);
+      const { landuses, pois } = parseOverpassLanduseAndPois(res.elements);
       cacheState.buildings = parsed;
+      cacheState.elevatedParts = elevatedParts;
       cacheState.roads = parsedRoads;
+      cacheState.landuses = landuses;
+      cacheState.pois = pois;
       cacheState.lastLat = lat;
       cacheState.lastLng = lng;
       cacheState.lastFetchAt = Date.now();
       cacheState.lastFailAt = 0;
+      cacheState.source = "overpass";
       cacheState.loadCode = parsed.length > 0 ? "ok" : "empty";
       const withFloor = parsed.filter((b) => b.floorLabel).length;
       cacheState.statusText = parsed.length > 0
         ? `已載入 ${parsed.length} 棟建物 · ${parsedRoads.length} 條道路（含樓層 ${withFloor} 棟）`
-        : `此區 OSM 無建築多邊形（道路 ${parsedRoads.length} 條）`;
-      writePersistentGridCache(gridKey, parsed, parsedRoads);
+        : `此區 OSM 無建築資料（道路 ${parsedRoads.length} 條）`;
+      writePersistentGridCache(gridKey, parsed, parsedRoads, elevatedParts, landuses, pois);
       notifyListeners();
     } else {
       cacheState.lastFailAt = Date.now();
       cacheState.loadCode = "rate_limited";
-      cacheState.statusText = "OSM 圖資 API 限流／逾時，稍後自動重試";
+      cacheState.statusText = "節點重試中 · 暫用本機街景補齊";
     }
   } finally {
     cacheState.fetching = false;
@@ -438,19 +857,18 @@ function pointInPoly(lat, lng, poly) {
   return inside;
 }
 
-// ── 供戶外喪屍避障、道路生怪過濾與室內外判定共用 ──
+// ── 供戶外喪屍避障、道路生怪過濾與室內外判定共用（僅檢查地面建物 cacheState.buildings，排除 min_height > 0 懸空雨棚／空橋）──
 export function isPointInsideAnyBuilding(lat, lng) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   const list = cacheState.buildings;
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
-    if (!b || lat < b.minLat || lat > b.maxLat || lng < b.minLng || lng > b.maxLng) continue;
+    if (!b || b.isElevatedPart || lat < b.minLat || lat > b.maxLat || lng < b.minLng || lng > b.maxLng) continue;
     if (Array.isArray(b.polygon) && pointInPoly(lat, lng, b.polygon)) return b;
   }
   return null;
 }
 
-// ── 尋找附近建築物（含粗略經緯度包圍盒預濾） ──
 export function findNearestBuilding(lat, lng, maxDistM = 36) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   const list = cacheState.buildings;
@@ -464,7 +882,7 @@ export function findNearestBuilding(lat, lng, maxDistM = 36) {
   let bestDist = maxDistM;
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
-    if (!b || !Number.isFinite(b.centerLat) || !Number.isFinite(b.centerLng)) continue;
+    if (!b || b.isElevatedPart || !Number.isFinite(b.centerLat) || !Number.isFinite(b.centerLng)) continue;
     if (Math.abs(b.centerLat - lat) > degLatPad || Math.abs(b.centerLng - lng) > degLngPad) continue;
     const d = distMeters(lat, lng, b.centerLat, b.centerLng);
     if (d <= bestDist) {
@@ -475,7 +893,6 @@ export function findNearestBuilding(lat, lng, maxDistM = 36) {
   return best;
 }
 
-// ── 計算「建築物背對玩家後方」的掩護點（供戶外副本敵軍 AI 躲避使用） ──
 export function computeBuildingRearCoverPoint(mobLat, mobLng, tgtLat, tgtLng, maxSearchDistM = 36) {
   const found = findNearestBuilding(mobLat, mobLng, maxSearchDistM);
   if (!found?.building) return null;
@@ -502,7 +919,6 @@ export function computeBuildingRearCoverPoint(mobLat, mobLng, tgtLat, tgtLng, ma
   return null;
 }
 
-// ── 將出生點／車站／地標自動貼齊至鄰近道路路面，嚴格避開任何建築物內部 ──
 export function snapToNearestRoadOutsideBuildings(lat, lng, maxSearchM = 120) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
     return { lat, lng, snapped: false, roadName: "" };
@@ -518,7 +934,7 @@ export function snapToNearestRoadOutsideBuildings(lat, lng, maxSearchM = 120) {
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
-    if (!r || !Array.isArray(r.points) || r.points.length < 2) continue;
+    if (!r || r.isRail || r.isBridge || !Array.isArray(r.points) || r.points.length < 2) continue;
     for (let j = 0; j < r.points.length - 1; j++) {
       const p0 = r.points[j];
       const p1 = r.points[j + 1];
@@ -544,12 +960,10 @@ export function snapToNearestRoadOutsideBuildings(lat, lng, maxSearchM = 120) {
     }
   }
 
-  // 若已經在建築外且本來就非常貼近道路，直接採用最精準路點；若在建築內或離道路有距離則強制貼齊最近道路
   if (bestDist <= maxSearchM && (inside || bestDist >= 2.0)) {
     return { lat: bestLat, lng: bestLng, snapped: true, roadName: bestRoadName };
   }
 
-  // 備援：若尚無 OSM 道路資料但點位在建築多邊形內，往 8 方位推出建築外緣 4m
   if (inside) {
     const rM = clamp(Number(inside.radiusM || 12), 5, 34) + 4.2;
     for (let k = 0; k < 8; k++) {
