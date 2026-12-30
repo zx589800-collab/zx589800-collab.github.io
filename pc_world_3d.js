@@ -17,6 +17,8 @@ import {
   subscribeBuildingsUpdated, getBuildingLoadMeta,
 } from "./buildings.js?v=12.0";
 import { getCurrentWeatherState, applyWeatherToScene3D } from "./weather_sky.js?v=12.0";
+import { FALLBACK_PARKS, getOsmSites, isPointInPolygon } from "./parks_data.js?v=12.0";
+import { OPEN_ZOMBIE_CLEAR_SITES } from "./zombie_sites_data.js?v=12.0";
 import { distMeters, clamp } from "./utils.js?v=12.0";
 
 const METERS_PER_DEG_LAT = 111320;
@@ -38,6 +40,7 @@ export const TILE_SOURCE_CONFIG = {
 let pcWorldRoot = null;
 let horizonApronMesh = null;
 let tileLayerGroup = null;
+let parkLayerGroup = null;
 let bldgLayerGroup = null;
 let roadLayerGroup = null;
 let propLayerGroup = null;
@@ -56,6 +59,7 @@ subscribeBuildingsUpdated(() => {
 
 // 簡化建築碰撞資料快取（含精準多邊形與中心點，用於精準貼牆滑動、敵軍防穿牆與 LOS 判定）
 let buildingColliders = []; // [{ minLat, maxLat, minLng, maxLng, cLat, cLng, ring, topM }]
+let activeParksMeta = []; // [{ lat, lng, radiusM, ring, minLat, maxLat, minLng, maxLng }]
 
 // ==========================================================
 // 1. 共用快取貼圖與材質池（杜絕每次重建重複 new Material / Texture.clone 造成 WebGL 爆記憶體）
@@ -64,6 +68,7 @@ const facadeTexCache = new Map();
 const facadeMatCache = new Map();
 const roadMatCache = new Map();
 const specialMatCache = new Map();
+const parkMatCache = new Map();
 let cachedCrosswalkMat = null;
 let cachedNightBulbMat = null;
 
@@ -579,13 +584,506 @@ function ensurePcWorldGroups() {
     horizonApronMesh.position.set(0, -0.04, 0);
 
     tileLayerGroup = new THREE.Group();
+    parkLayerGroup = new THREE.Group();
     roadLayerGroup = new THREE.Group();
     bldgLayerGroup = new THREE.Group();
     propLayerGroup = new THREE.Group();
-    pcWorldRoot.add(horizonApronMesh, tileLayerGroup, roadLayerGroup, bldgLayerGroup, propLayerGroup);
+    pcWorldRoot.add(horizonApronMesh, tileLayerGroup, parkLayerGroup, roadLayerGroup, bldgLayerGroup, propLayerGroup);
     worldRoot.add(pcWorldRoot);
   }
   return true;
+}
+
+// ── 公園專屬材質池（草坪／石板步道／噴水池水面／涼亭瓦頂）──
+function getParkMaterial(kind, isNight) {
+  const key = `pk_${kind}_${isNight ? "n" : "d"}`;
+  if (parkMatCache.has(key)) return parkMatCache.get(key);
+
+  if (kind === "grass") {
+    const c = document.createElement("canvas");
+    c.width = 256; c.height = 256;
+    const g = c.getContext("2d");
+    g.fillStyle = isNight ? "#1f3d28" : "#4f8c45";
+    g.fillRect(0, 0, 256, 256);
+    // 割草條紋與草地層次
+    g.fillStyle = isNight ? "rgba(42,84,52,0.34)" : "rgba(105,168,84,0.34)";
+    for (let x = 0; x < 256; x += 32) g.fillRect(x, 0, 16, 256);
+    for (let i = 0; i < 420; i++) {
+      const px = (i * 73) % 256;
+      const py = (i * 137) % 256;
+      g.fillStyle = i % 3 === 0
+        ? (isNight ? "rgba(20,48,28,0.45)" : "rgba(56,112,50,0.36)")
+        : (isNight ? "rgba(62,110,66,0.28)" : "rgba(148,198,108,0.32)");
+      g.fillRect(px, py, 3, 4);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.MeshLambertMaterial({
+      map: tex,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    parkMatCache.set(key, mat);
+    return mat;
+  }
+
+  if (kind === "path") {
+    const c = document.createElement("canvas");
+    c.width = 128; c.height = 128;
+    const g = c.getContext("2d");
+    g.fillStyle = isNight ? "#5c5a52" : "#cec4ad";
+    g.fillRect(0, 0, 128, 128);
+    g.strokeStyle = isNight ? "rgba(32,34,36,0.45)" : "rgba(130,118,96,0.38)";
+    g.lineWidth = 2;
+    for (let y = 0; y < 128; y += 32) {
+      g.beginPath(); g.moveTo(0, y); g.lineTo(128, y); g.stroke();
+      const off = (y / 32) % 2 === 0 ? 0 : 16;
+      for (let x = off; x < 128; x += 32) {
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + 32); g.stroke();
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.MeshLambertMaterial({
+      map: tex,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    parkMatCache.set(key, mat);
+    return mat;
+  }
+
+  if (kind === "water") {
+    const mat = new THREE.MeshStandardMaterial({
+      color: isNight ? 0x0e4f63 : 0x22b8cf,
+      roughness: 0.22,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.88,
+    });
+    parkMatCache.set(key, mat);
+    return mat;
+  }
+
+  const mat = getVoxelMaterial(isNight ? 0x64748b : 0xbdb7aa, { roughness: 0.88, metalness: 0.04 });
+  parkMatCache.set(key, mat);
+  return mat;
+}
+
+function isPointInActivePark(lat, lng, padM = 4) {
+  if (activeParksMeta.length === 0) return false;
+  const padDeg = padM / METERS_PER_DEG_LAT;
+  for (let i = 0; i < activeParksMeta.length; i++) {
+    const pk = activeParksMeta[i];
+    if (lat < pk.minLat - padDeg || lat > pk.maxLat + padDeg || lng < pk.minLng - padDeg || lng > pk.maxLng + padDeg) {
+      continue;
+    }
+    if (Array.isArray(pk.ring) && pk.ring.length >= 3) {
+      if (isPointInPolygon(lat, lng, pk.ring)) return true;
+    } else if (distMeters(lat, lng, pk.lat, pk.lng) <= pk.radiusM + padM) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function rebuildParks3D(refLat, refLng, isNight) {
+  if (!parkLayerGroup) return;
+  clearGroupChildren(parkLayerGroup);
+  activeParksMeta = [];
+
+  const cosLat = Math.max(0.25, Math.cos((refLat * Math.PI) / 180));
+  const rawSources = [
+    ...(Array.isArray(OPEN_ZOMBIE_CLEAR_SITES) ? OPEN_ZOMBIE_CLEAR_SITES : []),
+    ...(Array.isArray(FALLBACK_PARKS) ? FALLBACK_PARKS : []),
+    ...(typeof getOsmSites === "function" ? (getOsmSites() || []) : []),
+  ];
+
+  const picked = [];
+  for (let i = 0; i < rawSources.length; i++) {
+    const s = rawSources[i];
+    if (!s || !Number.isFinite(s.lat) || !Number.isFinite(s.lng)) continue;
+    const radM = clamp(Number(s.radiusM || s.radius || 58), 26, 220);
+    const d = distMeters(refLat, refLng, s.lat, s.lng);
+    if (d > radM + 260) continue;
+    const ring = Array.isArray(s.polygon) && s.polygon.length >= 3 ? s.polygon : null;
+    const dupIdx = picked.findIndex((p) => distMeters(p.lat, p.lng, s.lat, s.lng) < 55);
+    if (dupIdx >= 0) {
+      if (ring && !picked[dupIdx].ring) {
+        picked[dupIdx] = { lat: s.lat, lng: s.lng, radiusM: radM, ring, name: s.name || "" };
+      }
+      continue;
+    }
+    picked.push({ lat: s.lat, lng: s.lng, radiusM: radM, ring, name: s.name || "" });
+    if (picked.length >= 12) break;
+  }
+
+  if (picked.length === 0) return;
+
+  const grassMat = getParkMaterial("grass", isNight);
+  const pathMat = getParkMaterial("path", isNight);
+  const curbMat = getVoxelMaterial(isNight ? 0x5c6470 : 0xc2bcb0, { roughness: 0.9, metalness: 0.04 });
+  const stoneMat = getVoxelMaterial(isNight ? 0x646c78 : 0xd6d1c7, { roughness: 0.84, metalness: 0.05 });
+  const waterMat = getParkMaterial("water", isNight);
+  const jetMat = new THREE.MeshBasicMaterial({ color: isNight ? 0x7dd3fc : 0xe0f7fa, transparent: true, opacity: 0.65 });
+  jetMat._pcOwned = true;
+  const gazeboPillarMat = getVoxelMaterial(isNight ? 0x6b221b : 0x9b3124, { roughness: 0.72, metalness: 0.08 });
+  const gazeboRoofMat = getVoxelMaterial(isNight ? 0x7a2b1c : 0xb54328, { roughness: 0.76, metalness: 0.08 });
+  const gazeboFloorMat = getVoxelMaterial(isNight ? 0x52565e : 0xb8b0a0, { roughness: 0.88, metalness: 0.04 });
+
+  const parkTreeSpots = [];
+  const parkBenchSpots = [];
+  const parkLampSpots = [];
+  const parkShrubSpots = [];
+  const dummy = new THREE.Object3D();
+
+  const toLocalXZ = (lt, lg) => [
+    (lg - refLng) * METERS_PER_DEG_LAT * cosLat,
+    -(lt - refLat) * METERS_PER_DEG_LAT,
+  ];
+
+  picked.forEach((pk, pkIdx) => {
+    const [cx, cz] = toLocalXZ(pk.lat, pk.lng);
+    let minLat = pk.lat - pk.radiusM / METERS_PER_DEG_LAT;
+    let maxLat = pk.lat + pk.radiusM / METERS_PER_DEG_LAT;
+    let minLng = pk.lng - pk.radiusM / (METERS_PER_DEG_LAT * cosLat);
+    let maxLng = pk.lng + pk.radiusM / (METERS_PER_DEG_LAT * cosLat);
+
+    let localPts = [];
+    if (pk.ring && pk.ring.length >= 3) {
+      minLat = Infinity; maxLat = -Infinity; minLng = Infinity; maxLng = -Infinity;
+      const step = Math.max(1, Math.floor(pk.ring.length / 42));
+      for (let i = 0; i < pk.ring.length; i += step) {
+        const pt = pk.ring[i];
+        const lt = Array.isArray(pt) ? pt[0] : pt.lat;
+        const lg = Array.isArray(pt) ? pt[1] : pt.lng;
+        if (!Number.isFinite(lt) || !Number.isFinite(lg)) continue;
+        if (lt < minLat) minLat = lt; if (lt > maxLat) maxLat = lt;
+        if (lg < minLng) minLng = lg; if (lg > maxLng) maxLng = lg;
+        localPts.push(toLocalXZ(lt, lg));
+      }
+    }
+
+    const effR = pk.ring && localPts.length >= 3
+      ? clamp(Math.min(maxLat - minLat, (maxLng - minLng) * cosLat) * METERS_PER_DEG_LAT * 0.45, 24, 130)
+      : clamp(pk.radiusM, 26, 120);
+
+    if (localPts.length < 3) {
+      const segs = 18;
+      localPts = [];
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const wobble = 0.92 + 0.14 * Math.sin(a * 3 + pkIdx * 1.7);
+        localPts.push([cx + Math.cos(a) * effR * wobble, cz + Math.sin(a) * effR * wobble]);
+      }
+    }
+
+    activeParksMeta.push({ lat: pk.lat, lng: pk.lng, radiusM: effR, ring: pk.ring, minLat, maxLat, minLng, maxLng });
+
+    // 1) 綠地草坪多邊形（修正 UV 比例以 14m 磚鋪，草地自然清晰無拉伸）
+    try {
+      const shape = new THREE.Shape();
+      shape.moveTo(localPts[0][0], -localPts[0][1]);
+      for (let i = 1; i < localPts.length; i++) {
+        shape.lineTo(localPts[i][0], -localPts[i][1]);
+      }
+      shape.closePath();
+      const lawnGeo = new THREE.ShapeGeometry(shape);
+      const posAttr = lawnGeo.attributes.position;
+      const uvArr = new Float32Array(posAttr.count * 2);
+      for (let i = 0; i < posAttr.count; i++) {
+        uvArr[i * 2] = posAttr.getX(i) / 14;
+        uvArr[i * 2 + 1] = posAttr.getY(i) / 14;
+      }
+      lawnGeo.setAttribute("uv", new THREE.BufferAttribute(uvArr, 2));
+      lawnGeo.rotateX(-Math.PI * 0.5);
+      lawnGeo._pcOwned = true;
+      const lawnMesh = new THREE.Mesh(lawnGeo, grassMat);
+      lawnMesh.position.y = 0.055;
+      parkLayerGroup.add(lawnMesh);
+    } catch (_) {}
+
+    // 2) 公園外緣矮花崗岩緣石
+    for (let i = 0; i < localPts.length; i++) {
+      const p1 = localPts[i];
+      const p2 = localPts[(i + 1) % localPts.length];
+      const dx = p2[0] - p1[0], dz = p2[1] - p1[1];
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 2.2) continue;
+      const curbGeo = new THREE.BoxGeometry(0.42, 0.28, segLen);
+      curbGeo._pcOwned = true;
+      const curb = new THREE.Mesh(curbGeo, curbMat);
+      curb.position.set((p1[0] + p2[0]) * 0.5, 0.14, (p1[1] + p2[1]) * 0.5);
+      curb.rotation.y = Math.atan2(dx, dz);
+      parkLayerGroup.add(curb);
+    }
+
+    // 3) 中央圓形石板廣場＋十字透水磚步道＋環形慢跑道
+    const plazaR = clamp(effR * 0.22, 7.2, 15.5);
+    const plazaGeo = new THREE.CircleGeometry(plazaR, 24);
+    plazaGeo.rotateX(-Math.PI * 0.5);
+    plazaGeo._pcOwned = true;
+    const plazaMesh = new THREE.Mesh(plazaGeo, pathMat);
+    plazaMesh.position.set(cx, 0.082, cz);
+    parkLayerGroup.add(plazaMesh);
+
+    const walkLen = clamp(effR * 1.48, 28, 130);
+    const walkW = clamp(effR * 0.075, 2.8, 4.4);
+    for (let wi = 0; wi < 2; wi++) {
+      const wGeo = new THREE.PlaneGeometry(walkW, walkLen);
+      const uv = wGeo.attributes.uv;
+      for (let ui = 0; ui < uv.count; ui++) {
+        uv.setXY(ui, uv.getX(ui) * (walkW / 3), uv.getY(ui) * (walkLen / 3));
+      }
+      wGeo.rotateX(-Math.PI * 0.5);
+      wGeo._pcOwned = true;
+      const wMesh = new THREE.Mesh(wGeo, pathMat);
+      wMesh.position.set(cx, 0.080, cz);
+      wMesh.rotation.y = wi * Math.PI * 0.5 + (pkIdx % 3) * 0.22;
+      parkLayerGroup.add(wMesh);
+    }
+
+    // 環形景觀步道
+    if (effR >= 36) {
+      const loopR = effR * 0.62;
+      const ringGeo = new THREE.RingGeometry(loopR - 1.35, loopR + 1.35, 32);
+      ringGeo.rotateX(-Math.PI * 0.5);
+      ringGeo._pcOwned = true;
+      const ringMesh = new THREE.Mesh(ringGeo, pathMat);
+      ringMesh.position.set(cx, 0.078, cz);
+      parkLayerGroup.add(ringMesh);
+    }
+
+    // 4) 中央花崗岩雙層噴水池
+    if (effR >= 30) {
+      const fGroup = new THREE.Group();
+      fGroup.position.set(cx, 0, cz);
+      const outerGeo = new THREE.CylinderGeometry(3.6, 3.9, 0.62, 12); outerGeo._pcOwned = true;
+      const waterGeo = new THREE.CylinderGeometry(3.15, 3.15, 0.14, 12); waterGeo._pcOwned = true;
+      const colGeo = new THREE.CylinderGeometry(0.52, 0.72, 1.9, 8); colGeo._pcOwned = true;
+      const bowlGeo = new THREE.CylinderGeometry(1.55, 0.75, 0.42, 10); bowlGeo._pcOwned = true;
+      const jetGeo = new THREE.CylinderGeometry(0.14, 0.34, 1.85, 8); jetGeo._pcOwned = true;
+
+      const mOuter = new THREE.Mesh(outerGeo, stoneMat); mOuter.position.y = 0.32;
+      const mWater = new THREE.Mesh(waterGeo, waterMat); mWater.position.y = 0.58;
+      const mCol = new THREE.Mesh(colGeo, stoneMat); mCol.position.y = 1.25;
+      const mBowl = new THREE.Mesh(bowlGeo, stoneMat); mBowl.position.y = 2.05;
+      const mJet = new THREE.Mesh(jetGeo, jetMat); mJet.position.y = 3.05;
+      fGroup.add(mOuter, mWater, mCol, mBowl, mJet);
+      parkLayerGroup.add(fGroup);
+    }
+
+    // 5) 傳統台灣公園四角紅瓦涼亭（1~2 座）
+    const gazeboCount = effR >= 65 ? 2 : 1;
+    const baseRot = (pkIdx % 3) * 0.22;
+    for (let gi = 0; gi < gazeboCount; gi++) {
+      const gAng = baseRot + Math.PI * 0.25 + gi * Math.PI;
+      const gDist = clamp(effR * 0.42, 14, 38);
+      const gx = cx + Math.cos(gAng) * gDist;
+      const gz = cz + Math.sin(gAng) * gDist;
+      const gzGroup = new THREE.Group();
+      gzGroup.position.set(gx, 0, gz);
+      gzGroup.rotation.y = gAng;
+
+      const deckGeo = new THREE.BoxGeometry(4.6, 0.32, 4.6); deckGeo._pcOwned = true;
+      const deck = new THREE.Mesh(deckGeo, gazeboFloorMat); deck.position.y = 0.16;
+      gzGroup.add(deck);
+
+      const pilGeo = new THREE.CylinderGeometry(0.16, 0.18, 3.05, 6); pilGeo._pcOwned = true;
+      [[-1.85, -1.85], [1.85, -1.85], [1.85, 1.85], [-1.85, 1.85]].forEach(([px, pz]) => {
+        const pil = new THREE.Mesh(pilGeo, gazeboPillarMat);
+        pil.position.set(px, 1.72, pz);
+        gzGroup.add(pil);
+      });
+
+      const beamGeo = new THREE.BoxGeometry(4.3, 0.24, 4.3); beamGeo._pcOwned = true;
+      const beam = new THREE.Mesh(beamGeo, gazeboPillarMat); beam.position.y = 3.22;
+      const roofGeo = new THREE.ConeGeometry(4.1, 1.65, 4); roofGeo._pcOwned = true;
+      const roof = new THREE.Mesh(roofGeo, gazeboRoofMat);
+      roof.position.y = 4.10;
+      roof.rotation.y = Math.PI * 0.25;
+      const capGeo = new THREE.SphereGeometry(0.22, 6, 6); capGeo._pcOwned = true;
+      const cap = new THREE.Mesh(capGeo, gazeboPillarMat); cap.position.y = 4.96;
+      gzGroup.add(beam, roof, cap);
+      parkLayerGroup.add(gzGroup);
+    }
+
+    // 6) 蒐集公園長椅、公園庭園矮燈、花叢與多層次喬木點位（避開廣場與涼亭）
+    const benchR = plazaR + 1.35;
+    for (let bi = 0; bi < 6; bi++) {
+      const a = baseRot + (bi / 6) * Math.PI * 2 + 0.35;
+      parkBenchSpots.push({ x: cx + Math.cos(a) * benchR, z: cz + Math.sin(a) * benchR, yaw: -a + Math.PI * 0.5 });
+      if (parkLampSpots.length < 96) {
+        parkLampSpots.push({ x: cx + Math.cos(a + 0.25) * (benchR + 0.9), z: cz + Math.sin(a + 0.25) * (benchR + 0.9) });
+      }
+    }
+    // 沿步道擺放長椅、矮燈與花叢
+    for (let wi = 0; wi < 4; wi++) {
+      const a = baseRot + wi * Math.PI * 0.5;
+      const dx = Math.sin(a), dz = Math.cos(a);
+      const px = dz, pz = -dx;
+      for (let dist = plazaR + 9; dist < effR * 0.78; dist += 16) {
+        const bx = cx + dx * dist + px * (walkW * 0.5 + 1.45);
+        const bz = cz + dz * dist + pz * (walkW * 0.5 + 1.45);
+        if (parkBenchSpots.length < 88) parkBenchSpots.push({ x: bx, z: bz, yaw: a + Math.PI * 0.5 });
+        if (parkLampSpots.length < 96) {
+          parkLampSpots.push({ x: cx + dx * dist - px * (walkW * 0.5 + 1.25), z: cz + dz * dist - pz * (walkW * 0.5 + 1.25) });
+        }
+        if (parkShrubSpots.length < 180) {
+          parkShrubSpots.push({ x: bx + dx * 2.2, z: bz + dz * 2.2, scale: 0.9 + ((dist * 7) % 5) * 0.14 });
+        }
+      }
+    }
+
+    // 喬木群自然散布於草坪（排除中央廣場與步道中軸）
+    const treeCount = clamp(Math.round(effR * 0.65), 14, 48);
+    for (let ti = 0; ti < treeCount && parkTreeSpots.length < 220; ti++) {
+      const s1 = hashSeed(pk.lat * 1000 + ti * 3.1, pk.lng * 1000 + pkIdx * 11.7);
+      const s2 = hashSeed(pk.lat * 1000 + ti * 7.3, pk.lng * 1000 + ti * 2.9);
+      const ang = s1 * Math.PI * 2;
+      const r = plazaR + 5.5 + Math.sqrt(s2) * Math.max(8, effR * 0.82 - plazaR - 5.5);
+      const tx = cx + Math.cos(ang) * r;
+      const tz = cz + Math.sin(ang) * r;
+      // 避開十字步道
+      const relAng = Math.abs(((ang - baseRot) % (Math.PI * 0.5) + Math.PI * 0.5) % (Math.PI * 0.5));
+      const perpDist = Math.min(Math.sin(relAng), Math.cos(relAng)) * r;
+      if (perpDist < walkW * 0.72 + 1.4) continue;
+      // 避開涼亭
+      const gDist = clamp(effR * 0.42, 14, 38);
+      let hitGazebo = false;
+      for (let gi = 0; gi < gazeboCount; gi++) {
+        const ga = baseRot + Math.PI * 0.25 + gi * Math.PI;
+        if (Math.hypot(tx - (cx + Math.cos(ga) * gDist), tz - (cz + Math.sin(ga) * gDist)) < 6.5) {
+          hitGazebo = true; break;
+        }
+      }
+      if (hitGazebo) continue;
+      const tLat = refLat - tz / METERS_PER_DEG_LAT;
+      const tLng = refLng + tx / (METERS_PER_DEG_LAT * cosLat);
+      if (pk.ring && !isPointInPolygon(tLat, tLng, pk.ring)) continue;
+      parkTreeSpots.push({ x: tx, z: tz, scale: 0.88 + s1 * 0.62, variant: ti % 3 });
+      if (ti % 2 === 0 && parkShrubSpots.length < 180) {
+        parkShrubSpots.push({ x: tx + 1.8, z: tz - 1.3, scale: 0.8 + s2 * 0.55 });
+      }
+    }
+  });
+
+  // A) 多層次公園大樹 InstancedMesh（樹幹＋雙層翠綠樹冠）
+  if (parkTreeSpots.length > 0) {
+    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 2.8, 6); trunkGeo._pcOwned = true;
+    const crownLoGeo = new THREE.DodecahedronGeometry(2.15, 0); crownLoGeo._pcOwned = true;
+    const crownHiGeo = new THREE.DodecahedronGeometry(1.52, 0); crownHiGeo._pcOwned = true;
+    const trunkMat = getVoxelMaterial(isNight ? 0x3b2a1c : 0x6b4c32, { roughness: 0.94, metalness: 0.02 });
+    const crownLoMat = getVoxelMaterial(isNight ? 0x1b4528 : 0x357a3c, { roughness: 0.86, metalness: 0.02 });
+    const crownHiMat = getVoxelMaterial(isNight ? 0x265e34 : 0x52a349, { roughness: 0.84, metalness: 0.02 });
+
+    const instT = new THREE.InstancedMesh(trunkGeo, trunkMat, parkTreeSpots.length);
+    const instCL = new THREE.InstancedMesh(crownLoGeo, crownLoMat, parkTreeSpots.length);
+    const instCH = new THREE.InstancedMesh(crownHiGeo, crownHiMat, parkTreeSpots.length);
+    parkTreeSpots.forEach((p, idx) => {
+      const sc = p.scale;
+      dummy.rotation.set(0, idx * 1.13, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.position.set(p.x, 1.4 * sc, p.z);
+      dummy.updateMatrix();
+      instT.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(p.x, 3.6 * sc, p.z);
+      dummy.scale.set(sc * 1.05, sc * 0.82, sc * 1.05);
+      dummy.updateMatrix();
+      instCL.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(p.x + 0.35 * sc, 5.0 * sc, p.z - 0.28 * sc);
+      dummy.scale.set(sc * 0.95, sc * 0.86, sc * 0.95);
+      dummy.updateMatrix();
+      instCH.setMatrixAt(idx, dummy.matrix);
+    });
+    parkLayerGroup.add(instT, instCL, instCH);
+  }
+
+  // B) 公園木條長椅 InstancedMesh
+  if (parkBenchSpots.length > 0) {
+    const seatGeo = new THREE.BoxGeometry(1.85, 0.12, 0.56); seatGeo._pcOwned = true;
+    const backGeo = new THREE.BoxGeometry(1.85, 0.44, 0.10); backGeo._pcOwned = true;
+    const legGeo = new THREE.BoxGeometry(1.65, 0.44, 0.48); legGeo._pcOwned = true;
+    const woodMat = getVoxelMaterial(isNight ? 0x5c3a21 : 0xa36434, { roughness: 0.85, metalness: 0.04 });
+    const ironMat = getVoxelMaterial(0x1f2937, { roughness: 0.65, metalness: 0.45 });
+    const instSeat = new THREE.InstancedMesh(seatGeo, woodMat, parkBenchSpots.length);
+    const instBack = new THREE.InstancedMesh(backGeo, woodMat, parkBenchSpots.length);
+    const instLeg = new THREE.InstancedMesh(legGeo, ironMat, parkBenchSpots.length);
+    parkBenchSpots.forEach((p, idx) => {
+      const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+      dummy.rotation.set(0, p.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.position.set(p.x, 0.48, p.z);
+      dummy.updateMatrix();
+      instSeat.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(p.x - fx * 0.24, 0.76, p.z - fz * 0.24);
+      dummy.updateMatrix();
+      instBack.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(p.x, 0.24, p.z);
+      dummy.updateMatrix();
+      instLeg.setMatrixAt(idx, dummy.matrix);
+    });
+    parkLayerGroup.add(instSeat, instBack, instLeg);
+  }
+
+  // C) 公園庭園矮燈 InstancedMesh
+  if (parkLampSpots.length > 0) {
+    const postGeo = new THREE.CylinderGeometry(0.08, 0.11, 2.65, 6); postGeo._pcOwned = true;
+    const bulbGeo = new THREE.SphereGeometry(0.22, 6, 6); bulbGeo._pcOwned = true;
+    const postMat = getVoxelMaterial(0x1e293b, { roughness: 0.6, metalness: 0.5 });
+    const bulbMat = isNight
+      ? new THREE.MeshBasicMaterial({ color: 0xffe49e })
+      : getVoxelMaterial(0xf1f5f9, { roughness: 0.35, metalness: 0.1 });
+    if (isNight) bulbMat._pcOwned = true;
+    const instPost = new THREE.InstancedMesh(postGeo, postMat, parkLampSpots.length);
+    const instBulb = new THREE.InstancedMesh(bulbGeo, bulbMat, parkLampSpots.length);
+    parkLampSpots.forEach((p, idx) => {
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.position.set(p.x, 1.35, p.z);
+      dummy.updateMatrix();
+      instPost.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(p.x, 2.75, p.z);
+      dummy.updateMatrix();
+      instBulb.setMatrixAt(idx, dummy.matrix);
+    });
+    parkLayerGroup.add(instPost, instBulb);
+  }
+
+  // D) 花叢灌木 InstancedMesh
+  if (parkShrubSpots.length > 0) {
+    const bushGeo = new THREE.DodecahedronGeometry(0.72, 0); bushGeo._pcOwned = true;
+    const flowerGeo = new THREE.BoxGeometry(0.32, 0.22, 0.32); flowerGeo._pcOwned = true;
+    const bushMat = getVoxelMaterial(isNight ? 0x164226 : 0x2f7d3a, { roughness: 0.9, metalness: 0.02 });
+    const flowerMat = getVoxelMaterial(isNight ? 0x9d4edd : 0xf472b6, { roughness: 0.72, metalness: 0.02 });
+    const instBush = new THREE.InstancedMesh(bushGeo, bushMat, parkShrubSpots.length);
+    const instFlower = new THREE.InstancedMesh(flowerGeo, flowerMat, parkShrubSpots.length);
+    parkShrubSpots.forEach((p, idx) => {
+      const sc = p.scale || 1;
+      dummy.rotation.set(0, idx * 0.8, 0);
+      dummy.scale.set(sc * 1.15, sc * 0.75, sc * 1.15);
+      dummy.position.set(p.x, 0.44 * sc, p.z);
+      dummy.updateMatrix();
+      instBush.setMatrixAt(idx, dummy.matrix);
+
+      dummy.scale.set(sc * 0.9, sc * 0.9, sc * 0.9);
+      dummy.position.set(p.x + 0.18, 0.76 * sc, p.z - 0.14);
+      dummy.updateMatrix();
+      instFlower.setMatrixAt(idx, dummy.matrix);
+    });
+    parkLayerGroup.add(instBush, instFlower);
+  }
 }
 
 // ── 遞迴徹底釋放 Geometry / InstancedMesh / Material Array（防止顯存外洩閃退）──
@@ -1143,17 +1641,25 @@ function pointInRingLatLng(lat, lng, ring) {
 }
 
 function isPointInsideCollider(lat, lng, c, marginDeg = 0) {
-  if (lat < c.minLat - marginDeg || lat > c.maxLat + marginDeg || lng < c.minLng - marginDeg || lng > c.maxLng + marginDeg) {
+  const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+  const mLat = marginDeg;
+  const mLng = marginDeg / cosLat;
+  if (lat < c.minLat - mLat || lat > c.maxLat + mLat || lng < c.minLng - mLng || lng > c.maxLng + mLng) {
     return false;
   }
   if (Array.isArray(c.ring) && c.ring.length >= 3) {
     if (pointInRingLatLng(lat, lng, c.ring)) return true;
     if (marginDeg > 0) {
-      // 簡化外擴 4 向檢查，確保 NPC 與敵軍不會貼著建築外牆穿模
-      if (pointInRingLatLng(lat + marginDeg, lng, c.ring)
-        || pointInRingLatLng(lat - marginDeg, lng, c.ring)
-        || pointInRingLatLng(lat, lng + marginDeg, c.ring)
-        || pointInRingLatLng(lat, lng - marginDeg, c.ring)) {
+      const dLat = mLat * 0.7071;
+      const dLng = mLng * 0.7071;
+      if (pointInRingLatLng(lat + mLat, lng, c.ring)
+        || pointInRingLatLng(lat - mLat, lng, c.ring)
+        || pointInRingLatLng(lat, lng + mLng, c.ring)
+        || pointInRingLatLng(lat, lng - mLng, c.ring)
+        || pointInRingLatLng(lat + dLat, lng + dLng, c.ring)
+        || pointInRingLatLng(lat + dLat, lng - dLng, c.ring)
+        || pointInRingLatLng(lat - dLat, lng + dLng, c.ring)
+        || pointInRingLatLng(lat - dLat, lng - dLng, c.ring)) {
         return true;
       }
     }
@@ -1393,6 +1899,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight) {
       if (isNearAnyRoadXZ(cx, cz, Math.min(wM, dM) * 0.48 + 1.35)) return false;
       const bLat = refLat - cz / METERS_PER_DEG_LAT;
       const bLng = refLng + cx / (METERS_PER_DEG_LAT * cosLat);
+      if (isPointInActivePark(bLat, bLng, Math.max(wM, dM) * 0.5 + 3)) return false;
       const overlap = buildingColliders.some((c) =>
         bLat >= c.minLat - 0.00009 && bLat <= c.maxLat + 0.00009
         && bLng >= c.minLng - 0.00009 && bLng <= c.maxLng + 0.00009
@@ -1844,7 +2351,8 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   const isFirstBuild = originLat === null || originLng === null;
   const needOriginReset = isFirstBuild
     || distMeters(originLat, originLng, lat, lng) >= FLOATING_ORIGIN_RESET_M;
-  const sig = `${loadMeta.version}_${bldgCount}_${roadCount}_${nightBucket}_${highAltFlag}`;
+  const osmParkCount = typeof getOsmSites === "function" ? (getOsmSites()?.length || 0) : 0;
+  const sig = `${loadMeta.version}_${bldgCount}_${roadCount}_${osmParkCount}_${nightBucket}_${highAltFlag}`;
   const wantsRebuild = needOriginReset || pendingAsyncRebuild || sig !== lastBuildSig || nightBucket !== lastNightBucket;
 
   if (wantsRebuild && (isFirstBuild || (now - lastWorldRebuildMs) >= REBUILD_MIN_INTERVAL_MS)) {
@@ -1857,6 +2365,7 @@ export function syncPcVirtualWorld3D(state, now, dt) {
     lastNightBucket = nightBucket;
     lastWorldRebuildMs = now;
     rebuildGroundTiles(originLat, originLng, altM, nightBucket === 1);
+    rebuildParks3D(originLat, originLng, nightBucket === 1);
     rebuildRoads3D(originLat, originLng, nightBucket === 1);
     rebuildBuildingsAndProps(originLat, originLng, nightBucket === 1);
   }
@@ -1923,64 +2432,110 @@ export function pushOutOfPcBuildings3D(lat, lng, preferLat = null, preferLng = n
   return { lat, lng, pushed: false };
 }
 
-export function resolvePcMovementCollision(curLat, curLng, nextLat, nextLng, altM = 0) {
-  if (altM > 3.5 || buildingColliders.length === 0) return { lat: nextLat, lng: nextLng, collided: false };
+export function resolvePcMovementCollision(curLat, curLng, nextLat, nextLng, altM = 0, radiusM = 0.75) {
+  if (buildingColliders.length === 0) return { lat: nextLat, lng: nextLng, collided: false };
 
+  const curAlt = Math.max(0, Number(altM || 0));
+  const marginDeg = Math.max(0.45, Number(radiusM || 0.75)) / METERS_PER_DEG_LAT;
   const findHit = (lt, lg) => {
     for (let i = 0; i < buildingColliders.length; i++) {
-      if (isPointInsideCollider(lt, lg, buildingColliders[i])) return buildingColliders[i];
+      const c = buildingColliders[i];
+      if (curAlt >= (c.topM || 10) + 1.2) continue;
+      if (isPointInsideCollider(lt, lg, c, marginDeg)) return c;
+    }
+    return null;
+  };
+
+  const sweepHit = (aLat, aLng, bLat, bLng) => {
+    const subSteps = 4;
+    for (let s = 1; s <= subSteps; s++) {
+      const t = s / subSteps;
+      const hit = findHit(aLat + (bLat - aLat) * t, aLng + (bLng - aLng) * t);
+      if (hit) return hit;
     }
     return null;
   };
 
   const curTrap = findHit(curLat, curLng);
   if (curTrap) {
-    const nextHit = findHit(nextLat, nextLng);
-    if (!nextHit) return { lat: nextLat, lng: nextLng, collided: false };
-    const curD = Math.hypot(curLat - curTrap.cLat, curLng - curTrap.cLng);
-    const nxtD = Math.hypot(nextLat - curTrap.cLat, nextLng - curTrap.cLng);
-    if (nxtD >= curD) return { lat: nextLat, lng: nextLng, collided: false };
+    if (!findHit(nextLat, nextLng)) return { lat: nextLat, lng: nextLng, collided: false };
+    const cosLat = Math.max(0.25, Math.cos((curLat * Math.PI) / 180));
     const dLat = curLat - curTrap.cLat;
-    const dLng = curLng - curTrap.cLng;
+    const dLng = (curLng - curTrap.cLng) * cosLat;
     const norm = Math.hypot(dLat, dLng) || 1e-6;
-    const pushDeg = 0.000008;
-    return { lat: curLat + (dLat / norm) * pushDeg, lng: curLng + (dLng / norm) * pushDeg, collided: false };
+    const ux = dLat / norm;
+    const uy = dLng / norm;
+    for (const pushM of [1.2, 2.5, 4.5, 7.5, 11.5]) {
+      const eLat = curLat + (ux * pushM) / METERS_PER_DEG_LAT;
+      const eLng = curLng + (uy * pushM) / (METERS_PER_DEG_LAT * cosLat);
+      if (!findHit(eLat, eLng)) return { lat: eLat, lng: eLng, collided: true };
+    }
+    const nudgeLat = curLat + (ux * 0.9) / METERS_PER_DEG_LAT;
+    const nudgeLng = curLng + (uy * 0.9) / (METERS_PER_DEG_LAT * cosLat);
+    return { lat: nudgeLat, lng: nudgeLng, collided: true };
   }
 
-  if (!findHit(nextLat, nextLng)) return { lat: nextLat, lng: nextLng, collided: false };
-  if (!findHit(nextLat, curLng)) return { lat: nextLat, lng: curLng, collided: true };
-  if (!findHit(curLat, nextLng)) return { lat: curLat, lng: nextLng, collided: true };
+  if (!sweepHit(curLat, curLng, nextLat, nextLng)) return { lat: nextLat, lng: nextLng, collided: false };
+  if (!sweepHit(curLat, curLng, nextLat, curLng)) return { lat: nextLat, lng: curLng, collided: true };
+  if (!sweepHit(curLat, curLng, curLat, nextLng)) return { lat: curLat, lng: nextLng, collided: true };
   const midLat = curLat + (nextLat - curLat) * 0.4;
   const midLng = curLng + (nextLng - curLng) * 0.4;
-  if (!findHit(midLat, curLng)) return { lat: midLat, lng: curLng, collided: true };
-  if (!findHit(curLat, midLng)) return { lat: curLat, lng: midLng, collided: true };
+  if (!sweepHit(curLat, curLng, midLat, curLng)) return { lat: midLat, lng: curLng, collided: true };
+  if (!sweepHit(curLat, curLng, curLat, midLng)) return { lat: curLat, lng: midLng, collided: true };
   return { lat: curLat, lng: curLng, collided: true };
 }
 
-export function isLineOfSightBlockedByBuilding3D(lat1, lng1, alt1, lat2, lng2, alt2) {
-  if (buildingColliders.length === 0) return false;
-  const steps = 10;
+export function raycastBuilding3DHit(lat1, lng1, alt1, lat2, lng2, alt2) {
+  if (buildingColliders.length === 0) return null;
+  if (!Number.isFinite(lat1) || !Number.isFinite(lng1) || !Number.isFinite(lat2) || !Number.isFinite(lng2)) return null;
+  const totalDistM = distMeters(lat1, lng1, lat2, lng2);
+  if (totalDistM < 2.2) return null;
+
+  const padDeg = 0.00004;
+  const rMinLat = Math.min(lat1, lat2) - padDeg;
+  const rMaxLat = Math.max(lat1, lat2) + padDeg;
+  const rMinLng = Math.min(lng1, lng2) - padDeg;
+  const rMaxLng = Math.max(lng1, lng2) + padDeg;
+  const minAlt = Math.min(alt1, alt2);
+
+  const candidates = [];
+  for (let k = 0; k < buildingColliders.length; k++) {
+    const c = buildingColliders[k];
+    if ((c.topM || 10) + 0.3 < minAlt) continue;
+    if (c.maxLat < rMinLat || c.minLat > rMaxLat || c.maxLng < rMinLng || c.minLng > rMaxLng) continue;
+    candidates.push(c);
+  }
+  if (candidates.length === 0) return null;
+
+  const steps = clamp(Math.ceil(totalDistM / 2.2), 10, 72);
+  const hitMarginDeg = 0.3 / METERS_PER_DEG_LAT;
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
     const lt = lat1 + (lat2 - lat1) * t;
     const lg = lng1 + (lng2 - lng1) * t;
     const al = alt1 + (alt2 - alt1) * t;
-    for (let k = 0; k < buildingColliders.length; k++) {
-      const c = buildingColliders[k];
-      if (al < c.topM && isPointInsideCollider(lt, lg, c)) {
-        return true;
+    for (let k = 0; k < candidates.length; k++) {
+      const c = candidates[k];
+      if (al < (c.topM || 10) + 0.25 && isPointInsideCollider(lt, lg, c, hitMarginDeg)) {
+        return { lat: lt, lng: lg, altM: al, distM: totalDistM * t, t };
       }
     }
   }
-  return false;
+  return null;
+}
+
+export function isLineOfSightBlockedByBuilding3D(lat1, lng1, alt1, lat2, lng2, alt2) {
+  return Boolean(raycastBuilding3DHit(lat1, lng1, alt1, lat2, lng2, alt2));
 }
 
 export function clearPcVirtualWorld3D() {
   if (tileLayerGroup) clearGroupChildren(tileLayerGroup);
+  if (parkLayerGroup) clearGroupChildren(parkLayerGroup);
   if (roadLayerGroup) clearGroupChildren(roadLayerGroup);
   if (bldgLayerGroup) clearGroupChildren(bldgLayerGroup);
   if (propLayerGroup) clearGroupChildren(propLayerGroup);
   buildingColliders = [];
+  activeParksMeta = [];
   lastRoadSegments = [];
   originLat = null;
   originLng = null;
