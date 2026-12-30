@@ -362,7 +362,9 @@ function handleGpsFix(pos, isFallback = false) {
       }
     }
 
-    const inVehicleRange = state.speedKmh >= VEHICLE_SHIELD_MIN_KMH && state.speedKmh <= TELEPORT_VIOLATION_KMH;
+    const inVehicleRange = state.platform !== "pc"
+      && state.speedKmh >= VEHICLE_SHIELD_MIN_KMH
+      && state.speedKmh <= TELEPORT_VIOLATION_KMH;
     if (inVehicleRange && !state.vehicleShieldOn) {
       state.vehicleShieldOn = true;
       deps.showToast(`偵測載具移動 (${Math.round(state.speedKmh)} km/h)：已自動開啟保護裝置`, 2200);
