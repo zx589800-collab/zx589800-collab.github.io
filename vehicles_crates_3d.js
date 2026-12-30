@@ -35,6 +35,15 @@ function getUnitCyl(segs = 10) {
   return g;
 }
 
+const TAPER_CACHE = new Map();
+function getTaperCyl(topRatio = 0.55, segs = 8) {
+  const key = `${topRatio}_${segs}`;
+  if (TAPER_CACHE.has(key)) return TAPER_CACHE.get(key);
+  const g = new THREE.CylinderGeometry(0.5 * topRatio, 0.5, 1, segs);
+  TAPER_CACHE.set(key, g);
+  return g;
+}
+
 function addPart(parent, w, h, d, color, pos = null, opts = null, rot = null) {
   const mat = color?.isMaterial ? color : getVoxelMaterial(color, opts || {});
   const mesh = new THREE.Mesh(UNIT_BOX, mat);
@@ -55,11 +64,46 @@ function addCyl(parent, radius, len, color, pos = null, opts = null, rot = null,
   return mesh;
 }
 
+function addTaper(parent, rBot, rTop, len, color, pos = null, opts = null, rot = null, segs = 8) {
+  const ratio = Math.max(0.05, Math.min(2.5, rTop / Math.max(0.01, rBot)));
+  const qRatio = Math.round(ratio * 20) / 20;
+  const mat = color?.isMaterial ? color : getVoxelMaterial(color, opts || {});
+  const mesh = new THREE.Mesh(getTaperCyl(qRatio, segs), mat);
+  mesh.scale.set(rBot * 2, len, rBot * 2);
+  if (pos) mesh.position.set(pos[0] || 0, pos[1] || 0, pos[2] || 0);
+  if (rot) mesh.rotation.set(rot[0] || 0, rot[1] || 0, rot[2] || 0);
+  parent.add(mesh);
+  return mesh;
+}
+
 function addWheel(parent, x, y, z, radius, width, rimColor = 0x525861) {
-  // 啞光深黑橡膠輪胎（10 邊多面低模圓柱）＋內縮金屬輪圈＋輪軸螺帽
-  addCyl(parent, radius, width, 0x16191e, [x, y, z], { roughness: 0.94, metalness: 0.08 }, [0, 0, Math.PI * 0.5], 10);
-  addCyl(parent, radius * 0.55, width + 0.03, rimColor, [x, y, z], { roughness: 0.55, metalness: 0.45 }, [0, 0, Math.PI * 0.5], 8);
-  addCyl(parent, radius * 0.22, width + 0.06, 0x262b33, [x, y, z], { roughness: 0.6, metalness: 0.5 }, [0, 0, Math.PI * 0.5], 6);
+  // 啞光深黑重型越野胎（12 邊圓柱）＋內縮金屬輪圈＋軸心螺帽
+  addCyl(parent, radius, width, 0x16191e, [x, y, z], { roughness: 0.94, metalness: 0.08 }, [0, 0, Math.PI * 0.5], 12);
+  addCyl(parent, radius * 0.58, width + 0.028, rimColor, [x, y, z], { roughness: 0.52, metalness: 0.48 }, [0, 0, Math.PI * 0.5], 8);
+  addCyl(parent, radius * 0.24, width + 0.055, 0x262b33, [x, y, z], { roughness: 0.58, metalness: 0.55 }, [0, 0, Math.PI * 0.5], 6);
+}
+
+function addTrackUnit(parent, sideX, length, height, width, wheelCount, hullCol = 0x454a40) {
+  const darkRubber = { roughness: 0.94, metalness: 0.14 };
+  const darkMetal = { roughness: 0.54, metalness: 0.56 };
+  const halfL = length * 0.5;
+  const rWheel = height * 0.38;
+  // 上下履帶本體＋前後導輪斜面包覆
+  addPart(parent, width, 0.11, length - 0.32, 0x17191d, [sideX, height - 0.06, 0], darkRubber);
+  addPart(parent, width, 0.11, length - 0.48, 0x17191d, [sideX, 0.06, 0], darkRubber);
+  addPart(parent, width * 0.88, height * 0.56, length - 0.36, 0x20242a, [sideX, height * 0.48, 0], darkMetal);
+  // 前後主動輪／誘導輪（高置切角呈現真實戰車履帶輪廓）
+  addCyl(parent, rWheel * 0.92, width + 0.04, 0x3a4048, [sideX, height * 0.56, -halfL + 0.24], darkMetal, [0, 0, Math.PI * 0.5], 10);
+  addCyl(parent, rWheel * 0.92, width + 0.04, 0x3a4048, [sideX, height * 0.56, halfL - 0.24], darkMetal, [0, 0, Math.PI * 0.5], 10);
+  addPart(parent, width, 0.10, 0.56, 0x17191d, [sideX, height * 0.34, -halfL + 0.18], darkRubber, [0.78, 0, 0]);
+  addPart(parent, width, 0.10, 0.56, 0x17191d, [sideX, height * 0.34, halfL - 0.18], darkRubber, [-0.78, 0, 0]);
+  // 底部負重輪陣列
+  const span = length - 1.15;
+  for (let i = 0; i < wheelCount; i++) {
+    const wz = -span * 0.5 + (wheelCount > 1 ? (i / (wheelCount - 1)) * span : 0);
+    addCyl(parent, rWheel, width + 0.05, 0x14161a, [sideX, rWheel + 0.03, wz], darkRubber, [0, 0, Math.PI * 0.5], 10);
+    addCyl(parent, rWheel * 0.62, width + 0.075, hullCol, [sideX, rWheel + 0.03, wz], darkMetal, [0, 0, Math.PI * 0.5], 8);
+  }
 }
 
 function lerpAngle(cur, target, alpha) {
@@ -78,128 +122,158 @@ function buildCrossMuzzleFlash(parent, pos, scale = 1.0) {
   return g;
 }
 
-// ── 1) 建立 3D 武裝悍馬突擊車（Humvee：啞光軍綠切面低模＋防撞保桿＋圓胎輪拱＋重機槍砲塔） ──
+// ── 1) 建立 3D M1151 裝甲悍馬突擊車（Humvee：雕塑寬體軍綠底盤＋分片防彈玻璃柱＋斜背尾門＋360° OGPK 機槍塔） ──
 function createHumveeRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
   const matteOlive = { roughness: 0.84, metalness: 0.14 };
-  const darkMetal = { roughness: 0.62, metalness: 0.45 };
-  const glassMat = { roughness: 0.28, metalness: 0.32, emissive: 0x1e3a4c, emissiveIntensity: 0.22 };
+  const oliveShade = { roughness: 0.88, metalness: 0.12 };
+  const darkMetal = { roughness: 0.60, metalness: 0.48 };
+  const glassMat = { roughness: 0.24, metalness: 0.35, emissive: 0x162b3a, emissiveIntensity: 0.22 };
 
-  const wheelZ = [-1.32, 1.24];
+  const wheelZ = [-1.34, 1.26];
   for (const side of [-1, 1]) {
     for (const wz of wheelZ) {
-      addWheel(hull, side * 1.02, 0.42, wz, 0.42, 0.36, 0x4b5342);
-      // 輪拱護板
-      addPart(hull, 0.34, 0.10, 0.96, 0x3b4232, [side * 1.00, 0.92, wz], matteOlive);
+      addWheel(hull, side * 1.04, 0.43, wz, 0.43, 0.38, 0x4b5342);
+      // 梯形防泥輪拱與檔泥板
+      addPart(hull, 0.36, 0.09, 0.86, 0x3a4131, [side * 1.02, 0.95, wz], oliveShade);
+      addPart(hull, 0.36, 0.08, 0.32, 0x3a4131, [side * 1.02, 0.83, wz - 0.50], oliveShade, [-0.62, 0, 0]);
+      addPart(hull, 0.36, 0.08, 0.32, 0x3a4131, [side * 1.02, 0.83, wz + 0.50], oliveShade, [0.62, 0, 0]);
     }
-    // 側踏板與油桶架
-    addPart(hull, 0.18, 0.08, 1.72, 0x262a2e, [side * 0.98, 0.48, -0.04], darkMetal);
+    addPart(hull, 0.18, 0.08, 1.72, 0x22262b, [side * 1.00, 0.48, -0.04], darkMetal);
+    addPart(hull, 0.18, 0.14, 0.10, 0x22262b, [side * 1.02, 1.32, -0.68], darkMetal); // 後視鏡
+    addPart(hull, 0.04, 0.05, 0.16, 0x1b1f23, [side * 0.95, 1.02, -0.22], darkMetal); // 門把
+    addPart(hull, 0.04, 0.05, 0.16, 0x1b1f23, [side * 0.95, 1.02, 0.54], darkMetal);
   }
 
-  // 主車身底盤與傾斜引擎蓋（含進氣格柵與前防撞牛欄）
-  addPart(hull, 1.94, 0.52, 3.86, 0x5c6449, [0, 0.72, 0.02], matteOlive);
-  addPart(hull, 1.66, 0.28, 1.18, 0x505840, [0, 1.02, -1.26], matteOlive, [0.08, 0, 0]);
-  addPart(hull, 1.12, 0.06, 0.48, 0x272c22, [0, 1.16, -1.22], darkMetal); // 引擎散熱百葉
-  addPart(hull, 1.62, 0.38, 0.12, 0x222629, [0, 0.78, -1.92], darkMetal); // 前水箱格柵
-  addPart(hull, 2.02, 0.22, 0.22, 0x1b1f23, [0, 0.58, -2.02], darkMetal); // 前鋼製保桿
-  addPart(hull, 0.10, 0.42, 0.08, 0x1b1f23, [-0.56, 0.84, -2.04], darkMetal);
-  addPart(hull, 0.10, 0.42, 0.08, 0x1b1f23, [0.56, 0.84, -2.04], darkMetal);
-  addPart(hull, 1.22, 0.08, 0.08, 0x1b1f23, [0, 1.02, -2.04], darkMetal);
-  // 圓形戰術頭燈與橘色方向燈
-  addCyl(hull, 0.11, 0.08, 0xfef3c7, [-0.66, 0.82, -1.95], { emissive: 0xfde047, emissiveIntensity: 0.9 }, [Math.PI * 0.5, 0, 0], 8);
-  addCyl(hull, 0.11, 0.08, 0xfef3c7, [0.66, 0.82, -1.95], { emissive: 0xfde047, emissiveIntensity: 0.9 }, [Math.PI * 0.5, 0, 0], 8);
+  // 主車身與斜切發動機蓋（含進氣格柵、鋼製防撞架、絞盤與牽引鉤）
+  addPart(hull, 1.92, 0.52, 3.88, 0x5c6449, [0, 0.72, 0.02], matteOlive);
+  addPart(hull, 1.64, 0.24, 1.24, 0x505840, [0, 1.02, -1.26], matteOlive, [0.09, 0, 0]);
+  addPart(hull, 1.08, 0.06, 0.52, 0x262b22, [0, 1.15, -1.22], darkMetal);
+  addPart(hull, 1.56, 0.36, 0.10, 0x1c2024, [0, 0.78, -1.94], darkMetal);
+  for (let gx = -0.52; gx <= 0.52; gx += 0.26) {
+    addPart(hull, 0.05, 0.34, 0.12, 0x3b4232, [gx, 0.78, -1.96], matteOlive);
+  }
+  addPart(hull, 2.04, 0.22, 0.24, 0x1b1f23, [0, 0.56, -2.04], darkMetal);
+  addPart(hull, 0.10, 0.48, 0.08, 0x1b1f23, [-0.54, 0.84, -2.08], darkMetal);
+  addPart(hull, 0.10, 0.48, 0.08, 0x1b1f23, [0.54, 0.84, -2.08], darkMetal);
+  addPart(hull, 1.18, 0.08, 0.08, 0x1b1f23, [0, 1.04, -2.08], darkMetal);
+  addCyl(hull, 0.11, 0.08, 0xfef3c7, [-0.68, 0.82, -1.96], { emissive: 0xfde047, emissiveIntensity: 0.95 }, [Math.PI * 0.5, 0, 0], 10);
+  addCyl(hull, 0.11, 0.08, 0xfef3c7, [0.68, 0.82, -1.96], { emissive: 0xfde047, emissiveIntensity: 0.95 }, [Math.PI * 0.5, 0, 0], 10);
+  addPart(hull, 0.22, 0.10, 0.08, 0xef4444, [-0.74, 0.80, 1.96], { emissive: 0xef4444, emissiveIntensity: 1.0 });
+  addPart(hull, 0.22, 0.10, 0.08, 0xef4444, [0.74, 0.80, 1.96], { emissive: 0xef4444, emissiveIntensity: 1.0 });
 
-  // 裝甲座艙＋分離式微傾防彈擋風玻璃＋快背斜尾艙
-  addPart(hull, 1.84, 0.66, 1.82, 0x4f573f, [0, 1.30, 0.16], matteOlive);
-  addPart(hull, 1.76, 0.48, 0.18, 0x454c37, [0, 1.28, -0.78], matteOlive, [-0.24, 0, 0]);
-  addPart(hull, 0.72, 0.34, 0.08, 0x1b2b38, [-0.40, 1.30, -0.84], glassMat, [-0.24, 0, 0]);
-  addPart(hull, 0.72, 0.34, 0.08, 0x1b2b38, [0.40, 1.30, -0.84], glassMat, [-0.24, 0, 0]);
-  addPart(hull, 0.07, 0.32, 0.66, 0x1b2b38, [-0.93, 1.30, -0.22], glassMat);
-  addPart(hull, 0.07, 0.32, 0.66, 0x1b2b38, [0.93, 1.30, -0.22], glassMat);
-  addPart(hull, 0.07, 0.32, 0.62, 0x1b2b38, [-0.93, 1.30, 0.58], glassMat);
-  addPart(hull, 0.07, 0.32, 0.62, 0x1b2b38, [0.93, 1.30, 0.58], glassMat);
-  // 斜背尾艙門＋備胎＋戰術天線
-  addPart(hull, 1.78, 0.46, 0.96, 0x4a523b, [0, 1.18, 1.40], matteOlive, [0.42, 0, 0]);
-  addCyl(hull, 0.36, 0.24, 0x16191e, [0, 0.84, 2.02], { roughness: 0.94 }, [Math.PI * 0.5, 0, 0], 10);
-  addPart(hull, 0.025, 1.35, 0.025, 0x94a3b8, [-0.82, 1.92, 1.68], darkMetal);
+  // 雕塑座艙（獨立車頂板＋A/B/C 窗柱＋雙片防彈前擋＋進氣涉水呼吸管）
+  addPart(hull, 1.78, 0.10, 1.78, 0x4f573f, [0, 1.62, 0.14], matteOlive);
+  addPart(hull, 1.74, 0.54, 1.70, 0x162430, [0, 1.29, 0.14], glassMat);
+  for (const side of [-1, 1]) {
+    addPart(hull, 0.10, 0.62, 0.10, 0x4c543c, [side * 0.86, 1.29, -0.72], matteOlive, [-0.24, 0, 0]);
+    addPart(hull, 0.10, 0.58, 0.14, 0x4c543c, [side * 0.86, 1.29, 0.12], matteOlive);
+    addPart(hull, 0.10, 0.58, 0.16, 0x4c543c, [side * 0.86, 1.29, 0.96], matteOlive);
+  }
+  addPart(hull, 0.09, 0.56, 0.10, 0x4c543c, [0, 1.29, -0.73], matteOlive, [-0.24, 0, 0]); // 中央防彈窗柱
+  addCyl(hull, 0.055, 0.92, 0x22262b, [0.94, 1.38, -0.78], darkMetal, null, 8); // 右側涉水排氣管
+  // 斜背快背裝甲尾艙＋備胎架＋雙天線
+  addPart(hull, 1.76, 0.44, 1.02, 0x485039, [0, 1.20, 1.40], matteOlive, [0.46, 0, 0]);
+  addCyl(hull, 0.38, 0.24, 0x16191e, [0, 0.86, 2.04], { roughness: 0.94 }, [Math.PI * 0.5, 0, 0], 10);
+  addCyl(hull, 0.20, 0.27, 0x4b5342, [0, 0.86, 2.04], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+  addPart(hull, 0.024, 1.45, 0.024, 0x94a3b8, [-0.82, 1.98, 1.72], darkMetal);
 
   const armorGroup = new THREE.Group();
   for (const side of [-1, 1]) {
-    addPart(armorGroup, 0.10, 0.54, 1.74, 0x3b4232, [side * 0.98, 1.00, 0.16], { roughness: 0.78, metalness: 0.28 });
+    addPart(armorGroup, 0.10, 0.52, 1.76, 0x3b4232, [side * 0.98, 1.00, 0.16], { roughness: 0.78, metalness: 0.28 });
   }
   addPart(armorGroup, 1.82, 0.20, 0.16, 0x333a2d, [0, 0.94, -1.98], darkMetal);
   hull.add(armorGroup);
 
-  // 車頂 360° 防彈機槍座
+  // 車頂 360° OGPK 裝甲機槍塔＋M2HB 重機槍
   const turret = new THREE.Group();
-  turret.position.set(0, 1.64, 0.12);
+  turret.position.set(0, 1.66, 0.12);
   hull.add(turret);
-
-  addCyl(turret, 0.44, 0.14, 0x31372c, [0, 0.07, 0], darkMetal, null, 10);
-  addPart(turret, 0.72, 0.50, 0.07, 0x454d38, [0, 0.36, -0.36], { roughness: 0.76, metalness: 0.32 });
-  addPart(turret, 0.07, 0.44, 0.36, 0x3a4130, [-0.38, 0.34, -0.22], { roughness: 0.76, metalness: 0.32 }, [0, 0.30, 0]);
-  addPart(turret, 0.07, 0.44, 0.36, 0x3a4130, [0.38, 0.34, -0.22], { roughness: 0.76, metalness: 0.32 }, [0, -0.30, 0]);
+  addCyl(turret, 0.46, 0.14, 0x31372c, [0, 0.07, 0], darkMetal, null, 12);
+  addPart(turret, 0.68, 0.48, 0.07, 0x454d38, [0, 0.34, -0.38], matteOlive);
+  addPart(turret, 0.07, 0.44, 0.42, 0x3a4130, [-0.40, 0.32, -0.18], matteOlive, [0, 0.36, 0]);
+  addPart(turret, 0.07, 0.44, 0.42, 0x3a4130, [0.40, 0.32, -0.18], matteOlive, [0, -0.36, 0]);
+  addPart(turret, 0.56, 0.38, 0.07, 0x3a4130, [0, 0.30, 0.36], matteOlive);
 
   const barrelGroup = new THREE.Group();
-  barrelGroup.position.set(0, 0.42, -0.34);
+  barrelGroup.position.set(0, 0.42, -0.36);
   turret.add(barrelGroup);
-  addPart(barrelGroup, 0.14, 0.16, 0.50, 0x1e2228, [0, 0, -0.04], darkMetal);
-  addPart(barrelGroup, 0.16, 0.20, 0.20, 0x3f5422, [-0.16, -0.04, -0.02], matteOlive);
-  addCyl(barrelGroup, 0.038, 1.02, 0x3f4650, [0, 0.02, -0.74], { roughness: 0.45, metalness: 0.72 }, [Math.PI * 0.5, 0, 0], 8);
-
-  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.02, -1.28], 1.05);
+  addPart(barrelGroup, 0.15, 0.17, 0.54, 0x1e2228, [0, 0, -0.04], darkMetal);
+  addPart(barrelGroup, 0.18, 0.22, 0.24, 0x3f5422, [-0.18, -0.04, -0.02], matteOlive);
+  addCyl(barrelGroup, 0.042, 1.12, 0x3f4650, [0, 0.02, -0.78], { roughness: 0.44, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.02, -1.36], 1.05);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
-    curHullYaw: null, curTurretYaw: null, kind: "humvee", barrelBaseZ: -0.34,
+    curHullYaw: null, curTurretYaw: null, kind: "humvee", barrelBaseZ: -0.36,
   };
 }
 
-// ── 2) 建立 3D 武裝增援皮卡（Pickup：啞光砂灰戰術皮卡＋圓柱輪胎＋防滾架重機槍） ──
+// ── 2) 建立 3D 戰術武裝皮卡（Pickup：雕塑雙門座艙＋A/B 柱＋前防撞桿＋防滾架＋貨斗盾牌重機槍與油桶） ──
 function createPickupRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
-  const matteBody = { roughness: 0.82, metalness: 0.16 };
-  const darkMetal = { roughness: 0.62, metalness: 0.45 };
-  const glassMat = { roughness: 0.26, metalness: 0.3, emissive: 0x1e3a4c, emissiveIntensity: 0.2 };
+  const matteBody = { roughness: 0.78, metalness: 0.18 };
+  const bodyShade = { roughness: 0.84, metalness: 0.15 };
+  const darkMetal = { roughness: 0.60, metalness: 0.48 };
+  const glassMat = { roughness: 0.24, metalness: 0.34, emissive: 0x162b3a, emissiveIntensity: 0.22 };
 
-  const wheelZ = [-1.30, 1.18];
+  const wheelZ = [-1.32, 1.18];
   for (const side of [-1, 1]) {
     for (const wz of wheelZ) {
-      addWheel(hull, side * 0.92, 0.38, wz, 0.38, 0.30, 0x64748b);
-      addPart(hull, 0.28, 0.08, 0.86, 0x2a3038, [side * 0.90, 0.84, wz], darkMetal);
+      addWheel(hull, side * 0.92, 0.39, wz, 0.39, 0.32, 0x64748b);
+      addPart(hull, 0.26, 0.09, 0.82, 0x262c34, [side * 0.91, 0.85, wz], darkMetal);
     }
+    addPart(hull, 0.14, 0.07, 1.56, 0x22262c, [side * 0.90, 0.42, -0.06], darkMetal);
+    addPart(hull, 0.18, 0.12, 0.10, 0x3b424c, [side * 0.92, 1.18, -0.78], darkMetal); // 後視鏡
   }
 
-  addPart(hull, 1.72, 0.50, 3.84, 0x4b535e, [0, 0.66, 0], matteBody);
-  addPart(hull, 1.56, 0.20, 1.10, 0x434b55, [0, 0.94, -1.32], matteBody, [0.06, 0, 0]);
-  addPart(hull, 1.54, 0.34, 0.12, 0x181c22, [0, 0.70, -1.94], darkMetal);
-  addPart(hull, 1.80, 0.20, 0.18, 0x1b1f25, [0, 0.52, -2.02], darkMetal);
-  addPart(hull, 0.20, 0.12, 0.08, 0xfef3c7, [-0.64, 0.74, -1.98], { emissive: 0xfacc15, emissiveIntensity: 0.9 });
-  addPart(hull, 0.20, 0.12, 0.08, 0xfef3c7, [0.64, 0.74, -1.98], { emissive: 0xfacc15, emissiveIntensity: 0.9 });
+  // 下腰身＋斜切引擎蓋＋橫條水箱罩＋前防撞牛欄
+  addPart(hull, 1.72, 0.48, 3.88, 0x525b66, [0, 0.66, 0], matteBody);
+  addPart(hull, 1.58, 0.18, 1.16, 0x47505a, [0, 0.94, -1.34], bodyShade, [0.08, 0, 0]);
+  addPart(hull, 1.24, 0.30, 0.10, 0x161a20, [0, 0.70, -1.94], darkMetal);
+  addPart(hull, 1.18, 0.04, 0.11, 0x94a3b8, [0, 0.75, -1.95], darkMetal);
+  addPart(hull, 1.18, 0.04, 0.11, 0x94a3b8, [0, 0.65, -1.95], darkMetal);
+  addPart(hull, 1.82, 0.20, 0.22, 0x1b1f25, [0, 0.48, -2.04], darkMetal);
+  addPart(hull, 0.08, 0.40, 0.08, 0x1b1f25, [-0.46, 0.74, -2.08], darkMetal);
+  addPart(hull, 0.08, 0.40, 0.08, 0x1b1f25, [0.46, 0.74, -2.08], darkMetal);
+  addPart(hull, 1.00, 0.08, 0.08, 0x1b1f25, [0, 0.92, -2.08], darkMetal);
+  addPart(hull, 0.24, 0.13, 0.08, 0xfef3c7, [-0.66, 0.74, -1.96], { emissive: 0xfacc15, emissiveIntensity: 1.05 });
+  addPart(hull, 0.24, 0.13, 0.08, 0xfef3c7, [0.66, 0.74, -1.96], { emissive: 0xfacc15, emissiveIntensity: 1.05 });
+  addPart(hull, 0.22, 0.14, 0.08, 0xef4444, [-0.72, 0.80, 1.94], { emissive: 0xef4444, emissiveIntensity: 1.1 });
+  addPart(hull, 0.22, 0.14, 0.08, 0xef4444, [0.72, 0.80, 1.94], { emissive: 0xef4444, emissiveIntensity: 1.1 });
 
-  // 前座艙與傾斜擋風玻璃
-  addPart(hull, 1.64, 0.64, 1.24, 0x525b66, [0, 1.22, -0.28], matteBody);
-  addPart(hull, 1.48, 0.38, 0.08, 0x1b2b38, [0, 1.22, -0.92], glassMat, [-0.26, 0, 0]);
-  addPart(hull, 0.06, 0.32, 0.88, 0x1b2b38, [-0.83, 1.22, -0.28], glassMat);
-  addPart(hull, 0.06, 0.32, 0.88, 0x1b2b38, [0.83, 1.22, -0.28], glassMat);
+  // 雕塑化前座艙（斜前擋＋A/B 柱＋車頂探照燈條）
+  addPart(hull, 1.54, 0.10, 1.16, 0x525b66, [0, 1.52, -0.26], matteBody);
+  addPart(hull, 1.50, 0.50, 1.10, 0x162430, [0, 1.22, -0.26], glassMat);
+  addPart(hull, 1.48, 0.52, 0.09, 0x162430, [0, 1.22, -0.84], glassMat, [-0.36, 0, 0]);
+  for (const side of [-1, 1]) {
+    addPart(hull, 0.09, 0.56, 0.09, 0x47505a, [side * 0.75, 1.22, -0.82], matteBody, [-0.36, 0, 0]);
+    addPart(hull, 0.10, 0.54, 0.14, 0x47505a, [side * 0.76, 1.22, 0.26], matteBody);
+  }
+  addPart(hull, 0.92, 0.08, 0.12, 0x1b1f25, [0, 1.60, -0.74], darkMetal);
+  addPart(hull, 0.84, 0.05, 0.05, 0xe0f2fe, [0, 1.60, -0.80], { emissive: 0xfef08a, emissiveIntensity: 0.9 });
 
-  // 開放式後貨斗與防滾架
-  addPart(hull, 0.10, 0.44, 1.62, 0x454d58, [-0.80, 1.12, 1.08], matteBody);
-  addPart(hull, 0.10, 0.44, 1.62, 0x454d58, [0.80, 1.12, 1.08], matteBody);
-  addPart(hull, 1.66, 0.44, 0.10, 0x454d58, [0, 1.12, 1.88], matteBody);
-  addCyl(hull, 0.04, 0.68, 0x1f242b, [-0.76, 1.44, 0.36], darkMetal, null, 6);
-  addCyl(hull, 0.04, 0.68, 0x1f242b, [0.76, 1.44, 0.36], darkMetal, null, 6);
-  addCyl(hull, 0.04, 1.56, 0x1f242b, [0, 1.76, 0.36], darkMetal, [0, 0, Math.PI * 0.5], 6);
+  // 開放式後貨斗＋雙斜撐防滾架＋油桶裝備箱
+  addPart(hull, 0.12, 0.44, 1.62, 0x47505a, [-0.80, 1.10, 1.08], matteBody);
+  addPart(hull, 0.12, 0.44, 1.62, 0x47505a, [0.80, 1.10, 1.08], matteBody);
+  addPart(hull, 1.66, 0.44, 0.12, 0x47505a, [0, 1.10, 1.88], matteBody);
+  addPart(hull, 0.24, 0.34, 0.36, 0x7f1d1d, [-0.56, 1.08, 1.56], matteBody); // 紅色油桶
+  addPart(hull, 0.32, 0.26, 0.42, 0x3f5422, [0.52, 1.04, 1.52], matteBody);  // 彈藥箱
+  for (const side of [-1, 1]) {
+    addCyl(hull, 0.045, 0.70, 0x1f242b, [side * 0.74, 1.44, 0.40], darkMetal, null, 8);
+    addCyl(hull, 0.04, 0.78, 0x1f242b, [side * 0.74, 1.42, 0.78], darkMetal, [0.68, 0, 0], 6);
+  }
+  addCyl(hull, 0.045, 1.52, 0x1f242b, [0, 1.76, 0.40], darkMetal, [0, 0, Math.PI * 0.5], 8);
 
   const armorGroup = new THREE.Group();
   for (const side of [-1, 1]) {
-    addPart(armorGroup, 0.08, 0.48, 1.20, 0x64748b, [side * 0.88, 0.98, -0.28], darkMetal);
+    addPart(armorGroup, 0.08, 0.48, 1.24, 0x64748b, [side * 0.88, 0.98, -0.26], darkMetal);
   }
   addPart(armorGroup, 1.74, 0.24, 0.14, 0x3b424c, [0, 0.60, -2.06], darkMetal);
   hull.add(armorGroup);
@@ -207,15 +281,17 @@ function createPickupRig() {
   const turret = new THREE.Group();
   turret.position.set(0, 1.38, 1.04);
   hull.add(turret);
-  addCyl(turret, 0.06, 0.56, 0x1e2228, [0, -0.18, 0], darkMetal, null, 8);
-  addPart(turret, 0.58, 0.40, 0.06, 0x475569, [0, 0.26, -0.22], darkMetal);
+  addCyl(turret, 0.065, 0.58, 0x1e2228, [0, -0.18, 0], darkMetal, null, 8);
+  addPart(turret, 0.60, 0.42, 0.06, 0x475569, [0, 0.26, -0.22], darkMetal);
+  addPart(turret, 0.06, 0.36, 0.22, 0x3b4452, [-0.30, 0.24, -0.14], darkMetal, [0, 0.42, 0]);
+  addPart(turret, 0.06, 0.36, 0.22, 0x3b4452, [0.30, 0.24, -0.14], darkMetal, [0, -0.42, 0]);
 
   const barrelGroup = new THREE.Group();
   barrelGroup.position.set(0, 0.30, -0.22);
   turret.add(barrelGroup);
   addPart(barrelGroup, 0.14, 0.16, 0.48, 0x181c22, [0, 0, -0.04], darkMetal);
-  addCyl(barrelGroup, 0.034, 0.98, 0x475569, [0, 0.02, -0.70], { roughness: 0.45, metalness: 0.72 }, [Math.PI * 0.5, 0, 0], 8);
-  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.02, -1.22], 0.95);
+  addCyl(barrelGroup, 0.036, 1.02, 0x475569, [0, 0.02, -0.72], { roughness: 0.44, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.02, -1.26], 0.95);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
@@ -223,247 +299,308 @@ function createPickupRig() {
   };
 }
 
-// ── 3) 建立 3D 履帶無人戰車（UGV：低矮切面重甲＋圓柱路輪＋遙控機砲站） ──
+// ── 3) 建立 3D 履帶無人戰車（UGV：雕塑低矮斜甲底盤＋完整雙履帶路輪＋光電雲台遙控機砲站） ──
 function createUgvRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
-  const matteSteel = { roughness: 0.78, metalness: 0.28 };
-  const darkMetal = { roughness: 0.58, metalness: 0.52 };
+  const matteSteel = { roughness: 0.76, metalness: 0.30 };
+  const darkMetal = { roughness: 0.56, metalness: 0.54 };
 
   for (const side of [-1, 1]) {
-    addPart(hull, 0.32, 0.40, 1.72, 0x1a1c20, [side * 0.58, 0.20, 0], { roughness: 0.94, metalness: 0.15 });
-    for (let wz = -0.64; wz <= 0.64; wz += 0.32) {
-      addCyl(hull, 0.14, 0.36, 0x4b525c, [side * 0.58, 0.16, wz], darkMetal, [0, 0, Math.PI * 0.5], 8);
-    }
+    addTrackUnit(hull, side * 0.62, 1.88, 0.44, 0.32, 4, 0x47525e);
+    addPart(hull, 0.38, 0.07, 1.94, 0x3b444f, [side * 0.62, 0.48, 0], matteSteel);
   }
 
-  addPart(hull, 0.94, 0.36, 1.54, 0x3b444f, [0, 0.38, 0], matteSteel);
-  addPart(hull, 0.88, 0.22, 0.36, 0x2a323b, [0, 0.40, -0.84], matteSteel, [0.38, 0, 0]);
-  addPart(hull, 0.34, 0.08, 0.06, 0xef4444, [0, 0.46, -0.80], { emissive: 0xef4444, emissiveIntensity: 1.5 });
-  addPart(hull, 0.02, 0.72, 0.02, 0x94a3b8, [-0.34, 0.84, 0.64], darkMetal);
+  addPart(hull, 0.96, 0.34, 1.58, 0x3b444f, [0, 0.42, 0], matteSteel);
+  addPart(hull, 0.90, 0.24, 0.46, 0x2e3640, [0, 0.42, -0.88], matteSteel, [0.46, 0, 0]);
+  addPart(hull, 0.90, 0.22, 0.36, 0x2e3640, [0, 0.42, 0.84], matteSteel, [-0.42, 0, 0]);
+  addPart(hull, 0.42, 0.10, 0.08, 0x161a20, [0, 0.48, -0.96], darkMetal);
+  addPart(hull, 0.32, 0.05, 0.06, 0x38bdf8, [0, 0.48, -1.00], { emissive: 0x38bdf8, emissiveIntensity: 1.4 });
+  addPart(hull, 0.70, 0.08, 0.46, 0x1d232b, [0, 0.60, 0.46], darkMetal); // 散熱網格
+  addPart(hull, 0.02, 0.82, 0.02, 0x94a3b8, [-0.36, 0.96, 0.66], darkMetal);
+  addPart(hull, 0.02, 0.62, 0.02, 0x94a3b8, [0.36, 0.86, 0.66], darkMetal);
 
   const armorGroup = new THREE.Group();
   for (const side of [-1, 1]) {
-    addPart(armorGroup, 0.08, 0.30, 1.56, 0x56606d, [side * 0.76, 0.32, 0], matteSteel);
+    addPart(armorGroup, 0.08, 0.30, 1.66, 0x56606d, [side * 0.82, 0.34, 0], matteSteel);
   }
   hull.add(armorGroup);
 
   const turret = new THREE.Group();
-  turret.position.set(0, 0.58, -0.06);
+  turret.position.set(0, 0.60, -0.06);
   hull.add(turret);
-  addPart(turret, 0.48, 0.24, 0.52, 0x262d36, [0, 0.12, 0], darkMetal);
-  addPart(turret, 0.20, 0.18, 0.22, 0x161a20, [0.24, 0.24, -0.06], darkMetal);
-  addPart(turret, 0.10, 0.08, 0.04, 0x38bdf8, [0.24, 0.24, -0.18], { emissive: 0x38bdf8, emissiveIntensity: 1.2 });
+  addCyl(turret, 0.28, 0.12, 0x262d36, [0, 0.06, 0], darkMetal, null, 10);
+  addPart(turret, 0.46, 0.24, 0.56, 0x333c47, [0, 0.20, 0.02], darkMetal);
+  addPart(turret, 0.20, 0.20, 0.24, 0x161a20, [0.28, 0.28, -0.06], darkMetal);
+  addCyl(turret, 0.065, 0.08, 0x38bdf8, [0.28, 0.28, -0.19], { emissive: 0x38bdf8, emissiveIntensity: 1.2 }, [Math.PI * 0.5, 0, 0], 8);
+  addPart(turret, 0.18, 0.22, 0.30, 0x3f5422, [-0.28, 0.22, 0.02], matteSteel); // 側面彈箱
 
   const barrelGroup = new THREE.Group();
-  barrelGroup.position.set(-0.08, 0.22, -0.20);
+  barrelGroup.position.set(-0.04, 0.26, -0.24);
   turret.add(barrelGroup);
-  addPart(barrelGroup, 0.12, 0.14, 0.40, 0x1b2028, [0, 0, -0.04], darkMetal);
-  addCyl(barrelGroup, 0.032, 0.84, 0x5a6470, [0, 0.01, -0.58], { roughness: 0.42, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
-  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.01, -1.04], 0.82);
+  addPart(barrelGroup, 0.14, 0.16, 0.44, 0x1b2028, [0, 0, -0.04], darkMetal);
+  addCyl(barrelGroup, 0.036, 0.96, 0x5a6470, [0, 0.01, -0.66], { roughness: 0.42, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
+  addCyl(barrelGroup, 0.052, 0.14, 0x1b2028, [0, 0.01, -1.16], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.01, -1.26], 0.85);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
-    curHullYaw: null, curTurretYaw: null, kind: "ugv", barrelBaseZ: -0.20,
+    curHullYaw: null, curTurretYaw: null, kind: "ugv", barrelBaseZ: -0.24,
   };
 }
 
-// ── 4) 建立 3D 八輪裝甲運兵車（APC：8 顆圓柱重胎＋傾斜首上裝甲＋20mm 機砲塔） ──
+// ── 4) 建立 3D 八輪裝甲運兵車（CM-32 雲豹／Stryker 8x8：雙斜切船型車體＋8 重胎＋多面切角 20mm 機砲塔） ──
 function createApcRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
-  const matteOlive = { roughness: 0.82, metalness: 0.18 };
-  const darkMetal = { roughness: 0.58, metalness: 0.48 };
+  const matteOlive = { roughness: 0.80, metalness: 0.20 };
+  const oliveDark  = { roughness: 0.85, metalness: 0.18 };
+  const darkMetal  = { roughness: 0.56, metalness: 0.52 };
 
-  const wheelZ = [-1.52, -0.52, 0.52, 1.52];
+  const wheelZ = [-1.58, -0.54, 0.52, 1.56];
   for (const side of [-1, 1]) {
     for (const wz of wheelZ) {
-      addWheel(hull, side * 1.14, 0.44, wz, 0.44, 0.36, 0x3f4738);
+      addWheel(hull, side * 1.14, 0.45, wz, 0.45, 0.38, 0x3f4738);
     }
-    addPart(hull, 0.36, 0.12, 4.10, 0x363e2e, [side * 1.14, 0.94, 0], matteOlive);
+    // 傾斜側上裝甲與輪拱護裙
+    addPart(hull, 0.38, 0.12, 4.22, 0x363e2e, [side * 1.12, 0.96, 0], oliveDark);
+    addPart(hull, 0.18, 0.50, 4.02, 0x454f37, [side * 1.06, 1.24, 0.04], matteOlive, [0, 0, side * 0.28]);
+    // 側面儲物籃
+    addPart(hull, 0.16, 0.28, 1.24, 0x2d3428, [side * 1.16, 1.26, 1.10], darkMetal);
   }
 
-  addPart(hull, 2.12, 0.92, 4.24, 0x4b563b, [0, 0.98, 0], matteOlive);
-  addPart(hull, 2.04, 0.54, 0.88, 0x404a32, [0, 1.04, -2.24], matteOlive, [0.48, 0, 0]);
-  addPart(hull, 2.18, 0.22, 0.24, 0x1e2429, [0, 0.66, -2.42], darkMetal);
-  addPart(hull, 0.68, 0.16, 0.08, 0x1d3444, [-0.42, 1.30, -2.06], { roughness: 0.25, emissive: 0x0ea5e9, emissiveIntensity: 0.35 });
-  addPart(hull, 0.22, 0.14, 0.08, 0xfef3c7, [-0.82, 0.94, -2.32], { emissive: 0xfacc15, emissiveIntensity: 0.85 });
-  addPart(hull, 0.22, 0.14, 0.08, 0xfef3c7, [0.82, 0.94, -2.32], { emissive: 0xfacc15, emissiveIntensity: 0.85 });
-  addPart(hull, 1.56, 0.74, 0.12, 0x2f363c, [0, 0.92, 2.14], darkMetal);
-  addPart(hull, 0.03, 1.35, 0.03, 0x94a3b8, [-0.88, 2.06, 1.72], darkMetal);
+  // 主車身＋上下雙斜切首甲（經典現代 8x8 輪甲楔形車頭）
+  addPart(hull, 2.02, 0.72, 4.18, 0x4b563b, [0, 1.10, 0.06], matteOlive);
+  addPart(hull, 2.06, 0.46, 4.10, 0x3e4831, [0, 0.72, 0.04], oliveDark);
+  addPart(hull, 1.94, 0.22, 1.18, 0x444e36, [0, 1.26, -2.18], matteOlive, [0.46, 0, 0]);
+  addPart(hull, 1.92, 0.24, 0.78, 0x38412d, [0, 0.78, -2.28], oliveDark, [-0.52, 0, 0]);
+  addPart(hull, 2.12, 0.18, 0.22, 0x1e2429, [0, 0.96, -2.62], darkMetal);
+  // 駕駛員潛望鏡艙罩＋發動機百葉
+  addPart(hull, 0.58, 0.22, 0.58, 0x3b4430, [-0.46, 1.54, -1.36], matteOlive);
+  addPart(hull, 0.46, 0.10, 0.06, 0x1d3444, [-0.46, 1.56, -1.66], { roughness: 0.22, emissive: 0x0ea5e9, emissiveIntensity: 0.4 });
+  addPart(hull, 0.72, 0.08, 0.86, 0x22272c, [0.44, 1.48, -1.30], darkMetal);
+  addPart(hull, 0.22, 0.14, 0.08, 0xfef3c7, [-0.82, 1.06, -2.56], { emissive: 0xfacc15, emissiveIntensity: 0.95 });
+  addPart(hull, 0.22, 0.14, 0.08, 0xfef3c7, [0.82, 1.06, -2.56], { emissive: 0xfacc15, emissiveIntensity: 0.95 });
+  addPart(hull, 1.56, 0.78, 0.14, 0x2f363c, [0, 1.00, 2.16], darkMetal); // 後尾跳板門
+  addPart(hull, 0.028, 1.55, 0.028, 0x94a3b8, [-0.88, 2.22, 1.82], darkMetal);
+  addPart(hull, 0.028, 1.35, 0.028, 0x94a3b8, [0.88, 2.12, 1.82], darkMetal);
 
   const armorGroup = new THREE.Group();
   for (const side of [-1, 1]) {
-    addPart(armorGroup, 0.14, 0.56, 3.74, 0x343c2d, [side * 1.14, 1.04, 0], matteOlive);
     for (let z = -1.35; z <= 1.35; z += 0.90) {
-      addPart(armorGroup, 0.18, 0.44, 0.78, 0x454f39, [side * 1.16, 1.04, z], { roughness: 0.75, metalness: 0.26 });
+      addPart(armorGroup, 0.14, 0.48, 0.80, 0x4e593f, [side * 1.24, 1.02, z], { roughness: 0.74, metalness: 0.28 });
     }
   }
   hull.add(armorGroup);
 
+  // 切角焊接 20mm 機砲塔＋雙側四聯煙霧彈發射筒
   const turret = new THREE.Group();
-  turret.position.set(0, 1.46, 0.12);
+  turret.position.set(0, 1.48, 0.14);
   hull.add(turret);
-
-  addPart(turret, 1.28, 0.48, 1.52, 0x424c34, [0, 0.24, 0], matteOlive);
-  addPart(turret, 0.96, 0.22, 0.80, 0x30372b, [0, 0.54, 0.18], darkMetal);
-  addPart(turret, 0.18, 0.18, 0.34, 0x1e242a, [-0.70, 0.30, -0.35], darkMetal, [-0.35, 0.25, 0]);
-  addPart(turret, 0.18, 0.18, 0.34, 0x1e242a, [0.70, 0.30, -0.35], darkMetal, [-0.35, -0.25, 0]);
+  addPart(turret, 1.26, 0.46, 1.56, 0x424c34, [0, 0.24, 0.04], matteOlive);
+  addPart(turret, 1.10, 0.42, 0.44, 0x38412d, [0, 0.24, -0.82], matteOlive, [0.30, 0, 0]);
+  addPart(turret, 0.96, 0.20, 0.82, 0x30372b, [0, 0.54, 0.20], darkMetal);
+  addCyl(turret, 0.22, 0.14, 0x262d22, [0.32, 0.58, 0.18], darkMetal, null, 8);
+  for (const side of [-1, 1]) {
+    addPart(turret, 0.16, 0.42, 1.38, 0x38412d, [side * 0.66, 0.24, 0.02], matteOlive, [0, 0, side * 0.24]);
+    addCyl(turret, 0.045, 0.26, 0x1e242a, [side * 0.74, 0.34, -0.44], darkMetal, [-0.55, side * 0.35, 0], 6);
+    addCyl(turret, 0.045, 0.26, 0x1e242a, [side * 0.74, 0.26, -0.34], darkMetal, [-0.55, side * 0.35, 0], 6);
+  }
 
   const barrelGroup = new THREE.Group();
-  barrelGroup.position.set(0, 0.28, -0.74);
+  barrelGroup.position.set(0, 0.28, -0.84);
   turret.add(barrelGroup);
-  addPart(barrelGroup, 0.26, 0.24, 0.38, 0x1e242a, [0, 0, -0.10], darkMetal);
-  addCyl(barrelGroup, 0.055, 1.78, 0x47505c, [0, 0, -0.98], { roughness: 0.45, metalness: 0.70 }, [Math.PI * 0.5, 0, 0], 8);
-  addCyl(barrelGroup, 0.082, 0.22, 0x1e242a, [0, 0, -1.86], darkMetal, [Math.PI * 0.5, 0, 0], 8);
-  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -2.02], 1.15);
+  addPart(barrelGroup, 0.28, 0.24, 0.40, 0x1e242a, [0, 0, -0.10], darkMetal);
+  addCyl(barrelGroup, 0.056, 1.88, 0x47505c, [0, 0, -1.04], { roughness: 0.44, metalness: 0.72 }, [Math.PI * 0.5, 0, 0], 8);
+  addCyl(barrelGroup, 0.086, 0.24, 0x1e242a, [0, 0, -1.96], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -2.12], 1.15);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
-    curHullYaw: null, curTurretYaw: null, kind: "apc", barrelBaseZ: -0.74,
+    curHullYaw: null, curTurretYaw: null, kind: "apc", barrelBaseZ: -0.84,
   };
 }
 
-// ── 5) 建立 3D 機砲步兵戰車（IFV：履帶圓柱路輪＋反應裙板＋30mm 鍊砲＋雙聯飛彈箱） ──
+// ── 5) 建立 3D 履帶機砲步兵戰車（IFV：雙履帶六對路輪＋楔形車頭＋30mm 鏈砲＋雙聯 TOW 飛彈箱） ──
 function createIfvRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
-  const matteSlate = { roughness: 0.80, metalness: 0.24 };
-  const darkMetal = { roughness: 0.56, metalness: 0.52 };
+  const matteSlate = { roughness: 0.78, metalness: 0.24 };
+  const slateDark  = { roughness: 0.84, metalness: 0.20 };
+  const darkMetal  = { roughness: 0.55, metalness: 0.54 };
 
   for (const side of [-1, 1]) {
-    addPart(hull, 0.48, 0.68, 4.42, 0x181b1f, [side * 1.18, 0.34, 0], { roughness: 0.94, metalness: 0.15 });
-    for (let wz = -1.68; wz <= 1.68; wz += 0.56) {
-      addCyl(hull, 0.24, 0.52, 0x434a54, [side * 1.18, 0.28, wz], darkMetal, [0, 0, Math.PI * 0.5], 8);
-    }
+    addTrackUnit(hull, side * 1.20, 4.56, 0.72, 0.48, 6, 0x4b5563);
+    addPart(hull, 0.56, 0.12, 4.66, 0x3b424b, [side * 1.20, 0.78, 0], slateDark);
   }
 
-  addPart(hull, 2.02, 0.88, 4.32, 0x4c545d, [0, 0.84, 0], matteSlate);
-  addPart(hull, 1.94, 0.48, 0.88, 0x3b424b, [0, 0.88, -2.26], matteSlate, [0.40, 0, 0]);
-  addPart(hull, 0.20, 0.14, 0.08, 0xfef3c7, [-0.78, 0.90, -2.32], { emissive: 0xfacc15, emissiveIntensity: 0.85 });
-  addPart(hull, 0.20, 0.14, 0.08, 0xfef3c7, [0.78, 0.90, -2.32], { emissive: 0xfacc15, emissiveIntensity: 0.85 });
+  addPart(hull, 1.98, 0.76, 4.24, 0x4c545d, [0, 1.00, 0.06], matteSlate);
+  addPart(hull, 1.94, 0.24, 1.12, 0x3f4750, [0, 1.12, -2.24], matteSlate, [0.46, 0, 0]);
+  addPart(hull, 1.92, 0.24, 0.74, 0x333a42, [0, 0.68, -2.32], slateDark, [-0.48, 0, 0]);
+  addPart(hull, 1.76, 0.10, 0.88, 0x1e242c, [0.16, 1.38, -1.26], darkMetal); // 引擎進氣柵
+  addPart(hull, 0.52, 0.20, 0.52, 0x3b424b, [-0.56, 1.44, -1.32], matteSlate); // 駕駛艙蓋
+  addPart(hull, 0.22, 0.14, 0.08, 0xfef3c7, [-0.82, 0.96, -2.54], { emissive: 0xfacc15, emissiveIntensity: 0.95 });
+  addPart(hull, 0.22, 0.14, 0.08, 0xfef3c7, [0.82, 0.96, -2.54], { emissive: 0xfacc15, emissiveIntensity: 0.95 });
+  addPart(hull, 1.54, 0.72, 0.14, 0x2c333c, [0, 0.96, 2.20], darkMetal); // 後步兵跳板門
 
   const armorGroup = new THREE.Group();
   for (const side of [-1, 1]) {
-    for (let z = -1.60; z <= 1.60; z += 0.80) {
-      addPart(armorGroup, 0.16, 0.52, 0.72, 0x5c6570, [side * 1.48, 0.68, z], matteSlate);
+    for (let z = -1.64; z <= 1.64; z += 0.82) {
+      addPart(armorGroup, 0.16, 0.50, 0.74, 0x5c6570, [side * 1.50, 0.70, z], matteSlate);
     }
   }
   hull.add(armorGroup);
 
   const turret = new THREE.Group();
-  turret.position.set(0, 1.30, 0.05);
+  turret.position.set(0, 1.40, 0.06);
   hull.add(turret);
-  addPart(turret, 1.56, 0.54, 1.82, 0x3c434d, [0, 0.27, 0], matteSlate);
-  addPart(turret, 1.42, 0.46, 0.44, 0x313842, [0, 0.26, -0.96], matteSlate, [0.24, 0, 0]);
-  // 雙聯裝反戰車飛彈發射箱
-  addPart(turret, 0.40, 0.44, 1.12, 0x454f38, [0.98, 0.36, -0.10], matteSlate);
-  addCyl(turret, 0.10, 0.14, 0x1e242a, [0.98, 0.44, -0.68], darkMetal, [Math.PI * 0.5, 0, 0], 8);
-  addCyl(turret, 0.10, 0.14, 0x1e242a, [0.98, 0.26, -0.68], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+  addPart(turret, 1.52, 0.52, 1.82, 0x3c434d, [0, 0.26, 0.04], matteSlate);
+  addPart(turret, 1.38, 0.44, 0.52, 0x313842, [0, 0.26, -0.96], matteSlate, [0.28, 0, 0]);
+  addPart(turret, 1.34, 0.34, 0.48, 0x2a3038, [0, 0.30, 1.12], darkMetal); // 砲塔尾籃
+  addPart(turret, 0.32, 0.26, 0.32, 0x22272f, [-0.46, 0.62, -0.42], darkMetal); // 車長獨立熱像儀
+  addPart(turret, 0.20, 0.12, 0.06, 0x38bdf8, [-0.46, 0.62, -0.59], { emissive: 0x38bdf8, emissiveIntensity: 1.0 });
+  for (const side of [-1, 1]) {
+    addPart(turret, 0.16, 0.46, 1.64, 0x333a44, [side * 0.78, 0.26, 0.02], matteSlate, [0, 0, side * 0.22]);
+  }
+  // 右側雙聯裝反戰車飛彈發射箱（雙內凹圓筒發射管＋保護蓋）
+  addPart(turret, 0.42, 0.46, 1.24, 0x454f38, [1.04, 0.36, -0.06], matteSlate);
+  addCyl(turret, 0.10, 0.16, 0x161a20, [1.04, 0.46, -0.68], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+  addCyl(turret, 0.10, 0.16, 0x161a20, [1.04, 0.26, -0.68], darkMetal, [Math.PI * 0.5, 0, 0], 8);
 
   const barrelGroup = new THREE.Group();
-  barrelGroup.position.set(0, 0.30, -0.92);
+  barrelGroup.position.set(0, 0.28, -0.98);
   turret.add(barrelGroup);
-  addPart(barrelGroup, 0.28, 0.24, 0.42, 0x1e242a, [0, 0, -0.10], darkMetal);
-  addCyl(barrelGroup, 0.062, 2.18, 0x4b5563, [0, 0, -1.20], { roughness: 0.42, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
-  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -2.32], 1.25);
+  addPart(barrelGroup, 0.32, 0.24, 0.44, 0x1e242a, [0, 0, -0.10], darkMetal);
+  addCyl(barrelGroup, 0.062, 2.24, 0x4b5563, [0, 0, -1.24], { roughness: 0.42, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
+  addCyl(barrelGroup, 0.092, 0.32, 0x262d36, [0, 0, -0.78], darkMetal, [Math.PI * 0.5, 0, 0], 8); // 散熱護套
+  addCyl(barrelGroup, 0.088, 0.24, 0x1e242a, [0, 0, -2.36], darkMetal, [Math.PI * 0.5, 0, 0], 8); // 砲口制退器
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -2.52], 1.25);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
-    curHullYaw: null, curTurretYaw: null, kind: "ifv", barrelBaseZ: -0.92,
+    curHullYaw: null, curTurretYaw: null, kind: "ifv", barrelBaseZ: -0.98,
   };
 }
 
-// ── 6) 建立 3D 阿帕契式武裝攻擊直升機（Heli：啞光暗綠切面機身＋雙層階梯玻璃座艙＋短翼四管火箭巢＋模糊旋翼盤） ──
+// ── 6) 建立 3D AH-64 阿帕契式武裝攻擊直升機（Heli：雕塑流線機身＋雙座框架座艙＋真實多管火箭巢＋四枚地獄火＋長弓雷達） ──
 function createHeliRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
-  const matteHeli = { roughness: 0.78, metalness: 0.24 };
-  const darkMetal = { roughness: 0.54, metalness: 0.55 };
-  const canopyGlass = { roughness: 0.24, metalness: 0.38, emissive: 0x163042, emissiveIntensity: 0.28 };
+  const matteHeli = { roughness: 0.78, metalness: 0.22 };
+  const heliDark  = { roughness: 0.84, metalness: 0.20 };
+  const darkMetal = { roughness: 0.52, metalness: 0.58 };
+  const canopyGlass = { roughness: 0.20, metalness: 0.42, emissive: 0x132a3a, emissiveIntensity: 0.26 };
 
-  // 窄長切面裝甲機身＋左右引擎艙
-  addPart(hull, 1.18, 0.96, 3.95, 0x3b443c, [0, 0.72, 0.15], matteHeli);
-  addPart(hull, 1.04, 0.52, 1.65, 0x323a33, [0, 0.58, -2.05], matteHeli, [0.12, 0, 0]);
-  // 階梯雙座裝甲玻璃座艙（前砲手低座＋後飛行員高座）
-  addPart(hull, 0.98, 0.58, 1.22, 0x182834, [0, 1.08, -1.62], canopyGlass, [0.28, 0, 0]);
-  addPart(hull, 1.04, 0.64, 1.18, 0x182834, [0, 1.28, -0.58], canopyGlass, [0.10, 0, 0]);
-  addPart(hull, 1.08, 0.10, 2.24, 0x2c342d, [0, 1.56, -0.96], matteHeli); // 座艙頂樑
-  // 兩側雙引擎進氣道與排氣抑熱器
+  // 1) 主機身（下腹收窄＋兩側航空電子設備整流罩 EFABS＋修長錐形機鼻）
+  addPart(hull, 1.12, 0.82, 3.60, 0x3b443b, [0, 0.96, 0.12], matteHeli);
+  addPart(hull, 0.86, 0.26, 3.30, 0x2f372f, [0, 0.48, 0.04], heliDark); // 機腹裝甲收邊
+  addPart(hull, 1.46, 0.36, 2.75, 0x343d34, [0, 0.68, -0.30], matteHeli); // 兩側航電整流罩
+  // 錐形收窄機鼻（多段切角過渡，杜絕方盒子感）
+  addTaper(hull, 0.54, 0.26, 1.45, 0x353e35, [0, 0.86, -2.30], matteHeli, [-Math.PI * 0.5, 0, 0], 6);
+  // 機鼻 TADS / PNVS 雙層光電瞄準轉塔（低調軍灰＋深色光學鏡頭，移除刺眼紅藍燈）
+  addCyl(hull, 0.24, 0.36, 0x252b26, [0, 0.84, -3.08], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+  addCyl(hull, 0.10, 0.14, 0x0f172a, [-0.10, 0.84, -3.26], { roughness: 0.18, metalness: 0.8 }, [Math.PI * 0.5, 0, 0], 8);
+  addCyl(hull, 0.09, 0.14, 0x0f172a, [0.10, 0.84, -3.26], { roughness: 0.18, metalness: 0.8, emissive: 0x0ea5e9, emissiveIntensity: 0.35 }, [Math.PI * 0.5, 0, 0], 8);
+  addCyl(hull, 0.11, 0.18, 0x2b322c, [0, 1.06, -3.06], darkMetal, null, 8); // 上方夜視感測球
+
+  // 2) 雕塑階梯雙座裝甲座艙（帶斜框骨與頂樑，取代單調藍方塊）
+  addPart(hull, 0.90, 0.44, 1.12, 0x162430, [0, 1.32, -1.48], canopyGlass, [0.24, 0, 0]);
+  addPart(hull, 0.96, 0.56, 1.24, 0x162430, [0, 1.54, -0.44], canopyGlass, [0.06, 0, 0]);
+  // 座艙金屬骨架縱橫樑
+  addPart(hull, 0.98, 0.09, 1.28, 0x2e362e, [0, 1.84, -0.46], matteHeli);
+  addPart(hull, 0.94, 0.08, 1.04, 0x2e362e, [0, 1.56, -1.46], matteHeli, [0.24, 0, 0]);
   for (const side of [-1, 1]) {
-    addPart(hull, 0.44, 0.48, 2.12, 0x2f3730, [side * 0.74, 1.06, 0.26], matteHeli);
-    addCyl(hull, 0.18, 0.22, 0x181c20, [side * 0.74, 1.06, -0.86], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+    addPart(hull, 0.07, 0.54, 0.07, 0x2e362e, [side * 0.46, 1.34, -1.96], matteHeli, [-0.52, 0, 0]);
+    addPart(hull, 0.07, 0.62, 0.08, 0x2e362e, [side * 0.48, 1.54, -1.04], matteHeli, [-0.20, 0, 0]);
+    addPart(hull, 0.07, 0.60, 0.09, 0x2e362e, [side * 0.49, 1.54, 0.14], matteHeli);
   }
 
-  // 機鼻 TADS / FLIR 雙鏡頭瞄準球
-  addPart(hull, 0.52, 0.44, 0.52, 0x242a26, [0, 0.58, -2.86], darkMetal);
-  addCyl(hull, 0.12, 0.12, 0x0f172a, [-0.11, 0.58, -3.14], { roughness: 0.2, emissive: 0x0ea5e9, emissiveIntensity: 0.5 }, [Math.PI * 0.5, 0, 0], 8);
-  addCyl(hull, 0.12, 0.12, 0x0f172a, [0.11, 0.58, -3.14], { roughness: 0.2, emissive: 0xef4444, emissiveIntensity: 0.45 }, [Math.PI * 0.5, 0, 0], 8);
-
-  // 兩側短翼＋四連裝外掛火箭巢＋翼尖導彈架＋起落架機輪
-  addPart(hull, 3.85, 0.16, 0.92, 0x3b443c, [0, 0.72, -0.18], matteHeli);
-  addPart(hull, 0.14, 0.12, 0.16, 0xef4444, [-1.94, 0.74, -0.22], { emissive: 0xef4444, emissiveIntensity: 1.4 });
-  addPart(hull, 0.14, 0.12, 0.16, 0x22c55e, [1.94, 0.74, -0.22], { emissive: 0x22c55e, emissiveIntensity: 1.4 });
+  // 3) 兩側 T700 渦軸雙發動機艙（圓柱進氣口＋後方紅外線抑制排氣口）
   for (const side of [-1, 1]) {
-    // 圓筒狀多管火箭巢
-    addCyl(hull, 0.24, 1.24, 0x29302a, [side * 1.32, 0.44, -0.22], darkMetal, [Math.PI * 0.5, 0, 0], 10);
-    addCyl(hull, 0.20, 0.08, 0x7f1d1d, [side * 1.32, 0.44, -0.86], { roughness: 0.6 }, [Math.PI * 0.5, 0, 0], 8);
-    // 外側地獄火反甲飛彈雙掛架
-    addCyl(hull, 0.06, 1.35, 0x1e2428, [side * 1.76, 0.48, -0.26], darkMetal, [Math.PI * 0.5, 0, 0], 6);
-    addCyl(hull, 0.06, 1.35, 0x1e2428, [side * 1.76, 0.32, -0.26], darkMetal, [Math.PI * 0.5, 0, 0], 6);
-    // 雙前輪起落架
-    addPart(hull, 0.10, 0.54, 0.12, 0x222629, [side * 0.78, 0.18, -0.96], darkMetal, [0, 0, side * 0.28]);
-    addWheel(hull, side * 0.88, -0.06, -0.96, 0.22, 0.16, 0x3b443c);
+    addCyl(hull, 0.28, 2.28, 0x303830, [side * 0.78, 1.38, 0.42], matteHeli, [Math.PI * 0.5, 0, 0], 8);
+    addCyl(hull, 0.21, 0.26, 0x161a1d, [side * 0.78, 1.38, -0.76], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+    addPart(hull, 0.36, 0.30, 0.52, 0x232824, [side * 0.84, 1.38, 1.48], darkMetal);
+  }
+  // 頂部主傳動軸整流罩
+  addPart(hull, 0.86, 0.46, 1.85, 0x343d34, [0, 1.66, 0.68], matteHeli);
+
+  // 4) 後掠短翼＋多管內凹火箭巢（軍灰彈筒＋深黑 7 孔發射管，無刺眼紅蓋）＋雙掛架地獄火飛彈
+  for (const side of [-1, 1]) {
+    addPart(hull, 1.68, 0.15, 0.94, 0x3b443b, [side * 1.18, 0.98, -0.10], matteHeli, [0, side * 0.12, side * -0.06]);
+    // 翼尖航行燈（低調小巧）
+    addPart(hull, 0.08, 0.07, 0.12, side < 0 ? 0xef4444 : 0x22c55e, [side * 2.02, 0.96, -0.22], { emissive: side < 0 ? 0xef4444 : 0x22c55e, emissiveIntensity: 1.2 });
+    // 內側掛架＋M261 多管火箭發射巢
+    addPart(hull, 0.12, 0.28, 0.64, 0x242a25, [side * 1.24, 0.80, -0.14], darkMetal);
+    addCyl(hull, 0.22, 1.36, 0x2e352f, [side * 1.24, 0.58, -0.18], darkMetal, [Math.PI * 0.5, 0, 0], 10);
+    addCyl(hull, 0.19, 0.06, 0x111518, [side * 1.24, 0.58, -0.87], darkMetal, [Math.PI * 0.5, 0, 0], 10);
+    // 發射巢內部發射管細節
+    for (let t = 0; t < 4; t++) {
+      const ang = (t / 4) * Math.PI * 2 + 0.4;
+      addCyl(hull, 0.042, 0.09, 0x4b5563, [side * 1.24 + Math.cos(ang) * 0.095, 0.58 + Math.sin(ang) * 0.095, -0.88], darkMetal, [Math.PI * 0.5, 0, 0], 6);
+    }
+    // 外側掛架＋雙枚 AGM-114 地獄火飛彈（黑彈身＋黃色彈頭環）
+    addPart(hull, 0.10, 0.26, 0.58, 0x242a25, [side * 1.76, 0.78, -0.18], darkMetal);
+    for (const my of [0.64, 0.48]) {
+      addCyl(hull, 0.052, 1.44, 0x1c2024, [side * 1.76, my, -0.22], darkMetal, [Math.PI * 0.5, 0, 0], 8);
+      addTaper(hull, 0.052, 0.015, 0.22, 0x3b424c, [side * 1.76, my, -1.04], darkMetal, [-Math.PI * 0.5, 0, 0], 6);
+      addCyl(hull, 0.055, 0.06, 0xca8a04, [side * 1.76, my, -0.84], matteHeli, [Math.PI * 0.5, 0, 0], 6);
+    }
+    // 雙前輪起落架（輪底精準落在 y=0，落地不穿模！）
+    addPart(hull, 0.10, 0.56, 0.12, 0x222629, [side * 0.76, 0.46, -0.94], darkMetal, [0, 0, side * 0.34]);
+    addWheel(hull, side * 0.90, 0.22, -0.94, 0.22, 0.18, 0x3b443b);
   }
 
-  // 錐形裝甲尾桁＋後傾垂直尾翼＋水平安定面
-  addPart(hull, 0.44, 0.50, 3.85, 0x363f37, [0, 0.90, 3.65], matteHeli);
-  addPart(hull, 0.20, 1.54, 0.82, 0x3f4840, [0, 1.48, 5.42], matteHeli, [-0.26, 0, 0]);
-  addPart(hull, 1.72, 0.10, 0.46, 0x363f37, [0, 0.82, 5.18], matteHeli);
-  addPart(hull, 0.12, 0.12, 0.12, 0xef4444, [0, 2.24, 5.62], { emissive: 0xef4444, emissiveIntensity: 1.6 });
+  // 5) 漸縮錐形尾桁＋後掠垂尾＋水平安定面＋尾輪
+  addTaper(hull, 0.38, 0.16, 4.10, 0x353e35, [0, 1.18, 3.72], matteHeli, [Math.PI * 0.5, 0, 0], 6);
+  addPart(hull, 0.20, 1.56, 0.86, 0x3c453c, [0, 1.74, 5.58], matteHeli, [-0.28, 0, 0]);
+  addPart(hull, 1.84, 0.10, 0.48, 0x353e35, [0, 1.06, 5.26], matteHeli);
+  addPart(hull, 0.09, 0.09, 0.09, 0xef4444, [0, 2.52, 5.80], { emissive: 0xef4444, emissiveIntensity: 1.5 });
+  addPart(hull, 0.06, 0.56, 0.08, 0x222629, [0, 0.62, 5.36], darkMetal, [0.22, 0, 0]);
+  addWheel(hull, 0, 0.16, 5.44, 0.16, 0.12, 0x3b443b);
 
   const armorGroup = new THREE.Group();
   for (const side of [-1, 1]) {
-    addPart(armorGroup, 0.12, 0.56, 2.30, 0x4b564c, [side * 0.64, 0.70, -0.28], matteHeli);
+    addPart(armorGroup, 0.10, 0.52, 2.24, 0x485248, [side * 0.64, 0.98, -0.22], matteHeli);
   }
   hull.add(armorGroup);
 
-  // 主旋翼（4 葉後掠旋翼＋半透明高速旋轉模糊圓盤）
+  // 6) 主旋翼（4 葉修長後掠旋翼＋長弓毫米波雷達扁鼓＋極淡旋轉殘影盤）
   const mainRotor = new THREE.Group();
-  mainRotor.position.set(0, 1.82, -0.06);
-  addCyl(mainRotor, 0.16, 0.42, 0x1e2226, [0, -0.18, 0], darkMetal, null, 8);
-  addCyl(mainRotor, 0.34, 0.14, 0x2a312c, [0, 0.04, 0], darkMetal, null, 8); // 頂部毫米波雷達鼓
-  addPart(mainRotor, 7.60, 0.05, 0.24, 0x14171c, [0, 0.06, 0], darkMetal);
-  addPart(mainRotor, 0.24, 0.05, 7.60, 0x14171c, [0, 0.06, 0], darkMetal);
-  addCyl(mainRotor, 3.75, 0.02, 0x1e293b, [0, 0.05, 0], { transparent: true, opacity: 0.18, roughness: 0.9 }, null, 18);
+  mainRotor.position.set(0, 2.12, -0.06);
+  addCyl(mainRotor, 0.14, 0.44, 0x1e2226, [0, -0.18, 0], darkMetal, null, 8);
+  addCyl(mainRotor, 0.42, 0.18, 0x2d352e, [0, 0.16, 0], darkMetal, null, 10); // 長弓雷達鼓
+  addPart(mainRotor, 7.80, 0.045, 0.24, 0x14171c, [0, 0.04, 0], darkMetal);
+  addPart(mainRotor, 0.24, 0.045, 7.80, 0x14171c, [0, 0.04, 0], darkMetal);
+  addCyl(mainRotor, 3.85, 0.015, 0x1e293b, [0, 0.03, 0], { transparent: true, opacity: 0.14, roughness: 0.9 }, null, 20);
   hull.add(mainRotor);
 
   // 剪刀式 X 型尾旋翼
   const tailRotor = new THREE.Group();
-  tailRotor.position.set(0.26, 1.72, 5.46);
-  addPart(tailRotor, 0.05, 1.48, 0.14, 0x14171c, [0, 0, 0], darkMetal);
-  addPart(tailRotor, 0.05, 0.14, 1.48, 0x14171c, [0, 0, 0], darkMetal);
+  tailRotor.position.set(0.24, 1.98, 5.62);
+  addCyl(tailRotor, 0.10, 0.16, 0x1e2226, [0, 0, 0], darkMetal, [0, 0, Math.PI * 0.5], 8);
+  addPart(tailRotor, 0.045, 1.54, 0.14, 0x14171c, [0, 0, 0], darkMetal, [0.22, 0, 0]);
+  addPart(tailRotor, 0.045, 1.54, 0.14, 0x14171c, [0, 0, 0], darkMetal, [1.35, 0, 0]);
   hull.add(tailRotor);
 
-  // 機腹 30mm M230 鍊砲塔
+  // 7) 機腹 30mm M230 鍊砲塔
   const turret = new THREE.Group();
-  turret.position.set(0, 0.18, -2.02);
+  turret.position.set(0, 0.36, -1.96);
   hull.add(turret);
-  addPart(turret, 0.36, 0.24, 0.44, 0x1e2228, [0, 0, 0], darkMetal);
+  addPart(turret, 0.34, 0.22, 0.44, 0x1e2228, [0, 0, 0], darkMetal);
 
   const barrelGroup = new THREE.Group();
-  barrelGroup.position.set(0, -0.05, -0.22);
+  barrelGroup.position.set(0, -0.04, -0.22);
   turret.add(barrelGroup);
-  addCyl(barrelGroup, 0.048, 1.38, 0x454d58, [0, 0, -0.68], { roughness: 0.44, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
-  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -1.42], 1.15);
+  addCyl(barrelGroup, 0.048, 1.42, 0x454d58, [0, 0, -0.70], { roughness: 0.42, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -1.46], 1.15);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow, mainRotor, tailRotor,
@@ -471,67 +608,78 @@ function createHeliRig() {
   };
 }
 
-// ── 7) 建立 3D 主戰坦克（MBT：啞光低矮切面重裝車身＋圓柱路輪＋楔形複合砲塔＋120mm 滑膛砲） ──
+// ── 7) 建立 3D 主戰坦克（M1A2／Leopard 2A7 風格：完整雙履帶 7 路輪＋斜切首上裝甲＋雙翼楔形複合砲塔＋120mm 滑膛砲） ──
 function createTankRig() {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
 
-  const matteTank = { roughness: 0.80, metalness: 0.22 };
-  const darkMetal = { roughness: 0.55, metalness: 0.52 };
+  const matteTank = { roughness: 0.78, metalness: 0.22 };
+  const tankDark  = { roughness: 0.84, metalness: 0.18 };
+  const darkMetal = { roughness: 0.52, metalness: 0.56 };
 
   for (const side of [-1, 1]) {
-    addPart(hull, 0.58, 0.76, 5.10, 0x181a1e, [side * 1.34, 0.38, 0], { roughness: 0.94, metalness: 0.15 });
-    for (let wz = -2.02; wz <= 2.02; wz += 0.67) {
-      addCyl(hull, 0.28, 0.62, 0x3b3d40, [side * 1.34, 0.32, wz], darkMetal, [0, 0, Math.PI * 0.5], 10);
-    }
-    addPart(hull, 0.68, 0.14, 5.26, 0x4a4c42, [side * 1.34, 0.82, 0], matteTank);
+    addTrackUnit(hull, side * 1.36, 5.26, 0.80, 0.58, 7, 0x4d5044);
+    addPart(hull, 0.68, 0.14, 5.38, 0x4a4c42, [side * 1.36, 0.86, 0], matteTank);
   }
 
-  addPart(hull, 2.28, 0.78, 4.92, 0x585a4d, [0, 0.78, 0], matteTank);
-  addPart(hull, 2.24, 0.48, 1.02, 0x4a4c40, [0, 0.84, -2.58], matteTank, [0.38, 0, 0]);
-  addPart(hull, 0.22, 0.14, 0.10, 0xfef3c7, [-0.96, 0.94, -2.58], { emissive: 0xfacc15, emissiveIntensity: 0.85 });
-  addPart(hull, 0.22, 0.14, 0.10, 0xfef3c7, [0.96, 0.94, -2.58], { emissive: 0xfacc15, emissiveIntensity: 0.85 });
-  addPart(hull, 1.92, 0.12, 1.16, 0x222428, [0, 1.20, 1.68], darkMetal);
-  addPart(hull, 0.03, 1.55, 0.03, 0x94a3b8, [-0.94, 1.94, 2.22], darkMetal);
-  addPart(hull, 0.03, 1.35, 0.03, 0x94a3b8, [0.94, 1.84, 2.22], darkMetal);
+  // 主車體＋長傾角首上裝甲＋首下防彈板＋車尾引擎散熱百葉與雙排氣柵
+  addPart(hull, 2.24, 0.76, 4.92, 0x585a4d, [0, 0.84, 0.04], matteTank);
+  addPart(hull, 2.18, 0.24, 1.32, 0x4d4f43, [0, 0.98, -2.56], matteTank, [0.36, 0, 0]);
+  addPart(hull, 2.16, 0.24, 0.78, 0x3e4036, [0, 0.54, -2.74], tankDark, [-0.54, 0, 0]);
+  addPart(hull, 0.24, 0.14, 0.10, 0xfef3c7, [-0.96, 1.00, -2.72], { emissive: 0xfacc15, emissiveIntensity: 0.95 });
+  addPart(hull, 0.24, 0.14, 0.10, 0xfef3c7, [0.96, 1.00, -2.72], { emissive: 0xfacc15, emissiveIntensity: 0.95 });
+  addPart(hull, 1.94, 0.12, 1.24, 0x222428, [0, 1.24, 1.72], darkMetal);
+  addPart(hull, 1.88, 0.42, 0.12, 0x26292e, [0, 0.84, 2.52], darkMetal);
+  addPart(hull, 0.028, 1.65, 0.028, 0x94a3b8, [-0.96, 2.02, 2.26], darkMetal);
+  addPart(hull, 0.028, 1.45, 0.028, 0x94a3b8, [0.96, 1.92, 2.26], darkMetal);
 
   const armorGroup = new THREE.Group();
   for (const side of [-1, 1]) {
-    for (let z = -1.92; z <= 1.92; z += 0.76) {
-      addPart(armorGroup, 0.16, 0.56, 0.68, 0x67695b, [side * 1.70, 0.68, z], matteTank);
+    for (let z = -1.96; z <= 1.96; z += 0.78) {
+      addPart(armorGroup, 0.16, 0.56, 0.70, 0x67695b, [side * 1.72, 0.70, z], matteTank);
     }
   }
   hull.add(armorGroup);
 
+  // 現代楔形複合裝甲砲塔（左右 22° 斜切砲塔臉頰＋尾艙儲物籃＋車長塔＋獨立熱像儀＋雙側煙霧彈）
   const turret = new THREE.Group();
-  turret.position.set(0, 1.20, -0.10);
+  turret.position.set(0, 1.24, -0.08);
   hull.add(turret);
 
-  // 現代楔形複合裝甲砲塔主體與尾艙儲物籃
-  addPart(turret, 2.18, 0.64, 2.65, 0x585a4d, [0, 0.32, 0.14], matteTank);
-  addPart(turret, 2.02, 0.58, 0.76, 0x4b4d41, [0, 0.31, -1.28], matteTank, [0.24, 0, 0]);
-  addPart(turret, 1.78, 0.44, 0.62, 0x353732, [0, 0.36, 1.64], darkMetal);
-  addCyl(turret, 0.30, 0.22, 0x353732, [0.48, 0.74, 0.22], darkMetal, null, 8); // 車長塔
-  addCyl(turret, 0.032, 0.88, 0x1f242b, [0.48, 0.90, -0.22], darkMetal, [Math.PI * 0.5, 0, 0], 6); // 車長機槍
-  addPart(turret, 0.34, 0.28, 0.34, 0x262a2e, [-0.54, 0.74, -0.80], darkMetal);
-  addPart(turret, 0.22, 0.14, 0.06, 0xef4444, [-0.54, 0.74, -0.98], { emissive: 0xef4444, emissiveIntensity: 1.0 });
-  addPart(turret, 0.22, 0.20, 0.38, 0x262a2e, [-1.18, 0.36, -0.68], darkMetal, [-0.35, 0.3, 0]);
-  addPart(turret, 0.22, 0.20, 0.38, 0x262a2e, [1.18, 0.36, -0.68], darkMetal, [-0.35, -0.3, 0]);
+  addPart(turret, 2.16, 0.64, 2.66, 0x585a4d, [0, 0.32, 0.16], matteTank);
+  // 左右斜角箭頭式前裝甲臉頰（立體楔形關鍵！）
+  addPart(turret, 0.96, 0.58, 0.82, 0x4b4d41, [-0.66, 0.31, -1.24], matteTank, [0.22, 0.32, 0]);
+  addPart(turret, 0.96, 0.58, 0.82, 0x4b4d41, [0.66, 0.31, -1.24], matteTank, [0.22, -0.32, 0]);
+  addPart(turret, 0.72, 0.54, 0.56, 0x3b3d34, [0, 0.31, -1.26], darkMetal);
+  // 砲塔尾艙儲物籃＋側護板
+  addPart(turret, 1.82, 0.44, 0.66, 0x353732, [0, 0.36, 1.72], darkMetal);
+  for (const side of [-1, 1]) {
+    addPart(turret, 0.16, 0.56, 2.38, 0x4f5145, [side * 1.12, 0.32, 0.18], matteTank, [0, 0, side * 0.18]);
+    // 4 管煙霧彈發射器
+    for (let s = 0; s < 3; s++) {
+      addCyl(turret, 0.045, 0.28, 0x22262b, [side * 1.24, 0.42 - s * 0.06, -0.78 + s * 0.12], darkMetal, [-0.55, side * 0.38, 0], 6);
+    }
+  }
+  addCyl(turret, 0.32, 0.22, 0x353732, [0.50, 0.74, 0.22], darkMetal, null, 10); // 車長指揮塔
+  addCyl(turret, 0.032, 0.92, 0x1f242b, [0.50, 0.92, -0.22], darkMetal, [Math.PI * 0.5, 0, 0], 6); // 車長機槍
+  addPart(turret, 0.34, 0.28, 0.34, 0x262a2e, [-0.54, 0.74, -0.82], darkMetal); // CITV 車長獨立熱像儀
+  addPart(turret, 0.22, 0.14, 0.06, 0x38bdf8, [-0.54, 0.74, -1.00], { emissive: 0x38bdf8, emissiveIntensity: 0.9 });
 
   const barrelGroup = new THREE.Group();
-  barrelGroup.position.set(0, 0.34, -1.48);
+  barrelGroup.position.set(0, 0.34, -1.52);
   turret.add(barrelGroup);
-  addPart(barrelGroup, 0.56, 0.40, 0.46, 0x333630, [0, 0, -0.14], darkMetal);
-  // 120mm 圓柱滑膛砲管＋抽煙器＋砲口參考器
-  addCyl(barrelGroup, 0.095, 3.28, 0x4b4d42, [0, 0, -1.78], { roughness: 0.48, metalness: 0.65 }, [Math.PI * 0.5, 0, 0], 10);
-  addCyl(barrelGroup, 0.155, 0.68, 0x5d6052, [0, 0, -1.56], matteTank, [Math.PI * 0.5, 0, 0], 10);
-  addCyl(barrelGroup, 0.118, 0.20, 0x1e2226, [0, 0, -3.40], darkMetal, [Math.PI * 0.5, 0, 0], 10);
-  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -3.56], 1.75);
+  addPart(barrelGroup, 0.58, 0.40, 0.48, 0x333630, [0, 0, -0.14], darkMetal);
+  // 120mm 滑膛砲管＋隔熱護套＋圓柱排煙器＋砲口參考器
+  addCyl(barrelGroup, 0.098, 3.42, 0x4b4d42, [0, 0, -1.84], { roughness: 0.46, metalness: 0.68 }, [Math.PI * 0.5, 0, 0], 10);
+  addCyl(barrelGroup, 0.158, 0.72, 0x5d6052, [0, 0, -1.62], matteTank, [Math.PI * 0.5, 0, 0], 10);
+  addCyl(barrelGroup, 0.122, 0.22, 0x1e2226, [0, 0, -3.52], darkMetal, [Math.PI * 0.5, 0, 0], 10);
+  addPart(barrelGroup, 0.04, 0.16, 0.04, 0x94a3b8, [0, 0.16, -3.50], darkMetal); // 砲口校準桿
+  const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -3.68], 1.75);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
-    curHullYaw: null, curTurretYaw: null, kind: "tank", barrelBaseZ: -1.48,
+    curHullYaw: null, curTurretYaw: null, kind: "tank", barrelBaseZ: -1.52,
   };
 }
 
@@ -672,7 +820,9 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
   const safeDt = Math.min(0.1, Number.isFinite(dt) ? dt : 0.016);
   const safeBoost = Number.isFinite(sizeBoost) && sizeBoost > 0 ? sizeBoost : 1;
   const selfFloor = Number.isFinite(state.floor) ? state.floor : 1;
-  const hasSelfElev = state.aiMode !== "indoor" && Number.isFinite(state.groundElev);
+  const isPcFlat = state.platform === "pc" && state.aiMode !== "indoor";
+  const hasSelfElev = !isPcFlat && state.aiMode !== "indoor" && Number.isFinite(state.groundElev);
+  const pcGroundLiftM = isPcFlat ? 0.13 : 0;
 
   // 1) 同步全 7 種 3D 載具（含 V12-B 直升機 2.5s 旋轉墜毀、殘骸燃燒與 <35% HP 冒黑煙）
   const activeVehKeys = new Set();
@@ -720,31 +870,31 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       const startAlt = Number(veh.crashStartAltM ?? veh.altitudeM) || 16;
       const curAlt = Math.max(0.35, startAlt * (1 - Math.pow(cProg, 1.55)));
       veh.crashAltM = curAlt;
-      yOffset = curAlt;
+      yOffset = curAlt + pcGroundLiftM;
       // 墜毀觸地瞬間觸發二次劇烈爆炸＋火焰衝擊波！
       if (cProg >= 1 && !veh.crashImpactDone) {
         veh.crashImpactDone = true;
         veh.crashing = false;
         veh.wrecked = true;
-        spawnExplosion3D(state, vLat, vLng, 0.8, 2.2);
+        spawnExplosion3D(state, vLat, vLng, 0.8 + pcGroundLiftM, 2.2);
         if (Array.isArray(state.explosions)) {
           state.explosions.push({ lat: vLat, lng: vLng, altM: 0.8, scale: 2.2, startMs: now, endMs: now + 950 });
         }
       }
     } else if (isHeli && isWrecked) {
-      yOffset = 0.22;
+      yOffset = 0.22 + pcGroundLiftM;
     } else if (isHeli && veh.isParked) {
-      const parkedAlt = Math.max(0.05, Number(veh.altitudeM || 0));
-      yOffset = parkedAlt + (veh.isDescending && parkedAlt > 0.6 ? Math.sin(tSec * 3.5) * 0.14 : 0);
+      const parkedAlt = Math.max(0.02, Number(veh.altitudeM || 0));
+      yOffset = pcGroundLiftM + parkedAlt + (veh.isDescending && parkedAlt > 0.6 ? Math.sin(tSec * 3.5) * 0.14 : 0);
     } else if (isHeli && veh.isSelfVehicle) {
       const selfAlt = Math.max(0, Number(veh.altitudeM || 0));
-      yOffset = selfAlt + (selfAlt > 0.6 ? Math.sin(tSec * 2.4) * 0.18 : 0);
+      yOffset = pcGroundLiftM + selfAlt + (selfAlt > 0.6 ? Math.sin(tSec * 2.4) * 0.18 : 0);
     } else if (isHeli) {
       yOffset = (Number(veh.altitudeM) || 14) + Math.sin(tSec * 2.4 + i) * 0.45;
     } else if (isWrecked || veh.isParked || veh.isTaxi) {
-      yOffset = 0;
+      yOffset = pcGroundLiftM;
     } else {
-      yOffset = Math.sin(tSec * 22 + i) * 0.015;
+      yOffset = pcGroundLiftM + Math.sin(tSec * 22 + i) * 0.015;
     }
     rig.root.position.set(wp.x, wp.y + yOffset, wp.z);
     rig.root.scale.set(safeBoost, safeBoost, safeBoost);
@@ -823,7 +973,7 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       rig.barrelGroup.position.z = rig.barrelBaseZ;
     }
 
-    // 載具受損 (<35% HP)、墜毀中、或燃燒殘骸持續冒黑煙與火花
+    // 載具受損 (<35% HP)、墜毀中、或燃燒殘骸持續冒黑煙與火花（錨定地理經緯度，不跟隨鏡頭移動）
     const hpRatio = (veh.maxHp || 100) > 0 ? (veh.hp / (veh.maxHp || 100)) : 1;
     const smokeGap = isCrashing ? 65 : (isWrecked ? 120 : 210);
     if ((isCrashing || isWrecked || hpRatio < 0.35) && now - (rig.lastSmokeAt || 0) >= smokeGap) {
@@ -832,6 +982,9 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       const sy = wp.y + yOffset + (isHeli ? 0.6 : 1.35);
       const sz = wp.z + (Math.random() - 0.5) * 0.8;
       spawnSmokeOrFirePuff3D(sx, sy, sz, {
+        lat: vLat,
+        lng: vLng,
+        altM: yOffset + (isHeli ? 0.6 : 1.35),
         isFire: isCrashing || (isWrecked && Math.random() < 0.48),
         color: isCrashing ? (Math.random() < 0.5 ? 0xf97316 : 0x1e293b) : (isWrecked ? 0x111827 : 0x334155),
         radius: isCrashing ? 0.55 : (isWrecked ? 0.65 : 0.38),
@@ -884,7 +1037,7 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       ? (c.groundElev - state.groundElev)
       : 0;
     const wp = geoToWorldPos(state.lat, state.lng, c.lat, c.lng, crateFloorDiff, crateElevDiffM);
-    rig.root.position.set(wp.x, wp.y, wp.z);
+    rig.root.position.set(wp.x, wp.y + pcGroundLiftM, wp.z);
     rig.root.rotation.y = -Math.atan2(-wp.x, wp.z) + 0.38;
 
     if (rig.beacon) {
