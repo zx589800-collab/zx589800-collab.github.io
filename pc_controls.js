@@ -887,18 +887,33 @@ export function stepPcControls(now, dt) {
     hint.classList.toggle("hidden", pointerLocked || isUiOverlayBlocked());
   }
 
-  // 1) 更新路邊召喚載具駛入動畫
+  // 1) 更新路邊召喚載具駛入／直升機高空降落動畫
   if (st.pcParkedVehicle && st.pcParkedVehicle.arriveEndAt && now <= st.pcParkedVehicle.arriveEndAt + 60) {
     const pv = st.pcParkedVehicle;
     const dur = Math.max(200, (pv.arriveEndAt - pv.calledAt) || 1300);
     const p = clamp((now - pv.calledAt) / dur, 0, 1);
     const ease = 1 - Math.pow(1 - p, 3);
-    pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * ease;
-    pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * ease;
+    if (pv.kind === "heli" && Number(pv.startAltM || 0) > 1) {
+      // 直升機先水平靠近降落區上方，再垂直盤旋平穩落地（拉平煞停手感）
+      const horizEase = 1 - Math.pow(1 - Math.min(1, p / 0.72), 2.6);
+      const vertEase = 1 - Math.pow(1 - p, 2.2);
+      pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * horizEase;
+      pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * horizEase;
+      pv.altitudeM = Math.max(0.05, Number(pv.startAltM) * (1 - vertEase));
+    } else {
+      pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * ease;
+      pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * ease;
+      pv.altitudeM = 0;
+    }
     if (p >= 1) {
       pv.lat = pv.targetLat;
       pv.lng = pv.targetLng;
+      pv.altitudeM = pv.kind === "heli" ? 0.05 : 0;
       pv.arriveEndAt = 0;
+      if (pv.kind === "heli") {
+        deps.playTone?.("ok");
+        deps.showToast?.("武裝直升機已降落就位！請走近按 [F] 登機起飛", 2400);
+      }
     }
   }
 
@@ -1343,12 +1358,13 @@ export function callOrTogglePcVehicle(kind) {
     st.coins = Math.max(0, (st.coins || 0) - meta.callCoins);
   }
 
-  // 修正參數順序：offsetLatLng(lat, lng, distM, bearDeg) 召喚載具至前方路邊 8.5m 並自動貼齊道路
+  // 修正參數順序：offsetLatLng(lat, lng, distM, bearDeg) 召喚載具至前方路邊並自動貼齊道路；直升機自 38m 高空盤旋降落
   const head = Number(st.heading || 0);
-  const rawTarget = offsetLatLng(st.lat, st.lng, 8.5, normDeg(head + 16));
+  const isHeliCall = Boolean(meta.isHeli);
+  const rawTarget = offsetLatLng(st.lat, st.lng, isHeliCall ? 10.5 : 8.5, normDeg(head + 16));
   const snappedTarget = snapToNearestRoadOutsideBuildings(rawTarget.lat, rawTarget.lng, 32);
   const targetPt = snappedTarget?.snapped ? snappedTarget : rawTarget;
-  const startPt = offsetLatLng(targetPt.lat, targetPt.lng, 22, normDeg(head + 24));
+  const startPt = offsetLatLng(targetPt.lat, targetPt.lng, isHeliCall ? 34 : 22, normDeg(head + (isHeliCall ? -18 : 24)));
   const arriveHead = bearingDeg(startPt.lat, startPt.lng, targetPt.lat, targetPt.lng);
 
   st.pcParkedVehicle = {
@@ -1361,17 +1377,24 @@ export function callOrTogglePcVehicle(kind) {
     targetLat: targetPt.lat,
     targetLng: targetPt.lng,
     heading: arriveHead,
+    startAltM: isHeliCall ? 38 : 0,
+    altitudeM: isHeliCall ? 38 : 0,
     hp: meta.hp,
     maxHp: meta.hp,
     armor: meta.armor,
     maxArmor: meta.armor,
     calledAt: now,
-    arriveEndAt: now + 1350,
+    arriveEndAt: now + (isHeliCall ? 2600 : 1350),
   };
 
   deps.captureAcLedger?.();
   deps.playTone?.("ok");
-  deps.showToast?.(`已呼叫「${meta.name}」駛往路邊停靠！請走近按 [F] 上車（上車後按 [C] 切換第三人稱）`, 3200);
+  deps.showToast?.(
+    isHeliCall
+      ? `已呼叫「${meta.name}」自高空盤旋降落！請抬頭目視降落後走近按 [F] 登機`
+      : `已呼叫「${meta.name}」駛往路邊停靠！請走近按 [F] 上車（上車後按 [C] 切換第三人稱）`,
+    3200
+  );
   deps.closeAllModals?.();
   deps.updateHudDom?.();
   deps.syncSelf?.(true);
