@@ -6,7 +6,7 @@
 // 4. 版本全面對齊 V11.5，清除所有第三方遊戲名稱與 Emoji，完整保留 3D 拋殼、VR 雙眼、左手模式與全部既有動畫
 // ==========================================================
 import {
-  THREE, initScene3D, isScene3DReady, getScene3D,
+  THREE, initScene3D, isScene3DReady, getScene3D, getVoxelMaterial,
   renderScene3D, projectViewmodelPointToScreen,
 } from "./scene3d.js?v=12.0";
 import { playReloadStage } from "./audio.js?v=12.0";
