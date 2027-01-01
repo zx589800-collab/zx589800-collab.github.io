@@ -583,6 +583,10 @@ function parseOverpassBuildingsAndParts(elements, refLat, refLng) {
       railway: String(tags.railway || (tags.public_transport === "platform" ? "platform" : "")),
       historic: String(tags.historic || ""),
       leisure,
+      military: String(tags.military || ""),
+      aeroway: String(tags.aeroway || ""),
+      shop: String(tags.shop || ""),
+      office: String(tags.office || ""),
       roofShape: String(tags["roof:shape"] || ""),
       roofColour: String(tags["roof:colour"] || ""),
       buildingColour: String(tags["building:colour"] || ""),
@@ -814,12 +818,20 @@ function parseOverpassLanduseAndPois(elements) {
     if (tags.building || tags["building:part"]) continue;
 
     const lu = String(tags.landuse || tags.natural || tags.leisure || tags.amenity || "").toLowerCase();
+    const milTag = String(tags.military || "").toLowerCase();
+    const aeroTag = String(tags.aeroway || "").toLowerCase();
     const isPedArea = tags.highway === "pedestrian" && tags.area === "yes";
-    if (!lu && !isPedArea) continue;
+    if (!lu && !milTag && !aeroTag && !isPedArea) continue;
 
     let kind = "";
-    let subKind = lu;
-    if (lu === "water" || lu === "basin" || lu === "reservoir" || tags.water) {
+    let subKind = lu || milTag || aeroTag;
+    if (aeroTag && /^(aerodrome|runway|apron|helipad|terminal|taxiway)$/.test(aeroTag)) {
+      kind = "aeroway";
+      subKind = aeroTag;
+    } else if (lu === "military" || Boolean(milTag)) {
+      kind = "military";
+      subKind = milTag || "military";
+    } else if (lu === "water" || lu === "basin" || lu === "reservoir" || tags.water) {
       kind = "water";
       subKind = String(tags.water || lu || "lake").toLowerCase();
     } else if (lu === "forest" || lu === "wood" || lu === "scrub") {
@@ -1030,8 +1042,8 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
     const latS = lat.toFixed(5);
     const lngS = lng.toFixed(5);
     const query = pcModeEnabled
-      ? `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["building:part"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["public_transport"="platform"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|footway|path|pedestrian|steps|cycleway)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["railway"~"^(rail|light_rail|subway|tram)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["waterway"~"^(river|canal|stream)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"~"^(forest|farmland|grass|meadow|orchard|recreation_ground|basin|reservoir)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["natural"~"^(water|wood|sand|beach)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["leisure"~"^(park|pitch|track|garden)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["amenity"="marketplace"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});node["railway"="station"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`
-      : `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
+      ? `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["building:part"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["public_transport"="platform"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|footway|path|pedestrian|steps|cycleway)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["railway"~"^(rail|light_rail|subway|tram)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["waterway"~"^(river|canal|stream)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"~"^(forest|farmland|grass|meadow|orchard|recreation_ground|basin|reservoir|military)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["military"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["aeroway"~"^(aerodrome|runway|apron|helipad|terminal)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["natural"~"^(water|wood|sand|beach)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["leisure"~"^(park|pitch|track|garden)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["amenity"="marketplace"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});node["railway"="station"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`
+      : `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"="military"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["aeroway"~"^(aerodrome|runway|apron|terminal)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
 
     const res = await fetchFromOverpass(query);
     if (res && Array.isArray(res.elements)) {
