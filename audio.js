@@ -149,7 +149,10 @@ export function stopBlastTinnitus() {
 
 export function setAudioMuted(val) {
   muted = Boolean(val);
-  if (muted) stopBlastTinnitus();
+  if (muted) {
+    stopBlastTinnitus();
+    stopVehicleEngineAudio();
+  }
   try { localStorage.setItem(MUTE_KEY, muted ? "1" : "0"); } catch (_) {}
   return muted;
 }
@@ -1005,6 +1008,16 @@ export function playTone(type = "hit") {
     src.stop(now + 0.44);
   } else if (type === "explosion") {
     playCannon();
+  } else if (type === "splash") {
+    triggerLowThud(ctx, now, 130, 42, 0.16, 0.30, out);
+    triggerMechNoise(ctx, now, 0.26, "bandpass", 920, 0.85, 0.34, 0.004, out);
+    triggerMechNoise(ctx, now + 0.06, 0.32, "highpass", 1800, 0.7, 0.18, 0.015, out);
+  } else if (type === "tree_fall") {
+    // 樹幹斷裂脆響＋枝葉落地悶震
+    triggerMechNoise(ctx, now, 0.085, "bandpass", 1650, 2.4, 0.36, 0.002, out);
+    triggerMechNoise(ctx, now + 0.09, 0.14, "bandpass", 880, 1.4, 0.28, 0.006, out);
+    triggerLowThud(ctx, now + 0.36, 108, 34, 0.28, 0.42, out);
+    triggerMechNoise(ctx, now + 0.34, 0.36, "lowpass", 720, 0.8, 0.22, 0.012, out);
   } else if (type === "npc" || type === "loot") {
     beep(660, 0.07, 0.18, "sine", 0);
     beep(990, 0.11, 0.20, "sine", 0.065);
@@ -1012,3 +1025,212 @@ export function playTone(type = "hit") {
     beep(680, 0.06, 0.16, "sine", 0);
   }
 }
+
+// ==========================================================
+// V12 階段二：水下低通悶音濾波 ＋ 全載具／直升機程序化引擎音效系統
+// ==========================================================
+let underwaterMuffled = false;
+
+export function setUnderwaterAudioMuffle(enabled) {
+  const next = Boolean(enabled);
+  if (next === underwaterMuffled) return;
+  underwaterMuffled = next;
+  if (!audioCtx || !masterFilter || activeTinnitusNodes) return;
+  try {
+    const t = audioCtx.currentTime;
+    masterFilter.frequency.cancelScheduledValues(t);
+    masterFilter.frequency.setTargetAtTime(next ? 460 : 20000, t, 0.08);
+    masterFilter.Q.setTargetAtTime(next ? 1.4 : 0.7, t, 0.08);
+  } catch (_) {}
+}
+
+let vehAudio = null;
+
+function disposeVehicleEngineNodes() {
+  if (!vehAudio) return;
+  const va = vehAudio;
+  vehAudio = null;
+  try {
+    const t = audioCtx ? audioCtx.currentTime : 0;
+    if (va.master && audioCtx) {
+      va.master.gain.cancelScheduledValues(t);
+      va.master.gain.setTargetAtTime(0.0001, t, 0.04);
+    }
+    const stopAt = audioCtx ? t + 0.14 : 0;
+    [va.osc1, va.osc2, va.lfo, va.servoOsc, va.noiseSrc].forEach((n) => {
+      if (!n) return;
+      try { n.stop(stopAt); } catch (_) { try { n.stop(); } catch (__) {} }
+    });
+    setTimeout(() => {
+      try { va.master?.disconnect(); } catch (_) {}
+    }, 180);
+  } catch (_) {}
+}
+
+export function stopVehicleEngineAudio() {
+  disposeVehicleEngineNodes();
+}
+
+function createVehicleEngineNodes(ctx, kind) {
+  const out = getOutputNode(ctx);
+  const t = ctx.currentTime;
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.0001, t);
+  master.connect(out);
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(kind === "motorcycle" ? 780 : (kind === "heli" ? 560 : 340), t);
+  filter.Q.value = kind === "heli" ? 1.2 : 1.8;
+  filter.connect(master);
+
+  const osc1 = ctx.createOscillator();
+  const osc2 = ctx.createOscillator();
+  const g1 = ctx.createGain();
+  const g2 = ctx.createGain();
+
+  if (kind === "motorcycle") {
+    osc1.type = "sawtooth"; osc2.type = "square";
+    g1.gain.setValueAtTime(0.32, t); g2.gain.setValueAtTime(0.14, t);
+  } else if (kind === "car" || kind === "taxi") {
+    osc1.type = "triangle"; osc2.type = "sawtooth";
+    g1.gain.setValueAtTime(0.38, t); g2.gain.setValueAtTime(0.12, t);
+  } else if (kind === "pickup" || kind === "humvee") {
+    osc1.type = "sawtooth"; osc2.type = "triangle";
+    g1.gain.setValueAtTime(0.34, t); g2.gain.setValueAtTime(0.24, t);
+  } else if (kind === "heli") {
+    osc1.type = "sawtooth"; osc2.type = "sine";
+    g1.gain.setValueAtTime(0.18, t); g2.gain.setValueAtTime(0.22, t);
+  } else {
+    // tank / ifv / apc / ugv 重型柴油機
+    osc1.type = "sawtooth"; osc2.type = "square";
+    g1.gain.setValueAtTime(0.42, t); g2.gain.setValueAtTime(0.22, t);
+  }
+
+  osc1.connect(g1).connect(filter);
+  osc2.connect(g2).connect(filter);
+  osc1.start(t);
+  osc2.start(t);
+
+  // 螺旋槳葉片拍擊 LFO ＋ 氣流雜訊 或 重型履帶機械聲
+  let lfo = null;
+  let lfoGain = null;
+  let noiseSrc = null;
+  let noiseGain = null;
+  let noiseFilter = null;
+  let servoOsc = null;
+  let servoGain = null;
+
+  const isTracked = kind === "tank" || kind === "ifv" || kind === "apc" || kind === "ugv";
+  if (kind === "heli" || isTracked) {
+    noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = getNoiseBuffer(ctx);
+    noiseSrc.loop = true;
+    noiseFilter = ctx.createBiquadFilter();
+    noiseFilter.type = "bandpass";
+    noiseFilter.frequency.setValueAtTime(kind === "heli" ? 240 : 480, t);
+    noiseFilter.Q.value = kind === "heli" ? 1.1 : 2.0;
+    noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.001, t);
+    noiseSrc.connect(noiseFilter).connect(noiseGain).connect(master);
+    noiseSrc.start(t);
+  }
+
+  if (kind === "heli") {
+    lfo = ctx.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.setValueAtTime(6.5, t);
+    lfoGain = ctx.createGain();
+    lfoGain.gain.setValueAtTime(0.14, t);
+    lfo.connect(lfoGain).connect(noiseGain.gain);
+    lfo.start(t);
+  }
+
+  if (isTracked) {
+    servoOsc = ctx.createOscillator();
+    servoOsc.type = "triangle";
+    servoOsc.frequency.setValueAtTime(215, t);
+    servoGain = ctx.createGain();
+    servoGain.gain.setValueAtTime(0.0001, t);
+    servoOsc.connect(servoGain).connect(master);
+    servoOsc.start(t);
+  }
+
+  return {
+    kind, ctx, master, filter, osc1, osc2, g1, g2,
+    lfo, lfoGain, noiseSrc, noiseFilter, noiseGain,
+    servoOsc, servoGain,
+  };
+}
+
+export function updateVehicleEngineAudio(st) {
+  if (muted || !st || !st.inGame || st.platform !== "pc" || !st.pcVehicleKind) {
+    if (vehAudio) disposeVehicleEngineNodes();
+    return;
+  }
+  const kind = String(st.pcVehicleKind);
+  const ctx = getCtx();
+  if (!ctx || ctx.state !== "running") return;
+
+  if (!vehAudio || vehAudio.kind !== kind || vehAudio.ctx !== ctx) {
+    disposeVehicleEngineNodes();
+    vehAudio = createVehicleEngineNodes(ctx, kind);
+  }
+
+  const t = ctx.currentTime;
+  const speedKmh = Math.max(0, Number(st.speedKmh || 0));
+  const speedRatio = Math.max(0, Math.min(1, speedKmh / (kind === "heli" ? 130 : (kind === "motorcycle" ? 115 : 85))));
+
+  if (kind === "heli") {
+    const rpm = Math.max(0, Math.min(1, Number(st.pcHeliRotorRpm ?? 0)));
+    if (rpm < 0.03) {
+      vehAudio.master.gain.setTargetAtTime(0.0001, t, 0.08);
+      return;
+    }
+    const turbineFreq = 120 + rpm * 290 + speedRatio * 55;
+    vehAudio.osc1.frequency.setTargetAtTime(turbineFreq, t, 0.08);
+    vehAudio.osc2.frequency.setTargetAtTime(turbineFreq * 2.02, t, 0.08);
+    vehAudio.filter.frequency.setTargetAtTime(260 + rpm * 640, t, 0.08);
+    if (vehAudio.lfo) vehAudio.lfo.frequency.setTargetAtTime(3.2 + rpm * 12.8 + speedRatio * 2.2, t, 0.08);
+    if (vehAudio.noiseGain) vehAudio.noiseGain.gain.setTargetAtTime(0.04 + rpm * 0.16, t, 0.08);
+    vehAudio.master.gain.setTargetAtTime(0.035 + rpm * 0.115, t, 0.08);
+    return;
+  }
+
+  // 地面載具 RPM 與換檔聲線模擬
+  const gearProgress = (speedRatio * 4.0) % 1.0;
+  const rpmNorm = Math.min(1, 0.18 + speedRatio * 0.45 + gearProgress * 0.37);
+
+  let baseHz = 44;
+  let maxHz = 125;
+  let vol = 0.075;
+  if (kind === "motorcycle") {
+    baseHz = 74; maxHz = 235; vol = 0.085;
+  } else if (kind === "car" || kind === "taxi") {
+    baseHz = 52; maxHz = 152; vol = 0.068;
+  } else if (kind === "pickup" || kind === "humvee") {
+    baseHz = 46; maxHz = 138; vol = 0.082;
+  } else {
+    // tank / ifv / apc / ugv
+    baseHz = 32; maxHz = 86; vol = 0.105;
+  }
+
+  const f1 = baseHz + (maxHz - baseHz) * rpmNorm;
+  vehAudio.osc1.frequency.setTargetAtTime(f1, t, 0.07);
+  vehAudio.osc2.frequency.setTargetAtTime(f1 * (kind === "motorcycle" ? 1.5 : 2.0), t, 0.07);
+  vehAudio.filter.frequency.setTargetAtTime(190 + rpmNorm * (kind === "motorcycle" ? 880 : 380), t, 0.07);
+  vehAudio.master.gain.setTargetAtTime(vol * (0.58 + speedRatio * 0.55), t, 0.08);
+
+  if (vehAudio.noiseGain && vehAudio.noiseFilter) {
+    // 重型載具履帶與路面摩擦聲
+    vehAudio.noiseGain.gain.setTargetAtTime(speedRatio > 0.04 ? (0.03 + speedRatio * 0.11) : 0.001, t, 0.09);
+    vehAudio.noiseFilter.frequency.setTargetAtTime(280 + speedRatio * 420, t, 0.09);
+  }
+  if (vehAudio.servoGain && vehAudio.servoOsc) {
+    // 砲塔旋轉電動伺服馬達聲
+    const slew = Math.min(1, Math.abs(Number(st.pcTurretYawVel || 0)) / 42 + Math.abs(Number(st.pcTurretPitchVel || 0)) / 24);
+    vehAudio.servoGain.gain.setTargetAtTime(slew > 0.08 ? slew * 0.045 : 0.0001, t, 0.05);
+    vehAudio.servoOsc.frequency.setTargetAtTime(195 + slew * 95, t, 0.05);
+  }
+}
+
