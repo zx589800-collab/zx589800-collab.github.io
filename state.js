@@ -429,6 +429,12 @@ export const state = {
   flashBlindUntil: 0, hurtUntil: 0,
   aiMode: "off", aiEnabled: false, aiBoxes: [], aiEntryPortals: [], aiCrowdWarn: false,
   inDungeon: false, dungeon: null, dungeonEnemies: [],
+  dungeonVehicleUsed: false,
+  readyCheck: null,
+  pcInsideBuilding: null, pcFlashlightOn: false, stance: "normal", pcPeekAnchor: null,
+  militaryAlertStage: 0, militaryZoneName: "", militaryZoneKind: "", militaryAaLockUntil: 0,
+  pcPassengerDriverUid: "", pcPassengerSeat: 0,
+  aaLockWarnUntil: 0, aaLockSource: "",
   tutorial: { active: false, step: 0, highlightedEl: null },
 };
 
