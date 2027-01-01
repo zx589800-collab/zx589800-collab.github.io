@@ -32,6 +32,15 @@ const SPECIAL_WEAPON_NAMES = new Set([
   "破片手榴彈",
   "戰術閃光彈",
   "近戰",
+  "120mm 主砲",
+  "30mm 機砲",
+  "20mm 機砲",
+  "7.62mm 同軸機槍",
+  "車載重機槍",
+  "反裝甲飛彈",
+  "機鼻 30mm 鍊砲",
+  "70mm 火箭巢",
+  "遙控機砲",
 ]);
 
 let deps = null;
@@ -114,8 +123,10 @@ export function evaluateGpsSample(pos) {
       const dm = deps.distMeters(lastGps.lat, lastGps.lng, lat, lng);
       const calcKmh = (dm / dt) * 3.6;
 
-      // 異常瞬移檢測（避開剛切回前景的免檢視窗與低精度漂移）
-      if (now >= exemptUntil && acc <= 25 && lastGps.acc <= 30 && dm >= TELEPORT_MIN_DIST_M && calcKmh > TELEPORT_KMH) {
+      // 異常瞬移檢測（避開剛切回前景的免檢視窗、PC 墜落白名單 isFalling 與低精度漂移）
+      const st = deps?.getState?.();
+      const fallingExempt = Boolean(st?.platform === "pc" && st?.isFalling);
+      if (!fallingExempt && now >= exemptUntil && acc <= 25 && lastGps.acc <= 30 && dm >= TELEPORT_MIN_DIST_M && calcKmh > TELEPORT_KMH) {
         registerStrike(`偵測到異常高速瞬移 (${Math.round(calcKmh)} km/h)`);
         lastGps = { lat, lng, acc, ts: now };
         return { accept: false };
