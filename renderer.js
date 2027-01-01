@@ -889,9 +889,10 @@ function getCompassRingRadius(viewW, ch, vrMode = false) {
     : clamp(minDim * 0.34, 122, 168);
 }
 
-// ── 放大版準心外圍半透明方位圈（套用自訂房位面隔離＋室內同層／樓道交火） ──
-function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
+// ── 放大版準心外圍半透明方位圈（套用自訂房位面隔離＋雙平台同層箭頭／跨層邊緣弧段） ──
+function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch, zoom = 1) {
   if (!state || now < (state.deadUntil || 0)) return;
+  if (state.platform === "pc" && state.pcVehicleKind) return;
   if (!Number.isFinite(state.lat) || !Number.isFinite(state.lng)) return;
   const vrMode = Boolean(state.vrMode);
   const ringR = getCompassRingRadius(viewW, ch, vrMode);
@@ -900,22 +901,30 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
   const isOpenPvpDungeon = Boolean(state.dungeon?.modeId === "extraction" || state.dungeon?.site?.isZombieClearSite);
   const showHostileMobs = !inCustomRoom && (inDungeon || (Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.some((m) => m && m.hp > 0)));
   const showHostilePlayers = inCustomRoom || !inDungeon || isOpenPvpDungeon;
-  const selfOnStairwell = Boolean(state.onStairwell || state.floorTransitionDir || (state.stairwellGraceUntil || 0) > now);
+  const isIndoor = state.aiMode === "indoor";
 
-  const markers = [];
+  const sameFloorMarkers = [];
+  const offFloorMarkers = [];
 
   if (showHostileMobs && Array.isArray(state.dungeonEnemies)) {
     state.dungeonEnemies.forEach((mob) => {
       if (!mob || (mob.hp ?? 0) <= 0) return;
-      const floorDiff = state.aiMode === "indoor" ? (Math.round(Number(mob.floor ?? 1)) - Math.round(Number(state.floor ?? 1))) : 0;
-      if (!isMobFloorVisible(state, mob, floorDiff)) return;
+      const floorDiff = isIndoor
+        ? (Math.round(Number(mob.floor ?? 1)) - Math.round(Number(state.floor ?? 1)))
+        : 0;
       const lat = mob.dispLat ?? mob.lat;
       const lng = mob.dispLng ?? mob.lng;
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
       const dist = distMeters(state.lat, state.lng, lat, lng);
-      if (dist > 180) return;
-      const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
-      markers.push({ rel, dist, floorDiff, isMob: true, isNest: Boolean(mob.isNest), nestPhase: mob.nestPhase || "" });
+      if (floorDiff === 0) {
+        if (dist > 180) return;
+        const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
+        sameFloorMarkers.push({ rel, dist, floorDiff: 0, isMob: true, isNest: Boolean(mob.isNest), nestPhase: mob.nestPhase || "" });
+      } else {
+        if (dist > 75) return;
+        const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
+        offFloorMarkers.push({ rel, dist, floorDiff, isMob: true, isNest: Boolean(mob.isNest) });
+      }
     });
   }
 
@@ -933,34 +942,69 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
       const lng = e.dispLng ?? e.lng;
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
       const dist = distMeters(state.lat, state.lng, lat, lng);
-      if (dist > 260) return;
-      const floorDiff = state.aiMode === "indoor" ? (Math.round(Number(e.floor ?? 1)) - Math.round(Number(state.floor ?? 1))) : 0;
-      const stairEligible = state.aiMode === "indoor" && Math.abs(floorDiff) === 1 && dist <= CROSS_FLOOR_VISUAL_MAX_M
-        && (selfOnStairwell || Boolean(e.onStairwell || e.floorTransitionDir));
-      if (!isPlayerFloorVisible(state, floorDiff) && !stairEligible) return;
-      const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
-      markers.push({ rel, dist, floorDiff, isMob: false, isNest: false });
+      const floorDiff = isIndoor
+        ? (Math.round(Number(e.floor ?? 1)) - Math.round(Number(state.floor ?? 1)))
+        : 0;
+      if (floorDiff === 0) {
+        if (dist > 260) return;
+        const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
+        sameFloorMarkers.push({ rel, dist, floorDiff: 0, isMob: false, isNest: false });
+      } else {
+        if (dist > 95) return;
+        const rel = diffDeg(bearingDeg(state.lat, state.lng, lat, lng), state.heading || 0);
+        offFloorMarkers.push({ rel, dist, floorDiff, isMob: false, isNest: false });
+      }
     });
   }
 
+  const zoomFade = (state.platform === "pc" && zoom >= 3) ? 0.34 : (zoom >= 6 ? 0.55 : 1.0);
+
   ctx.save();
+  ctx.globalAlpha = zoomFade;
   ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
   ctx.lineWidth = 1.65;
   ctx.beginPath();
   ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
   ctx.stroke();
 
+  // 先繪製非同樓層敵人的外圍貼邊弧段（敵方生物灰黑色、敵方玩家暗紅色），確保同層箭頭視覺優先
+  offFloorMarkers.forEach((mk) => {
+    const rad = toRad(mk.rel - 90);
+    const arcHalf = clamp(0.16 - (mk.dist / 95) * 0.05, 0.095, 0.17);
+    const proximityAlpha = mk.dist <= CQB_CLOSE_RANGE_M ? 0.88 : 0.68;
+    const isUp = mk.floorDiff > 0;
+    ctx.save();
+    ctx.globalAlpha = zoomFade * proximityAlpha;
+    ctx.lineCap = "round";
+    // 外框底描邊提升對比
+    ctx.strokeStyle = mk.isMob ? "rgba(226, 232, 240, 0.42)" : "rgba(254, 205, 211, 0.45)";
+    ctx.lineWidth = vrMode ? 6.2 : 7.0;
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringR, rad - arcHalf, rad + arcHalf);
+    ctx.stroke();
+    // 弧段主體：敵方生物灰黑、敵方玩家暗紅（樓上稍亮、樓下較沉）
+    ctx.strokeStyle = mk.isMob
+      ? (isUp ? "#334155" : "#1e293b")
+      : (isUp ? "#be3a4c" : "#882a3a");
+    ctx.lineWidth = vrMode ? 4.0 : 4.6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringR, rad - arcHalf, rad + arcHalf);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // 再繪製同樓層敵人的尖銳方向箭頭（覆蓋於弧段之上）
   const arrowOut = vrMode ? 12 : 14;
   const arrowIn = 2;
   const spreadRad = vrMode ? 0.11 : 0.105;
 
-  markers.forEach((mk) => {
+  sameFloorMarkers.forEach((mk) => {
     const rad = toRad(mk.rel - 90);
     const tipR = ringR + (mk.isNest ? arrowOut + 4 : arrowOut);
     const baseR = ringR - arrowIn;
     const theme = mk.isNest
       ? { main: (NEST_PHASE_META[mk.nestPhase]?.color || "#a855f7"), stroke: "#fde047", alpha: 1.0 }
-      : getFloorColorTheme(mk.floorDiff, mk.isMob);
+      : getFloorColorTheme(0, mk.isMob);
 
     const tx = cx + Math.cos(rad) * tipR;
     const ty = cy + Math.sin(rad) * tipR;
@@ -970,7 +1014,7 @@ function drawCrosshairCompassRing(ctx, cx, cy, state, now, viewW, ch) {
     const ry = cy + Math.sin(rad + spreadRad) * baseR;
 
     ctx.save();
-    ctx.globalAlpha = theme.alpha * (mk.dist <= CQB_CLOSE_RANGE_M ? 0.96 : 0.82);
+    ctx.globalAlpha = zoomFade * theme.alpha * (mk.dist <= CQB_CLOSE_RANGE_M ? 0.96 : 0.84);
     ctx.fillStyle = theme.main;
     ctx.strokeStyle = theme.stroke;
     ctx.lineWidth = 1.8;
@@ -1665,7 +1709,7 @@ export function renderArFrame({
       bgCompassCtx.beginPath();
       bgCompassCtx.rect(0, 0, eyeInnerW, ch);
       bgCompassCtx.clip();
-      drawCrosshairCompassRing(bgCompassCtx, chPos.x, chPos.y, state, now, eyeInnerW, ch);
+      drawCrosshairCompassRing(bgCompassCtx, chPos.x, chPos.y, state, now, eyeInnerW, ch, zoom);
       bgCompassCtx.restore();
     };
     if (vrMode) {
@@ -1971,7 +2015,7 @@ export function renderArFrame({
           if ((!chars3DActive || !t._has3DRig) && !mobBehindWall) {
             ctx.save();
             try { drawPixelMob(ctx, mob, x, y, t.w, t.h, now, getEntityViewDir8(state, mob)); }
-            catch (_) { ctx.fillStyle = "rgba(239, 68, 68, 0.72)"; ctx.fillRect(x + t.w * 0.2, y + t.h * 0.1, t.w * 0.6, t.h * 0.85); ctx.strokeStyle = "#fef08a"; ctx.lineWidth = 2; ctx.strokeRect(x, y, t.w, t.h); }
+            catch (_) { ctx.fillStyle = "rgba(239, 68, 68, 0.72)"; ctx.fillRect(x + t.w * 0.2, y + t.h * 0.1, t.w * 0.6, t.h * 0.85); }
             finally { ctx.restore(); }
           }
 
@@ -2002,14 +2046,24 @@ export function renderArFrame({
             }
           }
 
-          const bw = Math.max(34, t.w), barY = isStunned ? y - 16 : y - 9;
-          ctx.fillStyle = "rgba(0,0,0,0.75)";
-          ctx.fillRect(t.sx - bw / 2, barY, bw, 5);
-          ctx.fillStyle = isEnraged ? "#ef4444" : (mob.isBoss ? "#f59e0b" : (mob.isRoadQuestMob ? "#fde047" : "#e2e8f0"));
-          ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(mob.hp / Math.max(1, mob.maxHp), 0, 1), 5);
-          if (mob.maxArmor > 0) {
-            ctx.fillStyle = PARTY_COLORS.shield;
-            ctx.fillRect(t.sx - bw / 2, barY - 5, bw * clamp(mob.armor / mob.maxArmor, 0, 1), 3.5);
+          const mobAimDist = Math.hypot(t.sx - eyeChX, (y + t.h * 0.45) - eyeChY);
+          const mobAimed = mobAimDist <= Math.max(t.w * 0.92, 54);
+          const mobDamaged = (mob.maxHp > 0 && mob.hp < mob.maxHp) || (mob.maxArmor > 0 && (mob.armor || 0) < mob.maxArmor);
+          const showMobHpBar = mobAimed || mobDamaged || Boolean(mob.isBoss || mob.isRoadQuestMob);
+          const bw = clamp(t.w * 0.88, 30, 68);
+          const barY = isStunned ? y - 14 : y - 8;
+          let mobNameY = barY - 2;
+          if (showMobHpBar) {
+            ctx.fillStyle = "rgba(0,0,0,0.62)";
+            ctx.fillRect(t.sx - bw / 2, barY, bw, 3.6);
+            ctx.fillStyle = isEnraged ? "#ef4444" : (mob.isBoss ? "#f59e0b" : (mob.isRoadQuestMob ? "#fde047" : "#e2e8f0"));
+            ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(mob.hp / Math.max(1, mob.maxHp), 0, 1), 3.6);
+            mobNameY = barY - 4;
+            if (mob.maxArmor > 0 && (mob.armor || 0) > 0) {
+              ctx.fillStyle = PARTY_COLORS.shield;
+              ctx.fillRect(t.sx - bw / 2, barY - 4, bw * clamp(mob.armor / mob.maxArmor, 0, 1), 2.6);
+              mobNameY = barY - 8;
+            }
           }
 
           ctx.font = "bold 10px sans-serif";
@@ -2042,27 +2096,28 @@ export function renderArFrame({
           else if (isAiming) stateTag = " [瞄準]";
           else if (isHealing) stateTag = " [治療]";
           else if (isDashing) stateTag = " [突進]";
-          if (mobBehindWall) stateTag += " [牆後]";
 
           const tierLabel = mob.tier ? `[T${mob.tier}] ` : "";
           const mobIconKey = mob.isRoadQuestMob ? "optic" : (mob.isSkirmishMob ? "bolt" : (mob.isBoss ? "boss" : (mob.isZombie ? "zombie" : "skull")));
           const questPrefix = mob.isRoadQuestMob ? "任務·" : (mob.isSkirmishMob ? "遭遇·" : "");
-          drawOutlinedIconText(ctx, mobIconKey, `${questPrefix}${tierLabel}${mob.name}${stateTag}`, t.sx, barY - (mob.maxArmor > 0 ? 8 : 4), mobColor, 10);
-          drawOutlinedText(ctx, `${Math.round(t.dist)}m · HP ${mob.hp}`, t.sx, y + t.h + 12, "#e2e8f0");
+          drawOutlinedIconText(ctx, mobIconKey, `${questPrefix}${tierLabel}${mob.name}${stateTag}`, t.sx, mobNameY, mobColor, 10);
+          if (showMobHpBar) {
+            drawOutlinedText(ctx, `${Math.round(t.dist)}m · HP ${mob.hp}`, t.sx, y + t.h + 12, "#e2e8f0");
+          } else {
+            drawOutlinedText(ctx, `${Math.round(t.dist)}m`, t.sx, y + t.h + 12, "#cbd5e1");
+          }
           return;
         }
 
         if (t.wallBlocked) {
-          ctx.globalAlpha = 0.55;
-          ctx.strokeStyle = "#94a3b8";
-          ctx.lineWidth = 1.2;
-          ctx.setLineDash([4, 4]);
-          ctx.strokeRect(x, y, t.w, t.h);
-          ctx.setLineDash([]);
-          ctx.font = "bold 10px sans-serif";
-          ctx.textAlign = "center";
-          drawOutlinedIconText(ctx, "lock", `${t.raw.codename || "敵人"} · 牆後遮蔽`, t.sx, y - 6, "#cbd5e1", 10);
-          drawOutlinedText(ctx, `${Math.round(t.dist)}m · 不可射擊`, t.sx, y + t.h + 12, "#94a3b8");
+          // 敵方目標在牆後時不顯示透視外框、名牌或血條；僅隊友保留極簡無框提示
+          if (t.isAlly) {
+            ctx.globalAlpha = 0.58;
+            ctx.font = "bold 10px sans-serif";
+            ctx.textAlign = "center";
+            const allyPlat = t.raw.platform === "pc" ? "[PC] " : "[AR] ";
+            drawOutlinedText(ctx, `[隊] ${allyPlat}${t.raw.codename || "隊友"} · ${Math.round(t.dist)}m`, t.sx, y - 4, "#93c5fd");
+          }
           return;
         }
 
@@ -2147,33 +2202,32 @@ export function renderArFrame({
         const col = t.isAlly
           ? PARTY_COLORS.ally
           : (hasShield ? PARTY_COLORS.shield : (t.aiSnapped ? "#2ef2b8" : pTheme.main));
-        const cLen = Math.max(4, Math.min(14, t.w * 0.28));
-        ctx.strokeStyle = col;
-        ctx.lineWidth = (t.aiSnapped || (!t.isAlly && adrAOn) || t.isAlly) ? 2.2 : 1.6;
-        ctx.beginPath();
-        ctx.moveTo(x, y + cLen); ctx.lineTo(x, y); ctx.lineTo(x + cLen, y);
-        ctx.moveTo(x + t.w - cLen, y); ctx.lineTo(x + t.w, y); ctx.lineTo(x + t.w, y + cLen);
-        ctx.moveTo(x, y + t.h - cLen); ctx.lineTo(x, y + t.h); ctx.lineTo(x + cLen, y + t.h);
-        ctx.moveTo(x + t.w - cLen, y + t.h); ctx.lineTo(x + t.w, y + t.h); ctx.lineTo(x + t.w, y + t.h - cLen);
-        ctx.stroke();
 
-        if (t.isAlly && hasShield) {
-          ctx.strokeStyle = PARTY_COLORS.shield; ctx.lineWidth = 1.4; ctx.setLineDash([4, 3]);
-          ctx.strokeRect(x - 3, y - 3, t.w + 6, t.h + 6); ctx.setLineDash([]);
-        } else if (t.aiSnapped) {
-          ctx.strokeStyle = t.isAlly ? PARTY_COLORS.ally : "#2ef2b8"; ctx.lineWidth = 1.4; ctx.setLineDash([3, 3]);
-          ctx.strokeRect(x - 2, y - 2, t.w + 4, t.h + 4); ctx.setLineDash([]);
+        // 取消所有突兀外框線，僅保留無框名牌與瞄準／受擊時才顯現的極簡細血條
+        const playerAimDist = Math.hypot(t.sx - eyeChX, (y + t.h * 0.45) - eyeChY);
+        const playerAimed = playerAimDist <= Math.max(t.w * 0.9, 54);
+        const playerDamaged = (t.raw.hp ?? 100) < 100 || now < (t.raw.lastHitAt || 0) + 4500;
+        const showPlayerHpBar = Boolean(t.isAlly || t.isTest || playerAimed || playerDamaged);
+
+        let topBarY = y - 6;
+        if (showPlayerHpBar) {
+          const bw = clamp(t.w * 0.85, 28, 66);
+          ctx.fillStyle = "rgba(0,0,0,0.58)";
+          ctx.fillRect(t.sx - bw / 2, y - 7, bw, 3.4);
+          ctx.fillStyle = t.isAlly ? PARTY_COLORS.ally : pTheme.main;
+          ctx.fillRect(t.sx - bw / 2, y - 7, bw * clamp((t.raw.hp ?? 100) / 100, 0, 1), 3.4);
+          topBarY = y - 10;
+          if (hasArmor) {
+            ctx.fillStyle = "#38bdf8";
+            ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp((t.raw.armorHp || 0) / 200, 0, 1), 2.5);
+            topBarY -= 3.5;
+          }
+          if (t.raw.riotActive && (t.raw.riotHp || 0) > 0) {
+            ctx.fillStyle = PARTY_COLORS.shield;
+            ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 2.5);
+            topBarY -= 3.5;
+          }
         }
-
-        const bw = Math.max(26, t.w);
-        ctx.fillStyle = "rgba(0,0,0,0.6)";
-        ctx.fillRect(t.sx - bw / 2, y - 7, bw, 4);
-        ctx.fillStyle = t.isAlly ? PARTY_COLORS.ally : pTheme.main;
-        ctx.fillRect(t.sx - bw / 2, y - 7, bw * clamp((t.raw.hp ?? 100) / 100, 0, 1), 4);
-
-        let topBarY = y - 11;
-        if (hasArmor) { ctx.fillStyle = "#38bdf8"; ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp((t.raw.armorHp || 0) / 200, 0, 1), 3); topBarY -= 4; }
-        if (t.raw.riotActive && (t.raw.riotHp || 0) > 0) { ctx.fillStyle = PARTY_COLORS.shield; ctx.fillRect(t.sx - bw / 2, topBarY, bw * clamp(t.raw.riotHp / riotMaxHp, 0, 1), 3); topBarY -= 4; }
 
         const eqMedal = !t.isTest && t.raw.equippedMedal ? getMedalMeta(t.raw.equippedMedal) : null;
         if (eqMedal) {
@@ -2184,24 +2238,11 @@ export function renderArFrame({
           const mIcoSz = 10;
           const mW = ctx.measureText(mName).width + mIcoSz + 13;
           const mX = t.sx - mW / 2;
-          const mY = topBarY - 28;
-          ctx.fillStyle = "rgba(10, 15, 28, 0.80)";
-          ctx.strokeStyle = eqMedal.color || "#fde047";
-          ctx.lineWidth = 1;
-          if (typeof ctx.roundRect === "function") {
-            ctx.beginPath();
-            ctx.roundRect(mX, mY, mW, 13, 4);
-            ctx.fill();
-            ctx.stroke();
-          } else {
-            ctx.fillRect(mX, mY, mW, 13);
-            ctx.strokeRect(mX, mY, mW, 13);
-          }
+          const mY = topBarY - 26;
           try { pxIconCanvas(ctx, iconKey(eqMedal.icon, "medal"), Math.round(mX + 4), Math.round(mY + 1.5), mIcoSz); } catch (_) {}
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
-          ctx.fillStyle = eqMedal.color || "#fde047";
-          ctx.fillText(mName, mX + 4 + mIcoSz + 3, mY + 6.5);
+          drawOutlinedText(ctx, mName, mX + 4 + mIcoSz + 3, mY + 6.5, eqMedal.color || "#fde047", "rgba(0,0,0,0.82)", 2.2);
           ctx.restore();
         }
 
@@ -2216,6 +2257,7 @@ export function renderArFrame({
         } else {
           prefix = t.isAlly ? "[隊] " : (t.raw.inExtraction ? "[突圍] " : (t.aiSnapped ? (t.clothingMatchPct > 0 ? "[特徵] " : "[AI] ") : ""));
         }
+        const platTag = t.isTest ? "" : (t.raw.platform === "pc" ? "[PC] " : "[AR] ");
         const guildTag = t.raw.guildName ? `[${String(t.raw.guildName).slice(0, 10)}] ` : "";
         const elevTag = !isIndoorMode && Math.abs(t.elevDiffM || 0) >= 2 ? ` [高${t.elevDiffM > 0 ? "+" : ""}${Math.round(t.elevDiffM)}m]` : "";
         const shMark = t.raw.npcSafe ? " [任務保護]" : (hasShield ? " [盾]" : "");
@@ -2223,7 +2265,7 @@ export function renderArFrame({
         const coverMark = t.isAlly && t.raw.inCover && !t.raw.peeking ? " [掩體]" : "";
         const peekMark = t.raw.peeking ? " [探頭]" : "";
         const fireMark = isPlayerFiring ? " [開火]" : "";
-        drawOutlinedText(ctx, `${prefix}${guildTag}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")}${elevTag}${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2, nameCol);
+        drawOutlinedText(ctx, `${prefix}${platTag}${guildTag}${t.raw.codename || (t.isAlly ? "隊友" : "敵人")}${elevTag}${helmMark}${shMark}${coverMark}${peekMark}${fireMark}`, t.sx, topBarY - 2, nameCol);
         const lockSuffix = t.crossFloorVisualLock
           ? " · 樓道鎖定"
           : (t.clothingMatchPct > 0 ? ` · 特徵 ${t.clothingMatchPct}%` : " · AI鎖定");
@@ -2758,7 +2800,7 @@ export function renderArFrame({
         ctx.restore();
       }
 
-      // PC 角落極簡 OSM 圖資載入狀態提示（區分讀取中／API 限流／此區無資料補齊／已載入，不擋底部武器列）
+      // PC 角落極簡 OSM 圖資載入狀態提示（動態貼齊雷達下方，永不重疊小地圖）
       if (!vrMode && now >= (state.deadUntil || 0)) {
         const lm = getBuildingLoadMeta?.();
         if (lm?.shortLabel) {
@@ -2766,23 +2808,22 @@ export function renderArFrame({
           ctx.font = "700 10.5px ui-monospace, SFMono-Regular, monospace";
           const txt = lm.shortLabel;
           const tw = ctx.measureText(txt).width;
-          const px = 14;
-          const py = 186;
-          const pw = tw + 16;
-          const ph = 20;
-          ctx.fillStyle = "rgba(7, 13, 24, 0.70)";
+          const radarEl = document.getElementById("radar-wrap");
+          const rwRect = radarEl ? radarEl.getBoundingClientRect() : null;
+          const px = (rwRect && rwRect.width > 40) ? Math.round(rwRect.left) : 14;
+          const py = (rwRect && rwRect.bottom > 40 && rwRect.width > 40)
+            ? Math.round(rwRect.bottom + 8)
+            : (state.platform === "pc" ? 238 : 186);
+          const pw = tw + 14;
+          const ph = 18;
+          ctx.fillStyle = "rgba(7, 13, 24, 0.48)";
           ctx.fillRect(px, py, pw, ph);
-          ctx.strokeStyle = lm.code === "rate_limited"
-            ? "rgba(251, 191, 36, 0.65)"
-            : (lm.fetching ? "rgba(56, 189, 248, 0.65)" : "rgba(148, 163, 184, 0.32)");
-          ctx.lineWidth = 1;
-          ctx.strokeRect(px, py, pw, ph);
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
           ctx.fillStyle = lm.code === "rate_limited"
             ? "#fde68a"
             : (lm.fetching ? "#7dd3fc" : "#cbd5e1");
-          ctx.fillText(txt, px + 8, py + ph * 0.5);
+          drawOutlinedText(ctx, txt, px + 7, py + ph * 0.5, ctx.fillStyle, "rgba(0,0,0,0.82)", 2.2);
           ctx.restore();
         }
       }
