@@ -60,7 +60,27 @@ export const MOB_ARCHETYPES = {
   heavy_mg:   { kind: "heavy_mg",   code: "重機",   name: "重型機槍兵",     hp: 155, armor: 120, dmg: 13, speedMps: 0.95, range: 68,  attackMs: 780,  riot: false, preferredRange: 28,  minTier: 4, maxTier: 7 },
   commando:   { kind: "commando",   code: "精銳",   name: "精銳突擊兵",     hp: 110, armor: 55,  dmg: 14, speedMps: 1.7,  range: 55,  attackMs: 1300, riot: false, preferredRange: 18,  minTier: 4, maxTier: 7 },
   juggernaut: { kind: "juggernaut", code: "巨無霸", name: "重裝巨無霸",     hp: 260, armor: 240, dmg: 16, speedMps: 0.85, range: 52,  attackMs: 680,  riot: false, preferredRange: 16,  minTier: 5, maxTier: 7, isJuggernaut: true },
+  // §3.4 陣營二：游擊武裝反載具／防空兵種
+  rpg_trooper:      { kind: "rpg_trooper",      code: "火箭手", name: "游擊火箭手",       hp: 115, armor: 40,  dmg: 32, speedMps: 1.35, range: 95,  attackMs: 3200, riot: false, preferredRange: 38, minTier: 2, maxTier: 6, splashM: 7, antiArmor: true, vehDmgMult: 2.4, faction: "guerrilla" },
+  manpads_guerrilla:{ kind: "manpads_guerrilla",code: "游防空", name: "游擊肩射防空兵",   hp: 110, armor: 35,  dmg: 36, speedMps: 1.25, range: 180, attackMs: 3800, riot: false, preferredRange: 48, minTier: 3, maxTier: 6, antiAir: true, lockMs: 2500, maxTargetAltM: 85, faction: "guerrilla" },
+  // §3.4 陣營三：正規軍反戰車／防空陣地
+  mil_atgm:         { kind: "mil_atgm",         code: "反戰車", name: "正規反戰車飛彈兵", hp: 145, armor: 85,  dmg: 44, speedMps: 1.15, range: 140, attackMs: 3600, riot: false, preferredRange: 55, minTier: 4, maxTier: 7, splashM: 8, antiArmor: true, vehDmgMult: 2.8, lockMs: 2000, faction: "military" },
+  mil_manpads:      { kind: "mil_manpads",      code: "軍防空", name: "正規防空飛彈兵",   hp: 140, armor: 80,  dmg: 48, speedMps: 1.2,  range: 220, attackMs: 3400, riot: false, preferredRange: 62, minTier: 4, maxTier: 7, antiAir: true, lockMs: 1800, maxTargetAltM: 120, faction: "military" },
+  mil_aa_gun:       { kind: "mil_aa_gun",       code: "高射砲", name: "雙聯高射機砲陣地", hp: 340, armor: 220, dmg: 22, speedMps: 0.0,  range: 210, attackMs: 520,  riot: false, preferredRange: 70, minTier: 5, maxTier: 7, antiAir: true, antiArmor: true, vehDmgMult: 1.9, maxTargetAltM: 120, faction: "military" },
 };
+
+function makeDetPrng(seedStr) {
+  let h = 2166136261 >>> 0;
+  const s = String(seedStr || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return () => {
+    h = (Math.imul(h, 1664525) + 1013904223) >>> 0;
+    return h / 4294967296;
+  };
+}
 
 export function rollTierInRange(lo, hi, decay = 0.58) {
   const minT = clamp(Math.round(lo), 1, 7);
@@ -101,24 +121,25 @@ export function getDifficultyRange(modeId, difficulty) {
   return DIFFICULTY_TIER_RANGES.normal;
 }
 
-export function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, teamMult, floor, now, idx = 0, forcedTier = null) {
+export function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, teamMult, floor, now, idx = 0, forcedTier = null, detRng = null) {
+  const rnd = typeof detRng === "function" ? detRng : Math.random;
   const base = MOB_ARCHETYPES[kindKey] || MOB_ARCHETYPES.grunt;
   const tier = forcedTier != null ? clamp(forcedTier, 1, 7) : resolveMobIndividualTier(base, diffRange);
   const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[1];
-  const dist = clamp(16 + Math.random() * 24, 12, 46);
-  let pos = offsetLatLng(siteLat, siteLng, dist, Math.random() * 360);
+  const dist = clamp(16 + rnd() * 24, 12, 46);
+  let pos = offsetLatLng(siteLat, siteLng, dist, rnd() * 360);
   if (!base.isFlying && isPointInsidePcBuilding3D(pos.lat, pos.lng, 0.9)) {
     const pushed = pushOutOfPcBuildings3D(pos.lat, pos.lng, siteLat, siteLng);
     pos = { lat: pushed.lat, lng: pushed.lng };
   }
   const maxHp = Math.round(base.hp * tm.hp * teamMult);
   const maxArmor = Math.round(base.armor * tm.armor * teamMult);
-  const id = `mob_${now}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+  const id = `mob_${now}_${idx}_${Math.floor(rnd() * 46656).toString(36)}`;
   return {
     id, kind: base.kind, code: base.code, name: base.name, tier,
     appearance: generateAppearanceFromSeed(id),
     lat: pos.lat, lng: pos.lng, dispLat: pos.lat, dispLng: pos.lng, floor: floor || 1,
-    heading: Math.random() * 360, facing: Math.random() * 360,
+    heading: rnd() * 360, facing: rnd() * 360,
     hp: maxHp, maxHp, armor: maxArmor, maxArmor, dmg: Math.round(base.dmg * tm.dmg),
     speedMps: base.speedMps, range: base.range, attackMs: base.attackMs,
     riot: Boolean(base.riot), riotActive: Boolean(base.riot), preferredRange: base.preferredRange,
@@ -126,10 +147,13 @@ export function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, tea
     isLow: Boolean(base.isLow), isZigzag: Boolean(base.isZigzag),
     isSuicide: Boolean(base.isSuicide), chainBlastM: base.chainBlastM || 0,
     isStealth: Boolean(base.isStealth), isJuggernaut: Boolean(base.isJuggernaut),
+    antiArmor: Boolean(base.antiArmor), antiAir: Boolean(base.antiAir),
+    vehDmgMult: Number(base.vehDmgMult || 1), lockMs: Number(base.lockMs || 0),
+    maxTargetAltM: Number(base.maxTargetAltM || 0), faction: base.faction || "",
     nextHealAt: 0,
-    strafeDir: Math.random() < 0.5 ? 1 : -1,
-    nextStrafeAt: now + (base.isZigzag ? 1200 : 2200) + Math.random() * 1400,
-    nextAttackAt: now + 1200 + Math.random() * 1000,
+    strafeDir: rnd() < 0.5 ? 1 : -1,
+    nextStrafeAt: now + (base.isZigzag ? 1200 : 2200) + rnd() * 1400,
+    nextAttackAt: now + 1200 + rnd() * 1000,
     lastAttackAt: 0, splashM: base.splashM || 0,
     stunUntil: 0, aggroUid: "", aggroUntil: 0, isBoss: false,
   };
@@ -171,7 +195,18 @@ export function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now
   };
 }
 
-export function buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, teamCount = 1, floor = 1, now = Date.now()) {
+export function buildMilitaryReinforceMobs(siteLat, siteLng, floor = 1, now = Date.now()) {
+  const kinds = ["commando", "mil_atgm", "mil_manpads", "mil_aa_gun"];
+  return kinds.map((k, idx) => {
+    const m = createMobFromArchetype(k, siteLat, siteLng, [4, 6], 1.0, floor, now, idx);
+    m.isMilitaryGarrison = true;
+    return m;
+  });
+}
+
+export function buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, teamCount = 1, floor = 1, now = Date.now(), seedStr = "") {
+  const detRng = seedStr ? makeDetPrng(`${seedStr}_${modeId}_${difficulty}_w${wave}`) : null;
+  const rnd = detRng || Math.random;
   const diffRange = getDifficultyRange(modeId, difficulty);
   const extraMembers = Math.max(0, Math.floor(teamCount) - 1);
   const teamMult = 1 + extraMembers * 0.45;
@@ -181,11 +216,11 @@ export function buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, te
   if (modeId === "boss") {
     mobs.push(createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now));
     const guards = difficulty === "hell"
-      ? ["juggernaut", "stealth", "medic", "fpv_drone", "jammer"]
-      : (difficulty === "hard" ? ["shield", "wardog", "medic", "bomber"] : ["grunt", "drone", "wardog", "shield"]);
+      ? ["juggernaut", "mil_atgm", "mil_manpads", "stealth", "medic", "fpv_drone"]
+      : (difficulty === "hard" ? ["shield", "rpg_trooper", "manpads_guerrilla", "medic", "bomber"] : ["grunt", "rpg_trooper", "drone", "wardog", "shield"]);
     const totalGuards = guards.length + extraCount;
     for (let i = 0; i < totalGuards; i++) {
-      mobs.push(createMobFromArchetype(guards[i % guards.length], siteLat, siteLng, diffRange, teamMult, floor, now, i + 1));
+      mobs.push(createMobFromArchetype(guards[i % guards.length], siteLat, siteLng, diffRange, teamMult, floor, now, i + 1, null, detRng));
     }
     return mobs;
   }
@@ -194,12 +229,12 @@ export function buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, te
     const isHard = difficulty === "hard";
     const extRange = isHard ? DIFFICULTY_TIER_RANGES.extraction_hard : DIFFICULTY_TIER_RANGES.extraction_normal;
     const pool = isHard
-      ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando", "bomber"]
-      : ["grunt", "rusher", "drone", "wardog", "bomber", "flanker", "berserker", "medic", "shield"];
+      ? ["juggernaut", "mil_atgm", "mil_manpads", "mil_aa_gun", "stealth", "fpv_drone", "heavy_mg", "flamer", "jammer", "sniper", "commando"]
+      : ["grunt", "rusher", "rpg_trooper", "manpads_guerrilla", "drone", "wardog", "bomber", "flanker", "medic", "shield"];
     const initCount = (isHard ? 4 : 3) + extraCount;
     for (let i = 0; i < initCount; i++) {
-      const k = pool[Math.floor(Math.random() * pool.length)];
-      const mob = createMobFromArchetype(k, siteLat, siteLng, extRange, teamMult, floor, now, i);
+      const k = pool[Math.floor(rnd() * pool.length)];
+      const mob = createMobFromArchetype(k, siteLat, siteLng, extRange, teamMult, floor, now, i, null, detRng);
       mob.isExtractionMob = true;
       mobs.push(mob);
     }
@@ -207,13 +242,13 @@ export function buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, te
   }
 
   const pool = modeId === "airdrop"
-    ? (difficulty === "hard" ? ["juggernaut", "stealth", "fpv_drone", "heavy_mg", "jammer", "medic"] : ["grunt", "wardog", "bomber", "drone", "shield"])
-    : (wave === 1 ? ["grunt", "rusher", "drone", "wardog", "bomber"] : ["commando", "stealth", "fpv_drone", "shield", "jammer", "juggernaut"]);
+    ? (difficulty === "hard" ? ["juggernaut", "mil_atgm", "mil_manpads", "stealth", "fpv_drone", "heavy_mg", "medic"] : ["grunt", "rpg_trooper", "wardog", "bomber", "drone", "shield"])
+    : (wave === 1 ? ["grunt", "rusher", "rpg_trooper", "drone", "wardog", "bomber"] : ["commando", "mil_atgm", "manpads_guerrilla", "stealth", "fpv_drone", "shield", "juggernaut"]);
   const baseCount = modeId === "airdrop" ? (difficulty === "hard" ? 5 : 3) : (difficulty === "hell" ? 6 : (difficulty === "hard" ? 5 : 4));
   const count = baseCount + extraCount;
   const waveRange = wave > 1 ? [Math.min(diffRange[1], diffRange[0] + 1), diffRange[1]] : diffRange;
   for (let i = 0; i < count; i++) {
-    mobs.push(createMobFromArchetype(pool[i % pool.length], siteLat, siteLng, waveRange, teamMult, floor, now, i));
+    mobs.push(createMobFromArchetype(pool[i % pool.length], siteLat, siteLng, waveRange, teamMult, floor, now, i, null, detRng));
   }
   return mobs;
 }
@@ -597,6 +632,12 @@ export function deserializeMobs(rawList, prevList = []) {
       isJammer: Boolean(prev?.isJammer ?? arch?.isJammer),
       isFlamer: Boolean(prev?.isFlamer ?? arch?.isFlamer),
       isSuicide: Boolean(prev?.isSuicide ?? arch?.isSuicide),
+      antiArmor: Boolean(prev?.antiArmor ?? arch?.antiArmor ?? r.kind === "z_acid_crusher"),
+      antiAir: Boolean(prev?.antiAir ?? arch?.antiAir ?? r.kind === "z_bone_spitter"),
+      vehDmgMult: Number(prev?.vehDmgMult ?? arch?.vehDmgMult ?? (r.kind === "z_acid_crusher" ? 2.2 : 1)),
+      lockMs: Number(prev?.lockMs ?? arch?.lockMs ?? 0),
+      maxTargetAltM: Number(prev?.maxTargetAltM ?? arch?.maxTargetAltM ?? (r.kind === "z_bone_spitter" ? 60 : 0)),
+      faction: prev?.faction || arch?.faction || (isZombie ? "zombie" : ""),
       isZombie,
       isBloater: Boolean(prev?.isBloater || r.kind === "z_bloater"),
       lastAttackAt: prev?.lastAttackAt || 0,
