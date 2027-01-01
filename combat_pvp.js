@@ -79,8 +79,9 @@ import {
 import {
   onPcVehicleDestroyed, getActivePcVehicleWeapon, getPcVehicleWeapons,
   getPcVehiclePrimaryWeapons, getPcVehicleCoaxWeapon, isPcOccupantPenetrable,
-  computePcVehicleDynamicSpread, ensurePcVehicleMags,
+  getPcVehicleSeatMeta, computePcVehicleDynamicSpread, ensurePcVehicleMags,
 } from "./pc_controls.js?v=12.0";
+import { damageMilitaryStructuresInRadius } from "./military_zones.js?v=12.0";
 
 export const PVP_MANUAL_RESPAWN_MS = 10 * 1000;
 export const CUSTOM_ROOM_RESPAWN_MS = 5 * 1000;
@@ -644,10 +645,21 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
     if (gRed > 0) dmg = Math.max(1, Math.round(dmg * (1 - gRed)));
   }
 
-  // V12 階段二：PC 載具外甲吸收與開放／無甲車款乘員貫穿規則
+  // V12 階段二/三：PC 載具外甲吸收、開放車款乘員貫穿與暴露頂部機槍手受擊判定（Ctrl 縮艙減傷 80%）
   if (!opts.isCustomRoomOob && !opts.isToxicGas && !opts.ignoreArmor && state.platform === "pc" && state.pcVehicleKind && (state.pcVehicleHp > 0 || state.pcVehicleArmor > 0)) {
+    const seatMeta = getPcVehicleSeatMeta(state.pcVehicleKind, state.pcVehicleSeat || 1);
     const openPen = !opts.isExplosive && isPcOccupantPenetrable(state.pcVehicleKind);
-    if (openPen && state.pcVehicleKind === "motorcycle") {
+    const exposedGunner = !opts.isExplosive && seatMeta?.exposed && seatMeta?.role === "gunner";
+    if (exposedGunner) {
+      if (state.pcTurretDuck) {
+        // 縮回裝甲艙內：80% 轉由車體吸收，僅 20% 擦傷
+        const absorbed = Math.round(dmg * 0.8);
+        if ((state.pcVehicleArmor || 0) > 0) state.pcVehicleArmor = Math.max(0, state.pcVehicleArmor - absorbed);
+        else state.pcVehicleHp = Math.max(1, (state.pcVehicleHp || 1) - absorbed);
+        dmg = Math.max(1, dmg - absorbed);
+      }
+      // 未縮艙：子彈直接穿透命中暴露機槍手（防彈衣／頭盔仍生效）
+    } else if (openPen && state.pcVehicleKind === "motorcycle") {
       // 機車完全開放：子彈 100% 繞過載具外甲直接傷及騎士（防彈衣／頭盔仍生效）
     } else if (openPen && (state.pcVehicleKind === "car" || state.pcVehicleKind === "pickup")) {
       // 轎車／皮卡無防彈裝甲：75% 穿透至乘員，25% 損耗車體結構
@@ -659,7 +671,7 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
       }
       dmg = occShare;
     } else {
-      let rem = dmg;
+      let rem = Math.max(1, Math.round(dmg * Number(opts.vehDmgMult || 1)));
       if ((state.pcVehicleArmor || 0) > 0) {
         const absA = Math.min(state.pcVehicleArmor, rem);
         state.pcVehicleArmor -= absA;
@@ -1598,7 +1610,8 @@ function executePcVehicleShot(vw, isCoax, now) {
           state.pcRicochetHintUntil = now + 950;
           state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: "#e2e8f0", label: "跳彈", skipLine: true, endMs: now + 260 });
         } else {
-          const platMult = bestHit.raw.platform !== "pc" ? 0.70 : 1.0; // PC 對手機 -30%
+          const applyPcNerf = !(inCustomRoom && isCustomRoomItemBanned(state, "no_pc_nerf"));
+          const platMult = (bestHit.raw.platform !== "pc" && applyPcNerf) ? 0.70 : 1.0; // PC 對手機 -30%（自訂房可取消）
           const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT * platMult));
           playTone("hit_enemy");
           state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: "#ff4d5e", label: `-${pvpDmg}`, skipLine: true, endMs: now + 230 });
@@ -1619,9 +1632,39 @@ function executePcVehicleShot(vw, isCoax, now) {
   deps.requestHudUpdate();
 }
 
+function grantMilitarySabotageReward(rw) {
+  if (!rw || state.devTestMode) return;
+  const coins = Math.max(0, Math.round(Number(rw.coins || 0)));
+  if (coins > 0) state.coins = (state.coins || 0) + coins;
+  if (rw.partsT3 > 0) {
+    if (!state.parts) state.parts = { t1: 0, t2: 0, t3: 0, t4: 0 };
+    state.parts.t3 = (state.parts.t3 || 0) + rw.partsT3;
+  }
+  if (rw.partsT4 > 0) {
+    if (!state.parts) state.parts = { t1: 0, t2: 0, t3: 0, t4: 0 };
+    state.parts.t4 = (state.parts.t4 || 0) + rw.partsT4;
+  }
+  if (rw.ammoAutocannon > 0) {
+    if (!state.ammoReserve) state.ammoReserve = {};
+    state.ammoReserve.autocannon = (state.ammoReserve.autocannon || 0) + rw.ammoAutocannon;
+  }
+  if (rw.rockets > 0) {
+    state.rockets = (state.rockets || 0) + rw.rockets;
+  }
+  captureAcLedger();
+  playTone("loot");
+  deps.showToast?.(`${rw.label}！獲得 +${coins} 幣與戰術彈藥補給（軍事設施零榮譽積分）`, 2800);
+  deps.updateHudDom?.();
+}
+
 function firePcVehicleWeapon(now) {
   finishReloadIfReady(now);
   if (now < (state.pcVehicleFireCdUntil || 0) || now < (state.pcVehicleReloadUntil || 0)) return;
+  if (state.pcTurretDuck) {
+    deps.showToast?.("縮艙掩蔽中無法開火，放開 Ctrl 即可探頭射擊", 1400);
+    state.firing = false;
+    return;
+  }
   const vw = getActivePcVehicleWeapon(state);
   if (!vw) { state.firing = false; return; }
   executePcVehicleShot(vw, false, now);
@@ -1659,10 +1702,36 @@ export function fireOneShot() {
     return;
   }
 
-  // V12：PC 駕駛載具時直接由載具武裝系統開火
+  // §3.5 搭乘隊友民用載具乘客時，車速 > 40 km/h 禁止從車窗探身開火
+  if (state.platform === "pc" && state.pcPassengerDriverUid) {
+    const drv = state.enemies?.get?.(state.pcPassengerDriverUid);
+    const drvKind = drv?.pcVehicleKind || "";
+    const seatMeta = getPcVehicleSeatMeta(drvKind, state.pcPassengerSeat || 2);
+    if (!seatMeta?.allowHandWeapon) {
+      deps.showToast("此乘員座位封閉於車艙內，無法使用隨身武器", 1500);
+      state.firing = false;
+      return;
+    }
+    if ((drvKind === "car" || drvKind === "motorcycle") && Number(state.speedKmh || 0) > 40) {
+      deps.showToast("民用載具時速超過 40 km/h 無法穩定探窗射擊！", 1600);
+      state.firing = false;
+      return;
+    }
+  }
+
+  // V12：PC 駕駛載具時直接由載具武裝系統開火（民用車乘客位允許低速 <=40 km/h 使用隨身武器）
   if (state.platform === "pc" && state.pcVehicleKind) {
-    firePcVehicleWeapon(now);
-    return;
+    const sMeta = getPcVehicleSeatMeta(state.pcVehicleKind, state.pcVehicleSeat || 1);
+    if (sMeta?.allowHandWeapon) {
+      if ((state.pcVehicleKind === "car" || state.pcVehicleKind === "motorcycle") && Number(state.speedKmh || 0) > 40) {
+        deps.showToast("民用載具時速超過 40 km/h 無法穩定探窗射擊！", 1600);
+        state.firing = false;
+        return;
+      }
+    } else {
+      firePcVehicleWeapon(now);
+      return;
+    }
   }
 
   const w = getCurrentWeapon();
@@ -2036,8 +2105,9 @@ export function fireOneShot() {
       if (!isSameIndoorCqbPlane(bestHit.raw.inIndoorCqb)) { blockedWallTip = true; continue; }
       if (state.platform === "pc" && bestHit.raw.inIndoorCqb) { blockedWallTip = true; continue; }
       let platMult = 1.0;
-      if (state.platform === "pc" && bestHit.raw.platform !== "pc") {
-        platMult *= 0.70; // V12-C：PC 端對手機實境玩家傷害 -30%
+      const applyPcNerf = !(inCustomRoom && isCustomRoomItemBanned(state, "no_pc_nerf"));
+      if (state.platform === "pc" && bestHit.raw.platform !== "pc" && applyPcNerf) {
+        platMult *= 0.70; // V12-C：PC 端對手機實境玩家傷害 -30%（自訂房可關閉）
       } else if (state.platform !== "pc" && bestHit.raw.platform === "pc" && bestHit.raw.pcVehicleKind) {
         if (apBoost > 1 || isHeavyWeapon(w) || isLauncherWeapon(w)) platMult *= 1.30; // 手機反裝甲對 PC 載具 +30%
       }
@@ -2339,6 +2409,9 @@ export function stepProjectiles(now) {
       const destType = isTankShell ? "tank_shell" : (rk.isGl ? "gl" : "rocket");
       const rDest = damageDestructiblesInRadius3D(rk.lat, rk.lng, Math.max(5.5, blastR * 0.75), baseRkDmg, destType, shotHeading);
       if (rDest?.treesFelled > 0) playTone("tree_fall");
+      if (!inCustomRoom) {
+        damageMilitaryStructuresInRadius(rk.lat, rk.lng, Math.max(5.5, blastR * 0.8), baseRkDmg, destType, grantMilitarySabotageReward);
+      }
     }
 
     if (!inCustomRoom) {
@@ -2369,6 +2442,7 @@ export function stepProjectiles(now) {
       });
     }
     if (inCustomRoom || (!state.shieldOn && !isNpcSafeModeActive() && !isSelfInRandomZombie())) {
+      const applyPcNerf = !(inCustomRoom && isCustomRoomItemBanned(state, "no_pc_nerf"));
       state.enemies.forEach((e, uid) => {
         if (!e || (e.deadUntil || 0) > now) return;
         if (!isSameCustomRoomPlane(state, e)) return;
@@ -2380,7 +2454,7 @@ export function stepProjectiles(now) {
         if (isWallBlockedBetweenCoords(rk.lat, rk.lng, eLat, eLng, rkIndoor, Boolean(e.inIndoorCqb), rkFloor, e.floor ?? 1)) return;
         if (state.platform === "pc" && e.inIndoorCqb) return;
         let dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, eLat, eLng), blastR, mobMax, 24);
-        if (state.platform === "pc" && e.platform !== "pc") dmg = Math.max(1, Math.round(dmg * 0.70));
+        if (state.platform === "pc" && e.platform !== "pc" && applyPcNerf) dmg = Math.max(1, Math.round(dmg * 0.70));
         else if (state.platform !== "pc" && e.platform === "pc" && e.pcVehicleKind) dmg = Math.round(dmg * 1.30);
         if (dmg > 0) {
           if (!inCustomRoom) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
@@ -2516,6 +2590,8 @@ export function stepFieldMobsAi(now, dt) {
   const isIndoor = state.aiMode === "indoor";
   const myFloor = getSelfFloor();
   const aliveTargets = [{ uid: state.uid, lat: state.lat, lng: state.lng, floor: myFloor }];
+  const playerAltM = Math.max(0, Number(state.altitudeM || 0));
+  const playerAirborne = state.pcVehicleKind === "heli" && playerAltM >= 6;
 
   for (const mob of state.dungeonEnemies) {
     if (!mob || mob.hp <= 0 || mob.isNest || now < (mob.stunUntil || 0)) continue;
@@ -2523,16 +2599,37 @@ export function stepFieldMobsAi(now, dt) {
     if (!picked) continue;
     stepMobMovement(mob, picked.target, picked.dist, null, now, dt, { isIndoor });
     if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== myFloor) continue;
+    if (playerAirborne && (!mob.antiAir || playerAltM > (mob.maxTargetAltM || 65))) continue;
     if (now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
-      if (state.platform === "pc" && !isIndoor && !mob.isFlying) {
-        const myEyeAlt = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55);
+      if (state.platform === "pc" && !isIndoor && !mob.isFlying && !mob.antiAir) {
+        const myEyeAlt = playerAltM + (state.pcVehicleKind ? 1.85 : 1.55);
         if (isLineOfSightBlockedByBuilding3D(mob.lat, mob.lng, 1.35, state.lat, state.lng, myEyeAlt)) continue;
+      }
+      // §3.4 防空／反裝甲飛彈鎖定預警
+      if (mob.lockMs > 0 && (playerAirborne || (mob.antiArmor && state.pcVehicleKind))) {
+        if (!mob._lockReadyAt) {
+          mob._lockReadyAt = now + mob.lockMs;
+          state.aaLockWarnUntil = Math.max(state.aaLockWarnUntil || 0, mob._lockReadyAt);
+          state.aaLockSource = mob.name || "敵方飛彈鎖定";
+          playTone("hit");
+          continue;
+        }
+        if (now < mob._lockReadyAt) {
+          state.aaLockWarnUntil = Math.max(state.aaLockWarnUntil || 0, mob._lockReadyAt);
+          state.aaLockSource = mob.name || "敵方飛彈鎖定";
+          continue;
+        }
+        mob._lockReadyAt = 0;
       }
       mob.nextAttackAt = now + (mob.attackMs || 1500);
       mob.lastAttackAt = now;
       playEnemyAttackSfx(mob, now);
       if (Math.random() <= calcMobHitChance(mob, picked.dist)) {
-        applyPlayerDamage(mob.dmg || 9, mob.name || "遭遇戰敵軍", resolveMobHitZone(mob), { isPve: true });
+        applyPlayerDamage(mob.dmg || 9, mob.name || "遭遇戰敵軍", resolveMobHitZone(mob), {
+          isPve: true,
+          isExplosive: Boolean(mob.splashM > 0 || mob.antiAir && mob.lockMs > 0),
+          vehDmgMult: Number(mob.vehDmgMult || 1),
+        });
       }
     }
   }
@@ -2590,6 +2687,8 @@ export function stepDungeonAi(now, dt) {
   }
 
   const aliveTargets = [{ uid: state.uid, lat: state.lat, lng: state.lng, floor: activeFloor }];
+  const playerAltM = Math.max(0, Number(state.altitudeM || 0));
+  const playerAirborne = state.pcVehicleKind === "heli" && playerAltM >= 6;
   let bossCharging = false;
   for (const mob of aliveMobs) {
     if (mob.isNest || now < (mob.stunUntil || 0)) continue;
@@ -2602,12 +2701,13 @@ export function stepDungeonAi(now, dt) {
     stepMobMovement(mob, picked.target, picked.dist, dg.site, now, dt, { isIndoor });
 
     if (isIndoor && Math.round(Number(mob.floor ?? 1)) !== activeFloor) continue;
+    if (playerAirborne && (!mob.antiAir || playerAltM > (mob.maxTargetAltM || 65))) continue;
 
     const pcMobBlocked = Boolean(
-      state.platform === "pc" && !isIndoor && !mob.isFlying
+      state.platform === "pc" && !isIndoor && !mob.isFlying && !mob.antiAir
       && isLineOfSightBlockedByBuilding3D(
         mob.lat, mob.lng, 1.35,
-        state.lat, state.lng, Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55)
+        state.lat, state.lng, playerAltM + (state.pcVehicleKind ? 1.85 : 1.55)
       )
     );
 
@@ -2626,6 +2726,21 @@ export function stepDungeonAi(now, dt) {
       else if (!pcMobBlocked && now >= (mob.nextUltAt || 0) && picked.dist <= (mob.range || 55)) { mob.chargeEndAt = now + 2200; bossCharging = true; }
     }
     if (!pcMobBlocked && !mob.chargeEndAt && now >= (mob.nextAttackAt || 0) && picked.dist <= (mob.range || 45)) {
+      if (mob.lockMs > 0 && (playerAirborne || (mob.antiArmor && state.pcVehicleKind))) {
+        if (!mob._lockReadyAt) {
+          mob._lockReadyAt = now + mob.lockMs;
+          state.aaLockWarnUntil = Math.max(state.aaLockWarnUntil || 0, mob._lockReadyAt);
+          state.aaLockSource = mob.name || "敵方飛彈鎖定";
+          playTone("hit");
+          continue;
+        }
+        if (now < mob._lockReadyAt) {
+          state.aaLockWarnUntil = Math.max(state.aaLockWarnUntil || 0, mob._lockReadyAt);
+          state.aaLockSource = mob.name || "敵方飛彈鎖定";
+          continue;
+        }
+        mob._lockReadyAt = 0;
+      }
       mob.nextAttackAt = now + (mob.attackMs || 1500);
       mob.lastAttackAt = now;
       playEnemyAttackSfx(mob, now);
@@ -2634,7 +2749,10 @@ export function stepDungeonAi(now, dt) {
         applyPlayerDamage(
           mob.dmg || 10, mob.name,
           resolveMobHitZone(mob),
-          { isExplosive: mob.kind === "flamer" || mob.kind === "grenadier" }
+          {
+            isExplosive: Boolean(mob.kind === "flamer" || mob.kind === "grenadier" || mob.splashM > 0 || (mob.antiAir && mob.lockMs > 0)),
+            vehDmgMult: Number(mob.vehDmgMult || 1),
+          }
         );
       }
     }
@@ -2698,6 +2816,9 @@ export async function syncSelf(force = false, fastFire = false) {
         lng: Number(state.lng.toFixed(6)),
         heading: headingInt,
         lean: leanInt,
+        stance: String(state.stance || (state.isCrouching ? "crouch" : "normal")).slice(0, 12),
+        pcPassengerDriverUid: String(state.pcPassengerDriverUid || "").slice(0, 48),
+        pcPassengerSeat: Math.round(Number(state.pcPassengerSeat || 0)),
         floor: effectiveFloor,
         hp: Math.round(state.hp),
         armorHp: Math.round(state.armorHp),
@@ -2759,6 +2880,9 @@ export async function syncSelf(force = false, fastFire = false) {
   const altitudeMVal = Number(clamp(Number(state.altitudeM || 0), -12, 80).toFixed(1));
   const headingVal = ((Math.round(Number(state.heading || 0)) % 360) + 360) % 360;
   const leanVal = Math.round(clamp(Number(state.lean || 0), -1, 1));
+  const stanceVal = String(state.stance || (state.isCrouching ? "crouch" : "normal")).slice(0, 12);
+  const pcPassengerDriverUidVal = String(state.pcPassengerDriverUid || "").slice(0, 48);
+  const pcPassengerSeatVal = Math.round(Number(state.pcPassengerSeat || 0));
   const pcVehicleKindVal = String(state.pcVehicleKind || "").slice(0, 16);
   const ownedPcVehiclesVal = Array.isArray(state.ownedPcVehicles) ? state.ownedPcVehicles.slice(0, 12) : [];
 
@@ -2784,6 +2908,7 @@ export async function syncSelf(force = false, fastFire = false) {
           isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
           online: state.inGame, spectating,
           platform: platformVal, altitudeM: altitudeMVal, pcVehicleKind: pcVehicleKindVal,
+          stance: stanceVal, pcPassengerDriverUid: pcPassengerDriverUidVal, pcPassengerSeat: pcPassengerSeatVal,
           lat: Number(state.lat.toFixed(6)), lng: Number(state.lng.toFixed(6)), accuracy: Math.round(state.accuracy),
           geoCell, countryCode, countryName, continent,
           groundElev: groundElevVal, heading: headingVal, lean: leanVal, floor: effectiveFloor,
@@ -2819,6 +2944,7 @@ export async function syncSelf(force = false, fastFire = false) {
           isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
           online: state.inGame, spectating,
           platform: platformVal, altitudeM: altitudeMVal, pcVehicleKind: pcVehicleKindVal,
+          stance: stanceVal, pcPassengerDriverUid: pcPassengerDriverUidVal, pcPassengerSeat: pcPassengerSeatVal,
           ownedPcVehicles: ownedPcVehiclesVal,
           ...(platformVal === "pc" && state.hp > 0 && now >= (state.deadUntil || 0) && !state.manualRevivePending
             ? { pcLastLat: Number(state.lat.toFixed(6)), pcLastLng: Number(state.lng.toFixed(6)) }
