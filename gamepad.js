@@ -87,7 +87,52 @@ let deps = {
   onExitDungeon: null,  // Switch 左手 - 鍵退出目前副本或快速戰鬥
   onExitVr: null,       // 保留欄位維持外部相容，已取消手把退出 VR 綁定
   onStatusChanged: null,
+  // 階段二 PC 操控模式擴充回呼（手機模式零觸發）
+  onToggleLean: null,
+  onJumpPress: null,
+  onCycleVehicleWeapon: null,
+  onVehicleSeatDelta: null,
+  onToggleVehicleCam: null,
+  onToggleVehicleOptics: null,
+  onCoaxFirePress: null,
+  onCoaxFireHold: null,
+  onCoaxFireRelease: null,
+  onExitVehicle: null,
 };
+
+export const GAMEPAD_MODE_KEY = "ar_gamepad_mode_v12";
+
+export function getGamepadControlMode(state) {
+  const st = state || deps.getState?.();
+  try {
+    const saved = localStorage.getItem(GAMEPAD_MODE_KEY);
+    if (saved === "pc" || saved === "mobile") {
+      if (st) st.gamepadMode = saved;
+      return saved;
+    }
+  } catch (_) {}
+  if (st?.gamepadMode === "pc" || st?.gamepadMode === "mobile") return st.gamepadMode;
+  return st?.platform === "pc" ? "pc" : "mobile";
+}
+
+export function setGamepadControlMode(mode, state) {
+  const valid = mode === "pc" ? "pc" : "mobile";
+  try { localStorage.setItem(GAMEPAD_MODE_KEY, valid); } catch (_) {}
+  const st = state || deps.getState?.();
+  if (st) {
+    st.gamepadMode = valid;
+    // 切換模式時清除殘留輸入，確保兩條管線互不干擾
+    st._gpMoveX = 0;
+    st._gpMoveY = 0;
+    st._gpSprint = false;
+    st._gpDive = false;
+    st._gpSurface = false;
+    st._gpHandbrake = false;
+  }
+  const sel = document.getElementById("sel-gamepad-mode");
+  if (sel && sel.value !== valid) sel.value = valid;
+  return valid;
+}
 
 const padRuntime = {
   initialized: false,
@@ -98,7 +143,11 @@ const padRuntime = {
   isMiniPad: false,
   prevButtons: new Array(18).fill(false),
   fireHeld: false,
+  coaxHeld: false,
   riotHeld: false,
+  pcSprintToggle: false,
+  pcXDownAt: 0,
+  pcXExitFired: false,
 
   // 長壓輪盤狀態
   lbDownAt: 0,
@@ -802,6 +851,220 @@ export function stepGamepad(state, dt = 0.016, now = Date.now()) {
     return;
   }
 
+  // ── 嚴格分支：PC 電腦操控模式 vs. 手機 AR 操控模式（絕不更動手機頭手分離瞄準） ──
+  if (getGamepadControlMode(state) === "pc") {
+    const inVeh = Boolean(state.pcVehicleKind);
+    const inWater = Boolean(state.swimming || state.underwater);
+
+    if (inVeh) {
+      // ── PC 手把載具模式（自動切換） ──
+      // 左搖桿：油門／煞車／轉向（直升機前後左右飛）
+      state._gpMoveX = leftX;
+      state._gpMoveY = -leftY; // 推上為前進 (+1)
+      state._gpSprint = false;
+      state._gpHandbrake = Boolean(btns[0]); // A 手煞車 / 直升機爬升
+      state._gpDive = Boolean(btns[11]);     // R3 頂部機槍縮艙 / 直升機下降
+      state._gpSurface = Boolean(btns[0]);   // A 直升機爬升
+      state.pcTurretDuck = Boolean(btns[11] && state.pcVehicleSeat === 2);
+
+      // 右搖桿：砲塔／機頭瞄準
+      const zoomScale = (state.pcVehicleZoom || 1) > 1 ? (1 / Math.sqrt(state.pcVehicleZoom)) : 1;
+      if (rightX !== 0) state.heading = normDeg((state.heading || 0) + rightX * safeDt * 125 * zoomScale);
+      if (rightY !== 0) state.pitch = clamp((state.pitch || 0) - rightY * safeDt * 85 * zoomScale, -75, 75);
+
+      // RT (7)：主武器開火
+      const rtDown = Boolean(btns[7]);
+      if (rtDown && !padRuntime.fireHeld) {
+        padRuntime.fireHeld = true;
+        deps.onFirePress?.();
+      } else if (rtDown && padRuntime.fireHeld) {
+        deps.onFireHold?.();
+      } else if (!rtDown && padRuntime.fireHeld) {
+        padRuntime.fireHeld = false;
+        deps.onFireRelease?.();
+      }
+
+      // RB (5)：同軸機槍獨立開火（支援與 RT 同時齊射）
+      const rbDown = Boolean(btns[5]);
+      if (rbDown && !padRuntime.coaxHeld) {
+        padRuntime.coaxHeld = true;
+        deps.onCoaxFirePress?.();
+      } else if (rbDown && padRuntime.coaxHeld) {
+        deps.onCoaxFireHold?.();
+      } else if (!rbDown && padRuntime.coaxHeld) {
+        padRuntime.coaxHeld = false;
+        deps.onCoaxFireRelease?.();
+      }
+
+      // LT (6)：載具光學瞄準鏡（對應 Z）
+      if (justPressed(6)) deps.onToggleVehicleOptics?.();
+
+      // 短按 LB (4) 切換主武器；長壓 LB 開啟戰術補給輪盤（車內可用）
+      if (justPressed(4)) padRuntime.lbDownAt = now;
+      if (btns[4] && padRuntime.lbDownAt > 0 && !padRuntime.activeWheel && now - padRuntime.lbDownAt >= WHEEL_HOLD_MS) {
+        openWheel("supply", state);
+      }
+      if (justReleased(4)) {
+        if (padRuntime.activeWheel === "supply") closeWheelDom();
+        else if (padRuntime.lbDownAt > 0) deps.onCycleVehicleWeapon?.(1);
+        padRuntime.lbDownAt = 0;
+      }
+
+      if (padRuntime.activeWheel) {
+        const lMag = Math.hypot(leftX, leftY);
+        const rMag = Math.hypot(rightX, rightY);
+        if (rMag > lMag) updateWheelSelection(rightX, rightY);
+        else updateWheelSelection(leftX, leftY);
+        if (justPressed(10) || justPressed(11)) confirmWheelSelection();
+        padRuntime.prevButtons = btns;
+        return;
+      }
+
+      // Y (3)：切換座艙／第三人稱視角
+      if (justPressed(3)) deps.onToggleVehicleCam?.();
+
+      // X (2)：短按裝填，長按 (>= 550ms) 下車
+      if (justPressed(2)) {
+        padRuntime.pcXDownAt = now;
+        padRuntime.pcXExitFired = false;
+      }
+      if (btns[2] && padRuntime.pcXDownAt > 0 && !padRuntime.pcXExitFired && now - padRuntime.pcXDownAt >= 550) {
+        padRuntime.pcXExitFired = true;
+        deps.onExitVehicle?.();
+      }
+      if (justReleased(2)) {
+        if (!padRuntime.pcXExitFired && padRuntime.pcXDownAt > 0) deps.onReload?.();
+        padRuntime.pcXDownAt = 0;
+        padRuntime.pcXExitFired = false;
+      }
+
+      // 十字鍵左／右：切換 1～6 號座位（觸發換位讀條）；上開 3×3 快捷列；下開商店
+      if (justPressed(14)) deps.onVehicleSeatDelta?.(-1);
+      if (justPressed(15)) deps.onVehicleSeatDelta?.(1);
+      if (justPressed(12)) openHudBar();
+      if (justPressed(13)) deps.onOpenShop?.();
+
+      padRuntime.prevButtons = btns;
+      return;
+    }
+
+    // ── PC 手把徒步／水中模式（嚴禁觸碰手機頭手分離 aimSplitEnabled / aimOffsetX） ──
+    if (padRuntime.coaxHeld) { padRuntime.coaxHeld = false; deps.onCoaxFireRelease?.(); }
+
+    // 1) 長壓 LB (4) 戰術補給輪盤；短按 LB 快速補血
+    if (justPressed(4)) padRuntime.lbDownAt = now;
+    if (btns[4] && padRuntime.lbDownAt > 0 && !padRuntime.activeWheel && now - padRuntime.lbDownAt >= WHEEL_HOLD_MS) {
+      openWheel("supply", state);
+    }
+    if (justReleased(4)) {
+      if (padRuntime.activeWheel === "supply") closeWheelDom();
+      else if (padRuntime.lbDownAt > 0) deps.onUseSupply?.("med");
+      padRuntime.lbDownAt = 0;
+    }
+
+    // 2) 長壓 B (1) 投擲物輪盤（水中自動阻擋）；水中按住 B 亦可輔助下潛
+    if (inWater) {
+      if (padRuntime.activeWheel === "throw") closeWheelDom();
+      padRuntime.bDownAt = 0;
+    } else {
+      if (justPressed(1)) padRuntime.bDownAt = now;
+      if (btns[1] && padRuntime.bDownAt > 0 && !padRuntime.activeWheel && now - padRuntime.bDownAt >= WHEEL_HOLD_MS) {
+        openWheel("throw", state);
+      }
+      if (justReleased(1)) {
+        if (padRuntime.activeWheel === "throw") closeWheelDom();
+        else if (padRuntime.bDownAt > 0) {
+          if (state.heldThrowable) deps.onCancelThrowable?.();
+          else deps.onEquipThrowable?.(state.lastThrowableType || "flash");
+        }
+        padRuntime.bDownAt = 0;
+      }
+    }
+
+    if (padRuntime.activeWheel) {
+      const lMag = Math.hypot(leftX, leftY);
+      const rMag = Math.hypot(rightX, rightY);
+      if (rMag > lMag) updateWheelSelection(rightX, rightY);
+      else updateWheelSelection(leftX, leftY);
+      if (justPressed(10) || justPressed(11)) confirmWheelSelection();
+      padRuntime.prevButtons = btns;
+      return;
+    }
+
+    // 左搖桿移動；L3 (10) 衝刺／水中快泳（按住 LT 開鏡時改為左側身）
+    state._gpMoveX = leftX;
+    state._gpMoveY = -leftY;
+    const ltDown = Boolean(btns[6]);
+    const isAimingPc = Boolean(ltDown || (state.scopeIdx || 0) > 0 || state.ironSightActive);
+
+    if (ltDown && !inWater) {
+      if (justPressed(10)) deps.onToggleLean?.(-1);
+      if (justPressed(11)) deps.onToggleLean?.(1);
+    } else {
+      if (justPressed(10)) padRuntime.pcSprintToggle = !padRuntime.pcSprintToggle;
+      if (Math.hypot(leftX, leftY) < 0.2) padRuntime.pcSprintToggle = false;
+      if (inWater) {
+        state._gpDive = Boolean(btns[11] || btns[1]); // R3 或 B 水中下潛
+      } else if (justPressed(11)) {
+        state.isCrouching = !state.isCrouching;
+      }
+    }
+    state._gpSprint = Boolean((btns[10] && !ltDown) || padRuntime.pcSprintToggle);
+    state._gpSurface = Boolean(inWater && btns[0]);
+    state._gpHandbrake = false;
+
+    // 右搖桿 360° 轉向與上下俯仰
+    const lookSpeed = isAimingPc ? 62 : 135;
+    const pitchSpeed = isAimingPc ? 44 : 92;
+    if (rightX !== 0) state.heading = normDeg((state.heading || 0) + rightX * safeDt * lookSpeed);
+    if (rightY !== 0) state.pitch = clamp((state.pitch || 0) - rightY * safeDt * pitchSpeed, -75, 75);
+
+    // RT (7) 開火、LT (6) 開鏡切換
+    const rtDown = Boolean(btns[7]);
+    if (rtDown && !padRuntime.fireHeld) {
+      padRuntime.fireHeld = true;
+      deps.onFirePress?.();
+    } else if (rtDown && padRuntime.fireHeld) {
+      deps.onFireHold?.();
+    } else if (!rtDown && padRuntime.fireHeld) {
+      padRuntime.fireHeld = false;
+      deps.onFireRelease?.();
+    }
+    if (justPressed(6)) deps.onCycleScope?.();
+
+    // RB (5) 舉防爆盾（無盾則快丟手榴彈）
+    const rbDown = Boolean(btns[5]);
+    if (!inWater && (state.hasRiotShield || state.devTestMode)) {
+      if (rbDown && !padRuntime.riotHeld) {
+        padRuntime.riotHeld = true;
+        deps.onRiotHoldStart?.();
+      } else if (!rbDown && padRuntime.riotHeld) {
+        padRuntime.riotHeld = false;
+        deps.onRiotHoldEnd?.();
+      }
+    } else if (justPressed(5) && !inWater) {
+      deps.onQuickFrag?.();
+    }
+
+    // X (2) 換彈、Y (3) 換槍、A (0) 跳躍／互動上車／水中上浮
+    if (justPressed(2)) deps.onReload?.();
+    if (justPressed(3)) deps.onCycleWeapon?.();
+    if (justPressed(0) && !inWater) {
+      const interacted = deps.onInteract?.();
+      if (!interacted) deps.onJumpPress?.();
+    }
+
+    // 十字鍵維持既有介面：右包包、左地圖、上 3×3 快捷列、下商店
+    if (justPressed(15)) deps.onOpenBag?.();
+    if (justPressed(14)) deps.onToggleMap?.();
+    if (justPressed(12)) openHudBar();
+    if (justPressed(13)) deps.onOpenShop?.();
+
+    padRuntime.prevButtons = btns;
+    return;
+  }
+
+  // ── 手機 AR 操控模式（100% 維持既有行為不受影響） ──
   // ── 1) 長壓 LB (4) 戰術用品輪盤（按 L3/R3 執行，放開取消）／短按 LB 快速補血 ──
   if (justPressed(4)) {
     padRuntime.lbDownAt = now;
