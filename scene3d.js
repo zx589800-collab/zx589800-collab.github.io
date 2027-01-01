@@ -242,6 +242,37 @@ export function getScene3D() {
   return engine;
 }
 
+// ── 強制重置 3D 曝光、霧氣、背景、燈光與相機有限值（杜絕 NaN／白畫面／水下霧氣殘留）──
+export function resetScene3DVisualState() {
+  if (!engine.ready) return;
+  if (engine.renderer) {
+    engine.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    engine.renderer.toneMappingExposure = 1.08;
+    engine.renderer.setClearColor(0x000000, 0);
+  }
+  if (engine.worldScene) {
+    engine.worldScene.fog = null;
+    engine.worldScene.background = null;
+  }
+  if (engine.worldKeyLight) {
+    engine.worldKeyLight.intensity = 1.25;
+  }
+  if (engine.worldHemiLight) {
+    engine.worldHemiLight.intensity = 1.15;
+  }
+  if (engine.worldCamera) {
+    const p = engine.worldCamera.position;
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) {
+      p.set(0, 0, 0);
+    }
+    const r = engine.worldCamera.rotation;
+    if (!Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z)) {
+      r.set(0, 0, 0, "YXZ");
+    }
+    engine.worldCamera.updateMatrixWorld(true);
+  }
+}
+
 export function getWorldCameraFovDeg() {
   return { fovH: engine.curFovH, fovV: engine.curFovV };
 }
