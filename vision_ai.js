@@ -15,6 +15,8 @@ import { getStepTelemetry } from "./sensors.js?v=11.5";
 import { pxIconHtml } from "./pixel_icons.js?v=11.5";
 
 const BIN_NAMES_ZH = ["黑", "灰", "白", "紅", "橘", "黃", "綠", "青", "藍", "紫", "粉", "棕"];
+const BIN_CSS_COLORS = ["#111827", "#6b7280", "#f8fafc", "#ef4444", "#f97316", "#eab308", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899", "#854d0e"];
+const CLOTHING_SIG_STORAGE_KEY = "ar_clothing_sig_v12";
 const ACC_ZONE_LABELS = {
   none: "不使用配件識別",
   arm: "臂章／袖帶",
@@ -22,6 +24,39 @@ const ACC_ZONE_LABELS = {
   chest: "胸章／背心",
 };
 const COVER_USER_OFF_KEY = "ar_cover_user_off_v11";
+
+function persistClothingSigLocal(sig) {
+  try {
+    if (sig && typeof sig === "object") {
+      localStorage.setItem(CLOTHING_SIG_STORAGE_KEY, JSON.stringify(sig));
+    } else {
+      localStorage.removeItem(CLOTHING_SIG_STORAGE_KEY);
+    }
+  } catch (_) {}
+}
+
+function topBinCssColor(hist) {
+  if (!Array.isArray(hist) || hist.length === 0) return "";
+  let bestIdx = -1;
+  let bestVal = 0;
+  for (let i = 0; i < Math.min(hist.length, BIN_CSS_COLORS.length); i++) {
+    const v = Number(hist[i]) || 0;
+    if (v > bestVal) { bestVal = v; bestIdx = i; }
+  }
+  return bestIdx >= 0 && bestVal > 0.04 ? BIN_CSS_COLORS[bestIdx] : "";
+}
+
+function buildClothingSwatchDotsHtml(sig) {
+  if (!sig || typeof sig !== "object") return "";
+  const dots = [];
+  const uCol = topBinCssColor(sig.u);
+  const lCol = topBinCssColor(sig.l);
+  const aCol = topBinCssColor(sig.acc);
+  if (uCol) dots.push(`<span class="cloth-swatch-dot" title="上衣主色" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${uCol};border:1px solid rgba(255,255,255,0.65);vertical-align:middle;margin-right:3px;"></span>`);
+  if (lCol) dots.push(`<span class="cloth-swatch-dot" title="下身主色" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${lCol};border:1px solid rgba(255,255,255,0.65);vertical-align:middle;margin-right:3px;"></span>`);
+  if (aCol) dots.push(`<span class="cloth-swatch-dot" title="配件主色" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${aCol};border:1px solid #fde047;vertical-align:middle;margin-right:3px;"></span>`);
+  return dots.join("");
+}
 
 export const FLOOR_COMBAT_LOCK_MS = 30 * 1000;
 export const MANUAL_FLOOR_COOLDOWN_MS = 10 * 60 * 1000;
@@ -123,11 +158,22 @@ const stairFsm = {
   landingEnteredAt: 0,
 };
 
-// ── 360° 掃描狀態（掃滿鎖定整圈多數決，避免最後一幀翻盤） ──
+// ── 360° 掃描狀態（36 扇區多源轉向追蹤：角速度陀螺儀＋方向感測＋64x36 光流備援） ──
 let spaceScan = {
   active: false,
   accumDeg: 0,
   lastHeading: null,
+  virtualHeading: 0,
+  sectors: new Uint8Array(36),
+  sensorDeg: 0,
+  flowDeg: 0,
+  sourceLabel: "等待轉動",
+  lastMotionTs: 0,
+  lastMotionUpdateAt: 0,
+  lastOrientUpdateAt: 0,
+  lastRawAlpha: null,
+  lastFlowSampleAt: 0,
+  flowPrevCols: null,
   startedAt: 0,
   startLat: null,
   startLng: null,
@@ -139,6 +185,12 @@ let spaceScan = {
   completed: false,
   lockedSuggestion: null,
 };
+
+let scanFlowCanvas = null;
+let scanFlowCtx = null;
+let scanMotionHandler = null;
+let scanOrientHandler = null;
+let scanOrientAbsHandler = null;
 
 let lastDynamicEnvCheckMs = 0;
 let dynamicEnvStreakMode = "";
@@ -1056,12 +1108,197 @@ export function detectEnvironmentSuggestion(forceCamSample = false) {
   return state.aiEnvSuggestion;
 }
 
-// ── 360° 旋轉掃描、門框 55° 去重、樓梯轉接口紀錄與掃完多數決鎖定 ──
+// ── 360° 多源旋轉掃描（陀螺儀角速度＋方向感測 36 扇區＋64x36 鏡頭光流備援＋手動標記入口） ──
+function detachSpaceScanListeners() {
+  if (scanMotionHandler) {
+    window.removeEventListener("devicemotion", scanMotionHandler);
+    scanMotionHandler = null;
+  }
+  if (scanOrientHandler) {
+    window.removeEventListener("deviceorientation", scanOrientHandler, true);
+    scanOrientHandler = null;
+  }
+  if (scanOrientAbsHandler) {
+    window.removeEventListener("deviceorientationabsolute", scanOrientAbsHandler, true);
+    scanOrientAbsHandler = null;
+  }
+}
+
+function advanceSpaceScanAngle(signedDeltaDeg, srcLabel, isFlow = false) {
+  if (!spaceScan.active || spaceScan.completed) return;
+  const absDelta = Math.abs(signedDeltaDeg);
+  if (!Number.isFinite(absDelta) || absDelta < 0.35 || absDelta > 45) return;
+
+  const prevH = spaceScan.virtualHeading;
+  const nextH = normDeg(prevH + signedDeltaDeg);
+  spaceScan.virtualHeading = nextH;
+  if (isFlow) spaceScan.flowDeg += absDelta;
+  else spaceScan.sensorDeg += absDelta;
+  if (srcLabel) spaceScan.sourceLabel = srcLabel;
+
+  // 掃過的所有 10° 扇區一併填滿（36 扇區覆蓋）
+  const steps = Math.max(1, Math.ceil(absDelta / 5));
+  for (let i = 0; i <= steps; i++) {
+    const h = normDeg(prevH + (signedDeltaDeg * i) / steps);
+    const secIdx = Math.floor(h / 10) % 36;
+    spaceScan.sectors[secIdx] = 1;
+  }
+
+  let filled = 0;
+  for (let i = 0; i < 36; i++) filled += spaceScan.sectors[i];
+  const secDeg = filled >= 32 ? 360 : Math.min(350, filled * 10);
+  spaceScan.accumDeg = Math.max(spaceScan.accumDeg, secDeg);
+}
+
+function sampleSpaceScanOpticalFlow(now) {
+  const video = $("cam-video");
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+  if (!scanFlowCanvas) {
+    scanFlowCanvas = document.createElement("canvas");
+    scanFlowCanvas.width = 64;
+    scanFlowCanvas.height = 36;
+    scanFlowCtx = scanFlowCanvas.getContext("2d", { willReadFrequently: true });
+  }
+  if (!scanFlowCtx) return;
+
+  try {
+    scanFlowCtx.drawImage(video, 0, 0, 64, 36);
+    const data = scanFlowCtx.getImageData(0, 0, 64, 36).data;
+    const cols = new Float32Array(64);
+    let mean = 0;
+    for (let x = 0; x < 64; x++) {
+      let sum = 0;
+      for (let y = 6; y < 30; y++) {
+        const idx = (y * 64 + x) * 4;
+        sum += data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114;
+      }
+      cols[x] = sum / 24;
+      mean += cols[x];
+    }
+    mean /= 64;
+    let variance = 0;
+    for (let x = 0; x < 64; x++) {
+      cols[x] -= mean;
+      variance += cols[x] * cols[x];
+    }
+    // 畫面紋理過低（例如緊貼純白牆或黑屏）時不產生假偏移
+    if (variance / 64 < 12) {
+      spaceScan.flowPrevCols = cols;
+      return;
+    }
+
+    const prev = spaceScan.flowPrevCols;
+    spaceScan.flowPrevCols = cols;
+    if (!prev) return;
+
+    const MAX_LAG = 9;
+    let bestLag = 0;
+    let bestErr = Infinity;
+    let zeroErr = 0;
+    for (let lag = -MAX_LAG; lag <= MAX_LAG; lag++) {
+      let err = 0;
+      let cnt = 0;
+      for (let x = MAX_LAG; x < 64 - MAX_LAG; x++) {
+        err += Math.abs(cols[x] - prev[x + lag]);
+        cnt++;
+      }
+      const normErr = err / Math.max(1, cnt);
+      if (lag === 0) zeroErr = normErr;
+      if (normErr < bestErr) {
+        bestErr = normErr;
+        bestLag = lag;
+      }
+    }
+
+    if (bestLag !== 0 && bestErr < zeroErr * 0.86) {
+      // 64px 對應約 56° 水平視場
+      const deltaDeg = -bestLag * (56 / 64);
+      if (Math.abs(deltaDeg) >= 0.8 && Math.abs(deltaDeg) <= 18) {
+        advanceSpaceScanAngle(deltaDeg, "鏡頭光流推算", true);
+        spaceScan.lastFlowSampleAt = now;
+      }
+    }
+  } catch (_) {}
+}
+
+function attachSpaceScanListeners() {
+  detachSpaceScanListeners();
+
+  scanMotionHandler = (ev) => {
+    if (!spaceScan.active || spaceScan.completed) return;
+    const rot = ev?.rotationRate;
+    if (!rot) return;
+    const now = nowMs();
+    const dtSec = spaceScan.lastMotionTs ? clamp((now - spaceScan.lastMotionTs) / 1000, 0.004, 0.12) : 0.016;
+    spaceScan.lastMotionTs = now;
+
+    const ang = Number(window.screen?.orientation?.angle ?? window.orientation ?? 0);
+    const isLand = Math.abs(ang) === 90 || Math.abs(ang) === 270;
+    const rAlpha = Number(rot.alpha) || 0;
+    const rBeta = Number(rot.beta) || 0;
+    const rGamma = Number(rot.gamma) || 0;
+    const yawRate = isLand
+      ? (Math.abs(rGamma) >= Math.abs(rAlpha) ? rGamma : rAlpha)
+      : (Math.abs(rBeta) >= Math.abs(rAlpha) ? rBeta : rAlpha);
+
+    if (Math.abs(yawRate) >= 3.2 && Math.abs(yawRate) <= 260) {
+      spaceScan.lastMotionUpdateAt = now;
+      advanceSpaceScanAngle(-yawRate * dtSec, "陀螺儀角速度", false);
+    }
+  };
+
+  const handleScanOrient = (ev, isAbs) => {
+    if (!spaceScan.active || spaceScan.completed) return;
+    let rawDeg = null;
+    if (typeof ev.webkitCompassHeading === "number" && !Number.isNaN(ev.webkitCompassHeading)) {
+      rawDeg = normDeg(ev.webkitCompassHeading);
+    } else if (typeof ev.alpha === "number" && !Number.isNaN(ev.alpha)) {
+      rawDeg = normDeg(360 - ev.alpha);
+    }
+    if (rawDeg == null) return;
+
+    const now = nowMs();
+    if (spaceScan.lastRawAlpha != null) {
+      const delta = diffDeg(rawDeg, spaceScan.lastRawAlpha);
+      if (Math.abs(delta) >= 0.65 && Math.abs(delta) <= 45) {
+        spaceScan.lastOrientUpdateAt = now;
+        // 避免與即時角速度重複疊加，僅在角速度未驅動時由方向感測推進
+        if (now - spaceScan.lastMotionUpdateAt > 200) {
+          advanceSpaceScanAngle(delta, isAbs ? "絕對羅盤方向" : "相對陀螺儀方向", false);
+        }
+      }
+    }
+    spaceScan.lastRawAlpha = rawDeg;
+  };
+
+  scanOrientAbsHandler = (ev) => handleScanOrient(ev, true);
+  scanOrientHandler = (ev) => handleScanOrient(ev, false);
+
+  try { window.addEventListener("devicemotion", scanMotionHandler, { passive: true }); } catch (_) {}
+  try { window.addEventListener("deviceorientationabsolute", scanOrientAbsHandler, true); } catch (_) {}
+  try { window.addEventListener("deviceorientation", scanOrientHandler, true); } catch (_) {}
+}
+
 export function startSpaceScan360() {
+  const initH = Number.isFinite(state.heading) ? normDeg(state.heading) : 0;
+  const initSectors = new Uint8Array(36);
+  initSectors[Math.floor(initH / 10) % 36] = 1;
+
   spaceScan = {
     active: true,
-    accumDeg: 0,
-    lastHeading: Number.isFinite(state.heading) ? state.heading : 0,
+    accumDeg: 10,
+    lastHeading: initH,
+    virtualHeading: initH,
+    sectors: initSectors,
+    sensorDeg: 0,
+    flowDeg: 0,
+    sourceLabel: "感測就緒（請緩慢旋轉）",
+    lastMotionTs: 0,
+    lastMotionUpdateAt: 0,
+    lastOrientUpdateAt: 0,
+    lastRawAlpha: null,
+    lastFlowSampleAt: 0,
+    flowPrevCols: null,
     startedAt: nowMs(),
     startLat: Number.isFinite(state.lat) ? state.lat : null,
     startLng: Number.isFinite(state.lng) ? state.lng : null,
@@ -1073,7 +1310,40 @@ export function startSpaceScan360() {
     completed: false,
     lockedSuggestion: null,
   };
+  attachSpaceScanListeners();
   detectEnvironmentSuggestion(true);
+  return getSpaceScanState();
+}
+
+export function markManualScanPortal(kind = "door") {
+  const now = nowMs();
+  const curH = Math.round(normDeg(spaceScan.active ? spaceScan.virtualHeading : (state.heading || 0)));
+  if (kind === "stairs") {
+    const exists = spaceScan.stairCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, curH)) < 45);
+    if (exists) {
+      exists.score = Math.max(exists.score, 99);
+      exists.headingDeg = curH;
+      exists.manual = true;
+    } else {
+      spaceScan.stairCandidates.unshift({ headingDeg: curH, score: 99, manual: true });
+      if (spaceScan.stairCandidates.length > 3) spaceScan.stairCandidates.length = 3;
+    }
+  } else {
+    const exists = spaceScan.doorCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, curH)) < 45);
+    if (exists) {
+      exists.score = Math.max(exists.score, 99);
+      exists.headingDeg = curH;
+      exists.x = 0.5;
+      exists.manual = true;
+    } else {
+      spaceScan.doorCandidates.unshift({ headingDeg: curH, x: 0.5, score: 99, manual: true });
+      if (spaceScan.doorCandidates.length > 4) spaceScan.doorCandidates.length = 4;
+    }
+  }
+  playTone("loot");
+  if (!spaceScan.active && state.aiMode === "indoor") {
+    commitScanPortalsToState(now);
+  }
   return getSpaceScanState();
 }
 
@@ -1082,15 +1352,25 @@ export function stepSpaceScan360(now = nowMs()) {
   if (isCameraInSwitchCooldown(now)) return getSpaceScanState();
   if (spaceScan.completed) return getSpaceScanState();
 
-  const curH = Number.isFinite(state.heading) ? state.heading : 0;
+  // 1) 若主羅盤 state.heading 有變化且直接監聽器未驅動，同步納入 36 扇區覆蓋
+  const curH = Number.isFinite(state.heading) ? normDeg(state.heading) : spaceScan.virtualHeading;
   if (spaceScan.lastHeading != null) {
-    const delta = Math.abs(diffDeg(curH, spaceScan.lastHeading));
-    if (delta >= 0.8 && delta <= 45) {
-      spaceScan.accumDeg = clamp(spaceScan.accumDeg + delta, 0, 360);
+    const delta = diffDeg(curH, spaceScan.lastHeading);
+    if (Math.abs(delta) >= 0.8 && Math.abs(delta) <= 45) {
+      if (now - spaceScan.lastMotionUpdateAt > 220 && now - spaceScan.lastOrientUpdateAt > 220) {
+        advanceSpaceScanAngle(delta, "羅盤方位", false);
+      }
     }
   }
   spaceScan.lastHeading = curH;
 
+  // 2) 若進入 2 秒後所有硬體感測皆無角度變化，自動啟用 64x36 即時鏡頭光流推算，絕不卡在 0°
+  if (now - spaceScan.startedAt >= 2000 && spaceScan.sensorDeg < 4 && now - spaceScan.lastFlowSampleAt >= 85) {
+    spaceScan.lastFlowSampleAt = now;
+    sampleSpaceScanOpticalFlow(now);
+  }
+
+  // 3) 室內外環境投票與自動門框／樓梯偵測（與旋轉角度完全解耦，絕不卡住掃描進度）
   if (now - spaceScan.lastSampleAt >= 320) {
     spaceScan.lastSampleAt = now;
     const cam = sampleEnvCameraMetrics(true);
@@ -1098,13 +1378,13 @@ export function stepSpaceScan360(now = nowMs()) {
     if (sug.mode === "indoor") spaceScan.indoorVotes += 1;
     else spaceScan.outdoorVotes += 1;
 
-    // 僅在當幀判定為室內時紀錄門框與樓梯候選，防止戶外路樹／號誌桿誤充室內門框
+    const portalHeading = Math.round(normDeg(spaceScan.virtualHeading));
     if (spaceScan.accumDeg >= 15 && cam.valid && sug.mode === "indoor") {
       if (cam.edgeScore >= 26) {
-        const headingDeg = Math.round(normDeg(curH + ((cam.bestDoorX - 0.5) * 52)));
+        const headingDeg = Math.round(normDeg(portalHeading + ((cam.bestDoorX - 0.5) * 52)));
         const exists = spaceScan.doorCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 55);
         if (exists) {
-          if (cam.edgeScore > exists.score) {
+          if (!exists.manual && cam.edgeScore > exists.score) {
             exists.score = cam.edgeScore;
             exists.headingDeg = headingDeg;
             exists.x = cam.bestDoorX;
@@ -1113,14 +1393,14 @@ export function stepSpaceScan360(now = nowMs()) {
           spaceScan.doorCandidates.push({ headingDeg, x: cam.bestDoorX, score: cam.edgeScore });
         }
         spaceScan.doorCandidates.sort((a, b) => b.score - a.score);
-        if (spaceScan.doorCandidates.length > 3) spaceScan.doorCandidates.length = 3;
+        if (spaceScan.doorCandidates.length > 4) spaceScan.doorCandidates.length = 4;
       }
 
       if (cam.stairTransitions >= STAIR_MIN_EDGE_TRANSITIONS && cam.stairScore >= 5.6) {
-        const headingDeg = Math.round(normDeg(curH));
+        const headingDeg = portalHeading;
         const existsStair = spaceScan.stairCandidates.find((c) => Math.abs(diffDeg(c.headingDeg, headingDeg)) < 60);
         if (existsStair) {
-          if (cam.stairScore > existsStair.score) {
+          if (!existsStair.manual && cam.stairScore > existsStair.score) {
             existsStair.score = cam.stairScore;
             existsStair.headingDeg = headingDeg;
           }
@@ -1128,14 +1408,16 @@ export function stepSpaceScan360(now = nowMs()) {
           spaceScan.stairCandidates.push({ headingDeg, score: cam.stairScore });
         }
         spaceScan.stairCandidates.sort((a, b) => b.score - a.score);
-        if (spaceScan.stairCandidates.length > 2) spaceScan.stairCandidates.length = 2;
+        if (spaceScan.stairCandidates.length > 3) spaceScan.stairCandidates.length = 3;
       }
     }
   }
 
-  if (spaceScan.accumDeg >= 330 && !spaceScan.completed) {
+  if (spaceScan.accumDeg >= 320 && !spaceScan.completed) {
     spaceScan.completed = true;
     spaceScan.accumDeg = 360;
+    for (let i = 0; i < 36; i++) spaceScan.sectors[i] = 1;
+    detachSpaceScanListeners();
 
     const totalVotes = Math.max(1, spaceScan.indoorVotes + spaceScan.outdoorVotes);
     const portalEvidence = (spaceScan.doorCandidates.length + spaceScan.stairCandidates.length) >= 2;
@@ -1179,11 +1461,11 @@ function commitScanPortalsToState(now = nowMs()) {
   const portals = [];
 
   if (spaceScan.doorCandidates.length > 0) {
-    spaceScan.doorCandidates.slice(0, 2).forEach((c, idx) => {
+    spaceScan.doorCandidates.slice(0, 3).forEach((c, idx) => {
       portals.push({
         id: `portal_scan_door_${floor}_${idx}`,
         kind: "door",
-        label: `門框／入口 ${c.headingDeg}°`,
+        label: `${c.manual ? "手動門框" : "門框／入口"} ${c.headingDeg}°`,
         headingDeg: c.headingDeg,
         floor,
         x: clamp(c.x || 0.5, 0.12, 0.88),
@@ -1239,6 +1521,7 @@ function commitScanPortalsToState(now = nowMs()) {
 }
 
 export function stopSpaceScan360(commitPortals = true) {
+  detachSpaceScanListeners();
   const finalSug = spaceScan.lockedSuggestion || state.aiEnvSuggestion || detectEnvironmentSuggestion(false);
   if (commitPortals) {
     if (finalSug.mode === "indoor") commitScanPortalsToState(nowMs());
@@ -1260,6 +1543,11 @@ export function getSpaceScanState() {
     completed: spaceScan.completed,
     doorCount: spaceScan.doorCandidates.length,
     stairCount: spaceScan.stairCandidates.length,
+    virtualHeading: Math.round(normDeg(spaceScan.virtualHeading || 0)),
+    sourceLabel: spaceScan.sourceLabel || "等待轉動",
+    sectors: spaceScan.sectors ? Array.from(spaceScan.sectors) : new Array(36).fill(0),
+    doorCandidates: spaceScan.doorCandidates.slice(),
+    stairCandidates: spaceScan.stairCandidates.slice(),
     suggestion: spaceScan.lockedSuggestion || state.aiEnvSuggestion || detectEnvironmentSuggestion(false),
     portals: Array.isArray(state.aiEntryPortals) ? state.aiEntryPortals : [],
   };
@@ -1693,19 +1981,25 @@ export async function startClothingScanPreview(opts = {}) {
       : "正在開啟後鏡頭預覽…";
   }
 
-  await deps.switchCameraFacing?.(wantFacing, { notifySwitch: false });
+  const switched = await deps.switchCameraFacing?.(wantFacing, { notifySwitch: false });
   updateScanCameraBtnLabel();
+  refreshClothingSwatchDom();
 
   if (statusEl) {
     const isFront = Boolean(deps.getCameraMeta?.()?.isFront || state.cameraFacing === "user");
-    statusEl.textContent = isFront
-      ? "前鏡頭已就緒：按下快門後將倒數 3 秒自動擷取特徵"
-      : "後鏡頭已就緒：請對準玩家人形後按下快門";
+    if (!switched) {
+      const errReason = state.lastCameraError ? `（${state.lastCameraError}）` : "";
+      statusEl.textContent = `切換鏡頭失敗${errReason}：目前模式已保留，可點擊下方切換後鏡頭或重試`;
+    } else {
+      statusEl.textContent = isFront
+        ? "前鏡頭已就緒：按下快門後將倒數 3 秒自動擷取特徵"
+        : "後鏡頭已就緒：請對準玩家人形後按下快門";
+    }
   }
 
   if (scanPreviewRaf) cancelAnimationFrame(scanPreviewRaf);
   scanPreviewRaf = requestAnimationFrame(drawScanPreviewFrame);
-  return true;
+  return Boolean(switched);
 }
 
 export async function stopClothingScanPreview(restoreRear = true) {
@@ -1727,12 +2021,17 @@ export async function toggleClothingScanCamera() {
   const nextFacing = isFront ? "environment" : "user";
   const statusEl = $("cloth-scan-status");
   if (statusEl) statusEl.textContent = nextFacing === "user" ? "切換至前鏡頭…" : "切換至後鏡頭…";
-  await deps.switchCameraFacing?.(nextFacing, { notifySwitch: true });
+  const ok = await deps.switchCameraFacing?.(nextFacing, { notifySwitch: true });
   updateScanCameraBtnLabel();
   if (statusEl) {
-    statusEl.textContent = nextFacing === "user"
-      ? "前鏡頭自拍模式：按快門將倒數 3 秒擷取"
-      : "後鏡頭模式：可由隊友協助拍攝全身";
+    if (!ok) {
+      const errReason = state.lastCameraError ? `（${state.lastCameraError}）` : "";
+      statusEl.textContent = `鏡頭切換失敗${errReason}：已保留目前辨人模式，請稍候重試`;
+    } else {
+      statusEl.textContent = nextFacing === "user"
+        ? "前鏡頭自拍模式：按快門將倒數 3 秒擷取"
+        : "後鏡頭模式：可由隊友協助拍攝全身";
+    }
   }
 }
 
@@ -1744,6 +2043,7 @@ export function setAccessoryScanZone(zone) {
     delete state.clothingSig.acc;
     delete state.clothingSig.accZone;
     state.clothingSig.summary = formatClothingSummary(state.clothingSig);
+    persistClothingSigLocal(state.clothingSig);
     syncAiModeUi();
     deps.syncSelf?.(true);
   }
@@ -1761,13 +2061,16 @@ function updateScanCameraBtnLabel() {
 function refreshClothingSwatchDom() {
   const sum = state.clothingSig?.summary || formatClothingSummary(state.clothingSig);
   if (state.clothingSig) state.clothingSig.summary = sum;
+  const dotsHtml = buildClothingSwatchDotsHtml(state.clothingSig);
   if ($("cloth-scan-swatches")) {
     $("cloth-scan-swatches").innerHTML = sum
-      ? `<span class="cloth-swatch-chip">${pxIconHtml("check", 12)} 已建檔：${escHtml(sum)}</span>`
+      ? `<span class="cloth-swatch-chip">${dotsHtml}${pxIconHtml("check", 12)} 已建檔：${escHtml(sum)}</span>`
       : "尚未擷取特徵";
   }
   if ($("clothing-self-summary")) {
-    $("clothing-self-summary").textContent = sum ? `已建檔：${sum}` : "尚未建檔";
+    $("clothing-self-summary").innerHTML = sum
+      ? `${dotsHtml}已建檔：${escHtml(sum)}`
+      : "尚未建檔";
   }
 }
 
@@ -1779,6 +2082,7 @@ export function clearSelfAccessoryFeature() {
   if (!state.clothingSig.u || state.clothingSig.u.length === 0) {
     state.clothingSig = null;
   }
+  persistClothingSigLocal(state.clothingSig);
   refreshClothingSwatchDom();
   syncAiModeUi();
   deps.syncSelf?.(true);
@@ -1818,6 +2122,7 @@ export function captureSelfAccessorySwatch(zoneInput) {
   prev.updatedAt = now;
   prev.summary = formatClothingSummary(prev);
   state.clothingSig = prev;
+  persistClothingSigLocal(prev);
 
   refreshClothingSwatchDom();
   if (statusEl) {
@@ -1843,12 +2148,17 @@ export function syncAiModeUi() {
 
   if (chkIndoor) chkIndoor.checked = isIndoor;
   if (chkOutdoor) chkOutdoor.checked = state.aiMode === "outdoor";
-  indoorPanel?.classList.toggle("hidden", !isIndoor);
-  if (selMatch) selMatch.value = matchMode;
-  scanRow?.classList.toggle("hidden", !(isIndoor && matchMode !== "generic"));
+  // 手機端在設定頁隨時允許預先調整室內辨人模式與自拍建檔，避免因尚未切換室內模式而消失或重設
+  const showIndoorPanel = state.platform !== "pc" || isIndoor;
+  indoorPanel?.classList.toggle("hidden", !showIndoorPanel);
+  if (selMatch && document.activeElement !== selMatch && selMatch.value !== matchMode) {
+    selMatch.value = matchMode;
+  }
+  scanRow?.classList.toggle("hidden", !(showIndoorPanel && matchMode !== "generic"));
   if (summaryEl) {
     const sum = state.clothingSig?.summary || formatClothingSummary(state.clothingSig);
-    summaryEl.textContent = sum ? `已建檔：${sum}` : "尚未建檔";
+    const dotsHtml = buildClothingSwatchDotsHtml(state.clothingSig);
+    summaryEl.innerHTML = sum ? `${dotsHtml}已建檔：${escHtml(sum)}` : "尚未建檔";
   }
 
   $("floor-ctrl-wrap")?.classList.add("hidden");
@@ -2233,6 +2543,7 @@ async function runClothingCaptureNow() {
     });
 
     state.clothingSig = sig;
+    persistClothingSigLocal(sig);
     refreshClothingSwatchDom();
     if (statusEl) {
       statusEl.textContent = clashName
