@@ -272,6 +272,7 @@ export function getOrderedPartyMembers(state, activeWindowMs, now = nowMs()) {
     peeking: Boolean(state.peeking),
     clothingSummary: state.clothingSig?.summary || "",
     distM: 0,
+    platform: state.platform === "pc" ? "pc" : "mobile",
     isSelf: true,
     isLeader: leaderUid === state.uid,
     partyJoinedAt: Number(state.partyJoinedAt || state.loginTs || 0),
@@ -299,6 +300,7 @@ export function getOrderedPartyMembers(state, activeWindowMs, now = nowMs()) {
       peeking: Boolean(a.peeking),
       clothingSummary: a.clothingSig?.summary || "",
       distM: d,
+      platform: a.platform === "pc" ? "pc" : "mobile",
       isSelf: false,
       isLeader: leaderUid === a.uid,
       partyJoinedAt: Number(a.partyJoinedAt || a.lastSeenMs || 0),
@@ -385,7 +387,7 @@ function renderLeftHudRoster(state, members) {
 
   rosterEl.classList.remove("hidden");
   const sig = members
-    .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.armorHp}:${m.maxArmorHp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.isLeader ? 1 : 0}:${m.isSelf ? 1 : 0}`)
+    .map((m) => `${m.uid}:${m.codename}:${m.platform}:${m.floor}:${m.hp}:${m.armorHp}:${m.maxArmorHp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.isLeader ? 1 : 0}:${m.isSelf ? 1 : 0}`)
     .join("|");
   if (sig === lastRosterSig) return;
   lastRosterSig = sig;
@@ -401,7 +403,8 @@ function renderLeftHudRoster(state, members) {
       ? pxIconHtml("crown", 12)
       : (m.isSelf ? pxIconHtml("sparkle", 12) : pxIconHtml("team_blue", 11));
     const statusIcons = `${m.shielded ? pxIconHtml("shield", 11) : ""}${m.peeking ? pxIconHtml("optic", 11) : ""}`;
-    const nameHtml = escHtml(m.codename);
+    const platTag = m.platform === "pc" ? "[PC]" : "[AR]";
+    const nameHtml = `${platTag} ${escHtml(m.codename)}`;
     const hpText = m.dead ? "倒地" : String(m.hp);
     const hpPct = m.dead ? 0 : m.hp;
     const armVal = m.dead ? 0 : m.armorHp;
@@ -440,15 +443,16 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
     leaveBtn?.classList.add("hidden");
     const clothTag = isIndoorMode && state?.clothingSig?.summary ? ` · ${state.clothingSig.summary}` : "";
     const floorTag = isIndoorMode ? ` [${state?.floor || 1}F]` : "";
+    const selfPlat = state?.platform === "pc" ? "[PC]" : "[AR]";
     const armVal = Math.max(0, Math.round(Number(state?.armorHp ?? 0)));
-    const soloSig = `solo:${state?.codename}:${floorTag}:${Math.round(state?.hp ?? 100)}:${armVal}:${clothTag}`;
+    const soloSig = `solo:${selfPlat}:${state?.codename}:${floorTag}:${Math.round(state?.hp ?? 100)}:${armVal}:${clothTag}`;
     if (soloSig !== lastModalSig) {
       lastModalSig = soloSig;
       const hp = Math.max(0, Math.min(100, Math.round(state?.hp ?? 100)));
       listEl.innerHTML = `
         <div class="party-member-row is-self">
           <div class="pm-top">
-            <span class="pm-name">${pxIconHtml("sparkle", 13)} ${escHtml(state?.codename || "自己")}${floorTag}${escHtml(clothTag)}</span>
+            <span class="pm-name">${pxIconHtml("sparkle", 13)} ${selfPlat} ${escHtml(state?.codename || "自己")}${floorTag}${escHtml(clothTag)}</span>
             <span class="pm-meta">自己 · HP ${hp} · ${pxIconHtml("armor", 12)}${armVal}</span>
           </div>
           <div class="pm-hp-track"><div class="pm-hp-fill" style="width:${hp}%"></div></div>
@@ -464,7 +468,7 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
   if (countEl) countEl.textContent = `${members.length} / ${PARTY_MAX_MEMBERS} 人`;
 
   const sig = `${selfIsLeader ? 1 : 0}:${isIndoorMode ? 1 : 0}:${state.inDungeon ? 1 : 0}::` + members
-    .map((m) => `${m.uid}:${m.codename}:${m.floor}:${m.hp}:${m.armorHp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.distM}:${m.isLeader ? 1 : 0}:${m.clothingSummary || ""}`)
+    .map((m) => `${m.uid}:${m.codename}:${m.platform}:${m.floor}:${m.hp}:${m.armorHp}:${m.dead ? 1 : 0}:${m.shielded ? 1 : 0}:${m.peeking ? 1 : 0}:${m.distM}:${m.isLeader ? 1 : 0}:${m.clothingSummary || ""}`)
     .join("|");
   if (sig === lastModalSig) return;
   lastModalSig = sig;
@@ -492,6 +496,7 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
       ? pxIconHtml("crown", 13)
       : (m.isSelf ? pxIconHtml("sparkle", 13) : pxIconHtml("team_blue", 12));
     const leaderChip = m.isLeader ? `<span class="pm-leader-badge">隊長</span>` : "";
+    const platBadge = m.platform === "pc" ? "[PC]" : "[AR]";
     const floorTag = isIndoorMode ? ` [${m.floor}F]` : "";
     const clothChip = isIndoorMode && m.clothingSummary
       ? ` <span class="pm-cloth-chip">${escHtml(m.clothingSummary)}</span>`
@@ -508,7 +513,7 @@ export function renderPartyModal(state, activeWindowMs, now = nowMs()) {
     return `
       <div class="${cls}">
         <div class="pm-top">
-          <span class="pm-name">${icon} ${escHtml(m.codename)}${floorTag}${stateTag}${clothChip} ${leaderChip}</span>
+          <span class="pm-name">${icon} ${platBadge} ${escHtml(m.codename)}${floorTag}${stateTag}${clothChip} ${leaderChip}</span>
           <div class="pm-right">
             <span class="pm-meta">${distLabel} · ${hpLabel}</span>
             ${transferBtn}
