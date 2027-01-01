@@ -6,7 +6,7 @@
 // 4. 串接 ai_matcher.js V11.5 樓道／近距 ≤18m ±1 層視覺鎖定 (CROSS_FLOOR_VISUAL_MAX_M / crossFloorVisualLock)，同時維持非視線跨層嚴格隱藏
 // 5. 完整保留自訂對戰房位面隔離、FFA/TDM 陣營標記、15m 近距 PvP 貼合、喪屍母巢 3 階段、彈道下墜密位線與同幀投影快取
 // ==========================================================
-import { $, clamp, toRad, toDeg, distMeters, bearingDeg, diffDeg, escHtml } from "./utils.js?v=12.0";
+import { $, clamp, normDeg, toRad, toDeg, distMeters, bearingDeg, diffDeg, offsetLatLng, escHtml } from "./utils.js?v=12.0";
 import { PARTY_COLORS, isAllyPlayer } from "./party.js?v=12.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M,
@@ -32,7 +32,7 @@ import { syncCharacters3D } from "./characters_3d.js?v=12.0";
 import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=12.0";
 import { syncProjectilesAndWar3D, getLauncherBallisticProfile } from "./projectiles_3d.js?v=12.0";
 import { getActiveGuildWar, isGuildWarActive, getGuildWarBeacons } from "./guild_war.js?v=12.0";
-import { syncPcVirtualWorld3D, isLineOfSightBlockedByBuilding3D } from "./pc_world_3d.js?v=12.0";
+import { syncPcVirtualWorld3D, isLineOfSightBlockedByBuilding3D, isPointInsidePcBuilding3D } from "./pc_world_3d.js?v=12.0";
 import { getBuildingLoadMeta } from "./buildings.js?v=12.0";
 import { drawWeatherOverlay2D } from "./weather_sky.js?v=12.0";
 import { setFirstPersonHandTheme } from "./weapons_3d.js?v=12.0";
@@ -89,16 +89,25 @@ let projCache = {
   altQ: 0, stanceQ: 0, camMode: "", vehKind: "", list: null,
 };
 
-// ── 統一計算 PC 高空／第三人稱追尾／車內砲手／蹲姿與跳躍相機位置（供 renderArFrame 與 getProjectedTargets 共用，杜絕被歸零覆蓋）──
-function computeWorldCameraOffsets(state, now = Date.now()) {
+// ── 統一計算 PC 高空／水下／第三人稱追尾／車內砲手／側身探頭／蹲跳與自由環顧相機參數 ──
+function computeWorldCameraOffsets(state, now = Date.now(), baseZoom = 1) {
   let camOffsetX = 0;
   let camOffsetY = 0;
   let camOffsetZ = 0;
   let camRoll = 0;
+  let effHeading = Number(state?.heading || 0);
+  let effPitch = Number(state?.pitch || 0);
+  let effZoom = baseZoom;
+  let fovBoostDeg = 0;
+
   if (!state || state.platform !== "pc") {
-    return { camOffsetX, camOffsetY, camOffsetZ, camRoll };
+    return { camOffsetX, camOffsetY, camOffsetZ, camRoll, effHeading, effPitch, effZoom, fovBoostDeg };
   }
-  const altM = Math.max(0, Number(state.altitudeM || 0));
+
+  // 允許水下下潛時使用負海拔（-12m ~ 0m）
+  const altM = (state.swimming || state.underwater)
+    ? clamp(Number(state.altitudeM || 0), -12, 80)
+    : Math.max(0, Number(state.altitudeM || 0));
   camOffsetY += altM;
 
   if (state.pcBoarding && now < (state.pcBoarding.endAt || 0)) {
@@ -107,7 +116,7 @@ function computeWorldCameraOffsets(state, now = Date.now()) {
       0, 1
     );
     camOffsetY += Math.sin(bp * Math.PI) * 0.65;
-    return { camOffsetX, camOffsetY, camOffsetZ, camRoll };
+    return { camOffsetX, camOffsetY, camOffsetZ, camRoll, effHeading, effPitch, effZoom, fovBoostDeg };
   }
 
   if (state.pcVehicleKind) {
@@ -115,31 +124,65 @@ function computeWorldCameraOffsets(state, now = Date.now()) {
     const isHeliSelf = kind === "heli";
     const isHeavy = kind === "tank" || kind === "ifv" || kind === "apc";
     const velMps = Number(state.pcVehicleVelMps || 0);
+    const meta = getPcVehicleMeta(kind);
+    const maxSpeedKmh = Math.max(40, Number(meta?.speedKmh || 80));
+    const speedRatio = clamp(Math.abs(Number(state.speedKmh || 0)) / maxSpeedKmh, 0, 1.1);
+
+    // Alt 自由環顧視角疊加（鎖定砲塔與機頭，僅偏轉攝影機）
+    effHeading = normDeg(effHeading + Number(state.pcFreelookYawOffset || 0));
+    effPitch = clamp(effPitch + Number(state.pcFreelookPitchOffset || 0), -72, 72);
+    effZoom = Math.max(1, Number(state.pcVehicleZoom || 1));
+    if (effZoom <= 1.05) {
+      fovBoostDeg = speedRatio * (kind === "motorcycle" ? 11.5 : 8.5);
+    }
+
     if (state.pcCamMode === "third") {
-      const hRad = toRad(Number(state.heading || 0));
-      const pRad = toRad(clamp(Number(state.pitch || 0), isHeliSelf ? -60 : -48, isHeliSelf ? 48 : 38));
+      const hRad = toRad(effHeading);
+      const pRad = toRad(clamp(effPitch, isHeliSelf ? -60 : -48, isHeliSelf ? 48 : 38));
       const speedPull = clamp(Math.abs(velMps) * 0.045, 0, isHeliSelf ? 2.2 : 1.35);
-      const backDist = (isHeliSelf ? 11.8 : (isHeavy ? 9.4 : 7.8)) + speedPull;
-      const basePivotY = isHeliSelf ? 2.05 : (isHeavy ? 1.38 : 1.15);
+      const backDist = (isHeliSelf ? 11.8 : (kind === "motorcycle" ? 5.6 : (isHeavy ? 9.4 : 7.8))) + speedPull;
+      const basePivotY = isHeliSelf ? 2.05 : (kind === "motorcycle" ? 0.95 : (isHeavy ? 1.38 : 1.15));
       const cosP = Math.cos(pRad);
       camOffsetX -= Math.sin(hRad) * cosP * backDist;
       camOffsetZ += Math.cos(hRad) * cosP * backDist;
       camOffsetY = Math.max(-0.85, altM + basePivotY - Math.sin(pRad) * backDist * 0.82);
       camRoll = clamp(Number(state.pcVehicleRollTilt || 0) * (180 / Math.PI) * 0.28, -5, 5);
     } else {
-      // 第一人稱座艙／砲手視野：高度同步直升機海拔＋車內砲塔眼高
-      camOffsetY += isHeliSelf ? 0.95 : (isHeavy ? 0.88 : 0.68);
+      // 第一人稱座艙／砲手視野（開放砲塔按 Ctrl 壓低身形 -0.42m）
+      const duckOffset = state.pcTurretDuck ? -0.42 : 0;
+      camOffsetY += (isHeliSelf ? 0.95 : (kind === "motorcycle" ? 0.32 : (isHeavy ? 0.88 : 0.68))) + duckOffset;
       camRoll = clamp(Number(state.pcVehicleRollTilt || 0) * (180 / Math.PI) * 0.45, -7, 7);
     }
   } else {
-    // 徒步蹲下 (Ctrl) 與跳躍 (Space) 視角高度／落地微震與戰術傾角
+    // 徒步蹲下 (Ctrl)、跳躍 (Space)、左右側身探頭 (Q/E) 與骨折跛行微晃
     const cr = clamp(Number(state.crouchBlend || 0), 0, 1);
     const jOff = Math.max(0, Number(state.jumpOffsetM || 0));
     const lDip = clamp(Number(state.jumpLandDip || 0), 0, 1);
+    const leanB = clamp(Number(state.leanBlend || 0), -1, 1);
     camOffsetY += jOff - cr * 0.62 - lDip * 0.16;
-    camRoll = -cr * 1.4;
+
+    if (Math.abs(leanB) > 0.01) {
+      const sideM = Math.abs(leanB) * 0.45;
+      const sideBrg = normDeg(effHeading + (leanB > 0 ? 90 : -90));
+      const leanPt = offsetLatLng(state.lat, state.lng, sideM, sideBrg);
+      if (!isPointInsidePcBuilding3D(leanPt.lat, leanPt.lng, 0.25)) {
+        const hRad = toRad(effHeading);
+        camOffsetX += Math.cos(hRad) * leanB * 0.45;
+        camOffsetZ += Math.sin(hRad) * leanB * 0.45;
+      }
+      camOffsetY -= Math.abs(leanB) * 0.07;
+    }
+
+    // 腿部骨折移動時微微跛行晃動
+    let limpRoll = 0;
+    if (now < (state.fractureUntil || 0) && state.moveState !== "idle" && !state.swimming && !state.underwater) {
+      const phase = now * 0.0085;
+      camOffsetY -= Math.abs(Math.sin(phase)) * 0.085;
+      limpRoll = Math.sin(phase) * 2.4;
+    }
+    camRoll = -cr * 1.4 - leanB * 16 + limpRoll;
   }
-  return { camOffsetX, camOffsetY, camOffsetZ, camRoll };
+  return { camOffsetX, camOffsetY, camOffsetZ, camRoll, effHeading, effPitch, effZoom, fovBoostDeg };
 }
 
 function iconKey(raw, fallback = "box") {
@@ -626,10 +669,12 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
 
   if (isScene3DReady()) {
     setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 2.2, convergenceM: 12 });
-    const camOff = computeWorldCameraOffsets(state, now);
+    const camOff = computeWorldCameraOffsets(state, now, zoom);
     syncWorldCamera({
-      heading: state.heading, pitch: state.pitch, zoom, cw, ch,
-      fovHPortrait: FOV_H_DEG, fovHLandscape: FOV_H_LANDSCAPE_DEG, vrMode,
+      heading: camOff.effHeading, pitch: camOff.effPitch, zoom: camOff.effZoom, cw, ch,
+      fovHPortrait: FOV_H_DEG + (camOff.fovBoostDeg || 0),
+      fovHLandscape: FOV_H_LANDSCAPE_DEG + (camOff.fovBoostDeg || 0),
+      vrMode,
       camOffsetX: camOff.camOffsetX, camOffsetY: camOff.camOffsetY,
       camOffsetZ: camOff.camOffsetZ, camRoll: camOff.camRoll,
     });
@@ -1257,10 +1302,12 @@ export function renderArFrame({
 
   if (scene3dReady) {
     setVrRenderOptions({ enabled: vrMode, ipdMm: state?.vrIpdMm || 64, parallaxScale: 1.0, convergenceM: 28 });
-    const camOff = computeWorldCameraOffsets(state, now);
+    const camOff = computeWorldCameraOffsets(state, now, zoom);
     syncWorldCamera({
-      heading: state.heading, pitch: state.pitch, zoom, cw, ch,
-      fovHPortrait: FOV_H_DEG, fovHLandscape: FOV_H_LANDSCAPE_DEG, vrMode,
+      heading: camOff.effHeading, pitch: camOff.effPitch, zoom: camOff.effZoom, cw, ch,
+      fovHPortrait: FOV_H_DEG + (camOff.fovBoostDeg || 0),
+      fovHLandscape: FOV_H_LANDSCAPE_DEG + (camOff.fovBoostDeg || 0),
+      vrMode,
       camOffsetX: camOff.camOffsetX, camOffsetY: camOff.camOffsetY,
       camOffsetZ: camOff.camOffsetZ, camRoll: camOff.camRoll,
     });
@@ -1432,6 +1479,8 @@ export function renderArFrame({
           lng: pv.lng,
           heading: Number(pv.heading || 0),
           altitudeM: Math.max(0, Number(pv.altitudeM || 0)),
+          rotorRpm: Number(pv.rotorRpm ?? (pv.arriveEndAt && now < pv.arriveEndAt ? 0.9 : 0)),
+          wheelSpinRad: Number(pv.wheelSpinRad || 0),
           hp: Math.max(1, Number(pv.hp || 300)),
           maxHp: Math.max(1, Number(pv.maxHp || 300)),
           armor: Number(pv.armor || 0),
@@ -1450,6 +1499,7 @@ export function renderArFrame({
           lat: tx.lat,
           lng: tx.lng,
           heading: Number(tx.heading || 0),
+          wheelSpinRad: Number(tx.wheelSpinRad || 0),
           altitudeM: 0,
           hp: 500,
           maxHp: 500,
@@ -1471,9 +1521,14 @@ export function renderArFrame({
           lng: state.lng,
           heading: Number(state.pcVehicleHullHeading ?? state.heading ?? 0),
           hullHeading: Number(state.pcVehicleHullHeading ?? state.heading ?? 0),
-          turretHeading: Number(state.heading || 0),
+          turretHeading: Number(state.pcTurretYaw ?? state.heading ?? 0),
+          turretPitch: Number(state.pcTurretPitch ?? 0),
           pitchTilt: Number(state.pcVehiclePitchTilt || 0),
           rollTilt: Number(state.pcVehicleRollTilt || 0),
+          steerAngle: Number(state.pcVehicleSteerAngle || 0),
+          wheelSpinRad: Number(state.pcVehWheelSpinRad || 0),
+          rotorRpm: Number(state.pcHeliRotorRpm ?? 0),
+          recoil: Number(state.pcVehicleRecoil || 0),
           recoilUntil: Number(state.pcVehicleFlashUntil || 0),
           altitudeM: Math.max(0, Number(state.altitudeM || 0)),
           hp: Math.max(1, Number(state.pcVehicleHp || 400)),
@@ -2587,6 +2642,91 @@ export function renderArFrame({
         ctx.font = isReloading ? "800 13px ui-monospace, SFMono-Regular, monospace" : "800 17px ui-monospace, SFMono-Regular, monospace";
         ctx.textAlign = "left"; ctx.textBaseline = "middle";
         drawOutlinedText(ctx, ammoText, ammoX, eyeChY, isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa")), "rgba(0,0,0,0.78)", 3);
+      } else if (state.platform === "pc" && state.pcVehicleKind && activePcVehWeap) {
+        // V12 階段二：載具雙準心系統（外圈空心鼠標期望方向 ＋ 內實心砲管即時指向 ＋ 動態散佈圈 ＋ 直升機固定機鼻火箭準星）
+        const vZoom = Math.max(1, Number(state.pcVehicleZoom || 1));
+        const vehFovH = activeFovH / vZoom;
+        const pxPerDegX = eyeClipW / Math.max(12, vehFovH);
+        const pxPerDegY = ch / Math.max(10, vehFovH * (ch / Math.max(1, eyeClipW)));
+        const yawLag = diffDeg(Number(state.pcTurretYaw ?? state.heading ?? 0), Number(state.heading || 0));
+        const pitchLag = Number(state.pcTurretPitch ?? state.pitch ?? 0) - Number(state.pitch || 0);
+        const gunX = clamp(eyeChX + yawLag * pxPerDegX, 24, eyeClipW - 24);
+        const gunY = clamp(eyeChY - pitchLag * pxPerDegY, 24, ch - 24);
+        const dynSpread = clamp(Number(state.pcVehCurrentSpreadDeg || activePcVehWeap.spread || 0.8), 0.12, 8);
+        const spreadR = clamp(dynSpread * pxPerDegX, 6, Math.min(eyeClipW, ch) * 0.24);
+        const isAligned = Math.hypot(gunX - eyeChX, gunY - eyeChY) <= 10;
+
+        ctx.save();
+        // 1) 外圈空心鼠標期望瞄準圓（淡白半透明）
+        ctx.strokeStyle = "rgba(248, 250, 252, 0.72)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(eyeChX, eyeChY, 13, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // 2) 砲管動態散佈圈（隨車速、轉向與連發綻放）
+        ctx.strokeStyle = isAligned ? "rgba(46, 242, 184, 0.52)" : "rgba(250, 204, 21, 0.58)";
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(gunX, gunY, spreadR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // 3) 內實心砲管即時指向十字（對齊時轉翠綠、追隨中為琥珀金）
+        const gunCol = isAligned ? "#2ef2b8" : "#facc15";
+        ctx.strokeStyle = gunCol;
+        ctx.lineWidth = 2.0;
+        const arm = 10;
+        ctx.beginPath();
+        ctx.moveTo(gunX - arm - 4, gunY); ctx.lineTo(gunX - 3, gunY);
+        ctx.moveTo(gunX + 3, gunY); ctx.lineTo(gunX + arm + 4, gunY);
+        ctx.moveTo(gunX, gunY - arm - 4); ctx.lineTo(gunX, gunY - 3);
+        ctx.moveTo(gunX, gunY + 3); ctx.lineTo(gunX, gunY + arm + 4);
+        ctx.stroke();
+        ctx.fillStyle = gunCol;
+        ctx.beginPath(); ctx.arc(gunX, gunY, 2.2, 0, Math.PI * 2); ctx.fill();
+
+        // 4) 直升機額外繪製固定機鼻火箭發射方向十字
+        if (state.pcVehicleKind === "heli") {
+          const noseDelta = diffDeg(Number(state.pcVehicleHullHeading ?? state.heading ?? 0), Number(state.heading || 0));
+          const noseX = clamp(eyeChX + noseDelta * pxPerDegX, 24, eyeClipW - 24);
+          const noseY = clamp(eyeChY + 4 * pxPerDegY, 24, ch - 24);
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(noseX - 8, noseY); ctx.lineTo(noseX + 8, noseY);
+          ctx.moveTo(noseX, noseY - 8); ctx.lineTo(noseX, noseY + 8);
+          ctx.stroke();
+        }
+
+        // 5) 載具光學倍鏡 (Z 鍵 2x/4x) 密位刻度線與透明倍率標記
+        if (vZoom > 1.05) {
+          const grad = ctx.createRadialGradient(eyeChX, eyeChY, Math.min(eyeClipW, ch) * 0.28, eyeChX, eyeChY, Math.max(eyeClipW, ch) * 0.62);
+          grad.addColorStop(0, "rgba(0,0,0,0)");
+          grad.addColorStop(1, "rgba(2,6,14,0.72)");
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, eyeClipW, ch);
+          ctx.strokeStyle = "rgba(46, 242, 184, 0.55)";
+          ctx.lineWidth = 1.1;
+          for (let m = 1; m <= 4; m++) {
+            const dy = m * 22;
+            const tw = 22 - m * 3;
+            ctx.beginPath();
+            ctx.moveTo(gunX - tw, gunY + dy); ctx.lineTo(gunX + tw, gunY + dy);
+            ctx.stroke();
+          }
+          ctx.font = "800 12px ui-monospace, SFMono-Regular, monospace";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, `OPTICS ${vZoom}x`, eyeChX, eyeChY - 34, "#7dd3fc", "rgba(0,0,0,0.8)", 2.5);
+        }
+
+        if (now < (state.pcRicochetHintUntil || 0)) {
+          ctx.font = "900 14px sans-serif";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, "跳彈", gunX, gunY - spreadR - 14, "#f8fafc", "rgba(0,0,0,0.85)", 3);
+        }
+        ctx.restore();
       } else {
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode ? "∞" : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
@@ -2824,6 +2964,77 @@ export function renderArFrame({
             ? "#fde68a"
             : (lm.fetching ? "#7dd3fc" : "#cbd5e1");
           drawOutlinedText(ctx, txt, px + 7, py + ph * 0.5, ctx.fillStyle, "rgba(0,0,0,0.82)", 2.2);
+          ctx.restore();
+        }
+      }
+
+      // V12 階段二：水下藍綠濾鏡 ＋ 純透明無框狀態指示（氧氣條／腿部骨折／換位讀條／載具進水警告）
+      if (state.underwater) {
+        ctx.save();
+        ctx.fillStyle = "rgba(8, 56, 76, 0.24)";
+        ctx.fillRect(0, 0, eyeClipW, ch);
+        ctx.restore();
+      }
+      if (now >= (state.deadUntil || 0)) {
+        const cxMid = eyeClipW * 0.5;
+        let statusY = Math.round(ch * 0.72);
+
+        // 1) 載具進水 3.5 秒跳車警告（純透明浮空紅字）
+        if (state.pcVehicleKind && (state.pcVehWaterFloodAt || 0) > 0) {
+          const remSec = Math.max(0, (3500 - (now - state.pcVehWaterFloodAt)) / 1000);
+          const pulse = 0.65 + 0.35 * Math.sin(now * 0.015);
+          ctx.save();
+          ctx.globalAlpha = pulse;
+          ctx.font = "900 15px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          drawOutlinedText(ctx, `載具進水！請於 ${remSec.toFixed(1)}s 內按 [F] 跳車`, cxMid, statusY, "#ff4d5e", "rgba(0,0,0,0.88)", 3.5);
+          ctx.restore();
+          statusY -= 26;
+        }
+
+        // 2) 載具換位讀條（純透明無框極簡進度條）
+        if (state.pcSeatSwap && now < (state.pcSeatSwap.endAt || 0)) {
+          const sw = state.pcSeatSwap;
+          const pct = clamp((now - sw.startAt) / Math.max(100, sw.endAt - sw.startAt), 0, 1);
+          const bw = 156;
+          ctx.save();
+          ctx.font = "800 12px sans-serif";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, `切換至 ${sw.toSeat} 號座位...`, cxMid, statusY - 10, "#fde047", "rgba(0,0,0,0.85)", 2.8);
+          ctx.fillStyle = "rgba(15, 23, 42, 0.38)";
+          ctx.fillRect(cxMid - bw * 0.5, statusY, bw, 4);
+          ctx.fillStyle = "#facc15";
+          ctx.fillRect(cxMid - bw * 0.5, statusY, bw * pct, 4);
+          ctx.restore();
+          statusY -= 28;
+        }
+
+        // 3) 水下氧氣條 O2（純透明無框，低於 25% 閃紅）
+        const o2 = clamp(Number(state.oxygen ?? 100), 0, 100);
+        if (state.underwater || o2 < 99.5) {
+          const bw = 160;
+          const lowO2 = o2 < 25;
+          const barCol = lowO2 ? (Math.sin(now * 0.016) > 0 ? "#ef4444" : "#fca5a5") : "#38bdf8";
+          ctx.save();
+          ctx.font = "800 11.5px ui-monospace, SFMono-Regular, monospace";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, `O2 ${Math.round(o2)}%`, cxMid, statusY - 10, barCol, "rgba(0,0,0,0.85)", 2.8);
+          ctx.fillStyle = "rgba(15, 23, 42, 0.35)";
+          ctx.fillRect(cxMid - bw * 0.5, statusY, bw, 4);
+          ctx.fillStyle = barCol;
+          ctx.fillRect(cxMid - bw * 0.5, statusY, bw * (o2 / 100), 4);
+          ctx.restore();
+          statusY -= 28;
+        }
+
+        // 4) 腿部骨折狀態指示（純透明浮空紅骨標示＋剩餘秒數，無邊框無底色）
+        if (now < (state.fractureUntil || 0)) {
+          const fRem = Math.max(1, Math.ceil((state.fractureUntil - now) / 1000));
+          ctx.save();
+          ctx.font = "800 12.5px sans-serif";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, `腿部骨折 ${fRem}s（蹲下加快痊癒／醫療針即治）`, cxMid, statusY, "#f87171", "rgba(0,0,0,0.88)", 3);
           ctx.restore();
         }
       }
