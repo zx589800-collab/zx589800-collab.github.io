@@ -186,7 +186,7 @@
       <div id="scope-label" class="scope-label">4x</div>
     </div>
 
-    <div id="shield-banner" class="shield-banner hidden">自動保護啟動中 · 已鎖定開火與投擲</div>
+    <div id="shield-banner" class="shield-banner hidden">自動保護啟動中（無法開火・左鍵快速解除）</div>
     <div id="cover-banner" class="cover-banner hidden">遮蔽物隱蔽中 · 敵方不可見且免傷（伸出鏡頭即露頭）</div>
     <div id="ac-banner" class="ac-banner hidden"></div>
 
@@ -238,14 +238,14 @@
       <button id="btn-gw-panel" type="button" class="dg-exit-btn" style="background:rgba(2,132,199,0.85);">工事</button>
       <button id="btn-gw-exit" type="button" class="dg-exit-btn">撤離</button>
     </div>
-    <!-- V12-C 即時天氣晝夜與 PC 專屬交通／載具快捷條 -->
-    <div id="pc-hud-strip" class="dungeon-banner hidden" style="top:calc(52px + var(--safe-top));border-color:rgba(56,189,248,0.55);gap:5px;padding:4px 8px;font-size:11px;">
+    <!-- V12-C 即時天氣晝夜（PC 精簡移動至左上雷達右側無框浮空，移除頂部中央載具／交通按鈕） -->
+    <div id="pc-hud-strip" class="pc-weather-hud hidden">
       <span id="hud-weather-tag">晝 12:00 · 晴朗 24°C</span>
-      <button id="btn-pc-vehicle" type="button" class="dg-exit-btn" style="background:rgba(14,116,144,0.85);">載具 [V]</button>
-      <button id="btn-pc-transit" type="button" class="dg-exit-btn" style="background:rgba(37,99,235,0.85);">交通 [T]</button>
+      <button id="btn-pc-vehicle" type="button" class="hidden" aria-hidden="true" tabindex="-1">載具 [H]</button>
+      <button id="btn-pc-transit" type="button" class="hidden" aria-hidden="true" tabindex="-1">交通 [T]</button>
     </div>
-    <!-- V12 PC 滑鼠瞄準鎖定提示與 Q/E 戰術輪盤 -->
-    <div id="pc-pointer-hint" class="pc-pointer-hint hidden">點擊戰場或按【滑鼠中鍵】切換游標 · 左鍵開火 / 右鍵開鏡或切砲 · [1/2/3] 武器 · [Alt] 舉盾 · [Q] 投擲物 · [E] 道具補給 · [Tab] 半透明地圖 · [B] 背包 · [F] 互動 · [C] 載具視角</div>
+    <!-- V12 PC 滑鼠瞄準鎖定提示與戰術輪盤 -->
+    <div id="pc-pointer-hint" class="pc-pointer-hint hidden">點擊戰場或按【滑鼠中鍵】切換游標 · 左鍵開火 / 右鍵開鏡或同軸機槍 · [Q/E] 側身 · [C/V] 投擲物/道具 · [H] 載具 · [T] 計程車/交通 · [L] 手電筒 · [~] 半透明地圖 · [B] 背包 · [F] 互動</div>
     <div id="pc-wheel-overlay" class="pc-wheel-overlay hidden" aria-hidden="true"></div>
     <div id="boss-warn-banner" class="boss-warn-banner hidden">Boss 蓄力大招！長壓舉盾減傷 80% 或丟閃光彈斷招！</div>
 
@@ -1113,7 +1113,9 @@
                 <div><kbd>C</kbd> 按住投擲物輪盤</div>
                 <div><kbd>V</kbd> 按住戰術道具輪盤</div>
                 <div><kbd>H</kbd> 載具車庫／召喚選單</div>
-                <div><kbd>F</kbd> 互動／進出載具</div>
+                <div><kbd>T</kbd> 呼叫計程車／交通轉乘</div>
+                <div><kbd>L</kbd> 開關戰術手電筒</div>
+                <div><kbd>F</kbd> 互動／進出載具與建築</div>
                 <div><kbd>`</kbd> 半透明戰術地圖</div>
                 <div><kbd>M / B / 中鍵</kbd> 全圖／背包／切換游標</div>
               </div>
