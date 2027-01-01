@@ -12,7 +12,7 @@ import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
 import { getStrongholdRecord } from "./guild_war.js?v=12.0";
 import { TAIWAN_GUILD_STRONGHOLDS } from "./guild_strongholds_data.js?v=12.0";
-import { savePcLastAlivePos } from "./pc_controls.js?v=12.0";
+import { savePcLastAlivePos, buildRoadNetworkApproachPath } from "./pc_controls.js?v=12.0";
 
 const TAXI_CD_MS = 2 * 60 * 1000;
 const TRAIN_CD_MS = 5 * 60 * 1000;
@@ -110,10 +110,15 @@ function checkTransitGuards(st, now, mode) {
     return "大眾交通系統僅供 PC 虛擬街道模式使用（手機請透過真實 GPS 移動）！";
   }
   if (now < (st.deadUntil || 0)) return "陣亡倒數中無法搭乘交通工具！";
+  if (st.swimming || st.underwater) return "水中無法呼叫計程車或搭乘大眾交通！請先游回岸邊";
+  if (!st.devTestMode && (now - Number(st.lastCombatAt || 0) < 12000)) {
+    const remSec = Math.max(1, Math.ceil((12000 - (now - Number(st.lastCombatAt || 0))) / 1000));
+    return `交火戰鬥中無法呼叫載具或計程車（請脫戰 ${remSec} 秒後再試）`;
+  }
   if (now < (st.shieldLockUntil || 0)) {
     return `交戰鎖定中無法搭車／登機（剩餘 ${fmtMMSS(st.shieldLockUntil - now)}）`;
   }
-  if (st.inDungeon) return "副本戰鬥進行中無法使用大眾交通！";
+  if (st.inDungeon || st.inExtraction || st.inRandomZombie) return "副本戰鬥進行中無法使用大眾交通！";
   if (st.customRoomId) return "自訂對戰房內無法使用大眾交通！";
   if (st.guildWarId) return "工會據點戰進行中無法搭乘大眾交通！";
 
@@ -140,7 +145,7 @@ function applyGuildWarSafeDrop(lat, lng, strongholdId = "") {
   return { lat, lng, diverted: false, siteName: "" };
 }
 
-// ── 召喚 3D 台灣小黃計程車開到路邊（玩家走近按 F 上車後才開地圖選目的地）──
+// ── 召喚 3D 台灣小黃計程車沿真實路網開到路邊（玩家走近按 F 上車後才開地圖選目的地）──
 export function summonRoadsideTaxi() {
   const st = deps?.getState?.();
   if (!st || !deps) return false;
@@ -155,11 +160,12 @@ export function summonRoadsideTaxi() {
     return false;
   }
   const head = Number(st.heading || 0);
-  const rawTarget = offsetLatLng(st.lat, st.lng, 8.2, normDeg(head + 14));
-  const snappedTarget = snapToNearestRoadOutsideBuildings(rawTarget.lat, rawTarget.lng, 28);
-  const targetPt = snappedTarget?.snapped ? snappedTarget : rawTarget;
-  const startPt = offsetLatLng(targetPt.lat, targetPt.lng, 22, normDeg(head + 28));
-  const arriveHead = bearingDeg(startPt.lat, startPt.lng, targetPt.lat, targetPt.lng);
+  const approach = buildRoadNetworkApproachPath(st.lat, st.lng, head);
+  if (!approach) {
+    deps.showToast?.("附近無連通道路可供計程車駛入，請移步至街道路邊再呼叫！", 2400);
+    return false;
+  }
+  const { targetPt, startPt, waypoints, arriveHead } = approach;
 
   st.pcTaxi = {
     lat: startPt.lat,
@@ -168,14 +174,16 @@ export function summonRoadsideTaxi() {
     startLng: startPt.lng,
     targetLat: targetPt.lat,
     targetLng: targetPt.lng,
+    roadPath: waypoints,
     heading: arriveHead,
+    wheelSpinRad: 0,
     calledAt: now,
-    arriveEndAt: now + 1450,
+    arriveEndAt: now + 1850,
     arrived: false,
   };
   deps.playTone?.("ok");
   deps.closeAllModals?.();
-  deps.showToast?.("已呼叫小黃計程車！車輛正開往前方路邊，停妥後請走近按 [F] 上車並選擇目的地", 3200);
+  deps.showToast?.("已呼叫小黃計程車！車輛正沿真實路網開往路邊，停妥後請走近按 [F] 上車並選擇目的地", 3200);
   return true;
 }
 
