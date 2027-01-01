@@ -185,6 +185,20 @@ function getSkyGradientTexture(phase, kind) {
 const flashColor = new THREE.Color(0xdbeafe);
 const fogColorObj = new THREE.Color();
 
+export function resetWeatherSkyVisuals() {
+  lastSkyKey = "";
+  weatherState.lightningFlash = 0;
+  if (!isScene3DReady()) return;
+  const { worldScene, renderer } = getScene3D();
+  if (worldScene) {
+    worldScene.fog = null;
+    worldScene.background = null;
+  }
+  if (renderer) {
+    renderer.toneMappingExposure = 1.08;
+  }
+}
+
 // ── 依即時天氣與晝夜同步更新 PC 虛擬世界 Three.js 漸層天空與遠景霧效 ──
 export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
   if (!isScene3DReady()) return;
@@ -195,8 +209,14 @@ export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
     if (worldScene.background) worldScene.background = null;
     if (worldScene.fog) worldScene.fog = null;
     lastSkyKey = "";
+    weatherState.lightningFlash = 0;
     renderer?.setClearColor?.(0x000000, 0);
     return;
+  }
+
+  const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0.016;
+  if (renderer && (!Number.isFinite(renderer.toneMappingExposure) || renderer.toneMappingExposure > 1.5 || renderer.toneMappingExposure < 0.5)) {
+    renderer.toneMappingExposure = 1.08;
   }
 
   const w = getCurrentWeatherState();
@@ -206,29 +226,30 @@ export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
 
   if (w.kind === "storm") {
     if (w.lightningFlash > 0) {
-      w.lightningFlash = Math.max(0, w.lightningFlash - dt * 3.8);
-    } else if (Math.random() < dt * 0.12) {
-      w.lightningFlash = 1.0;
+      w.lightningFlash = Math.max(0, (Number.isFinite(w.lightningFlash) ? w.lightningFlash : 0) - safeDt * 3.8);
+    } else if (Math.random() < safeDt * 0.12) {
+      w.lightningFlash = 0.85;
     }
   } else {
     w.lightningFlash = 0;
   }
 
+  const expectedSkyTex = getSkyGradientTexture(w.phase, w.kind);
   if (w.lightningFlash > 0.25) {
     worldScene.background = flashColor;
     lastSkyKey = "__flash__";
-  } else if (lastSkyKey !== skyKey || !worldScene.background) {
-    worldScene.background = getSkyGradientTexture(w.phase, w.kind);
+  } else if (lastSkyKey !== skyKey || worldScene.background !== expectedSkyTex) {
+    worldScene.background = expectedSkyTex;
     lastSkyKey = skyKey;
   }
 
   fogColorObj.setHex(spec.fog);
-  if (w.lightningFlash > 0.1) fogColorObj.lerp(flashColor, w.lightningFlash * 0.55);
+  if (w.lightningFlash > 0.1) fogColorObj.lerp(flashColor, Math.min(0.45, w.lightningFlash * 0.45));
   const preset = getPcQualityPreset();
-  const baseDens = Number(preset?.fogBaseDensity || 0.0036);
+  const baseDens = Number.isFinite(preset?.fogBaseDensity) ? preset.fogBaseDensity : 0.0036;
   const weatherMult = w.kind === "fog" ? 2.1 : (w.kind === "rain" || w.kind === "storm" ? 1.42 : (w.phase === "night" ? 1.15 : 1.0));
-  const fogDensity = baseDens * weatherMult;
-  if (!worldScene.fog || !(worldScene.fog instanceof THREE.FogExp2)) {
+  const fogDensity = Math.min(0.015, Math.max(0.001, baseDens * weatherMult));
+  if (!worldScene.fog || !(worldScene.fog instanceof THREE.FogExp2) || worldScene.fog === worldScene._uwFog) {
     worldScene.fog = new THREE.FogExp2(fogColorObj.getHex(), fogDensity);
   } else {
     worldScene.fog.color.copy(fogColorObj);
