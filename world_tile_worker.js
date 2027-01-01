@@ -568,7 +568,13 @@ async function handleDecodeMvt(msg) {
       const cls = String(props.class || props.subclass || defaultKind || "").toLowerCase();
       let kind = defaultKind || "grass";
       let subKind = cls;
-      if (layer.name === "water" || cls === "lake" || cls === "river" || cls === "pond" || cls === "ocean" || cls === "sea" || cls === "bay" || cls === "reservoir" || cls === "basin") {
+      if (layer.name === "aeroway" || cls === "aerodrome" || cls === "runway" || cls === "apron" || cls === "helipad" || cls === "taxiway" || cls === "terminal") {
+        kind = "aeroway";
+        subKind = cls || "aerodrome";
+      } else if (cls === "military" || cls === "barracks" || cls === "airfield" || cls === "naval_base" || cls === "range" || cls === "training_area" || cls === "danger_area") {
+        kind = "military";
+        subKind = cls || "military";
+      } else if (layer.name === "water" || cls === "lake" || cls === "river" || cls === "pond" || cls === "ocean" || cls === "sea" || cls === "bay" || cls === "reservoir" || cls === "basin") {
         kind = "water";
         subKind = (cls === "ocean" || cls === "sea" || cls === "bay") ? "ocean"
           : (cls === "river" ? "river" : "lake");
@@ -629,6 +635,7 @@ async function handleDecodeMvt(msg) {
   pushLanduseLayer(layers.landuse, "grass");
   pushLanduseLayer(layers.park, "grass");
   pushLanduseLayer(layers.water, "water");
+  pushLanduseLayer(layers.aeroway, "aeroway");
 
   // 4) poi 圖層：全域依標籤類別過濾所有商業店家、租車、停車場等雜訊，僅保留車站/機場交通節點供導航資料使用
   const pushTransitPoiOnly = (layer) => {
