@@ -2657,3 +2657,15 @@ export function sampleCoverCamera(now) {
     }
   } catch (_) {}
 }
+
+// §3.1 手機低功耗混合室內外跨平台清樓判定（免常駐高耗電全幀推論：依建築內外與 PC 探頭 stance 決定可交火性）
+export function evaluateHybridBuildingCrossPlatformGuard(selfState, remotePlayer) {
+  if (!selfState || !remotePlayer) return { canEngage: true, mode: "open" };
+  const selfIndoor = selfState.aiMode === "indoor" || Boolean(selfState.pcInsideBuilding);
+  const remotePeeking = remotePlayer.stance === "peek" || Boolean(remotePlayer.peeking);
+  const remoteIndoor = Boolean(remotePlayer.inIndoorCqb);
+  if (selfIndoor === remoteIndoor) return { canEngage: true, mode: selfIndoor ? "same_indoor" : "same_outdoor" };
+  if (remotePeeking) return { canEngage: true, mode: "window_peek_exposure" };
+  return { canEngage: false, mode: "building_shell_occluded" };
+}
+
