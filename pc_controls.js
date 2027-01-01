@@ -11,6 +11,7 @@ import { $, clamp, normDeg, diffDeg, distMeters, offsetLatLng, bearingDeg, escHt
 import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 import {
   resolvePcMovementCollision, getBridgeDeckElevationAt, getWaterSurfaceInfoAt, isBeyondOffshoreBoundary,
+  isPointInsidePcBuilding3D, pushOutOfPcBuildings3D,
 } from "./pc_world_3d.js?v=12.0";
 import {
   refreshNearbyBuildings, snapToNearestRoadOutsideBuildings, getCachedRoads, isPointInsideAnyBuilding,
@@ -862,13 +863,83 @@ export function detectDefaultPlatform() {
   return "mobile";
 }
 
-// ── PC 最後存活座標本機儲存（未死亡登出在哪裡，下次登入就在哪裡）──
+// ── 檢查並自動脫困：若 PC 室外玩家落於任何建築碰撞盒內，立即推擠／傳送至最近安全道路，杜絕白牆鎖死 ──
+export function ensurePcOutdoorSafePos(st, forceRoadSnap = false) {
+  if (!st || st.platform !== "pc" || !Number.isFinite(st.lat) || !Number.isFinite(st.lng)) return false;
+  if (st.pcInsideBuilding || st.pcVehicleKind) return false;
+  if (!forceRoadSnap && (Number(st.altitudeM || 0) >= 2.8)) return false;
+
+  const trapped = forceRoadSnap
+    || isPointInsidePcBuilding3D(st.lat, st.lng, 0.35)
+    || isPointInsideAnyBuilding(st.lat, st.lng);
+  if (!trapped) return false;
+
+  const isClear = (lt, lg) => (
+    Number.isFinite(lt) && Number.isFinite(lg)
+    && !isPointInsidePcBuilding3D(lt, lg, 0.9)
+    && !isPointInsideAnyBuilding(lt, lg)
+  );
+
+  if (!forceRoadSnap) {
+    const pushed = pushOutOfPcBuildings3D(st.lat, st.lng, null, null);
+    if (pushed?.pushed && isClear(pushed.lat, pushed.lng)) {
+      st.lat = pushed.lat;
+      st.lng = pushed.lng;
+      savePcLastAlivePos(st.uid, st.lat, st.lng);
+      return true;
+    }
+  }
+
+  const snapped = snapToNearestRoadOutsideBuildings(st.lat, st.lng, 130);
+  if (snapped && Number.isFinite(snapped.lat) && isClear(snapped.lat, snapped.lng)) {
+    st.lat = snapped.lat;
+    st.lng = snapped.lng;
+    savePcLastAlivePos(st.uid, st.lat, st.lng);
+    return true;
+  }
+
+  // 環狀探測最近戶外空地
+  const cosLat = Math.max(0.25, Math.cos((st.lat * Math.PI) / 180));
+  for (const distM of [5, 10, 18, 28, 42]) {
+    for (let k = 0; k < 8; k++) {
+      const ang = (k * Math.PI) / 4;
+      const candLat = st.lat + (Math.cos(ang) * distM) / METERS_PER_DEG_LAT;
+      const candLng = st.lng + (Math.sin(ang) * distM) / (METERS_PER_DEG_LAT * cosLat);
+      if (isClear(candLat, candLng)) {
+        st.lat = candLat;
+        st.lng = candLng;
+        savePcLastAlivePos(st.uid, st.lat, st.lng);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// ── PC 最後存活座標本機儲存（未死亡登出在哪裡，下次登入就在哪裡；嚴禁儲存卡在建築內的座標）──
 export function savePcLastAlivePos(uid, lat, lng) {
   if (!uid || !Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+  let safeLat = lat;
+  let safeLng = lng;
+  try {
+    if (isPointInsidePcBuilding3D(safeLat, safeLng, 0.35) || isPointInsideAnyBuilding(safeLat, safeLng)) {
+      const pushed = pushOutOfPcBuildings3D(safeLat, safeLng, null, null);
+      if (pushed?.pushed && !isPointInsideAnyBuilding(pushed.lat, pushed.lng)) {
+        safeLat = pushed.lat;
+        safeLng = pushed.lng;
+      } else {
+        const snapped = snapToNearestRoadOutsideBuildings(safeLat, safeLng, 120);
+        if (snapped && Number.isFinite(snapped.lat)) {
+          safeLat = snapped.lat;
+          safeLng = snapped.lng;
+        }
+      }
+    }
+  } catch (_) {}
   try {
     localStorage.setItem(`${PC_LAST_POS_PREFIX}${uid}`, JSON.stringify({
-      lat: Number(lat.toFixed(6)),
-      lng: Number(lng.toFixed(6)),
+      lat: Number(safeLat.toFixed(6)),
+      lng: Number(safeLng.toFixed(6)),
       savedAt: Date.now(),
     }));
   } catch (_) {}
@@ -2603,6 +2674,17 @@ export function stepPcControls(now, dt) {
     st.moveState = st.isJumping ? "jump" : (wantCrouch ? "crouch" : "idle");
     st.vehicleShieldOn = false;
   }
+
+  // 室外防卡牆自動脫困看門狗（即使站立不動、登入或重生落於建物內也會自動移出至安全路面，杜絕白牆鎖死）
+  if (!st.pcInsideBuilding && !st.pcVehicleKind && (now - (st._lastSafePosCheckMs || 0)) >= 350) {
+    st._lastSafePosCheckMs = now;
+    if (ensurePcOutdoorSafePos(st, false)) {
+      if (now - (st._lastAutoEjectToastMs || 0) >= 3500) {
+        st._lastAutoEjectToastMs = now;
+        deps?.showToast?.("偵測到位置卡入建築牆體，已自動回正至安全路面！", 2000);
+      }
+    }
+  }
 }
 
 export function callOrTogglePcVehicle(kind) {
@@ -2614,8 +2696,8 @@ export function callOrTogglePcVehicle(kind) {
     deps.showToast?.("載具駕駛僅支援 PC 虛擬街道模擬模式！", 2000);
     return false;
   }
-  if (st.inIndoorCqb) {
-    deps.showToast?.("室內近戰模式無法呼叫載具！", 2000);
+  if (st.inIndoorCqb || (st.pcInsideBuilding && !st.pcInsideBuilding.isRooftop)) {
+    deps.showToast?.("請先按 [F] 離開建築到街道上再呼叫載具！", 2000);
     return false;
   }
   if (st.customRoomId) {
