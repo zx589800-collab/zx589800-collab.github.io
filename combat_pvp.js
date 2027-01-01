@@ -1183,6 +1183,8 @@ export function throwGrenade(type) {
   const labelMap = { flash: "閃光彈", smoke: "煙霧彈", frag: "破片手榴彈" };
   if (inCustomRoom && !isCustomRoomPlaying(state)) { deps.showToast("對戰房尚未開戰，請等待房主點擊開始對戰", 1500); return false; }
   if (isCustomRoomItemBanned(state, type)) { deps.showToast(`此對戰房已禁用${labelMap[type] || "此投擲物"}`, 1600); return false; }
+  if (state.shieldOn) { deps.showToast("自動保護啟動中，無法使用投擲物（左鍵或設定解除後可作戰）", 1500); return false; }
+  if (now < (state.shieldUnlockFireGuardUntil || 0)) return false;
   if (state.vehicleShieldOn) { deps.showToast("高速移動保護中，無法投擲", 1400); return false; }
   if (state.swimming || state.underwater) { deps.showToast("水中無法使用投擲物", 1400); return false; }
   if (state.inCover && !state.peeking) { deps.showToast("遮蔽物隱蔽中，請伸出手機露頭後再投擲", 1500); return false; }
@@ -1657,7 +1659,34 @@ function grantMilitarySabotageReward(rw) {
   deps.updateHudDom?.();
 }
 
+export function quickDisableAutoShield(source = "lmb") {
+  const now = nowMs();
+  if (!state.shieldOn) return false;
+  if (state.vehicleShieldOn) {
+    deps.showToast?.("高速移動保護中，降速後自動解除", 1500);
+    return false;
+  }
+  if (now < (state.forcedShieldUntil || 0)) {
+    deps.showToast?.(`強制保護啟動中（剩 ${Math.ceil((state.forcedShieldUntil - now) / 1000)}s），暫無法解除`, 1500);
+    return false;
+  }
+  state.shieldOn = false;
+  state.firing = false;
+  state.pcCoaxFiring = false;
+  // 0.35 秒防誤射緩衝，確保解除保護那一擊絕不擊發
+  state.shieldUnlockFireGuardUntil = now + 350;
+  playTone("ok");
+  deps.showToast?.("已解除自動保護，可開始作戰", 1800);
+  deps.updateHudDom?.();
+  deps.syncSelf?.(true);
+  return true;
+}
+
 function firePcVehicleWeapon(now) {
+  if (state.shieldOn || now < (state.shieldUnlockFireGuardUntil || 0) || now < (state.forcedShieldUntil || 0)) {
+    state.firing = false;
+    return;
+  }
   finishReloadIfReady(now);
   if (now < (state.pcVehicleFireCdUntil || 0) || now < (state.pcVehicleReloadUntil || 0)) return;
   if (state.pcTurretDuck) {
@@ -1672,6 +1701,10 @@ function firePcVehicleWeapon(now) {
 
 export function firePcVehicleCoaxShot(now = nowMs()) {
   if (state.platform !== "pc" || !state.pcVehicleKind) return;
+  if (state.shieldOn || now < (state.shieldUnlockFireGuardUntil || 0) || now < (state.forcedShieldUntil || 0)) {
+    state.pcCoaxFiring = false;
+    return;
+  }
   if (state.manualRevivePending || now < (state.deadUntil || 0)) return;
   finishReloadIfReady(now);
   if (now < (state.pcCoaxFireCdUntil || 0) || now < (state.pcCoaxReloadUntil || 0)) return;
@@ -1682,6 +1715,10 @@ export function firePcVehicleCoaxShot(now = nowMs()) {
 
 export function fireOneShot() {
   const now = nowMs();
+  if (state.shieldOn || now < (state.shieldUnlockFireGuardUntil || 0) || now < (state.forcedShieldUntil || 0)) {
+    state.firing = false;
+    return;
+  }
   finishReloadIfReady(now);
   const ac = getAcLockState();
   const inCustomRoom = isCustomRoomActive(state);
