@@ -57,7 +57,7 @@ import {
   attachExchangeListeners, detachExchangeListeners,
 } from "./shop.js?v=12.0";
 import { drawRadar, renderArFrame } from "./renderer.js?v=12.0";
-import { setVrRenderOptions, setPcRenderQuality } from "./scene3d.js?v=12.0";
+import { setVrRenderOptions, setPcRenderQuality, resetScene3DVisualState } from "./scene3d.js?v=12.0";
 import {
   initGamepad, stepGamepad, resetSplitAim, triggerGamepadRumble,
   getGamepadControlMode, setGamepadControlMode,
@@ -139,7 +139,7 @@ import {
   detectDefaultPlatform, PLATFORM_MODE_KEY, VEHICLE_BOARD_RANGE_M, PC_LEAN_MODE_KEY,
   initPcControls, stepPcControls, openPcVehicleModal, releasePcPointerLock, requestPcPointerLock,
   startPcVehicleBoarding, dismountPcVehicle, savePcLastAlivePos, loadPcLastAlivePos,
-  clearPcLastAlivePos, openPcSpawnMapModal, applyPcUiPreferences,
+  clearPcLastAlivePos, ensurePcOutdoorSafePos, openPcSpawnMapModal, applyPcUiPreferences,
   cyclePcVehicleWeapon, requestPcVehicleSeat, togglePcCameraMode, togglePcVehicleOptics,
   triggerPcLean, triggerPcJump, onPcVehicleDestroyed,
   findNearbyAllyVehicle, boardAllyVehicle, leaveAllyVehicle,
@@ -154,7 +154,7 @@ import {
   initTransitSystem, openTransitModal, openTaxiDestinationMapModal,
   getNearestTrainStation, getNearestAirport,
 } from "./transit.js?v=12.0";
-import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
+import { refreshLocalWeather, resetWeatherSkyVisuals } from "./weather_sky.js?v=12.0";
 import { clearPcVirtualWorld3D, checkVehicleTreeCollision3D, forceRebuildPcWorld3D } from "./pc_world_3d.js?v=12.0";
 import {
   initHudUi, getSelectedDungeonSite, setScanQuickBattleMode, adjustScanFloorValues,
@@ -800,6 +800,17 @@ function handleGamepadExitDungeon() {
   return false;
 }
 
+function resetPcVisualSafetyAndOverlay() {
+  state.flashBlindUntil = 0;
+  state.screenShakeUntil = 0;
+  state.screenShakeMag = 0;
+  state.hitFlashUntil = 0;
+  const flashEl = $("flash-overlay");
+  if (flashEl) flashEl.style.opacity = "0";
+  try { resetScene3DVisualState(); } catch (_) {}
+  try { resetWeatherSkyVisuals(); } catch (_) {}
+}
+
 function applyPcRelocatedPosition(lat, lng, reason = "") {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
   state.lat = Number(lat);
@@ -809,16 +820,31 @@ function applyPcRelocatedPosition(lat, lng, reason = "") {
   state.pcParkedVehicle = null;
   state.pcTaxi = null;
   state.pcBoarding = null;
+  state.pcInsideBuilding = null;
+  state.pcPeekAnchor = null;
+  state.pcFlashlightOn = false;
+  state.stance = "normal";
+  state.swimming = false;
+  state.underwater = false;
+  state.waterDepthM = 0;
+  state.oxygen = 100;
   state.altitudeM = 0;
+  try { clearPcInteriors3D(); } catch (_) {}
+  try { detachBuildingSync(false); } catch (_) {}
+  resetPcVisualSafetyAndOverlay();
   savePcLastAlivePos(state.uid, state.lat, state.lng);
   refreshNearbyBuildings(state.lat, state.lng, true).then(() => {
-    const snapped = snapToNearestRoadOutsideBuildings(state.lat, state.lng, 120);
-    if (snapped?.snapped) {
-      state.lat = snapped.lat;
-      state.lng = snapped.lng;
-      savePcLastAlivePos(state.uid, state.lat, state.lng);
-      syncSelf(true);
+    const movedSafe = ensurePcOutdoorSafePos(state, false);
+    if (!movedSafe) {
+      const snapped = snapToNearestRoadOutsideBuildings(state.lat, state.lng, 120);
+      if (snapped?.snapped) {
+        state.lat = snapped.lat;
+        state.lng = snapped.lng;
+        savePcLastAlivePos(state.uid, state.lat, state.lng);
+      }
     }
+    forceRebuildPcWorld3D();
+    syncSelf(true);
   });
   refreshNearbyParkSites(state.lat, state.lng, true).then(() => {
     ensureLocalMedkits(false);
@@ -843,9 +869,30 @@ function revivePlayer(hp = MAX_HP, riotHp = getEffectiveRiotMaxHp()) {
   state.manualRevivePending = false;
   state.dungeonDownOrigin = null;
   state.customRoomOobUntil = 0;
+  state.pcInsideBuilding = null;
+  state.pcPeekAnchor = null;
+  state.pcFlashlightOn = false;
+  state.stance = "normal";
+  state.swimming = false;
+  state.underwater = false;
+  state.waterDepthM = 0;
+  state.oxygen = 100;
+  state.altitudeM = 0;
+  state.isFalling = false;
+  state.fallPeakAltM = 0;
+  state.fractureUntil = 0;
+  state.lean = 0;
+  state.leanBlend = 0;
   state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, now + FORCE_PROTECT_MS);
   if (state.inDungeon && state.dungeon) { state.dungeon.spectating = false; state.dungeon.wipeEndAt = 0; }
   $("death-overlay")?.classList.add("hidden"); $("dg-wipe-overlay")?.classList.add("hidden"); $("dg-spectate-bar")?.classList.add("hidden");
+  try { clearPcInteriors3D(); } catch (_) {}
+  try { detachBuildingSync(false); } catch (_) {}
+  resetPcVisualSafetyAndOverlay();
+  if (state.platform === "pc") {
+    ensurePcOutdoorSafePos(state, false);
+    forceRebuildPcWorld3D();
+  }
   playTone("loot");
   showToast(`已重返戰場！（${hp} HP · Armor ${state.armorHp} · 5 秒保護）`, 2200);
   updateHudDom(); syncSelf(true);
@@ -932,6 +979,8 @@ async function enterBattlefield(isGoogle = false) {
   state.swimming = false; state.underwater = false; state.waterDepthM = 0; state.oxygen = 100;
   state.isFalling = false; state.fallPeakAltM = 0; state.fractureUntil = 0;
   state.lean = 0; state.leanBlend = 0;
+  state.pcInsideBuilding = null; state.pcPeekAnchor = null; state.pcFlashlightOn = false; state.stance = "normal";
+  resetPcVisualSafetyAndOverlay();
   // V12 階段二 §2.9.3：每次登入一律預設開啟自動保護（僅隔離 PvP、允許 PvE，且僅可透過設定手動關閉）
   state.shieldOn = true;
   state.forcedShieldUntil = state.loginTs + FORCE_PROTECT_MS;
@@ -1027,7 +1076,23 @@ async function enterBattlefield(isGoogle = false) {
     ensureLocalMedkits(false);
     syncDungeonMapPins();
   });
-  refreshNearbyBuildings(state.lat, state.lng, state.platform === "pc");
+  refreshNearbyBuildings(state.lat, state.lng, state.platform === "pc").then(() => {
+    if (state.platform === "pc" && state.inGame && !state.pcInsideBuilding && !state.pcVehicleKind) {
+      if (ensurePcOutdoorSafePos(state, false)) {
+        forceRebuildPcWorld3D();
+        syncSelf(true);
+        showToast("已自動將您移出建築牆體至安全道路位置", 2200);
+      }
+      setTimeout(() => {
+        if (state.platform === "pc" && state.inGame && !state.pcInsideBuilding && !state.pcVehicleKind) {
+          if (ensurePcOutdoorSafePos(state, false)) {
+            forceRebuildPcWorld3D();
+            syncSelf(true);
+          }
+        }
+      }, 1600);
+    }
+  });
   lastBldgCheckMs = nowMs();
   lastGeoCheckMs = nowMs();
   startTutorial(false);
@@ -1127,8 +1192,16 @@ async function logoutToLobby(isKicked = false) {
     safeRun(() => {
       if (state.platform === "pc" && state.uid) {
         const alive = state.hp > 0 && !state.manualRevivePending && nowMs() >= (state.deadUntil || 0);
-        if (alive) savePcLastAlivePos(state.uid, state.lat, state.lng);
-        else clearPcLastAlivePos(state.uid);
+        if (alive) {
+          if (state.pcInsideBuilding) {
+            exitPcBuildingInterior(state, { silent: true });
+          } else {
+            ensurePcOutdoorSafePos(state, false);
+          }
+          savePcLastAlivePos(state.uid, state.lat, state.lng);
+        } else {
+          clearPcLastAlivePos(state.uid);
+        }
       }
     });
 
@@ -1169,6 +1242,8 @@ async function logoutToLobby(isKicked = false) {
     pendingCustomRoomCode = "";
     pendingCustomRoomPass = "";
     pendingCqbInvite = false;
+
+    safeRun(() => resetPcVisualSafetyAndOverlay());
 
     safeRun(() => {
       sessionStorage.removeItem("ar_auto_login");
@@ -1988,16 +2063,44 @@ function bindUiEvents() {
   const openCalib = () => {
     requestIosSensorPermissionsSync(false);
     const titleEl = $("modal-calib")?.querySelector(".modal-head h3");
-    if (titleEl) titleEl.textContent = "選擇你正對準的目標";
+    if (titleEl) titleEl.textContent = state.platform === "pc" ? "快速校正／卡牆緊急脫困" : "選擇你正對準的目標";
     const list = $("calib-list");
     if (list) {
       const candidates = [
         ...Array.from(state.enemies.values()).filter((e) => isSameCustomRoomPlane(state, e)).map((e) => ({ name: e.codename || "玩家", lat: e.lat, lng: e.lng })),
         ...(!isCustomRoomActive(state) ? state.targets.map((t) => ({ name: t.codename, lat: t.lat, lng: t.lng })) : []),
       ];
-      list.innerHTML = candidates.length
+      const pcUnstuckHtml = state.platform === "pc"
+        ? `<button type="button" class="btn-primary" id="btn-pc-unstuck-reset" style="margin-bottom:8px;">PC 卡牆／白畫面一鍵脫困並重置 3D 場景</button>`
+        : "";
+      list.innerHTML = pcUnstuckHtml + (candidates.length
         ? candidates.map((c, idx) => `<button type="button" class="btn-secondary js-calib-pick" data-idx="${idx}">對準「${escHtml(c.name)}」</button>`).join("")
-        : `<p class="muted">目前附近沒有可校準的目標（可先開啟單人測試標靶）。</p>`;
+        : `<p class="muted">目前附近沒有可校準的目標（可先開啟單人測試標靶）。</p>`);
+      const unstuckBtn = $("btn-pc-unstuck-reset");
+      if (unstuckBtn) {
+        unstuckBtn.addEventListener("click", () => {
+          if (state.pcInsideBuilding) {
+            exitPcBuildingInterior(state, { silent: true });
+          }
+          state.pcInsideBuilding = null;
+          state.pcPeekAnchor = null;
+          state.pcFlashlightOn = false;
+          state.stance = "normal";
+          state.swimming = false;
+          state.underwater = false;
+          state.waterDepthM = 0;
+          state.altitudeM = 0;
+          try { clearPcInteriors3D(); } catch (_) {}
+          try { detachBuildingSync(false); } catch (_) {}
+          ensurePcOutdoorSafePos(state, true);
+          resetPcVisualSafetyAndOverlay();
+          forceRebuildPcWorld3D();
+          updateHudDom();
+          syncSelf(true);
+          showToast("已強制脫困至最近安全道路並重置 3D 畫面", 2400);
+          closeAllModals();
+        });
+      }
       list.querySelectorAll(".js-calib-pick").forEach((btn) => {
         btn.addEventListener("click", () => {
           const c = candidates[Number(btn.dataset.idx)];
