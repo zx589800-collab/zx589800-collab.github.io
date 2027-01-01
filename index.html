@@ -323,12 +323,20 @@
                 <span id="hud-armor-num" class="armor-num bar-in-val">200/200</span>
               </div>
             </div>
-            <!-- V12：PC 奔跑耐力能量條 -->
-            <div id="hud-stamina-row" class="stamina-bare-row hidden" title="奔跑耐力能量條（按住 Shift 衝刺消耗，歸零將短暫疲勞恢復）">
+            <!-- V12：PC 條件式奔跑耐力能量條（消耗／回復中顯示，回滿 1.5 秒後淡出） -->
+            <div id="hud-stamina-row" class="stamina-bare-row hidden" title="奔跑與跳躍耐力能量條">
               <span class="bar-lbl">Sta</span>
               <div class="stamina-track">
                 <div id="hud-stamina-fill" class="stamina-fill"></div>
                 <span id="hud-stamina-num" class="stamina-num bar-in-val">100%</span>
+              </div>
+            </div>
+            <!-- V12：無框浮空氧氣條（水下時與體力條上下堆疊於下方中央，低於 25% 轉紅） -->
+            <div id="hud-oxygen-row" class="oxygen-bare-row hidden" title="水下氧氣存量">
+              <span class="bar-lbl">O2</span>
+              <div class="oxygen-track">
+                <div id="hud-oxygen-fill" class="oxygen-fill"></div>
+                <span id="hud-oxygen-num" class="oxygen-num bar-in-val">100%</span>
               </div>
             </div>
             <!-- VR 模式專屬濾毒罐量條（緊鄰 Arm 下方，自動隨左右眼鏡像同步；非喪屍模式隱藏） -->
@@ -1077,9 +1085,42 @@
               </div>
             </div>
             <label class="toggle-row" style="border-bottom:none;padding-bottom:2px;">
-              <span>PC 顯示手機觸控按鈕（關閉時改顯示精簡彈藥與熱鍵列）</span>
+              <span>PC 顯示觸控戰鬥按鈕（預設隱藏以維持純淨戰場視野）</span>
               <input id="chk-pc-touch-btns" type="checkbox" />
             </label>
+            <div class="pc-keybinds-guide" id="pc-keybinds-guide">
+              <div class="pc-kb-group-title">步兵作戰按鍵</div>
+              <div class="pc-kb-grid">
+                <div><kbd>W A S D</kbd> 移動</div>
+                <div><kbd>Shift</kbd> 奔跑衝刺</div>
+                <div><kbd>Ctrl</kbd> 蹲下隱蔽</div>
+                <div><kbd>Space</kbd> 跳躍</div>
+                <div><kbd>滑鼠左鍵</kbd> 開火射擊</div>
+                <div><kbd>滑鼠右鍵</kbd> 開鏡／瞄準</div>
+                <div><kbd>R</kbd> 戰術換彈</div>
+                <div><kbd>1 / 2 / 3</kbd> 主武／副武／重武</div>
+                <div><kbd>Alt</kbd> 舉起防爆盾</div>
+                <div><kbd>Q</kbd> 投擲物輪盤</div>
+                <div><kbd>E</kbd> 戰術道具輪盤</div>
+                <div><kbd>F</kbd> 互動／進出載具或建築</div>
+                <div><kbd>B</kbd> 開啟背包倉庫</div>
+                <div><kbd>Tab</kbd> 半透明戰術地圖</div>
+                <div><kbd>M</kbd> 全螢幕戰術地圖</div>
+                <div><kbd>滑鼠中鍵</kbd> 呼出／鎖定游標</div>
+              </div>
+              <div class="pc-kb-group-title" style="margin-top:8px;">載具駕駛與砲塔按鍵</div>
+              <div class="pc-kb-grid">
+                <div><kbd>W / S</kbd> 油門／倒車（直升機前傾後仰）</div>
+                <div><kbd>A / D</kbd> 載具左右轉向</div>
+                <div><kbd>Space / Ctrl</kbd> 直升機爬升／下降</div>
+                <div><kbd>滑鼠左鍵</kbd> 主武／機砲射擊</div>
+                <div><kbd>滑鼠右鍵</kbd> 切換副武（火箭彈／瞄準）</div>
+                <div><kbd>R</kbd> 載具彈藥裝填</div>
+                <div><kbd>C</kbd> 第一／第三人稱視角切換</div>
+                <div><kbd>E</kbd> 車內補給道具（禁投擲物）</div>
+                <div><kbd>F</kbd> 下車離開載具</div>
+              </div>
+            </div>
           </div>
           <button id="btn-tut-replay" type="button" class="btn-gold small-btn" style="margin-top:10px;">重播互動新手教學</button>
         </div>
@@ -1307,6 +1348,10 @@
         <button id="btn-scan-close-x" type="button" class="modal-close">✕</button>
       </div>
       <div class="modal-body">
+        <div id="scan-live-wrap" class="scan-live-wrap">
+          <canvas id="scan-live-canvas" width="260" height="148"></canvas>
+          <div id="scan-sensor-src" class="scan-sensor-chip">感測來源：初始化中</div>
+        </div>
         <div class="muted small-note" style="margin-bottom:8px;">
           請持手機<b>緩慢旋轉 360° 掃描周邊環境</b>，由 AI 統一判讀室內／室外環境與門框／樓梯上下樓地區。
         </div>
@@ -1329,6 +1374,7 @@
             <div id="scan-progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#38bdf8,#2ef2b8);transition:width 0.18s ease;"></div>
           </div>
           <div id="scan-portal-status" class="muted" style="font-size:11px;">門框／入口偵測：旋轉鏡頭以標記上下樓轉換點</div>
+          <button id="btn-scan-mark-portal" type="button" class="btn-mini ally" style="margin-top:6px;width:100%;">手動標記目前方位為門框／出入口</button>
         </div>
 
         <div class="dg-tool-row hidden" aria-hidden="true">
