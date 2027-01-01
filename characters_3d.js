@@ -1937,10 +1937,11 @@ function animateCharacterRig(rig, item, now) {
   rig.curLean = Number.isFinite(rig.curLean)
     ? rig.curLean + (clampedLean - rig.curLean) * 0.22
     : clampedLean;
-  const peekRollZ = -rig.curLean * 0.30; // ~17° 左右側身探頭傾角
+  const isWindowPeek = item?.raw?.stance === "peek";
+  const peekRollZ = -rig.curLean * 0.30 + (isWindowPeek ? 0.14 : 0); // ~17° 左右側身或窗台探頭傾角
   rig.torso.position.x = rig.curLean * 0.22;
 
-  const totalLeanX = leanX + rocketLean + crouchLean;
+  const totalLeanX = leanX + rocketLean + crouchLean + (isWindowPeek ? 0.18 : 0);
   rig.torso.rotation.set(totalLeanX, baseBladeY + Math.sin(phase) * (legAmp * 0.14), peekRollZ);
   rig.head.rotation.set(-totalLeanX * 0.72, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : -baseBladeY, -peekRollZ * 0.35);
 
