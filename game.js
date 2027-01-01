@@ -11,7 +11,7 @@ import {
 } from "./utils.js?v=12.0";
 import {
   unlockAudio, playGunshot, playTone, playReloadStage,
-  setUnderwaterAudioMuffle, updateVehicleEngineAudio, stopVehicleEngineAudio,
+  setUnderwaterAudioMuffle, updateVehicleEngineAudio, stopVehicleEngineAudio, suspendAudioEngine,
 } from "./audio.js?v=12.0";
 import {
   readPartyInputs, buildPartyKey, validatePartyJoin, applyPartyInviteFromUrl,
@@ -20,7 +20,10 @@ import {
 import {
   initTacMap, openTacMap, closeTacMap, toggleTranslucentTacMap, isTacMapOpen, showMapAlert, setDungeonMarkers, updateTacMap,
 } from "./map.js?v=12.0";
-import { refreshNearbyBuildings, getBuildingScanStatus, snapToNearestRoadOutsideBuildings, setBuildingsPcMode } from "./buildings.js?v=12.0";
+import {
+  refreshNearbyBuildings, getBuildingScanStatus, snapToNearestRoadOutsideBuildings,
+  setBuildingsPcMode, isPointInsideAnyBuilding, findNearestBuilding,
+} from "./buildings.js?v=12.0";
 import {
   EXTRACTION_ENTRANCE_OPEN_M, AIRDROP_LOOT_M, INTERACT_RANGE_EXTRACT_M, DUNGEON_MODES,
   isSkirmishActive, isZombieHordeActive, getCurrentRandomZombieZone, getZombieZoneDoc,
@@ -101,9 +104,9 @@ import {
 } from "./vision_ai.js?v=12.0";
 import {
   initSensors, hasCameraStream, getCameraMeta, refreshGroundElevation, applyOrientationMode,
-  runGpsMockCheck, startGpsWatch, startCamera, stopCamera, switchCameraForVr,
+  runGpsMockCheck, startGpsWatch, stopGpsWatch, startCamera, stopCamera, switchCameraForVr,
   switchCameraFacing, restoreBattleCamera,
-  requestIosSensorPermissionsSync, startOrientationSensors,
+  requestIosSensorPermissionsSync, startOrientationSensors, stopOrientationSensors,
 } from "./sensors.js?v=12.0";
 import {
   initDevTools, restoreTestVehicleSnapshot, restoreTestVehicleSession,
@@ -121,7 +124,7 @@ import {
   triggerHaptic, startWeaponEquip, getCurrentZoom, syncDistanceWheelPanel, setActiveWheelDist,
   useGasFilterCanister, stepInfectionAndGasMask, applyPlayerDamage, triggerSupplyAction,
   finishReloadIfReady, startReload, equipThrowable, computeThrowSolution, computeLauncherSolution,
-  fireOneShot, firePcVehicleCoaxShot, isWeaponAllowedInWater, enforceWaterWeapon,
+  fireOneShot, firePcVehicleCoaxShot, quickDisableAutoShield, isWeaponAllowedInWater, enforceWaterWeapon,
   stepProjectiles, stepLauncherLockOn, stepDungeonAi, stepPvpFloorDesyncCheck,
   syncSelf, attachPlayersListener, detachPlayersListener,
   attachHitEventsListener, detachHitEventsListener,
@@ -144,6 +147,7 @@ import {
 import {
   enterPcBuildingInterior, exitPcBuildingInterior, stepInteriorFloor,
   getInteriorInteractHint, togglePcFlashlight, clearPcInteriors3D,
+  initInteriorSync, detachBuildingSync, publishArFloorBoundsToBuilding,
 } from "./pc_interiors_3d.js?v=12.0";
 import { stepMilitaryZoneLogic, clearMilitaryZones3D } from "./military_zones.js?v=12.0";
 import {
@@ -151,7 +155,7 @@ import {
   getNearestTrainStation, getNearestAirport,
 } from "./transit.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
-import { clearPcVirtualWorld3D, checkVehicleTreeCollision3D } from "./pc_world_3d.js?v=12.0";
+import { clearPcVirtualWorld3D, checkVehicleTreeCollision3D, forceRebuildPcWorld3D } from "./pc_world_3d.js?v=12.0";
 import {
   initHudUi, getSelectedDungeonSite, setScanQuickBattleMode, adjustScanFloorValues,
   getCachedBagSummary, requestHudUpdate, isHudDirty, getLastHudDomMs,
@@ -975,6 +979,7 @@ async function enterBattlefield(isGoogle = false) {
   }
 
   state.inGame = true;
+  ensureMainLoopRunning();
   const isPcSession = state.platform === "pc";
   document.body.classList.toggle("pc-mode", isPcSession);
   setBuildingsPcMode(isPcSession);
@@ -988,8 +993,8 @@ async function enterBattlefield(isGoogle = false) {
   }
   showToast(
     state.isDevChen
-      ? "歡迎 Chen！自動保護已預設開啟（可至設定手動切換），可於「設定」啟用測試權限"
-      : "已部署至戰場！自動保護已預設開啟（PvP 免互傷，可至設定手動關閉）",
+      ? "歡迎 Chen！自動保護已啟動（無法開火・左鍵或點擊保護條快速解除），可於「設定」啟用測試權限"
+      : "已部署至戰場！自動保護已啟動（無法開火・左鍵或點擊保護條快速解除）",
     2800
   );
 
@@ -1001,6 +1006,14 @@ async function enterBattlefield(isGoogle = false) {
   }
   calibrateWorldServerClock();
   attachSessionGuard(initialSyncOk); attachExchangeListeners(db, fb);
+  initInteriorSync({
+    db,
+    fb,
+    getState: () => state,
+    onFloorBoundsChanged: () => {
+      if (state.platform === "pc") forceRebuildPcWorld3D();
+    },
+  });
   if (state.platform !== "pc") {
     startCamera({ vrMode: state.vrMode, preferWide: state.vrMode && state.vrPreferWideCam !== false });
     startOrientationSensors(); startGpsWatch();
@@ -1045,67 +1058,182 @@ async function enterBattlefield(isGoogle = false) {
   }
 }
 
-async function logoutToLobby(isKicked = false) {
-  cancelActiveAd();
-  releasePcPointerLock();
-  stopVehicleEngineAudio();
-  setUnderwaterAudioMuffle(false);
-  await stopClothingScanPreview(false);
-  if (state.platform === "pc" && state.uid) {
-    const alive = state.hp > 0 && !state.manualRevivePending && nowMs() >= (state.deadUntil || 0);
-    if (alive) savePcLastAlivePos(state.uid, state.lat, state.lng);
-    else clearPcLastAlivePos(state.uid);
+let mainLoopRafId = 0;
+let logoutInProgress = false;
+let logoutConfirmUntil = 0;
+let logoutConfirmTimer = null;
+
+function ensureMainLoopRunning() {
+  if (!mainLoopRafId) {
+    lastFrameMs = 0;
+    mainLoopRafId = requestAnimationFrame(mainLoop);
   }
-  if (isCustomRoomActive(state)) await leaveCustomRoom(isKicked);
-  if (isGuildWarActive(state)) leaveGuildWar("登出已自動撤離工會據點戰");
-  if (state.vrMode) setVrMode(false, false);
-  hideVrRightEyeMirrors();
-  resetSplitAim(state);
-  if (state.devTestMode) exitDevTestMode(true);
-  if (state.testVehicleSnapshot) restoreTestVehicleSnapshot("登出取消測試");
-  if (state.testRoadSnapshot) restoreTestRoadSnapshot(false);
-  state.inGame = false; state.firing = false; state.pcCoaxFiring = false; state.riotActive = false; state.rocketEquipped = false;
-  state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
-  state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiEntryPortals = []; state.aiCrowdWarn = false;
-  state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0; state.manualRevivePending = false;
-  state.pvpFloorDesyncCandidate = null; state.dungeonDownOrigin = null;
-  state.gasMaskOn = false; state.infectionSeverity = null; state.combatFloorLockUntil = 0; state.onStairwell = false;
-  state.rzPromptDismissedZoneId = "";
-  state.pcVehicleKind = ""; state.pcVehicleHp = 0; state.pcVehicleArmor = 0; state.altitudeM = 0;
-  state.pcParkedVehicle = null; state.pcTaxi = null; state.pcBoarding = null; state.pcCamMode = "first";
-  state.swimming = false; state.underwater = false; state.waterDepthM = 0; state.oxygen = 100;
-  state.isFalling = false; state.fallPeakAltM = 0; state.fractureUntil = 0;
-  state.lean = 0; state.leanBlend = 0; state.pcVehicleZoom = 1; state.pcSeatSwap = null;
-  state.pcInsideBuilding = null; state.pcFlashlightOn = false; state.stance = "normal"; state.pcPeekAnchor = null;
-  state.dungeonVehicleUsed = false; state.readyCheck = null;
-  state.militaryAlertStage = 0; state.militaryZoneName = ""; state.militaryZoneKind = ""; state.militaryAaLockUntil = 0;
-  state.pcPassengerDriverUid = ""; state.pcPassengerSeat = 0; state.aaLockWarnUntil = 0; state.aaLockSource = "";
-  if (readyCheckTimerId) { clearInterval(readyCheckTimerId); readyCheckTimerId = null; }
-  state.stamina = 100; state.staminaExhaustedUntil = 0;
-  document.body.classList.remove("pc-mode");
-  setBuildingsPcMode(false);
-  setPcRenderQuality(null, false);
-  clearPcVirtualWorld3D();
-  clearPcInteriors3D();
-  clearMilitaryZones3D();
-  $("rz-prompt-wrap")?.classList.add("hidden");
-  $("btn-join-random-zombie")?.classList.add("hidden");
-  resetWorldSession();
-  clearReloadState(); syncAiModeUi();
-  clearTutorialHighlight(); clearV9Scene(); closeAllModals(); closeTacMap();
-  detachSessionGuard(); detachExchangeListeners(); detachGuildListener(); stopCamera();
-  try { detachDungeonSlotListener(); } catch (_) {}
-  detachPlayersListener();
-  detachHitEventsListener();
-  if (!isKicked) await syncSelf(true);
-  if (state.isGoogle && auth && fb?.signOut) try { await fb.signOut(auth); } catch (_) {}
-  $("game-screen")?.classList.remove("active"); $("login-screen")?.classList.add("active");
-  if (!isKicked) { refreshLobbyDeviceLockBanner(); showToast("已安全登出返回大廳", 1600); }
+}
+
+function stopMainLoop() {
+  if (mainLoopRafId) {
+    try { cancelAnimationFrame(mainLoopRafId); } catch (_) {}
+    mainLoopRafId = 0;
+  }
+}
+
+function withLogoutTimeout(promise, ms = 2000) {
+  return Promise.race([
+    Promise.resolve().then(() => promise).catch(() => null),
+    new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+  ]);
+}
+
+function resetLogoutButtonUi() {
+  logoutConfirmUntil = 0;
+  if (logoutConfirmTimer) {
+    clearTimeout(logoutConfirmTimer);
+    logoutConfirmTimer = null;
+  }
+  const btn = $("btn-logout");
+  if (btn) {
+    btn.disabled = false;
+    btn.classList.remove("btn-logout-confirming");
+    btn.textContent = "登出返回大廳";
+  }
+}
+
+async function logoutToLobby(isKicked = false) {
+  if (logoutInProgress) return;
+  logoutInProgress = true;
+  const logoutBtn = $("btn-logout");
+  if (logoutBtn) {
+    logoutBtn.disabled = true;
+    logoutBtn.classList.remove("btn-logout-confirming");
+    logoutBtn.textContent = "登出中...";
+  }
+  if (logoutConfirmTimer) {
+    clearTimeout(logoutConfirmTimer);
+    logoutConfirmTimer = null;
+  }
+  logoutConfirmUntil = 0;
+
+  try {
+    const safeRun = (fn) => { try { fn(); } catch (err) { console.warn("[Logout]", err); } };
+    safeRun(() => cancelActiveAd());
+    safeRun(() => releasePcPointerLock());
+    safeRun(() => { if (document.pointerLockElement) document.exitPointerLock?.(); });
+    safeRun(() => stopMainLoop());
+    safeRun(() => stopVehicleEngineAudio());
+    safeRun(() => setUnderwaterAudioMuffle(false));
+    safeRun(() => suspendAudioEngine());
+    await withLogoutTimeout(stopClothingScanPreview(false), 900);
+
+    safeRun(() => {
+      if (state.platform === "pc" && state.uid) {
+        const alive = state.hp > 0 && !state.manualRevivePending && nowMs() >= (state.deadUntil || 0);
+        if (alive) savePcLastAlivePos(state.uid, state.lat, state.lng);
+        else clearPcLastAlivePos(state.uid);
+      }
+    });
+
+    if (isCustomRoomActive(state)) {
+      await withLogoutTimeout(leaveCustomRoom(isKicked), 1600);
+    }
+    if (isGuildWarActive(state)) {
+      safeRun(() => leaveGuildWar("登出已自動撤離工會據點戰"));
+    }
+    if (state.vrMode) safeRun(() => setVrMode(false, false));
+    safeRun(() => hideVrRightEyeMirrors());
+    safeRun(() => resetSplitAim(state));
+    if (state.devTestMode) safeRun(() => exitDevTestMode(true));
+    if (state.testVehicleSnapshot) safeRun(() => restoreTestVehicleSnapshot("登出取消測試"));
+    if (state.testRoadSnapshot) safeRun(() => restoreTestRoadSnapshot(false));
+
+    state.inGame = false;
+    state.loggedIn = false;
+    state.firing = false; state.pcCoaxFiring = false; state.riotActive = false; state.rocketEquipped = false;
+    state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
+    state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiEntryPortals = []; state.aiCrowdWarn = false;
+    state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0; state.manualRevivePending = false;
+    state.pvpFloorDesyncCandidate = null; state.dungeonDownOrigin = null;
+    state.gasMaskOn = false; state.infectionSeverity = null; state.combatFloorLockUntil = 0; state.onStairwell = false;
+    state.rzPromptDismissedZoneId = "";
+    state.pcVehicleKind = ""; state.pcVehicleHp = 0; state.pcVehicleArmor = 0; state.altitudeM = 0;
+    state.pcParkedVehicle = null; state.pcTaxi = null; state.pcBoarding = null; state.pcCamMode = "first";
+    state.swimming = false; state.underwater = false; state.waterDepthM = 0; state.oxygen = 100;
+    state.isFalling = false; state.fallPeakAltM = 0; state.fractureUntil = 0;
+    state.lean = 0; state.leanBlend = 0; state.pcVehicleZoom = 1; state.pcSeatSwap = null;
+    state.pcInsideBuilding = null; state.pcFlashlightOn = false; state.stance = "normal"; state.pcPeekAnchor = null;
+    state.dungeonVehicleUsed = false; state.readyCheck = null;
+    state.militaryAlertStage = 0; state.militaryZoneName = ""; state.militaryZoneKind = ""; state.militaryAaLockUntil = 0;
+    state.pcPassengerDriverUid = ""; state.pcPassengerSeat = 0; state.aaLockWarnUntil = 0; state.aaLockSource = "";
+    state.shieldUnlockFireGuardUntil = 0;
+    if (readyCheckTimerId) { clearInterval(readyCheckTimerId); readyCheckTimerId = null; }
+    state.stamina = 100; state.staminaExhaustedUntil = 0;
+    pendingCustomRoomCode = "";
+    pendingCustomRoomPass = "";
+    pendingCqbInvite = false;
+
+    safeRun(() => {
+      sessionStorage.removeItem("ar_auto_login");
+      sessionStorage.removeItem("ar_last_session");
+    });
+
+    safeRun(() => document.body.classList.remove("pc-mode", "vr-mode", "is-underwater"));
+    safeRun(() => setBuildingsPcMode(false));
+    safeRun(() => setPcRenderQuality(null, false));
+    safeRun(() => clearPcVirtualWorld3D());
+    safeRun(() => clearPcInteriors3D());
+    safeRun(() => clearMilitaryZones3D());
+    safeRun(() => $("rz-prompt-wrap")?.classList.add("hidden"));
+    safeRun(() => $("btn-join-random-zombie")?.classList.add("hidden"));
+    safeRun(() => resetWorldSession());
+    safeRun(() => clearReloadState());
+    safeRun(() => syncAiModeUi());
+    safeRun(() => clearTutorialHighlight());
+    safeRun(() => clearV9Scene());
+    safeRun(() => closeAllModals());
+    safeRun(() => closeTacMap());
+
+    // 全面釋放感測器、相機與 Firestore 監聽器
+    safeRun(() => stopCamera());
+    safeRun(() => stopGpsWatch());
+    safeRun(() => stopOrientationSensors());
+    safeRun(() => detachSessionGuard());
+    safeRun(() => detachExchangeListeners());
+    safeRun(() => detachGuildListener());
+    safeRun(() => detachDungeonSlotListener());
+    safeRun(() => detachPlayersListener());
+    safeRun(() => detachHitEventsListener());
+    safeRun(() => detachBuildingSync(false));
+
+    // 最後一次離線同步與 Firebase Auth 登出均強制 2 秒逾時保護，絕不卡死
+    if (!isKicked && state.uid) {
+      await withLogoutTimeout(syncSelf(true), 2000);
+    }
+    if (auth && fb?.signOut) {
+      await withLogoutTimeout(fb.signOut(auth), 2000);
+    }
+  } finally {
+    logoutInProgress = false;
+    resetLogoutButtonUi();
+    try { closeAllModals(); } catch (_) {}
+    try { closeTacMap(); } catch (_) {}
+    try {
+      $("game-screen")?.classList.remove("active");
+      $("login-screen")?.classList.add("active");
+    } catch (_) {}
+    try {
+      if (!isKicked) {
+        refreshLobbyDeviceLockBanner();
+        showToast("已安全登出返回大廳", 1600);
+      }
+    } catch (_) {}
+  }
 }
 
 function mainLoop(ts) {
-  requestAnimationFrame(mainLoop);
-  if (!state.inGame) return;
+  if (!state.inGame) {
+    mainLoopRafId = 0;
+    return;
+  }
+  mainLoopRafId = requestAnimationFrame(mainLoop);
   const dt = Math.min(0.1, lastFrameMs ? (ts - lastFrameMs) / 1000 : 0.016);
   lastFrameMs = ts;
   const now = nowMs();
@@ -1374,7 +1502,7 @@ function triggerPrimaryContextInteract() {
             run: () => {
               if (enterPcBuildingInterior(state, intHint.building, 1)) {
                 playTone("ok");
-                showToast(`已進入建築內部（1F · [T] 手電筒 · 樓梯可上頂樓）`, 2000);
+                showToast(`已進入建築內部（1F · [L] 手電筒 · 樓梯可上頂樓）`, 2000);
                 syncSelf(true);
               }
             },
@@ -1613,20 +1741,33 @@ function bindUiEvents() {
     else adjustSpaceFloor(-1, false);
     updateHudDom();
   });
+  const syncArFloorOverrideForCurrentBuilding = () => {
+    if (!Number.isFinite(state.lat) || !Number.isFinite(state.lng)) return;
+    const bldg = isPointInsideAnyBuilding(state.lat, state.lng) || findNearestBuilding(state.lat, state.lng, 18);
+    if (!bldg?.id) return;
+    const maxF = clamp(Math.round(Number(state.maxFloor || 1)), 1, 30);
+    const minB = clamp(Math.round(Number(state.minBasement || 0)), 0, 5);
+    const minF = minB > 0 ? -minB : 1;
+    publishArFloorBoundsToBuilding(bldg.id, minF, maxF, state);
+  };
   on("btn-set-max-floor-up", "click", () => {
-    setSpaceFloorBounds(clamp((Number(state.maxFloor || 1)) + 1, 1, 99), Number(state.minBasement || 0));
+    setSpaceFloorBounds(clamp((Number(state.maxFloor || 1)) + 1, 1, 30), clamp(Number(state.minBasement || 0), 0, 5));
+    syncArFloorOverrideForCurrentBuilding();
     updateHudDom();
   });
   on("btn-set-max-floor-down", "click", () => {
-    setSpaceFloorBounds(clamp((Number(state.maxFloor || 1)) - 1, 1, 99), Number(state.minBasement || 0));
+    setSpaceFloorBounds(clamp((Number(state.maxFloor || 1)) - 1, 1, 30), clamp(Number(state.minBasement || 0), 0, 5));
+    syncArFloorOverrideForCurrentBuilding();
     updateHudDom();
   });
   on("btn-set-min-floor-up", "click", () => {
-    setSpaceFloorBounds(Number(state.maxFloor || 1), clamp((Number(state.minBasement || 0)) + 1, 0, 10));
+    setSpaceFloorBounds(clamp(Number(state.maxFloor || 1), 1, 30), clamp((Number(state.minBasement || 0)) + 1, 0, 5));
+    syncArFloorOverrideForCurrentBuilding();
     updateHudDom();
   });
   on("btn-set-min-floor-down", "click", () => {
-    setSpaceFloorBounds(Number(state.maxFloor || 1), clamp((Number(state.minBasement || 0)) - 1, 0, 10));
+    setSpaceFloorBounds(clamp(Number(state.maxFloor || 1), 1, 30), clamp((Number(state.minBasement || 0)) - 1, 0, 5));
+    syncArFloorOverrideForCurrentBuilding();
     updateHudDom();
   });
 
@@ -1884,6 +2025,11 @@ function bindUiEvents() {
   fireBtn?.addEventListener("contextmenu", (e) => e.preventDefault());
   fireBtn?.addEventListener("pointerdown", (e) => {
     e.preventDefault(); unlockAudio();
+    if (state.shieldOn) {
+      state.firing = false;
+      quickDisableAutoShield("mobile_fire");
+      return;
+    }
     firePointerId = e.pointerId;
     try { fireBtn.setPointerCapture(e.pointerId); } catch (_) {}
     state.firing = true; fireOneShot();
@@ -1993,6 +2139,10 @@ function bindUiEvents() {
   on("btn-tut-skip", "click", () => finishTutorial(false));
   on("btn-tut-replay", "click", () => { closeAllModals(); startTutorial(true); });
   on("btn-toggle-shield", "click", handleToggleShieldButton);
+  on("shield-banner", "click", (ev) => {
+    ev?.stopPropagation?.();
+    if (state.shieldOn) quickDisableAutoShield("banner");
+  });
 
   const chkCover = $("chk-cover-detect");
   if (chkCover) {
@@ -2129,7 +2279,25 @@ function bindUiEvents() {
     });
   }
 
-  on("btn-logout", "click", () => logoutToLobby(false));
+  on("btn-logout", "click", (ev) => {
+    ev?.stopPropagation?.();
+    if (logoutInProgress) return;
+    const now = Date.now();
+    const btn = $("btn-logout");
+    if (now < logoutConfirmUntil) {
+      logoutToLobby(false);
+      return;
+    }
+    logoutConfirmUntil = now + 3000;
+    if (btn) {
+      btn.classList.add("btn-logout-confirming");
+      btn.textContent = "再點一次確認登出";
+    }
+    if (logoutConfirmTimer) clearTimeout(logoutConfirmTimer);
+    logoutConfirmTimer = setTimeout(() => {
+      if (!logoutInProgress) resetLogoutButtonUi();
+    }, 3000);
+  });
 
   initGamepad({
     getState: () => state, showToast, playTone, isModalOpen: isAnyModalOpen,
@@ -2140,12 +2308,25 @@ function bindUiEvents() {
     },
     onFirePress: () => {
       unlockAudio();
+      if (state.shieldOn) {
+        state.firing = false;
+        quickDisableAutoShield("gamepad");
+        return;
+      }
       state.firing = true; fireOneShot();
     },
-    onFireHold: () => { state.firing = true; },
+    onFireHold: () => { if (!state.shieldOn) state.firing = true; },
     onFireRelease: () => { state.firing = false; },
-    onCoaxFirePress: () => { unlockAudio(); state.pcCoaxFiring = true; firePcVehicleCoaxShot(nowMs()); },
-    onCoaxFireHold: () => { state.pcCoaxFiring = true; },
+    onCoaxFirePress: () => {
+      unlockAudio();
+      if (state.shieldOn) {
+        state.pcCoaxFiring = false;
+        quickDisableAutoShield("gamepad_coax");
+        return;
+      }
+      state.pcCoaxFiring = true; firePcVehicleCoaxShot(nowMs());
+    },
+    onCoaxFireHold: () => { if (!state.shieldOn) state.pcCoaxFiring = true; },
     onCoaxFireRelease: () => { state.pcCoaxFiring = false; },
     onToggleLean: (dir) => { triggerPcLean(state, dir, false); },
     onJumpPress: () => { triggerPcJump(state); },
@@ -2268,6 +2449,7 @@ async function boot() {
     captureAcLedger,
     fireShot: fireOneShot,
     fireCoaxShot: () => firePcVehicleCoaxShot(nowMs()),
+    quickDisableAutoShield,
     triggerReload: startReload,
     cycleScopeOrIron: cycleScopeZoom,
     cycleWeapon: (dir) => cycleWeaponSlot(dir || 1),
@@ -2525,7 +2707,7 @@ async function boot() {
   }, 500);
   setTimeout(() => clearInterval(gpsPassPoll), 15000);
 
-  requestAnimationFrame(mainLoop);
+  ensureMainLoopRunning();
 }
 
 boot();
