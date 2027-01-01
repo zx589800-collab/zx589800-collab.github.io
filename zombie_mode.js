@@ -93,6 +93,16 @@ export const ZOMBIE_ARCHETYPES = {
     kind: "z_brute", name: "重裝暴君", hp: 560, armor: 260, dmg: 32,
     range: 5.5, preferredRange: 3.6, attackMs: 1700, speedMps: 1.75, minWave: 3, isBoss: true,
   },
+  z_acid_crusher: {
+    kind: "z_acid_crusher", name: "酸液碎甲巨屍", hp: 420, armor: 180, dmg: 28,
+    range: 22, preferredRange: 11, attackMs: 2100, speedMps: 1.65, minWave: 2,
+    isToxic: true, antiArmor: true, vehDmgMult: 2.2, faction: "zombie",
+  },
+  z_bone_spitter: {
+    kind: "z_bone_spitter", name: "骨刺防空吐射屍", hp: 210, armor: 65, dmg: 24,
+    range: 85, preferredRange: 34, attackMs: 2200, speedMps: 1.3, minWave: 2,
+    isToxic: true, antiAir: true, maxTargetAltM: 60, faction: "zombie",
+  },
   z_nest: {
     kind: "z_nest", name: "喪屍母巢", hp: 7500, armor: 2400, dmg: 36,
     range: 55, preferredRange: 0, attackMs: 2800, speedMps: 0, minWave: 1,
@@ -303,6 +313,11 @@ export function createZombieMob(kind, centerLat, centerLng, wave = 1, floor = 1,
     isBloater: Boolean(cfg.isBloater),
     isSuicide: Boolean(cfg.isSuicide || cfg.isBloater),
     isBoss: Boolean(cfg.isBoss),
+    antiArmor: Boolean(cfg.antiArmor),
+    antiAir: Boolean(cfg.antiAir),
+    vehDmgMult: Number(cfg.vehDmgMult || 1),
+    maxTargetAltM: Number(cfg.maxTargetAltM || 0),
+    faction: cfg.faction || "zombie",
     tier,
     name: cfg.name,
     lat: pos.lat,
@@ -339,10 +354,10 @@ export function buildZombieWaveMobs(wave, centerLat, centerLng, floor = 1, now =
   }
 
   const pool = isDungeonHorde
-    ? ["z_walker", "z_walker", "z_runner", "z_runner", "z_spitter", "z_bloater"]
+    ? ["z_walker", "z_walker", "z_runner", "z_runner", "z_spitter", "z_bloater", "z_acid_crusher", "z_bone_spitter"]
     : ["z_walker", "z_walker", "z_runner"];
-  if (!isDungeonHorde && w >= 2) pool.push("z_spitter", "z_bloater");
-  if (w >= 3) pool.push("z_runner", "z_spitter", "z_bloater");
+  if (!isDungeonHorde && w >= 2) pool.push("z_spitter", "z_bloater", "z_acid_crusher", "z_bone_spitter");
+  if (w >= 3) pool.push("z_runner", "z_spitter", "z_bloater", "z_acid_crusher", "z_bone_spitter");
 
   const makeOne = (kind, idx) => {
     const custom = typeof opts?.pickSpawnPos === "function" ? opts.pickSpawnPos(kind, idx) : null;
