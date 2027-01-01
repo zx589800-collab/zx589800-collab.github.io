@@ -14,7 +14,7 @@ const FAIL_BACKOFF_MS = 22 * 1000;
 const MAX_BUILDINGS = 420;
 const VECTOR_TILE_ZOOM = 14;
 const VECTOR_TILE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const VECTOR_IDB_NAME = "ar_hunt_vec_tiles_v12";
+const VECTOR_IDB_NAME = "ar_hunt_vec_tiles_v12_p1";
 const VECTOR_IDB_STORE = "tiles";
 const VECTOR_IDB_MAX_ENTRIES = 64;
 
@@ -30,7 +30,7 @@ const OVERPASS_ENDPOINTS = [
   "https://lz4.overpass-api.de/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
 ];
-const GRID_CACHE_INDEX_KEY = "ar_bld_road_idx_v12_4";
+const GRID_CACHE_INDEX_KEY = "ar_bld_road_idx_v12_5";
 const GRID_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const GRID_CACHE_MAX_ITEMS = 24;
 const OVERPASS_TIMEOUT_MS = 8000;
@@ -170,9 +170,11 @@ async function idbPutVec(key, data) {
 const cacheState = {
   buildings: [],       // 嚴格僅含落地建物（min_height <= 0），供 2D 室內外判定與掩體使用
   elevatedParts: [],   // 嚴格存放 min_height > 0 懸空結構（車站雨棚／空橋／高架建築部位），僅供 PC 3D 渲染與高空 LOS
-  roads: [],           // 道路、鐵軌、高架橋段
-  landuses: [],        // 農田／林地／草地／水域／沙地（偏鄉無建物區兜底）
-  pois: [],            // 車站／景點／公園地標名稱（自動生成站名燈箱與戰術地標牌）
+  roads: [],           // 道路、鐵軌、高架橋段（含 lanes / oneway）
+  footways: [],        // 公園／廣場／市集行人步道與自行車道
+  waterways: [],       // 河川、運河、溪流線段
+  landuses: [],        // 農田／林地／草地／硬鋪面廣場／水域／沙地／運動場
+  pois: [],            // 僅保留車站與機場節點供交通邏輯參考（不作為 3D 商業懸浮看板）
   lastLat: null,
   lastLng: null,
   lastFetchAt: 0,
@@ -201,6 +203,8 @@ export function subscribeBuildingsUpdated(cb) {
 export function getCachedBuildings() { return cacheState.buildings; }
 export function getCachedElevatedParts() { return cacheState.elevatedParts; }
 export function getCachedRoads() { return cacheState.roads; }
+export function getCachedFootways() { return cacheState.footways; }
+export function getCachedWaterways() { return cacheState.waterways; }
 export function getCachedLanduses() { return cacheState.landuses; }
 export function getCachedLandmarkPois() { return cacheState.pois; }
 export function getBuildingScanStatus() { return cacheState.statusText; }
@@ -229,6 +233,8 @@ export function getBuildingLoadMeta() {
     buildingsCount: bCount,
     elevatedCount: cacheState.elevatedParts.length,
     roadsCount: rCount,
+    footwaysCount: cacheState.footways.length,
+    waterwaysCount: cacheState.waterways.length,
     landuseCount: cacheState.landuses.length,
     shortLabel,
   };
@@ -329,6 +335,8 @@ async function fetchFromVectorTiles(lat, lng) {
   const allBldgs = [];
   const allElev = [];
   const allRoads = [];
+  const allFootways = [];
+  const allWaterways = [];
   const allLand = [];
   const allPois = [];
   let allFromCache = true;
@@ -356,10 +364,24 @@ async function fetchFromVectorTiles(lat, lng) {
         if (p0 && distMeters(lat, lng, p0[0], p0[1]) <= BUILDING_SCAN_RADIUS_M + 140) allRoads.push(rd);
       }
     }
+    if (Array.isArray(d.footways)) {
+      for (let i = 0; i < d.footways.length; i++) {
+        const fw = d.footways[i];
+        const p0 = fw.points?.[0];
+        if (p0 && distMeters(lat, lng, p0[0], p0[1]) <= BUILDING_SCAN_RADIUS_M + 120) allFootways.push(fw);
+      }
+    }
+    if (Array.isArray(d.waterways)) {
+      for (let i = 0; i < d.waterways.length; i++) {
+        const ww = d.waterways[i];
+        const p0 = ww.points?.[0];
+        if (p0 && distMeters(lat, lng, p0[0], p0[1]) <= BUILDING_SCAN_RADIUS_M + 200) allWaterways.push(ww);
+      }
+    }
     if (Array.isArray(d.landuses)) {
       for (let i = 0; i < d.landuses.length; i++) {
         const lu = d.landuses[i];
-        if (distMeters(lat, lng, lu.centerLat, lu.centerLng) <= BUILDING_SCAN_RADIUS_M + 180) allLand.push(lu);
+        if (distMeters(lat, lng, lu.centerLat, lu.centerLng) <= BUILDING_SCAN_RADIUS_M + 220) allLand.push(lu);
       }
     }
     if (Array.isArray(d.pois)) {
@@ -374,9 +396,11 @@ async function fetchFromVectorTiles(lat, lng) {
   return {
     buildings: allBldgs.slice(0, MAX_BUILDINGS).map((r) => r.item),
     elevatedParts: allElev.slice(0, 120),
-    roads: allRoads.slice(0, 240),
-    landuses: allLand.slice(0, 100),
-    pois: allPois.slice(0, 48),
+    roads: allRoads.slice(0, 260),
+    footways: allFootways.slice(0, 220),
+    waterways: allWaterways.slice(0, 80),
+    landuses: allLand.slice(0, 140),
+    pois: allPois.slice(0, 32),
     fromCache: allFromCache,
   };
 }
@@ -428,33 +452,98 @@ function computePolygonRadiusM(centerLat, centerLng, pts) {
   return Number(clamp(maxR, 4, 28).toFixed(1));
 }
 
+const OPEN_CANOPY_TYPES = new Set([
+  "roof", "canopy", "pavilion", "kiosk", "shed", "carport", "shelter", "gazebo", "pergola",
+]);
+const OPEN_SPORTS_LEISURE = new Set([
+  "track", "pitch", "playground", "golf_course", "swimming_pool",
+]);
+
+function extractGeomRing(geom) {
+  if (!Array.isArray(geom) || geom.length < 3) return [];
+  const rawLen = geom.length;
+  const lastIsDup = rawLen > 3
+    && geom[0].lat === geom[rawLen - 1].lat
+    && geom[0].lon === geom[rawLen - 1].lon;
+  const count = lastIsDup ? rawLen - 1 : rawLen;
+  const pts = [];
+  for (let j = 0; j < count; j++) {
+    const lat = Number(geom[j]?.lat);
+    const lng = Number(geom[j]?.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) pts.push([lat, lng]);
+  }
+  return pts;
+}
+
+function stitchOverpassMemberWays(members, targetRole) {
+  const segs = [];
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i];
+    if (!m || m.type !== "way" || m.role !== targetRole || !Array.isArray(m.geometry) || m.geometry.length < 2) continue;
+    const pts = [];
+    for (let j = 0; j < m.geometry.length; j++) {
+      const lat = Number(m.geometry[j]?.lat);
+      const lng = Number(m.geometry[j]?.lon);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) pts.push([lat, lng]);
+    }
+    if (pts.length >= 2) segs.push(pts);
+  }
+  const rings = [];
+  const used = new Array(segs.length).fill(false);
+  const samePt = (a, b) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
+  for (let i = 0; i < segs.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    let chain = segs[i].slice();
+    let changed = true;
+    let guard = segs.length + 4;
+    while (changed && guard-- > 0) {
+      changed = false;
+      if (chain.length >= 4 && samePt(chain[0], chain[chain.length - 1])) break;
+      const tail = chain[chain.length - 1];
+      for (let j = 0; j < segs.length; j++) {
+        if (used[j]) continue;
+        const s = segs[j];
+        if (samePt(tail, s[0])) {
+          used[j] = true;
+          chain = chain.concat(s.slice(1));
+          changed = true;
+          break;
+        }
+        if (samePt(tail, s[s.length - 1])) {
+          used[j] = true;
+          chain = chain.concat(s.slice(0, -1).reverse());
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (chain.length >= 4 && samePt(chain[0], chain[chain.length - 1])) chain.pop();
+    if (chain.length >= 3) rings.push(chain);
+  }
+  return rings;
+}
+
 function parseOverpassBuildingsAndParts(elements, refLat, refLng) {
   if (!Array.isArray(elements)) return { buildings: [], elevatedParts: [] };
   const rankedGround = [];
   const elevatedParts = [];
 
-  for (let i = 0; i < elements.length; i++) {
-    const el = elements[i];
-    const tags = el?.tags || {};
-    const isBldg = Boolean(tags.building || tags["building:part"] || tags.public_transport === "platform");
-    if (!el || el.type !== "way" || !isBldg || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
+  const pushBuildingPoly = (el, tags, pts, holes = [], suffix = "") => {
+    if (!pts || pts.length < 3) return;
+    const bt = String(tags.building || tags["building:part"] || "yes").toLowerCase();
+    const leisure = String(tags.leisure || "").toLowerCase();
+    const sport = String(tags.sport || "").toLowerCase();
+    const amenity = String(tags.amenity || "").toLowerCase();
 
-    const pts = [];
+    if (OPEN_SPORTS_LEISURE.has(leisure) || bt === "track" || bt === "pitch" || (sport === "athletics" && bt !== "stadium" && bt !== "grandstand")) {
+      return;
+    }
+
     let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
     let sumLat = 0, sumLng = 0;
-    const rawLen = el.geometry.length;
-    const lastIsDup = rawLen > 3
-      && el.geometry[0].lat === el.geometry[rawLen - 1].lat
-      && el.geometry[0].lon === el.geometry[rawLen - 1].lon;
-    const count = lastIsDup ? rawLen - 1 : rawLen;
-    if (count < 3) continue;
-
-    for (let j = 0; j < count; j++) {
-      const g = el.geometry[j];
-      const lat = Number(g?.lat);
-      const lng = Number(g?.lon);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-      pts.push([lat, lng]);
+    for (let j = 0; j < pts.length; j++) {
+      const lat = pts[j][0], lng = pts[j][1];
       if (lat < minLat) minLat = lat;
       if (lat > maxLat) maxLat = lat;
       if (lng < minLng) minLng = lng;
@@ -462,10 +551,12 @@ function parseOverpassBuildingsAndParts(elements, refLat, refLng) {
       sumLat += lat;
       sumLng += lng;
     }
-    if (pts.length < 3) continue;
-
     const centerLat = sumLat / pts.length;
     const centerLng = sumLng / pts.length;
+    const cosLat = Math.max(0.2, Math.cos((centerLat * Math.PI) / 180));
+    const spanM = Math.max((maxLat - minLat) * 111320, (maxLng - minLng) * 111320 * cosLat);
+    if ((bt === "stadium" || leisure === "stadium") && holes.length === 0 && spanM > 70) return;
+
     const dist = distMeters(refLat, refLng, centerLat, centerLng);
     const floor = parseFloorInfo(tags);
     const name = String(tags["name:zh"] || tags.name || "").trim().slice(0, 22);
@@ -473,22 +564,25 @@ function parseOverpassBuildingsAndParts(elements, refLat, refLng) {
 
     const rawHeightM = tags.height ? parseFloat(String(tags.height).replace(/[^\d.]/g, "")) : NaN;
     const rawMinH = tags.min_height ? parseFloat(String(tags.min_height).replace(/[^\d.]/g, "")) : 0;
-    const isCanopy = tags.public_transport === "platform" || tags.building === "roof" || tags["building:part"] === "roof";
-    const minHeightM = Number.isFinite(rawMinH) && rawMinH > 0 ? rawMinH : (isCanopy ? 3.2 : 0);
+    const isOpenCanopy = OPEN_CANOPY_TYPES.has(bt)
+      || amenity === "shelter"
+      || tags.public_transport === "platform"
+      || tags["building:part"] === "roof";
+    const minHeightM = Number.isFinite(rawMinH) && rawMinH > 0 ? rawMinH : (isOpenCanopy ? 2.9 : 0);
     const heightM = Number.isFinite(rawHeightM) && rawHeightM >= 2.4 && rawHeightM <= 550
       ? rawHeightM
-      : (isCanopy ? minHeightM + 1.4 : null);
+      : (isOpenCanopy ? minHeightM + 0.65 : null);
 
     const item = {
-      id: `b_${el.id}`,
+      id: `b_${el.id}${suffix}`,
       name,
       nameEn,
-      buildingType: String(tags.building || tags["building:part"] || (isCanopy ? "roof" : "yes")),
-      amenity: String(tags.amenity || ""),
+      buildingType: isOpenCanopy ? (bt === "yes" ? "roof" : bt) : bt,
+      amenity,
       tourism: String(tags.tourism || ""),
       railway: String(tags.railway || (tags.public_transport === "platform" ? "platform" : "")),
       historic: String(tags.historic || ""),
-      leisure: String(tags.leisure || ""),
+      leisure,
       roofShape: String(tags["roof:shape"] || ""),
       roofColour: String(tags["roof:colour"] || ""),
       buildingColour: String(tags["building:colour"] || ""),
@@ -507,14 +601,34 @@ function parseOverpassBuildingsAndParts(elements, refLat, refLng) {
       minLng,
       maxLng,
       polygon: pts,
-      isElevatedPart: minHeightM > 0.35,
+      holes,
+      isOpenCanopy,
+      isElevatedPart: minHeightM > 0.35 && !isOpenCanopy,
     };
 
-    // 紅線：凡 min_height > 0 懸空結構（車站雨棚／空橋／屋頂）嚴禁寫入 2D 地面碰撞表！
     if (item.isElevatedPart) {
       elevatedParts.push(item);
     } else {
       rankedGround.push({ dist, item });
+    }
+  };
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    const tags = el?.tags || {};
+    const isBldg = Boolean(tags.building || tags["building:part"] || tags.public_transport === "platform");
+    if (!el || !isBldg) continue;
+
+    if (el.type === "way" && Array.isArray(el.geometry) && el.geometry.length >= 3) {
+      pushBuildingPoly(el, tags, extractGeomRing(el.geometry), []);
+    } else if (el.type === "relation" && tags.type === "multipolygon" && Array.isArray(el.members)) {
+      const outers = stitchOverpassMemberWays(el.members, "outer");
+      const inners = stitchOverpassMemberWays(el.members, "inner");
+      for (let oi = 0; oi < outers.length; oi++) {
+        const outer = outers[oi];
+        const attachedHoles = inners.filter((h) => h.length >= 3 && pointInPoly(h[0][0], h[0][1], outer));
+        pushBuildingPoly(el, tags, outer, attachedHoles, `_r${oi}`);
+      }
     }
   }
 
@@ -526,27 +640,69 @@ function parseOverpassBuildingsAndParts(elements, refLat, refLng) {
 }
 
 const ROAD_WIDTH_BY_CLASS = {
-  motorway: 14.0,
-  trunk: 13.0,
-  primary: 11.8,
-  secondary: 10.2,
-  tertiary: 8.8,
-  unclassified: 7.2,
-  residential: 6.6,
-  living_street: 5.4,
-  service: 4.8,
+  motorway: 14.2,
+  trunk: 13.4,
+  primary: 12.6,
+  secondary: 9.2,
+  tertiary: 8.2,
+  unclassified: 6.8,
+  residential: 6.4,
+  living_street: 4.8,
+  service: 4.4,
 };
 
+const ROAD_DEFAULT_LANES_OP = {
+  motorway: 4,
+  trunk: 4,
+  primary: 4,
+  secondary: 2,
+  tertiary: 2,
+  unclassified: 2,
+  residential: 2,
+  living_street: 1,
+  service: 1,
+};
+
+const FOOTWAY_HW_SET = new Set(["footway", "path", "pedestrian", "steps", "cycleway"]);
+
 function parseOverpassRoadsAndRails(elements, refLat, refLng) {
-  if (!Array.isArray(elements)) return [];
-  const ranked = [];
+  if (!Array.isArray(elements)) return { roads: [], footways: [], waterways: [] };
+  const rankedRoads = [];
+  const footways = [];
+  const waterways = [];
+
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
-    const tags = el?.tags || {};
+    if (!el || el.type !== "way" || !Array.isArray(el.geometry) || el.geometry.length < 2) continue;
+    const tags = el.tags || {};
+
+    // 水道中心線（河川、運河、溪流）
+    if (tags.waterway && /^(river|canal|stream|drain)$/.test(tags.waterway)) {
+      if (tags.tunnel === "yes" || tags.intermittent === "yes") continue;
+      const pts = [];
+      for (let j = 0; j < el.geometry.length; j++) {
+        const lat = Number(el.geometry[j]?.lat);
+        const lng = Number(el.geometry[j]?.lon);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) pts.push([lat, lng]);
+      }
+      if (pts.length >= 2) {
+        const ww = tags.waterway;
+        waterways.push({
+          id: `op_ww_${el.id}`,
+          kind: ww,
+          widthM: ww === "river" ? 16.0 : (ww === "canal" ? 9.5 : (ww === "drain" ? 4.2 : 5.5)),
+          name: String(tags["name:zh"] || tags.name || "").trim().slice(0, 20),
+          points: pts,
+        });
+      }
+      continue;
+    }
+
     const hw = tags.highway;
     const rw = tags.railway;
     const isRail = Boolean(rw && /^(rail|light_rail|subway|tram|monorail)$/.test(rw));
-    if (!el || el.type !== "way" || (!ROAD_WIDTH_BY_CLASS[hw] && !isRail) || !Array.isArray(el.geometry) || el.geometry.length < 2) continue;
+    const isFootway = Boolean(hw && FOOTWAY_HW_SET.has(hw) && tags.area !== "yes");
+    if (!ROAD_WIDTH_BY_CLASS[hw] && !isRail && !isFootway) continue;
 
     const layerNum = tags.layer !== undefined ? parseFloat(String(tags.layer)) : 0;
     if (Number.isFinite(layerNum) && layerNum < 0) continue;
@@ -569,32 +725,68 @@ function parseOverpassRoadsAndRails(elements, refLat, refLng) {
       sumLng += lng;
     }
     if (pts.length < 2) continue;
+
+    const isBridge = tags.bridge === "yes" || (Number.isFinite(layerNum) && layerNum > 0);
+    const elevM = isBridge ? Math.max(4.0, Math.min(8.5, (Number.isFinite(layerNum) && layerNum > 0 ? layerNum : 1) * 4.5)) : 0;
+
+    if (isFootway) {
+      footways.push({
+        id: `op_fw_${el.id}`,
+        kind: hw,
+        widthM: hw === "pedestrian" ? 3.8 : (hw === "cycleway" ? 2.6 : 2.2),
+        isBridge,
+        elevM,
+        points: pts,
+      });
+      continue;
+    }
+
     const cLat = sumLat / pts.length;
     const cLng = sumLng / pts.length;
     const dist = distMeters(refLat, refLng, cLat, cLng);
-    const widthM = isRail ? 5.6 : ROAD_WIDTH_BY_CLASS[hw];
-    const isBridge = tags.bridge === "yes" || (Number.isFinite(layerNum) && layerNum > 0);
-    const elevM = isBridge ? Math.max(4.5, (Number.isFinite(layerNum) && layerNum > 0 ? layerNum : 1) * 5.0) : 0;
+    const isOneway = tags.oneway === "yes" || tags.oneway === "1" || tags.oneway === "-1";
+    const onewayReverse = tags.oneway === "-1";
+    const parsedLanes = tags.lanes ? parseInt(String(tags.lanes), 10) : NaN;
+    let lanes = Number.isFinite(parsedLanes) && parsedLanes >= 1 && parsedLanes <= 8
+      ? parsedLanes
+      : (ROAD_DEFAULT_LANES_OP[hw] || 2);
+    if (isOneway && !Number.isFinite(parsedLanes)) {
+      lanes = Math.max(1, Math.min(3, Math.ceil(lanes * 0.55)));
+    }
+    let widthM = isRail ? 5.8 : ROAD_WIDTH_BY_CLASS[hw];
+    if (!isRail && Number.isFinite(parsedLanes) && parsedLanes >= 1 && parsedLanes <= 8) {
+      widthM = clamp(lanes * 3.35 + (isOneway ? 0.6 : 1.0), 3.8, 22.0);
+    } else if (!isRail && isOneway) {
+      widthM = clamp(lanes * 3.4 + 0.8, 4.0, 12.0);
+    }
     const name = String(tags["name:zh"] || tags.name || "").trim().slice(0, 20);
 
-    ranked.push({
+    rankedRoads.push({
       dist,
       item: {
         id: `r_${el.id}`,
         highway: isRail ? "rail" : hw,
         name,
-        widthM,
-        hasCenterline: !isRail && widthM >= 8.2,
-        isWide: !isRail && widthM >= 11.0,
+        lanes: isRail ? 2 : lanes,
+        widthM: Number(widthM.toFixed(1)),
+        isOneway: !isRail && isOneway,
+        onewayReverse,
+        hasCenterline: !isRail && !isOneway && lanes >= 2 && widthM >= 7.6,
+        isWide: !isRail && lanes >= 4,
         isRail,
         isBridge,
+        layer: Number.isFinite(layerNum) ? layerNum : 0,
         elevM,
         points: pts,
       },
     });
   }
-  ranked.sort((a, b) => a.dist - b.dist);
-  return ranked.slice(0, 220).map((r) => r.item);
+  rankedRoads.sort((a, b) => a.dist - b.dist);
+  return {
+    roads: rankedRoads.slice(0, 240).map((r) => r.item),
+    footways: footways.slice(0, 200),
+    waterways: waterways.slice(0, 70),
+  };
 }
 
 function parseOverpassLanduseAndPois(elements) {
@@ -605,13 +797,13 @@ function parseOverpassLanduseAndPois(elements) {
     const el = elements[i];
     const tags = el?.tags || {};
     if (el?.type === "node" && (tags.name || tags["name:zh"] || tags["name:en"])) {
-      const isImp = Boolean(tags.railway === "station" || tags.public_transport === "station" || tags.tourism || tags.historic);
-      if (isImp && Number.isFinite(el.lat) && Number.isFinite(el.lon)) {
+      const isMajorTransit = Boolean(tags.railway === "station" || tags.aeroway === "aerodrome");
+      if (isMajorTransit && Number.isFinite(el.lat) && Number.isFinite(el.lon)) {
         pois.push({
           id: `op_poi_${el.id}`,
           name: String(tags["name:zh"] || tags.name || tags["name:en"]).trim().slice(0, 22),
           nameEn: String(tags["name:en"] || "").trim().slice(0, 24),
-          cls: String(tags.railway || tags.tourism || tags.historic || "landmark"),
+          cls: String(tags.railway || tags.aeroway || "station"),
           lat: el.lat,
           lng: el.lon,
         });
@@ -619,20 +811,39 @@ function parseOverpassLanduseAndPois(elements) {
       continue;
     }
     if (el?.type !== "way" || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
-    const lu = String(tags.landuse || tags.natural || "");
-    if (!lu) continue;
+    if (tags.building || tags["building:part"]) continue;
+
+    const lu = String(tags.landuse || tags.natural || tags.leisure || tags.amenity || "").toLowerCase();
+    const isPedArea = tags.highway === "pedestrian" && tags.area === "yes";
+    if (!lu && !isPedArea) continue;
+
     let kind = "";
-    if (lu === "water" || lu === "basin" || lu === "reservoir") kind = "water";
-    else if (lu === "forest" || lu === "wood") kind = "forest";
-    else if (lu === "farmland" || lu === "orchard" || lu === "meadow") kind = "farmland";
-    else if (lu === "grass" || lu === "recreation_ground" || lu === "village_green") kind = "grass";
-    else if (lu === "sand" || lu === "beach") kind = "sand";
+    let subKind = lu;
+    if (lu === "water" || lu === "basin" || lu === "reservoir" || tags.water) {
+      kind = "water";
+      subKind = String(tags.water || lu || "lake").toLowerCase();
+    } else if (lu === "forest" || lu === "wood" || lu === "scrub") {
+      kind = "forest";
+    } else if (lu === "farmland" || lu === "orchard" || lu === "vineyard") {
+      kind = "farmland";
+    } else if (isPedArea || lu === "marketplace" || lu === "common" || tags.place === "square") {
+      kind = "hardscape";
+      subKind = lu || "plaza";
+    } else if (lu === "track") {
+      kind = "athletic_track";
+    } else if (lu === "pitch") {
+      kind = "pitch";
+    } else if (lu === "grass" || lu === "meadow" || lu === "garden" || lu === "park" || lu === "recreation_ground" || lu === "village_green") {
+      kind = "grass";
+    } else if (lu === "sand" || lu === "beach") {
+      kind = "sand";
+    }
     if (!kind) continue;
 
     const pts = [];
     let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
     let sumLat = 0, sumLng = 0;
-    const step = Math.max(1, Math.floor(el.geometry.length / 24));
+    const step = Math.max(1, Math.floor(el.geometry.length / 30));
     for (let j = 0; j < el.geometry.length; j += step) {
       const lt = Number(el.geometry[j]?.lat);
       const lg = Number(el.geometry[j]?.lon);
@@ -646,20 +857,22 @@ function parseOverpassLanduseAndPois(elements) {
     landuses.push({
       id: `op_lu_${el.id}`,
       kind,
+      subKind,
       name: String(tags["name:zh"] || tags.name || "").trim().slice(0, 20),
       centerLat: sumLat / pts.length,
       centerLng: sumLng / pts.length,
       minLat, maxLat, minLng, maxLng,
       polygon: pts,
+      holes: [],
     });
   }
-  return { landuses: landuses.slice(0, 80), pois: pois.slice(0, 40) };
+  return { landuses: landuses.slice(0, 120), pois: pois.slice(0, 24) };
 }
 
 function makeGridCacheKey(lat, lng) {
   const gx = Math.round(lat * 400);
   const gy = Math.round(lng * 400);
-  return `ar_bld_road_v12_4_${gx}_${gy}`;
+  return `ar_bld_road_v12_5_${gx}_${gy}`;
 }
 
 function readPersistentGridCache(gridKey) {
@@ -675,8 +888,8 @@ function readPersistentGridCache(gridKey) {
   }
 }
 
-function writePersistentGridCache(gridKey, items, roads, elevatedParts = [], landuses = [], pois = []) {
-  const payload = JSON.stringify({ ts: Date.now(), items, roads, elevatedParts, landuses, pois });
+function writePersistentGridCache(gridKey, items, roads, elevatedParts = [], landuses = [], pois = [], footways = [], waterways = []) {
+  const payload = JSON.stringify({ ts: Date.now(), items, roads, elevatedParts, landuses, pois, footways, waterways });
   try { sessionStorage.setItem(gridKey, payload); } catch (_) {}
   try {
     let idx = [];
@@ -754,6 +967,8 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
     cacheState.buildings = cached.items;
     cacheState.elevatedParts = Array.isArray(cached.elevatedParts) ? cached.elevatedParts : [];
     cacheState.roads = Array.isArray(cached.roads) ? cached.roads : [];
+    cacheState.footways = Array.isArray(cached.footways) ? cached.footways : [];
+    cacheState.waterways = Array.isArray(cached.waterways) ? cached.waterways : [];
     cacheState.landuses = Array.isArray(cached.landuses) ? cached.landuses : [];
     cacheState.pois = Array.isArray(cached.pois) ? cached.pois : [];
     cacheState.lastLat = lat;
@@ -770,6 +985,8 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
     cacheState.buildings = cached.items;
     cacheState.elevatedParts = Array.isArray(cached.elevatedParts) ? cached.elevatedParts : [];
     cacheState.roads = Array.isArray(cached.roads) ? cached.roads : [];
+    cacheState.footways = Array.isArray(cached.footways) ? cached.footways : [];
+    cacheState.waterways = Array.isArray(cached.waterways) ? cached.waterways : [];
     cacheState.landuses = Array.isArray(cached.landuses) ? cached.landuses : [];
     cacheState.pois = Array.isArray(cached.pois) ? cached.pois : [];
     notifyListeners();
@@ -787,6 +1004,8 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
         cacheState.buildings = vec.buildings;
         cacheState.elevatedParts = vec.elevatedParts;
         cacheState.roads = vec.roads;
+        cacheState.footways = vec.footways || [];
+        cacheState.waterways = vec.waterways || [];
         cacheState.landuses = vec.landuses;
         cacheState.pois = vec.pois;
         cacheState.lastLat = lat;
@@ -798,7 +1017,10 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
         cacheState.statusText = vec.buildings.length > 0
           ? `向量圖磚 ${vec.buildings.length} 棟建物 · ${vec.roads.length} 條道路`
           : `此區向量圖磚無建物（已載入 ${vec.landuses.length} 處地景）`;
-        writePersistentGridCache(gridKey, vec.buildings, vec.roads, vec.elevatedParts, vec.landuses, vec.pois);
+        writePersistentGridCache(
+          gridKey, vec.buildings, vec.roads, vec.elevatedParts,
+          vec.landuses, vec.pois, cacheState.footways, cacheState.waterways
+        );
         notifyListeners();
         return cacheState.buildings;
       }
@@ -808,17 +1030,19 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
     const latS = lat.toFixed(5);
     const lngS = lng.toFixed(5);
     const query = pcModeEnabled
-      ? `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["building:part"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["public_transport"="platform"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["railway"~"^(rail|light_rail|subway|tram)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"~"^(forest|farmland|grass|meadow|orchard|recreation_ground|basin|reservoir)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["natural"~"^(water|wood|sand|beach)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});node["railway"="station"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`
-      : `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
+      ? `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["building:part"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["public_transport"="platform"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|footway|path|pedestrian|steps|cycleway)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["railway"~"^(rail|light_rail|subway|tram)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["waterway"~"^(river|canal|stream)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"~"^(forest|farmland|grass|meadow|orchard|recreation_ground|basin|reservoir)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["natural"~"^(water|wood|sand|beach)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["leisure"~"^(park|pitch|track|garden)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["amenity"="marketplace"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});node["railway"="station"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`
+      : `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
 
     const res = await fetchFromOverpass(query);
     if (res && Array.isArray(res.elements)) {
       const { buildings: parsed, elevatedParts } = parseOverpassBuildingsAndParts(res.elements, lat, lng);
-      const parsedRoads = parseOverpassRoadsAndRails(res.elements, lat, lng);
+      const { roads: parsedRoads, footways, waterways } = parseOverpassRoadsAndRails(res.elements, lat, lng);
       const { landuses, pois } = parseOverpassLanduseAndPois(res.elements);
       cacheState.buildings = parsed;
       cacheState.elevatedParts = elevatedParts;
       cacheState.roads = parsedRoads;
+      cacheState.footways = footways;
+      cacheState.waterways = waterways;
       cacheState.landuses = landuses;
       cacheState.pois = pois;
       cacheState.lastLat = lat;
@@ -831,7 +1055,7 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
       cacheState.statusText = parsed.length > 0
         ? `已載入 ${parsed.length} 棟建物 · ${parsedRoads.length} 條道路（含樓層 ${withFloor} 棟）`
         : `此區 OSM 無建築資料（道路 ${parsedRoads.length} 條）`;
-      writePersistentGridCache(gridKey, parsed, parsedRoads, elevatedParts, landuses, pois);
+      writePersistentGridCache(gridKey, parsed, parsedRoads, elevatedParts, landuses, pois, footways, waterways);
       notifyListeners();
     } else {
       cacheState.lastFailAt = Date.now();
@@ -857,14 +1081,26 @@ function pointInPoly(lat, lng, poly) {
   return inside;
 }
 
-// ── 供戶外喪屍避障、道路生怪過濾與室內外判定共用（僅檢查地面建物 cacheState.buildings，排除 min_height > 0 懸空雨棚／空橋）──
+// ── 供戶外喪屍避障、道路生怪過濾與室內外判定共用（僅檢查實體落地建物，排除開放棚架／懸空結構並挖空 Multipolygon 內洞）──
 export function isPointInsideAnyBuilding(lat, lng) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   const list = cacheState.buildings;
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
-    if (!b || b.isElevatedPart || lat < b.minLat || lat > b.maxLat || lng < b.minLng || lng > b.maxLng) continue;
-    if (Array.isArray(b.polygon) && pointInPoly(lat, lng, b.polygon)) return b;
+    if (!b || b.isElevatedPart || b.isOpenCanopy || lat < b.minLat || lat > b.maxLat || lng < b.minLng || lng > b.maxLng) continue;
+    if (Array.isArray(b.polygon) && pointInPoly(lat, lng, b.polygon)) {
+      if (Array.isArray(b.holes) && b.holes.length > 0) {
+        let inHole = false;
+        for (let hi = 0; hi < b.holes.length; hi++) {
+          if (Array.isArray(b.holes[hi]) && b.holes[hi].length >= 3 && pointInPoly(lat, lng, b.holes[hi])) {
+            inHole = true;
+            break;
+          }
+        }
+        if (inHole) continue;
+      }
+      return b;
+    }
   }
   return null;
 }
