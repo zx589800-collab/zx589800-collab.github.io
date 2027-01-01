@@ -479,7 +479,10 @@ function releaseCameraTracksOnly() {
 
 export async function startCamera(options = {}) {
   const video = $("cam-video");
-  if (!video || !navigator.mediaDevices?.getUserMedia) return false;
+  if (!video || !navigator.mediaDevices?.getUserMedia) {
+    state.lastCameraError = "此瀏覽器不支援相機存取";
+    return false;
+  }
 
   const facingMode = options.facingMode === "user" ? "user" : "environment";
   const isFront = facingMode === "user";
@@ -497,32 +500,40 @@ export async function startCamera(options = {}) {
 
   state.cameraSwitching = true;
   state.cameraSwitchCoolUntil = nowMs() + 1800;
+  state.lastCameraError = "";
 
+  const hadPreviousStream = Boolean(cameraStream || video.srcObject);
+  try { video.pause(); } catch (_) {}
+  try { video.srcObject = null; } catch (_) {}
   releaseCameraTracksOnly();
+
+  // Android / iOS 硬體切換前後鏡頭需釋放緩衝時間，避免 NotReadableError
+  if (hadPreviousStream) {
+    await new Promise((resolve) => setTimeout(resolve, 220));
+  }
 
   let stream = null;
   let usedWide = false;
 
   try {
     if (isFront) {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "user" }, width: targetWidth, height: targetHeight, frameRate: targetFps },
-          audio: false,
-        });
-      } catch (_) {
+      const frontAttempts = [
+        { facingMode: { exact: "user" }, width: targetWidth, height: targetHeight, frameRate: targetFps },
+        { facingMode: { exact: "user" } },
+        { facingMode: { ideal: "user" }, width: targetWidth, height: targetHeight, frameRate: targetFps },
+        { facingMode: "user" },
+      ];
+      let lastFrontErr = null;
+      for (let i = 0; i < frontAttempts.length; i++) {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: "user" },
-            audio: false,
-          });
-        } catch (_) {
-          // 裝置無前鏡頭時自動退回預設鏡頭
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: "environment" } },
-            audio: false,
-          });
+          stream = await navigator.mediaDevices.getUserMedia({ video: frontAttempts[i], audio: false });
+          if (stream) break;
+        } catch (err) {
+          lastFrontErr = err;
         }
+      }
+      if (!stream) {
+        throw lastFrontErr || new Error("FrontCameraUnavailable");
       }
     } else {
       if (preferWide) {
@@ -583,12 +594,18 @@ export async function startCamera(options = {}) {
       }
     }
     return true;
-  } catch (_) {
-    cameraFacing = "environment";
-    cameraLensType = "main";
-    state.cameraFacing = "environment";
-    state.cameraLensType = "main";
-    deps.showToast("未開啟相機權限，已切換暗黑戰術背景", 2200);
+  } catch (err) {
+    const errCode = String(err?.name || err?.message || "CameraError");
+    state.lastCameraError = errCode;
+    if (isFront) {
+      deps.showToast(`前鏡頭切換失敗（${errCode}），可點擊切換後鏡頭拍攝或稍後重試`, 2600);
+    } else {
+      cameraFacing = "environment";
+      cameraLensType = "main";
+      state.cameraFacing = "environment";
+      state.cameraLensType = "main";
+      deps.showToast("未開啟相機權限或鏡頭忙碌，已切換暗黑戰術背景", 2200);
+    }
     return false;
   } finally {
     state.cameraSwitching = false;
