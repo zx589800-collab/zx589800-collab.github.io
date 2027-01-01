@@ -171,7 +171,11 @@ function getMergedChunkMaterial(matKey, isNight) {
   const fullKey = `${matKey}_${isNight ? "n" : "d"}`;
   if (mergedMatCache.has(fullKey)) return mergedMatCache.get(fullKey);
 
-  const makeMat = (mat) => { mergedMatCache.set(fullKey, mat); return mat; };
+  const makeMat = (mat) => {
+    if (mat) mat.side = THREE.DoubleSide;
+    mergedMatCache.set(fullKey, mat);
+    return mat;
+  };
 
   if (matKey === "roof_concrete") return makeMat(getVoxelMaterial(isNight ? 0x333c48 : 0x5c646e, { roughness: 0.90, metalness: 0.06 }));
   if (matKey === "roof_terracotta") return makeMat(getVoxelMaterial(isNight ? 0x6b281c : 0xa8432a, { roughness: 0.80, metalness: 0.06 }));
@@ -398,7 +402,7 @@ function getTaiwanFacadeMaterial(styleIdx, isNight) {
   const idx = Math.abs(styleIdx) % 6;
   const key = `fac_${idx}_${isNight ? "n" : "d"}`;
   if (facadeMatCache.has(key)) return facadeMatCache.get(key);
-  const mat = new THREE.MeshLambertMaterial({ map: getTaiwanFacadeTexture(idx, isNight) });
+  const mat = new THREE.MeshLambertMaterial({ map: getTaiwanFacadeTexture(idx, isNight), side: THREE.DoubleSide });
   facadeMatCache.set(key, mat);
   return mat;
 }
@@ -502,7 +506,7 @@ function getSpecialFacadeMaterial(kind, isNight) {
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  const mat = new THREE.MeshLambertMaterial({ map: tex });
+  const mat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
   specialMatCache.set(key, mat);
   return mat;
 }
@@ -664,8 +668,8 @@ function getAsphaltRoadMaterial(lanes, isOneway, hasCenterline, isWide, isNight,
     roughness: isNight ? 0.56 : 0.86,
     metalness: isNight ? 0.22 : 0.05,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
   roadMatCache.set(key, mat);
   return mat;
@@ -690,8 +694,8 @@ function getCrosswalkMaterial() {
     transparent: true,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
   });
   return cachedCrosswalkMat;
 }
@@ -2056,68 +2060,71 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
 
   if (osmRoads.length > 0) {
     for (let i = 0; i < osmRoads.length; i++) {
-      const r = osmRoads[i];
-      if (!r || !Array.isArray(r.points) || r.points.length < 2) continue;
-      const isRail = Boolean(r.isRail);
-      const isBridge = Boolean(r.isBridge || (Number(r.elevM || 0) >= 2.2));
-      const elevM = isBridge ? clamp(Number(r.elevM || 4.5), 3.2, 16) : 0;
-      const lanes = Number(r.lanes || (r.isWide ? 4 : 2));
-      const isOneway = Boolean(r.isOneway);
-      const onewayReverse = Boolean(r.onewayReverse);
-      const ptLen = r.points.length;
+      try {
+        const r = osmRoads[i];
+        if (!r || !Array.isArray(r.points) || r.points.length < 2) continue;
+        const isRail = Boolean(r.isRail);
+        const isBridge = Boolean(r.isBridge || (Number(r.elevM || 0) >= 2.2));
+        const elevM = isBridge ? clamp(Number(r.elevM || 4.5), 3.2, 16) : 0;
+        const lanes = Number(r.lanes || (r.isWide ? 4 : 2));
+        const isOneway = Boolean(r.isOneway);
+        const onewayReverse = Boolean(r.onewayReverse);
 
-      for (let j = 0; j < ptLen - 1; j++) {
-        let p0 = latLngToLocalXZ(r.points[j][0], r.points[j][1], refLat, refLng);
-        let p1 = latLngToLocalXZ(r.points[j + 1][0], r.points[j + 1][1], refLat, refLng);
-        const midDist = Math.hypot((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5);
-        if (midDist > 295) continue;
-        let len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
-        if (len < 1.2) continue;
-
-        // 道路與建築多邊形防穿插過濾與端點裁切（高架橋與鐵路略過地面建物遮罩）
-        if (!isBridge && !isRail && bldgMasks.length > 0) {
-          const in0 = isPointInAnyLocalMask(p0.x, p0.z, bldgMasks);
-          const in1 = isPointInAnyLocalMask(p1.x, p1.z, bldgMasks);
-          const inM = isPointInAnyLocalMask((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5, bldgMasks);
-          if (inM || (in0 && in1)) continue;
-          if (in0 !== in1) {
-            let outPt = in0 ? p1 : p0;
-            let inPt = in0 ? p0 : p1;
-            let lo = 0, hi = 1;
-            for (let step = 0; step < 5; step++) {
-              const mid = (lo + hi) * 0.5;
-              const tx = outPt.x + (inPt.x - outPt.x) * mid;
-              const tz = outPt.z + (inPt.z - outPt.z) * mid;
-              if (isPointInAnyLocalMask(tx, tz, bldgMasks)) hi = mid;
-              else lo = mid;
-            }
-            const safeDist = Math.max(0, lo * len - 1.4);
-            if (safeDist < 2.5) continue;
-            const nx = (inPt.x - outPt.x) / len;
-            const nz = (inPt.z - outPt.z) / len;
-            const trimmed = { x: outPt.x + nx * safeDist, z: outPt.z + nz * safeDist };
-            if (in0) p0 = trimmed; else p1 = trimmed;
-            len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
-            if (len < 2.0) continue;
+        // 先去除重複／無效節點，避免相鄰零長度線段產生 NaN 法向量
+        const cleanPts = [];
+        for (let k = 0; k < r.points.length; k++) {
+          const pt = r.points[k];
+          if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+          const xz = latLngToLocalXZ(pt[0], pt[1], refLat, refLng);
+          if (!Number.isFinite(xz.x) || !Number.isFinite(xz.z)) continue;
+          if (cleanPts.length > 0) {
+            const prev = cleanPts[cleanPts.length - 1];
+            if (Math.hypot(xz.x - prev.x, xz.z - prev.z) < 0.15) continue;
           }
+          cleanPts.push(xz);
         }
+        const ptLen = cleanPts.length;
+        if (ptLen < 2) continue;
 
-        segments.push({
-          x1: p0.x, z1: p0.z, x2: p1.x, z2: p1.z,
-          widthM: clamp(Number(r.widthM || (isRail ? 4.4 : 7.2)), isRail ? 3.2 : 3.8, 22.0),
-          lanes,
-          isOneway,
-          onewayReverse,
-          hasCenterline: Boolean(r.hasCenterline),
-          isWide: Boolean(r.isWide),
-          isRail,
-          isBridge,
-          isBridgeStart: isBridge && j === 0,
-          isBridgeEnd: isBridge && j === ptLen - 2,
-          elevM,
-        });
-      }
+        for (let j = 0; j < ptLen - 1; j++) {
+          let p0 = cleanPts[j];
+          let p1 = cleanPts[j + 1];
+          const midDist = Math.hypot((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5);
+          if (!Number.isFinite(midDist) || midDist > 340) continue;
+          let len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+          if (!Number.isFinite(len) || len < 0.35) continue;
+
+          // 道路防穿建築：僅在線段完全埋於建築內部（in0 && in1 && inM）才濾除，不再因中點擦過騎樓／建物邊角就整段消失
+          if (!isBridge && !isRail && bldgMasks.length > 0) {
+            const in0 = isPointInAnyLocalMask(p0.x, p0.z, bldgMasks);
+            const in1 = isPointInAnyLocalMask(p1.x, p1.z, bldgMasks);
+            const inM = isPointInAnyLocalMask((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5, bldgMasks);
+            if (in0 && in1 && inM) continue;
+          }
+
+          segments.push({
+            x1: p0.x, z1: p0.z, x2: p1.x, z2: p1.z,
+            midDist,
+            widthM: clamp(Number(r.widthM || (isRail ? 4.4 : 7.2)), isRail ? 3.2 : 3.8, 22.0),
+            lanes,
+            isOneway,
+            onewayReverse,
+            hasCenterline: Boolean(r.hasCenterline),
+            isWide: Boolean(r.isWide),
+            isRail,
+            isBridge,
+            isBridgeStart: isBridge && j === 0,
+            isBridgeEnd: isBridge && j === ptLen - 2,
+            elevM,
+          });
+        }
+      } catch (_) {}
     }
+  }
+
+  // 依距離玩家由近到遠排序，確保玩家周邊與視野核心路段 100% 優先繪製不被截斷
+  if (segments.length > 1) {
+    segments.sort((a, b) => (a.midDist || 0) - (b.midDist || 0));
   }
 
   if (segments.length === 0) {
@@ -2125,12 +2132,12 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
     offsets.forEach((off) => {
       const isMain = off === 0;
       segments.push({
-        x1: -220, z1: off, x2: 220, z2: off,
+        x1: -220, z1: off, x2: 220, z2: off, midDist: Math.abs(off),
         widthM: isMain ? 12.0 : 8.0, lanes: isMain ? 4 : 2, isOneway: false, onewayReverse: false,
         hasCenterline: true, isWide: isMain, isRail: false, isBridge: false, isBridgeStart: false, isBridgeEnd: false, elevM: 0,
       });
       segments.push({
-        x1: off, z1: -220, x2: off, z2: 220,
+        x1: off, z1: -220, x2: off, z2: 220, midDist: Math.abs(off),
         widthM: isMain ? 12.0 : 8.0, lanes: isMain ? 4 : 2, isOneway: false, onewayReverse: false,
         hasCenterline: true, isWide: isMain, isRail: false, isBridge: false, isBridgeStart: false, isBridgeEnd: false, elevM: 0,
       });
@@ -2147,168 +2154,182 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
   const bridgePiers = [];
   const railSleepers = [];
 
-  const maxSegs = Math.min(segments.length, 360);
+  const maxSegs = Math.min(segments.length, 720);
   for (let i = 0; i < maxSegs; i++) {
-    const s = segments[i];
-    const dx = s.x2 - s.x1;
-    const dz = s.z2 - s.z1;
-    const len = Math.hypot(dx, dz);
-    if (len < 1.5) continue;
-    const midX = (s.x1 + s.x2) * 0.5;
-    const midZ = (s.z1 + s.z2) * 0.5;
-    const yaw = Math.atan2(dx, dz);
-    const roadW = s.widthM;
-    const baseY = s.isBridge ? s.elevM : 0;
+    try {
+      const s = segments[i];
+      const dx = s.x2 - s.x1;
+      const dz = s.z2 - s.z1;
+      const len = Math.hypot(dx, dz);
+      if (!Number.isFinite(len) || len < 0.35) continue;
+      const midX = (s.x1 + s.x2) * 0.5;
+      const midZ = (s.z1 + s.z2) * 0.5;
+      const yaw = Math.atan2(dx, dz);
+      if (!Number.isFinite(yaw)) continue;
+      const roadW = s.widthM;
+      const baseY = s.isBridge ? s.elevM : 0;
 
-    if (!s.isRail && !s.isBridge) {
-      lastRoadSegments.push({
-        x1: s.x1, z1: s.z1, x2: s.x2, z2: s.z2,
-        midX, midZ, len, dx, dz, yaw, roadW,
-        hasCenterline: s.hasCenterline,
-      });
-    }
-
-    if (s.isRail) {
-      const balGeo = new THREE.BoxGeometry(roadW, 0.24, len + 0.3); balGeo._pcOwned = true;
-      const balMesh = new THREE.Mesh(balGeo, ballastMat);
-      balMesh.position.set(midX, baseY + 0.12, midZ);
-      balMesh.rotation.y = yaw;
-      balMesh.receiveShadow = useShadows;
-      roadLayerGroup.add(balMesh);
-
-      const railGeo = new THREE.BoxGeometry(0.14, 0.16, len + 0.2); railGeo._pcOwned = true;
-      const perpX = dz / len, perpZ = -dx / len;
-      for (const side of [-0.72, 0.72]) {
-        const rMesh = new THREE.Mesh(railGeo, railSteelMat);
-        rMesh.position.set(midX + perpX * side, baseY + 0.28, midZ + perpZ * side);
-        rMesh.rotation.y = yaw;
-        roadLayerGroup.add(rMesh);
+      if (!s.isRail && !s.isBridge) {
+        lastRoadSegments.push({
+          x1: s.x1, z1: s.z1, x2: s.x2, z2: s.z2,
+          midX, midZ, len, dx, dz, yaw, roadW,
+          hasCenterline: s.hasCenterline,
+        });
       }
-      if (railSleepers.length < 280) {
-        const step = 1.65;
-        const cnt = Math.min(24, Math.floor(len / step));
-        for (let k = 0; k < cnt && railSleepers.length < 280; k++) {
-          const frac = (k + 0.5) / cnt;
-          railSleepers.push({ x: s.x1 + dx * frac, y: baseY + 0.23, z: s.z1 + dz * frac, yaw });
+
+      if (s.isRail) {
+        const balGeo = new THREE.BoxGeometry(roadW, 0.24, len + 0.35); balGeo._pcOwned = true;
+        const balMesh = new THREE.Mesh(balGeo, ballastMat);
+        balMesh.position.set(midX, baseY + 0.12, midZ);
+        balMesh.rotation.y = yaw;
+        balMesh.receiveShadow = useShadows;
+        roadLayerGroup.add(balMesh);
+
+        const railGeo = new THREE.BoxGeometry(0.14, 0.16, len + 0.25); railGeo._pcOwned = true;
+        const perpX = dz / len, perpZ = -dx / len;
+        for (const side of [-0.72, 0.72]) {
+          const rMesh = new THREE.Mesh(railGeo, railSteelMat);
+          rMesh.position.set(midX + perpX * side, baseY + 0.28, midZ + perpZ * side);
+          rMesh.rotation.y = yaw;
+          roadLayerGroup.add(rMesh);
         }
+        if (railSleepers.length < 280) {
+          const step = 1.65;
+          const cnt = Math.min(24, Math.floor(len / step));
+          for (let k = 0; k < cnt && railSleepers.length < 280; k++) {
+            const frac = (k + 0.5) / cnt;
+            railSleepers.push({ x: s.x1 + dx * frac, y: baseY + 0.23, z: s.z1 + dz * frac, yaw });
+          }
+        }
+        if (s.isBridge && bridgePiers.length < 70) {
+          const nPiers = Math.max(1, Math.floor(len / 20));
+          for (let p = 0; p < nPiers && bridgePiers.length < 70; p++) {
+            const frac = (p + 0.5) / nPiers;
+            bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY, yaw });
+          }
+        }
+        continue;
       }
-      if (s.isBridge && bridgePiers.length < 70) {
-        const nPiers = Math.max(1, Math.floor(len / 20));
-        for (let p = 0; p < nPiers && bridgePiers.length < 70; p++) {
+
+      if (s.isBridge) {
+        // §1.2 雙層橋梁橋面板、橋墩、護欄，以及起迄端自動平滑引道斜坡（讓載具與步兵平滑上橋不墜落）
+        const deckGeo = new THREE.BoxGeometry(roadW + 1.4, 0.65, len + 0.45); deckGeo._pcOwned = true;
+        const deckMesh = new THREE.Mesh(deckGeo, bridgeMat);
+        deckMesh.position.set(midX, baseY - 0.32, midZ);
+        deckMesh.rotation.y = yaw;
+        deckMesh.receiveShadow = useShadows;
+        deckMesh.castShadow = useShadows;
+        roadLayerGroup.add(deckMesh);
+
+        const paraGeo = new THREE.BoxGeometry(0.42, 0.95, len + 0.35); paraGeo._pcOwned = true;
+        const perpX = dz / len, perpZ = -dx / len;
+        for (const side of [-1, 1]) {
+          const pMesh = new THREE.Mesh(paraGeo, curbMat);
+          pMesh.position.set(midX + perpX * (roadW * 0.5 + 0.48) * side, baseY + 0.48, midZ + perpZ * (roadW * 0.5 + 0.48) * side);
+          pMesh.rotation.y = yaw;
+          roadLayerGroup.add(pMesh);
+        }
+        const nPiers = Math.max(1, Math.floor(len / 18));
+        for (let p = 0; p < nPiers && bridgePiers.length < 80; p++) {
           const frac = (p + 0.5) / nPiers;
-          bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY, yaw });
+          bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY - 0.32, yaw });
+        }
+
+        const rampLenM = Math.min(18, Math.max(10, baseY * 2.8));
+        activeBridgeDecks.push({
+          x1: s.x1, z1: s.z1, x2: s.x2, z2: s.z2,
+          halfW: roadW * 0.5 + 0.9,
+          elevM: baseY,
+          hasStartRamp: s.isBridgeStart,
+          hasEndRamp: s.isBridgeEnd,
+          rampLenM,
+          refLat, refLng, cosLat,
+        });
+
+        // 兩端引道視覺斜坡（由 y=0 平滑抬升至橋面 y=baseY）
+        const nx = dx / len, nz = dz / len;
+        const addApproachRamp = (endX, endZ, dirSign) => {
+          const rLen = rampLenM;
+          const slopeLen = Math.hypot(rLen, baseY);
+          const pitch = Math.atan2(baseY, rLen);
+          const rMidX = endX + nx * dirSign * (rLen * 0.5);
+          const rMidZ = endZ + nz * dirSign * (rLen * 0.5);
+          const rampGeo = new THREE.BoxGeometry(roadW + 0.8, 0.45, slopeLen);
+          rampGeo._pcOwned = true;
+          const rampMesh = new THREE.Mesh(rampGeo, bridgeMat);
+          rampMesh.position.set(rMidX, baseY * 0.5 - 0.12, rMidZ);
+          rampMesh.rotation.order = "YXZ";
+          rampMesh.rotation.y = Math.atan2(nx * dirSign, nz * dirSign);
+          rampMesh.rotation.x = pitch;
+          roadLayerGroup.add(rampMesh);
+        };
+        if (s.isBridgeStart) addApproachRamp(s.x1, s.z1, -1);
+        if (s.isBridgeEnd) addApproachRamp(s.x2, s.z2, 1);
+      } else {
+        // 平面道路底緣人行道（高度略低於柏油面，避免覆蓋路口柏油）
+        const swGeo = new THREE.BoxGeometry(roadW + 2.6, 0.12, len + Math.min(0.65, roadW * 0.16));
+        swGeo._pcOwned = true;
+        const swMesh = new THREE.Mesh(swGeo, curbMat);
+        swMesh.position.set(midX, 0.035, midZ);
+        swMesh.rotation.y = yaw;
+        swMesh.receiveShadow = useShadows;
+        roadLayerGroup.add(swMesh);
+      }
+
+      // 2) §1.1 & §1.3 動態多線道／單行道柏油路面（高於草地／公園／人行道且帶 polygonOffset -3，杜絕 Z-fighting 與缺口）
+      const rMat = getAsphaltRoadMaterial(s.lanes, s.isOneway, s.hasCenterline, s.isWide, isNight, activeRegionPack);
+      const overlapPad = Math.min(0.85, Math.max(0.35, roadW * 0.22));
+      const rGeo = new THREE.PlaneGeometry(roadW, len + overlapPad);
+      const uvAttr = rGeo.attributes.uv;
+      const vRep = Math.max(0.25, (len + overlapPad) / 14);
+      for (let uvi = 0; uvi < uvAttr.count; uvi++) {
+        uvAttr.setY(uvi, uvAttr.getY(uvi) * vRep);
+      }
+      uvAttr.needsUpdate = true;
+      rGeo._pcOwned = true;
+      rGeo.rotateX(-Math.PI * 0.5);
+      const rMesh = new THREE.Mesh(rGeo, rMat);
+      rMesh.position.set(midX, baseY + 0.135 + (i % 16) * 0.0022, midZ);
+      rMesh.rotation.y = s.isOneway && s.onewayReverse ? (yaw + Math.PI) : yaw;
+      rMesh.receiveShadow = useShadows;
+      rMesh.renderOrder = 2;
+      roadLayerGroup.add(rMesh);
+
+      // 3) 斑馬線（僅平面雙向幹道）
+      if (!s.isBridge && len >= 18 && s.hasCenterline) {
+        const nx = dx / len;
+        const nz = dz / len;
+        const cwDist = Math.min(len * 0.25, roadW * 0.62 + 2.4);
+        const cwGeo = new THREE.PlaneGeometry(roadW * 0.88, 2.8);
+        cwGeo._pcOwned = true;
+        cwGeo.rotateX(-Math.PI * 0.5);
+        const cw1 = new THREE.Mesh(cwGeo, cwMat);
+        cw1.position.set(s.x1 + nx * cwDist, 0.19, s.z1 + nz * cwDist);
+        cw1.rotation.y = yaw;
+        cw1.renderOrder = 3;
+        roadLayerGroup.add(cw1);
+      }
+
+      // 4) 沿主幹道與路口人行道邊緣放置斜角紐澤西水泥護欄（距建築外牆 >= 1.55m 防穿牆）
+      const maxBarriers = Math.round(56 * propDensity);
+      if (!s.isBridge && len >= 16 && barrierPositions.length < maxBarriers && (i % 2 === 0)) {
+        const perpX = dz / len;
+        const perpZ = -dx / len;
+        const side = (i % 4 === 0) ? 1 : -1;
+        const bx = midX + perpX * (roadW * 0.5 + 0.65) * side;
+        const bz = midZ + perpZ * (roadW * 0.5 + 0.65) * side;
+        if (
+          Math.hypot(bx, bz) > 8 && Math.hypot(bx, bz) < 165
+          && !isPointInAnyLocalMask(bx, bz, bldgMasks)
+          && !isPointInAnyLocalMask(bx + 1.55, bz, bldgMasks)
+          && !isPointInAnyLocalMask(bx - 1.55, bz, bldgMasks)
+          && !isPointInAnyLocalMask(bx, bz + 1.55, bldgMasks)
+          && !isPointInAnyLocalMask(bx, bz - 1.55, bldgMasks)
+        ) {
+          barrierPositions.push({ x: bx, z: bz, yaw });
         }
       }
-      continue;
-    }
-
-    if (s.isBridge) {
-      // §1.2 雙層橋梁橋面板、橋墩、護欄，以及起迄端自動平滑引道斜坡（讓載具與步兵平滑上橋不墜落）
-      const deckGeo = new THREE.BoxGeometry(roadW + 1.4, 0.65, len + 0.4); deckGeo._pcOwned = true;
-      const deckMesh = new THREE.Mesh(deckGeo, bridgeMat);
-      deckMesh.position.set(midX, baseY - 0.32, midZ);
-      deckMesh.rotation.y = yaw;
-      deckMesh.receiveShadow = useShadows;
-      deckMesh.castShadow = useShadows;
-      roadLayerGroup.add(deckMesh);
-
-      const paraGeo = new THREE.BoxGeometry(0.42, 0.95, len + 0.35); paraGeo._pcOwned = true;
-      const perpX = dz / len, perpZ = -dx / len;
-      for (const side of [-1, 1]) {
-        const pMesh = new THREE.Mesh(paraGeo, curbMat);
-        pMesh.position.set(midX + perpX * (roadW * 0.5 + 0.48) * side, baseY + 0.48, midZ + perpZ * (roadW * 0.5 + 0.48) * side);
-        pMesh.rotation.y = yaw;
-        roadLayerGroup.add(pMesh);
-      }
-      const nPiers = Math.max(1, Math.floor(len / 18));
-      for (let p = 0; p < nPiers && bridgePiers.length < 80; p++) {
-        const frac = (p + 0.5) / nPiers;
-        bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY - 0.32, yaw });
-      }
-
-      const rampLenM = Math.min(18, Math.max(10, baseY * 2.8));
-      activeBridgeDecks.push({
-        x1: s.x1, z1: s.z1, x2: s.x2, z2: s.z2,
-        halfW: roadW * 0.5 + 0.9,
-        elevM: baseY,
-        hasStartRamp: s.isBridgeStart,
-        hasEndRamp: s.isBridgeEnd,
-        rampLenM,
-        refLat, refLng, cosLat,
-      });
-
-      // 兩端引道視覺斜坡（由 y=0 平滑抬升至橋面 y=baseY）
-      const nx = dx / len, nz = dz / len;
-      const addApproachRamp = (endX, endZ, dirSign) => {
-        const rLen = rampLenM;
-        const slopeLen = Math.hypot(rLen, baseY);
-        const pitch = Math.atan2(baseY, rLen);
-        const rMidX = endX + nx * dirSign * (rLen * 0.5);
-        const rMidZ = endZ + nz * dirSign * (rLen * 0.5);
-        const rampGeo = new THREE.BoxGeometry(roadW + 0.8, 0.45, slopeLen);
-        rampGeo._pcOwned = true;
-        const rampMesh = new THREE.Mesh(rampGeo, bridgeMat);
-        rampMesh.position.set(rMidX, baseY * 0.5 - 0.12, rMidZ);
-        rampMesh.rotation.order = "YXZ";
-        rampMesh.rotation.y = Math.atan2(nx * dirSign, nz * dirSign);
-        rampMesh.rotation.x = pitch;
-        roadLayerGroup.add(rampMesh);
-      };
-      if (s.isBridgeStart) addApproachRamp(s.x1, s.z1, -1);
-      if (s.isBridgeEnd) addApproachRamp(s.x2, s.z2, 1);
-    } else {
-      const swGeo = new THREE.BoxGeometry(roadW + 3.4, 0.14, len + 0.4);
-      swGeo._pcOwned = true;
-      const swMesh = new THREE.Mesh(swGeo, curbMat);
-      swMesh.position.set(midX, 0.03, midZ);
-      swMesh.rotation.y = yaw;
-      swMesh.receiveShadow = useShadows;
-      roadLayerGroup.add(swMesh);
-    }
-
-    // 2) §1.1 & §1.3 動態多線道／單行道柏油路面（5 款共享貼圖，夜間冷藍灰光澤＋銳利標線）
-    const rMat = getAsphaltRoadMaterial(s.lanes, s.isOneway, s.hasCenterline, s.isWide, isNight, activeRegionPack);
-    const rGeo = new THREE.PlaneGeometry(roadW, len + 0.35);
-    const uvAttr = rGeo.attributes.uv;
-    const vRep = Math.max(1, len / 14);
-    for (let uvi = 0; uvi < uvAttr.count; uvi++) {
-      uvAttr.setY(uvi, uvAttr.getY(uvi) * vRep);
-    }
-    uvAttr.needsUpdate = true;
-    rGeo._pcOwned = true;
-    rGeo.rotateX(-Math.PI * 0.5);
-    const rMesh = new THREE.Mesh(rGeo, rMat);
-    rMesh.position.set(midX, baseY + 0.115 + (i % 24) * 0.0022, midZ);
-    rMesh.rotation.y = s.isOneway && s.onewayReverse ? (yaw + Math.PI) : yaw;
-    rMesh.receiveShadow = useShadows;
-    roadLayerGroup.add(rMesh);
-
-    // 3) 斑馬線（僅平面雙向幹道）
-    if (!s.isBridge && len >= 18 && s.hasCenterline) {
-      const nx = dx / len;
-      const nz = dz / len;
-      const cwDist = Math.min(len * 0.25, roadW * 0.62 + 2.4);
-      const cwGeo = new THREE.PlaneGeometry(roadW * 0.88, 2.8);
-      cwGeo._pcOwned = true;
-      cwGeo.rotateX(-Math.PI * 0.5);
-      const cw1 = new THREE.Mesh(cwGeo, cwMat);
-      cw1.position.set(s.x1 + nx * cwDist, 0.182, s.z1 + nz * cwDist);
-      cw1.rotation.y = yaw;
-      roadLayerGroup.add(cw1);
-    }
-
-    // 4) 沿主幹道與路口人行道邊緣放置斜角紐澤西水泥護欄
-    const maxBarriers = Math.round(56 * propDensity);
-    if (!s.isBridge && len >= 16 && barrierPositions.length < maxBarriers && (i % 2 === 0)) {
-      const perpX = dz / len;
-      const perpZ = -dx / len;
-      const side = (i % 4 === 0) ? 1 : -1;
-      const bx = midX + perpX * (roadW * 0.5 + 0.65) * side;
-      const bz = midZ + perpZ * (roadW * 0.5 + 0.65) * side;
-      if (Math.hypot(bx, bz) > 8 && Math.hypot(bx, bz) < 165 && !isPointInAnyLocalMask(bx, bz, bldgMasks)) {
-        barrierPositions.push({ x: bx, z: bz, yaw });
-      }
-    }
+    } catch (_) {}
   }
 
   const dummy = new THREE.Object3D();
@@ -2681,6 +2702,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
           if ((mx - cLoc.x) * nx + (mz - cLoc.z) * nz < 0) { nx = -nx; nz = -nz; }
           const faceYaw = Math.atan2(nx, nz);
 
+          if (isNearAnyRoadXZ(mx + nx * 0.4, mz + nz * 0.4, 2.0)) continue;
           if ((activeRegionPack === "tw_east_asia" || activeRegionPack === "japan") && acUnitPositions.length < maxAc && heightM >= 6.4) {
             const acSeed = hashSeed(mx * 0.1, mz * 0.1);
             if (acSeed > 0.28) {
@@ -2690,12 +2712,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
               }
             }
           }
-          if (awningPositions.length < maxAw && elen >= 5.5 && hashSeed(mz * 0.15, mx * 0.15) > 0.44) {
-            awningPositions.push({
-              x: mx + nx * 0.58, y: 3.15, z: mz + nz * 0.58,
-              yaw: faceYaw, len: clamp(elen * 0.52, 3.2, 7.0), colIdx: styleIdx,
-            });
-          }
+          // 已移除獨立懸空斜角紅雨棚幾何（1F 立面貼圖已內建遮雨棚，徹底消除道路退縮後的懸空紅色楔形雜物）
           if (balconyPositions.length < maxBal && elen >= 5.2 && heightM >= 9.4 && hashSeed(mx * 0.21, mz * 0.19) > 0.38) {
             const bLen = clamp(elen * 0.78, 3.6, 11.5);
             for (let by = 6.2; by <= Math.min(heightM - 2.6, 16.0); by += 3.2) {
@@ -2986,8 +3003,9 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
     if (d0 < 6 || d0 > 155) return false;
     const pLat = refLat - z / METERS_PER_DEG_LAT;
     const pLng = refLng + x / (METERS_PER_DEG_LAT * cosLat);
+    const bldgMarginDeg = 1.55 / METERS_PER_DEG_LAT;
     for (let k = 0; k < buildingColliders.length; k++) {
-      if (isPointInsideCollider(pLat, pLng, buildingColliders[k], 0.000006)) return false;
+      if (isPointInsideCollider(pLat, pLng, buildingColliders[k], bldgMarginDeg)) return false;
     }
     return !isNearAnyRoadXZ(x, z, 0.35);
   };
@@ -3689,9 +3707,10 @@ export function raycastBuilding3DHit(lat1, lng1, alt1, lat2, lng2, alt2) {
   if (buildingColliders.length === 0) return null;
   if (!Number.isFinite(lat1) || !Number.isFinite(lng1) || !Number.isFinite(lat2) || !Number.isFinite(lng2)) return null;
   const totalDistM = distMeters(lat1, lng1, lat2, lng2);
-  if (totalDistM < 2.2) return null;
+  const dAlt = Math.abs((Number(alt2) || 0) - (Number(alt1) || 0));
+  if (totalDistM < 0.04 && dAlt < 0.04) return null;
 
-  const padDeg = 0.00004;
+  const padDeg = 0.000045;
   const rMinLat = Math.min(lat1, lat2) - padDeg;
   const rMaxLat = Math.max(lat1, lat2) + padDeg;
   const rMinLng = Math.min(lng1, lng2) - padDeg;
@@ -3707,17 +3726,76 @@ export function raycastBuilding3DHit(lat1, lng1, alt1, lat2, lng2, alt2) {
   }
   if (candidates.length === 0) return null;
 
-  const steps = clamp(Math.ceil(totalDistM / 2.2), 10, 72);
-  const hitMarginDeg = 0.3 / METERS_PER_DEG_LAT;
-  for (let i = 1; i < steps; i++) {
+  // 逐幀 CCD 連續碰撞採樣（短距離步長 <= 0.45m，涵蓋端點 t=1 防高速穿牆）
+  const steps = clamp(Math.ceil(Math.max(totalDistM, dAlt) / 0.45), 2, 72);
+  const hitMarginDeg = 0.28 / METERS_PER_DEG_LAT;
+  for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const lt = lat1 + (lat2 - lat1) * t;
     const lg = lng1 + (lng2 - lng1) * t;
     const al = alt1 + (alt2 - alt1) * t;
     for (let k = 0; k < candidates.length; k++) {
       const c = candidates[k];
-      if (al < (c.topM || 10) + 0.25 && isPointInsideCollider(lt, lg, c, hitMarginDeg)) {
-        return { lat: lt, lng: lg, altM: al, distM: totalDistM * t, t };
+      const topM = (c.topM || 10) + 0.25;
+      if (al < topM && isPointInsideCollider(lt, lg, c, hitMarginDeg)) {
+        const prevT = Math.max(0, (i - 1) / steps);
+        const pLat = lat1 + (lat2 - lat1) * prevT;
+        const pLng = lng1 + (lng2 - lng1) * prevT;
+        const pAlt = alt1 + (alt2 - alt1) * prevT;
+        const isRoof = pAlt >= topM - 0.15 && al < topM;
+
+        // 計算外推牆面法向量（取最近邊或由建築中心指向撞擊點）
+        const cosLat = Math.max(0.2, Math.cos(lt * DEG2RAD));
+        let nE = (pLng - ((c.minLng + c.maxLng) * 0.5)) * cosLat;
+        let nN = pLat - ((c.minLat + c.maxLat) * 0.5);
+        if (Array.isArray(c.ring) && c.ring.length >= 3) {
+          let bestEdgeD2 = Infinity;
+          for (let e = 0; e < c.ring.length; e++) {
+            const a = c.ring[e];
+            const b = c.ring[(e + 1) % c.ring.length];
+            const ax = a[1] * cosLat, ay = a[0];
+            const bx = b[1] * cosLat, by = b[0];
+            const px = pLng * cosLat, py = pLat;
+            const dx = bx - ax, dy = by - ay;
+            const len2 = dx * dx + dy * dy;
+            if (len2 < 1e-14) continue;
+            const u = clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1);
+            const cx = ax + dx * u, cy = ay + dy * u;
+            const d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+            if (d2 < bestEdgeD2) {
+              bestEdgeD2 = d2;
+              let ex = px - cx;
+              let ey = py - cy;
+              const el = Math.hypot(ex, ey);
+              if (el > 1e-9) { nE = ex / el; nN = ey / el; }
+              else {
+                const len = Math.sqrt(len2);
+                nE = -dy / len;
+                nN = dx / len;
+              }
+            }
+          }
+        }
+        const nLen = Math.hypot(nE, nN) || 1;
+        nE /= nLen;
+        nN /= nLen;
+        // 確保法線朝向射線來源側（點積 < 0 則翻轉）
+        const rayE = (lng2 - lng1) * cosLat;
+        const rayN = lat2 - lat1;
+        if (rayE * nE + rayN * nN > 0) { nE = -nE; nN = -nN; }
+
+        return {
+          lat: pLat,
+          lng: pLng,
+          hitLat: lt,
+          hitLng: lg,
+          altM: Math.max(0.2, pAlt),
+          distM: totalDistM * prevT,
+          t: prevT,
+          normalE: nE,
+          normalN: nN,
+          isRoof,
+        };
       }
     }
   }

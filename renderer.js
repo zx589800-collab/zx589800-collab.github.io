@@ -164,15 +164,15 @@ function computeWorldCameraOffsets(state, now = Date.now(), baseZoom = 1) {
     camOffsetY += jOff - cr * 0.62 - lDip * 0.16;
 
     if (Math.abs(leanB) > 0.01) {
-      const sideM = Math.abs(leanB) * 0.45;
+      const sideM = Math.abs(leanB) * 0.50;
       const sideBrg = normDeg(effHeading + (leanB > 0 ? 90 : -90));
       const leanPt = offsetLatLng(state.lat, state.lng, sideM, sideBrg);
       if (!isPointInsidePcBuilding3D(leanPt.lat, leanPt.lng, 0.25)) {
         const hRad = toRad(effHeading);
-        camOffsetX += Math.cos(hRad) * leanB * 0.45;
-        camOffsetZ += Math.sin(hRad) * leanB * 0.45;
+        camOffsetX += Math.cos(hRad) * leanB * 0.50;
+        camOffsetZ += Math.sin(hRad) * leanB * 0.50;
       }
-      camOffsetY -= Math.abs(leanB) * 0.07;
+      camOffsetY -= Math.abs(leanB) * 0.075;
     }
 
     // 腿部骨折移動時微微跛行晃動
@@ -182,7 +182,7 @@ function computeWorldCameraOffsets(state, now = Date.now(), baseZoom = 1) {
       camOffsetY -= Math.abs(Math.sin(phase)) * 0.085;
       limpRoll = Math.sin(phase) * 2.4;
     }
-    camRoll = -cr * 1.4 - leanB * 16 + limpRoll;
+    camRoll = -cr * 1.4 - leanB * 14 + limpRoll;
   }
   return { camOffsetX, camOffsetY, camOffsetZ, camRoll, effHeading, effPitch, effZoom, fovBoostDeg };
 }

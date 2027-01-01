@@ -253,30 +253,48 @@ function groupMvtPolygonRings(rings) {
 
 const ROAD_DEFAULT_LANES = {
   motorway: 4,
+  motorway_link: 2,
   trunk: 4,
+  trunk_link: 2,
   primary: 4,
+  primary_link: 2,
   secondary: 2,
+  secondary_link: 2,
   tertiary: 2,
+  tertiary_link: 1,
+  link: 2,
   minor: 2,
+  street: 2,
+  street_limited: 1,
   unclassified: 2,
   residential: 2,
   living_street: 1,
   service: 1,
+  road: 2,
   rail: 2,
   transit: 2,
 };
 
 const ROAD_WIDTH_MAP = {
   motorway: 14.2,
+  motorway_link: 7.4,
   trunk: 13.4,
+  trunk_link: 7.2,
   primary: 12.6,
+  primary_link: 7.0,
   secondary: 9.2,
+  secondary_link: 6.4,
   tertiary: 8.2,
+  tertiary_link: 6.0,
+  link: 6.8,
   minor: 6.4,
+  street: 6.4,
+  street_limited: 5.0,
   unclassified: 6.8,
   residential: 6.4,
   living_street: 4.8,
-  service: 4.4,
+  service: 4.6,
+  road: 6.4,
   rail: 6.0,
   transit: 6.0,
 };
@@ -501,30 +519,41 @@ async function handleDecodeMvt(msg) {
         continue;
       }
 
-      if (!ROAD_WIDTH_MAP[cls]) continue;
-      const isRail = cls === "rail" || cls === "transit";
-      const metrics = resolveRoadMetrics(cls, props, isRail);
+      const effectiveCls = ROAD_WIDTH_MAP[cls] ? cls : (ROAD_WIDTH_MAP[subCls] ? subCls : (cls.endsWith("_link") || subCls.endsWith("_link") ? "link" : ""));
+      if (!effectiveCls) continue;
+      const isRail = effectiveCls === "rail" || effectiveCls === "transit";
+      const metrics = resolveRoadMetrics(effectiveCls, props, isRail);
 
       for (let ri = 0; ri < feat.rings.length; ri++) {
-        const line = feat.rings[ri];
-        if (!line || line.length < 2) continue;
-        const pts = convertRingToLatLng(line, z, x, y, tLayer.extent, 0);
-        roads.push({
-          id: `vr_${z}_${x}_${y}_${feat.id || i}_${ri}`,
-          highway: cls,
-          name: String(props["name:zh"] || props.name || "").trim().slice(0, 20),
-          lanes: metrics.lanes,
-          widthM: metrics.widthM,
-          isOneway: metrics.isOneway,
-          onewayReverse: metrics.onewayReverse,
-          hasCenterline: !isRail && !metrics.isOneway && metrics.lanes >= 2 && metrics.widthM >= 7.6,
-          isWide: !isRail && metrics.lanes >= 4,
-          isRail,
-          isBridge,
-          layer: layerNum,
-          elevM,
-          points: pts,
-        });
+        try {
+          const line = feat.rings[ri];
+          if (!line || line.length < 2) continue;
+          const rawPts = convertRingToLatLng(line, z, x, y, tLayer.extent, 0);
+          const pts = [];
+          for (let pi = 0; pi < rawPts.length; pi++) {
+            const p = rawPts[pi];
+            if (!p || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+            if (pts.length > 0 && Math.abs(p[0] - pts[pts.length - 1][0]) < 1e-7 && Math.abs(p[1] - pts[pts.length - 1][1]) < 1e-7) continue;
+            pts.push(p);
+          }
+          if (pts.length < 2) continue;
+          roads.push({
+            id: `vr_${z}_${x}_${y}_${feat.id || i}_${ri}`,
+            highway: effectiveCls,
+            name: String(props["name:zh"] || props.name || "").trim().slice(0, 20),
+            lanes: metrics.lanes,
+            widthM: metrics.widthM,
+            isOneway: metrics.isOneway,
+            onewayReverse: metrics.onewayReverse,
+            hasCenterline: !isRail && !metrics.isOneway && metrics.lanes >= 2 && metrics.widthM >= 7.6,
+            isWide: !isRail && metrics.lanes >= 4,
+            isRail,
+            isBridge,
+            layer: layerNum,
+            elevM,
+            points: pts,
+          });
+        } catch (_) {}
       }
     }
   }

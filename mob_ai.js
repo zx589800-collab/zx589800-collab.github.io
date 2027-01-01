@@ -8,7 +8,7 @@
 import { clamp, normDeg, diffDeg, distMeters, bearingDeg, offsetLatLng } from "./utils.js?v=12.0";
 import { generateAppearanceFromSeed } from "./sprites.js?v=12.0";
 import { isPointInPolygon } from "./parks_data.js?v=12.0";
-import { computeBuildingRearCoverPoint, isPointInsideAnyBuilding } from "./buildings.js?v=12.0";
+import { computeBuildingRearCoverPoint, isPointInsideAnyBuilding, snapToNearestRoadOutsideBuildings } from "./buildings.js?v=12.0";
 import { isPointInsidePcBuilding3D, pushOutOfPcBuildings3D } from "./pc_world_3d.js?v=12.0";
 
 const MIN_MOB_STANDOFF_M = 3.8;
@@ -121,17 +121,35 @@ export function getDifficultyRange(modeId, difficulty) {
   return DIFFICULTY_TIER_RANGES.normal;
 }
 
+function isMobBlocked155(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (isPointInsidePcBuilding3D(lat, lng, 1.55)) return true;
+  if (isPointInsideAnyBuilding(lat, lng)) return true;
+  return false;
+}
+
+function pickClearMobSpawnPos(siteLat, siteLng, minDistM, maxDistM, rnd) {
+  for (let t = 0; t < 12; t++) {
+    const dist = clamp(minDistM + rnd() * (maxDistM - minDistM), 10, 55);
+    const cand = offsetLatLng(siteLat, siteLng, dist, rnd() * 360);
+    if (!isMobBlocked155(cand.lat, cand.lng)) return cand;
+  }
+  const fallback = offsetLatLng(siteLat, siteLng, (minDistM + maxDistM) * 0.5, rnd() * 360);
+  const pushed = pushOutOfPcBuildings3D(fallback.lat, fallback.lng, siteLat, siteLng);
+  if (pushed?.pushed && !isMobBlocked155(pushed.lat, pushed.lng)) return { lat: pushed.lat, lng: pushed.lng };
+  const roadSnap = snapToNearestRoadOutsideBuildings(fallback.lat, fallback.lng, 85);
+  if (roadSnap && Number.isFinite(roadSnap.lat)) return { lat: roadSnap.lat, lng: roadSnap.lng };
+  return pushed?.pushed ? { lat: pushed.lat, lng: pushed.lng } : fallback;
+}
+
 export function createMobFromArchetype(kindKey, siteLat, siteLng, diffRange, teamMult, floor, now, idx = 0, forcedTier = null, detRng = null) {
   const rnd = typeof detRng === "function" ? detRng : Math.random;
   const base = MOB_ARCHETYPES[kindKey] || MOB_ARCHETYPES.grunt;
   const tier = forcedTier != null ? clamp(forcedTier, 1, 7) : resolveMobIndividualTier(base, diffRange);
   const tm = ENEMY_TIER_MULT[tier] || ENEMY_TIER_MULT[1];
-  const dist = clamp(16 + rnd() * 24, 12, 46);
-  let pos = offsetLatLng(siteLat, siteLng, dist, rnd() * 360);
-  if (!base.isFlying && isPointInsidePcBuilding3D(pos.lat, pos.lng, 0.9)) {
-    const pushed = pushOutOfPcBuildings3D(pos.lat, pos.lng, siteLat, siteLng);
-    pos = { lat: pushed.lat, lng: pushed.lng };
-  }
+  let pos = base.isFlying
+    ? offsetLatLng(siteLat, siteLng, clamp(16 + rnd() * 24, 12, 46), rnd() * 360)
+    : pickClearMobSpawnPos(siteLat, siteLng, 16, 40, rnd);
   const maxHp = Math.round(base.hp * tm.hp * teamMult);
   const maxArmor = Math.round(base.armor * tm.armor * teamMult);
   const id = `mob_${now}_${idx}_${Math.floor(rnd() * 46656).toString(36)}`;
@@ -169,11 +187,7 @@ export function createBossMob(difficulty, siteLat, siteLng, teamMult, floor, now
   const scaleArm = tm.armor / refTm.armor;
   const scaleDmg = tm.dmg / refTm.dmg;
 
-  let pos = offsetLatLng(siteLat, siteLng, 26, Math.random() * 360);
-  if (isPointInsidePcBuilding3D(pos.lat, pos.lng, 1.0)) {
-    const pushed = pushOutOfPcBuildings3D(pos.lat, pos.lng, siteLat, siteLng);
-    pos = { lat: pushed.lat, lng: pushed.lng };
-  }
+  const pos = pickClearMobSpawnPos(siteLat, siteLng, 22, 32, Math.random);
   const baseHp = isHell ? 2400 : (isHard ? 1450 : 950);
   const baseArm = isHell ? 820 : (isHard ? 460 : 260);
   const maxHp = Math.round(baseHp * scaleHp * teamMult);
@@ -502,14 +516,22 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt, opts = null) {
     site ? bearingDeg(mob.lat, mob.lng, site.centerLat ?? site.lat, site.centerLng ?? site.lng) : awayBear,
   ];
 
-  // 若地面敵軍在 PC 3D 世界中意外落於建築物內部，先往玩家方向推出至街道上，避免藏在牆內隱形
-  if (!isIndoorMode && !mob.isFlying && isPointInsidePcBuilding3D(mob.lat, mob.lng, 0.7)) {
+  // 若地面敵軍在 PC 3D 世界或 OSM 輪廓中意外落於建築物內部，優先推出或吸附至最近戶外道路，避免卡牆隱形
+  if (!isIndoorMode && !mob.isFlying && (isPointInsidePcBuilding3D(mob.lat, mob.lng, 0.85) || isPointInsideAnyBuilding(mob.lat, mob.lng))) {
     const pushed = pushOutOfPcBuildings3D(mob.lat, mob.lng, tgt.lat, tgt.lng);
-    if (pushed.pushed) {
+    if (pushed.pushed && !isPointInsideAnyBuilding(pushed.lat, pushed.lng)) {
       mob.lat = pushed.lat;
       mob.lng = pushed.lng;
       mob.dispLat = pushed.lat;
       mob.dispLng = pushed.lng;
+    } else {
+      const roadSnap = snapToNearestRoadOutsideBuildings(mob.lat, mob.lng, 75);
+      if (roadSnap && Number.isFinite(roadSnap.lat)) {
+        mob.lat = roadSnap.lat;
+        mob.lng = roadSnap.lng;
+        mob.dispLat = roadSnap.lat;
+        mob.dispLng = roadSnap.lng;
+      }
     }
   }
 
@@ -518,7 +540,7 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt, opts = null) {
     const candidate = offsetLatLng(mob.lat, mob.lng, stepDist, tryBearings[i]);
     if (!nav.usingCover && distMeters(candidate.lat, candidate.lng, tgt.lat, tgt.lng) < minStandoff) continue;
     if (!isIndoorMode && !mob.isFlying && !nav.usingCover
-      && (isPointInsideAnyBuilding(candidate.lat, candidate.lng) || isPointInsidePcBuilding3D(candidate.lat, candidate.lng, 0.75))) {
+      && (isPointInsideAnyBuilding(candidate.lat, candidate.lng) || isPointInsidePcBuilding3D(candidate.lat, candidate.lng, 1.15))) {
       continue;
     }
     if (isInsideSiteBounds(candidate, site)) {
@@ -536,7 +558,7 @@ export function stepMobMovement(mob, tgt, dist, site, now, dt, opts = null) {
     if (
       (nav.usingCover || distMeters(fallback.lat, fallback.lng, tgt.lat, tgt.lng) >= minStandoff)
       && (isIndoorMode || mob.isFlying
-        || (!isPointInsideAnyBuilding(fallback.lat, fallback.lng) && !isPointInsidePcBuilding3D(fallback.lat, fallback.lng, 0.75)))
+        || (!isPointInsideAnyBuilding(fallback.lat, fallback.lng) && !isPointInsidePcBuilding3D(fallback.lat, fallback.lng, 1.15)))
     ) {
       mob.lat = fallback.lat;
       mob.lng = fallback.lng;

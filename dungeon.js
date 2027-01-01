@@ -6,7 +6,7 @@
 // 4. 全面移除 Emoji 改由 px:* 像素圖示鍵呈現，空投改為嚴格鎖定都市鋪裝道路（避開水體／山區／軍事區）
 // ==========================================================
 import { clamp, normDeg, distMeters, bearingDeg, offsetLatLng, addPlatformRankStats } from "./utils.js?v=12.0";
-import { isPointInsideAnyBuilding } from "./buildings.js?v=12.0";
+import { isPointInsideAnyBuilding, snapToNearestRoadOutsideBuildings } from "./buildings.js?v=12.0";
 import { isPointInsidePcBuilding3D, pushOutOfPcBuildings3D } from "./pc_world_3d.js?v=12.0";
 import {
   FALLBACK_PARKS, isPointInPolygon, getDistanceToLargeParkBoundary,
@@ -418,7 +418,71 @@ function pickAdjacentFloor(curFloor, maxFloor, minBasement, dir) {
   return clampFloorToBounds(target, maxFloor, minBasement);
 }
 
-// ── 於整個副本多邊形或範圍內均勻隨機取點（避開貼臉與 PC 3D 建築內部）──
+const MOB_BUILDING_CLEAR_M = 1.55;
+
+// ── 檢查座標是否落入建築物內或距離牆體 < marginM（同時比對 3D 碰撞體與 OSM 輪廓，外擴 1.55m）──
+function isMobPosBlockedByBuilding(lat, lng, marginM = MOB_BUILDING_CLEAR_M) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (isPointInsidePcBuilding3D(lat, lng, marginM)) return true;
+  if (isPointInsideAnyBuilding(lat, lng)) return true;
+  if (marginM > 0.2) {
+    const dLat = marginM / 111320;
+    const dLng = marginM / (111320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+    if (
+      isPointInsideAnyBuilding(lat + dLat, lng)
+      || isPointInsideAnyBuilding(lat - dLat, lng)
+      || isPointInsideAnyBuilding(lat, lng + dLng)
+      || isPointInsideAnyBuilding(lat, lng - dLng)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ── 確保戶外敵軍／喪屍生成點與重定位點絕不落於封閉建築物內（外推 → 環狀重取樣 → 最近合法道路保底）──
+function ensureOutdoorMobSpawnPos(lat, lng, refLat, refLng, maxRoadSnapM = 95) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { lat: Number.isFinite(refLat) ? refLat : 25.0478, lng: Number.isFinite(refLng) ? refLng : 121.5170, relocated: false };
+  }
+  if (!isMobPosBlockedByBuilding(lat, lng, MOB_BUILDING_CLEAR_M)) {
+    return { lat, lng, relocated: false };
+  }
+  const safeRefLat = Number.isFinite(refLat) ? refLat : lat;
+  const safeRefLng = Number.isFinite(refLng) ? refLng : lng;
+
+  // 1) 優先沿建築碰撞體外推
+  const pushed = pushOutOfPcBuildings3D(lat, lng, safeRefLat, safeRefLng);
+  if (pushed?.pushed && !isMobPosBlockedByBuilding(pushed.lat, pushed.lng, MOB_BUILDING_CLEAR_M)) {
+    return { lat: pushed.lat, lng: pushed.lng, relocated: true };
+  }
+
+  // 2) 由近到遠環狀探測空地／道路
+  const baseBear = bearingDeg(lat, lng, safeRefLat, safeRefLng);
+  const rings = [4.5, 9.0, 15.0, 24.0];
+  for (let r = 0; r < rings.length; r++) {
+    const rad = rings[r];
+    for (let k = 0; k < 8; k++) {
+      const cand = offsetLatLng(lat, lng, rad, normDeg(baseBear + k * 45));
+      if (!isMobPosBlockedByBuilding(cand.lat, cand.lng, MOB_BUILDING_CLEAR_M)) {
+        return { lat: cand.lat, lng: cand.lng, relocated: true };
+      }
+    }
+  }
+
+  // 3) 保底吸附至最近合法戶外道路
+  const roadSnap = snapToNearestRoadOutsideBuildings(lat, lng, maxRoadSnapM);
+  if (roadSnap && Number.isFinite(roadSnap.lat) && !isMobPosBlockedByBuilding(roadSnap.lat, roadSnap.lng, 1.1)) {
+    return { lat: roadSnap.lat, lng: roadSnap.lng, relocated: true };
+  }
+  const refRoad = snapToNearestRoadOutsideBuildings(safeRefLat, safeRefLng, maxRoadSnapM);
+  if (refRoad && Number.isFinite(refRoad.lat) && !isMobPosBlockedByBuilding(refRoad.lat, refRoad.lng, 1.1)) {
+    return { lat: refRoad.lat, lng: refRoad.lng, relocated: true };
+  }
+  return { lat: pushed?.pushed ? pushed.lat : lat, lng: pushed?.pushed ? pushed.lng : lng, relocated: Boolean(pushed?.pushed) };
+}
+
+// ── 於整個副本多邊形或範圍內均勻隨機取點（嚴格避開建築外擴 1.55m 與貼臉）──
 function sampleDungeonAreaPoint(site, fallbackLat, fallbackLng, avoidLat = null, avoidLng = null, minAvoidM = 28) {
   const cLat = Number.isFinite(site?.lat) ? site.lat : fallbackLat;
   const cLng = Number.isFinite(site?.lng) ? site.lng : fallbackLng;
@@ -437,7 +501,7 @@ function sampleDungeonAreaPoint(site, fallbackLat, fallbackLng, avoidLat = null,
   }
 
   let bestFallback = null;
-  for (let attempt = 0; attempt < 18; attempt++) {
+  for (let attempt = 0; attempt < 26; attempt++) {
     let pt = null;
     if (hasPoly && Number.isFinite(minLat) && maxLat > minLat && maxLng > minLng) {
       const lt = minLat + Math.random() * (maxLat - minLat);
@@ -448,9 +512,8 @@ function sampleDungeonAreaPoint(site, fallbackLat, fallbackLng, avoidLat = null,
       pt = offsetLatLng(cLat, cLng, r, Math.random() * 360);
     }
     if (!pt) continue;
-    if (isPointInsidePcBuilding3D(pt.lat, pt.lng, 0.9)) {
-      const pushed = pushOutOfPcBuildings3D(pt.lat, pt.lng, cLat, cLng);
-      if (pushed.pushed) pt = { lat: pushed.lat, lng: pushed.lng };
+    if (isMobPosBlockedByBuilding(pt.lat, pt.lng, MOB_BUILDING_CLEAR_M)) {
+      continue;
     }
     bestFallback = pt;
     if (Number.isFinite(avoidLat) && Number.isFinite(avoidLng) && distMeters(avoidLat, avoidLng, pt.lat, pt.lng) < minAvoidM) {
@@ -458,7 +521,8 @@ function sampleDungeonAreaPoint(site, fallbackLat, fallbackLng, avoidLat = null,
     }
     return pt;
   }
-  return bestFallback || offsetLatLng(cLat, cLng, clamp(baseR * 0.45, 25, 95), Math.random() * 360);
+  const rawFallback = bestFallback || offsetLatLng(cLat, cLng, clamp(baseR * 0.45, 25, 95), Math.random() * 360);
+  return ensureOutdoorMobSpawnPos(rawFallback.lat, rawFallback.lng, avoidLat ?? cLat, avoidLng ?? cLng, 95);
 }
 
 function buildZombieSpawnOptions(playerState, siteOrLat, centerLngOrFlag, isRandomZombie = false, maxCount = null) {
@@ -489,13 +553,14 @@ function buildZombieSpawnOptions(playerState, siteOrLat, centerLngOrFlag, isRand
       let cPt = null;
       if (isRandomZombie) {
         const baseBear = normDeg((c * (360 / clusterCount)) + Math.random() * 65);
-        for (let t = 0; t < 10; t++) {
+        for (let t = 0; t < 12; t++) {
           const distM = 58 + Math.random() * 155; // 58m ~ 213m：既不會貼臉也不會過遠
           const bear = normDeg(baseBear + t * 28);
           const cand = pickRoadsidePoint(pLat, pLng, Math.max(52, distM - 25), Math.min(220, distM + 25), bear)
             || offsetLatLng(pLat, pLng, distM, bear);
           if (distMeters(cand.lat, cand.lng, zoneLat, zoneLng) <= Math.max(120, zoneR - 35)
-            && distMeters(cand.lat, cand.lng, pLat, pLng) >= 48) {
+            && distMeters(cand.lat, cand.lng, pLat, pLng) >= 48
+            && !isMobPosBlockedByBuilding(cand.lat, cand.lng, MOB_BUILDING_CLEAR_M)) {
             cPt = cand;
             break;
           }
@@ -508,11 +573,10 @@ function buildZombieSpawnOptions(playerState, siteOrLat, centerLngOrFlag, isRand
       } else {
         cPt = sampleDungeonAreaPoint(site, centerLat, centerLng, pLat, pLng, 26);
       }
-      if (cPt && isPointInsidePcBuilding3D(cPt.lat, cPt.lng, 1.0)) {
-        const pushed = pushOutOfPcBuildings3D(cPt.lat, cPt.lng, pLat, pLng);
-        if (pushed.pushed) cPt = { lat: pushed.lat, lng: pushed.lng };
+      if (cPt) {
+        const safeCl = ensureOutdoorMobSpawnPos(cPt.lat, cPt.lng, pLat, pLng, 95);
+        clusters.push({ lat: safeCl.lat, lng: safeCl.lng });
       }
-      if (cPt) clusters.push(cPt);
     }
   }
 
@@ -534,12 +598,14 @@ function buildZombieSpawnOptions(playerState, siteOrLat, centerLngOrFlag, isRand
       }
       if (!isIndoor && clusters.length > 0) {
         const cl = clusters[idx % clusters.length];
-        const scatter = offsetLatLng(cl.lat, cl.lng, 3 + Math.random() * 14, Math.random() * 360);
-        if (isPointInsidePcBuilding3D(scatter.lat, scatter.lng, 0.85)) {
-          const pushed = pushOutOfPcBuildings3D(scatter.lat, scatter.lng, cl.lat, cl.lng);
-          if (pushed.pushed) return { lat: pushed.lat, lng: pushed.lng, floor: 1 };
+        for (let k = 0; k < 8; k++) {
+          const scatter = offsetLatLng(cl.lat, cl.lng, 2.5 + Math.random() * 14, Math.random() * 360);
+          if (!isMobPosBlockedByBuilding(scatter.lat, scatter.lng, MOB_BUILDING_CLEAR_M)) {
+            return { lat: scatter.lat, lng: scatter.lng, floor: 1 };
+          }
         }
-        return { lat: scatter.lat, lng: scatter.lng, floor: 1 };
+        const safe = ensureOutdoorMobSpawnPos(cl.lat, cl.lng, playerState?.lat ?? centerLat, playerState?.lng ?? centerLng, 90);
+        return { lat: safe.lat, lng: safe.lng, floor: 1 };
       }
       return { floor: curF };
     },
@@ -560,15 +626,13 @@ function assignIndoorMobFloors(mobs, playerState, opts = null) {
       m.spawnFloor = 1;
       m.floorTransitionDir = "";
       m.floorTransitionUntil = 0;
-      if (!m.isFlying && !m.isNest && Number.isFinite(m.lat) && Number.isFinite(m.lng)
-        && isPointInsidePcBuilding3D(m.lat, m.lng, 0.9)) {
-        const pushed = pushOutOfPcBuildings3D(m.lat, m.lng, playerState.lat, playerState.lng);
-        if (pushed.pushed) {
-          m.lat = pushed.lat;
-          m.lng = pushed.lng;
-          m.dispLat = pushed.lat;
-          m.dispLng = pushed.lng;
-        }
+      if (!m.isFlying && Number.isFinite(m.lat) && Number.isFinite(m.lng)
+        && isMobPosBlockedByBuilding(m.lat, m.lng, MOB_BUILDING_CLEAR_M)) {
+        const safe = ensureOutdoorMobSpawnPos(m.lat, m.lng, playerState.lat, playerState.lng, 95);
+        m.lat = safe.lat;
+        m.lng = safe.lng;
+        m.dispLat = safe.lat;
+        m.dispLng = safe.lng;
       }
     });
     return mobs;
@@ -626,8 +690,13 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
     if (wave === 1) {
       const cloud = site?.id ? getZombieZoneDoc(site.id) : null;
       const sharedKills = Math.max(0, Number(cloud?.totalKills || st?.dungeon?.sharedKills || 0));
-      const nestLat = site?.lat ?? siteLat;
-      const nestLng = site?.lng ?? siteLng;
+      let nestLat = site?.lat ?? siteLat;
+      let nestLng = site?.lng ?? siteLng;
+      if (st?.aiMode !== "indoor" && isMobPosBlockedByBuilding(nestLat, nestLng, MOB_BUILDING_CLEAR_M)) {
+        const safeNest = ensureOutdoorMobSpawnPos(nestLat, nestLng, st?.lat ?? nestLat, st?.lng ?? nestLng, 95);
+        nestLat = safeNest.lat;
+        nestLng = safeNest.lng;
+      }
       const nest = createZombieNestMob(nestLat, nestLng, teamCount, safeFloor, now, site?.unlockKills || FIXED_NEST_UNLOCK_KILLS);
       if (cloud && typeof cloud.nestHp === "number" && cloud.nestHp > 0) {
         nest.hp = Math.min(nest.maxHp, Math.round(cloud.nestHp));
@@ -652,7 +721,7 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
     v9Scene.extractionZoneTier = difficulty === "hard" ? 4 : 2;
   }
   const coreMobs = buildWaveMobsCore(modeId, difficulty, wave, siteLat, siteLng, teamCount, safeFloor, now);
-  // 戶外副本（突圍／公園據點）將初始敵軍分散部署於整個據點範圍內，不再全堆在玩家身旁
+  // 戶外副本（突圍／公園據點）將初始敵軍分散部署於整個據點範圍內，並嚴格避開建築外擴 1.55m
   if (st && st.aiMode !== "indoor" && !site?.isTest && Array.isArray(coreMobs)) {
     const squadAnchors = [
       sampleDungeonAreaPoint(site, siteLat, siteLng, st.lat, st.lng, 28),
@@ -662,11 +731,19 @@ export function buildWaveMobs(modeId, difficulty, wave, siteLat, siteLng, teamCo
     coreMobs.forEach((m, idx) => {
       if (!m) return;
       const anc = squadAnchors[idx % squadAnchors.length];
-      const pos = offsetLatLng(anc.lat, anc.lng, 3 + Math.random() * 12, Math.random() * 360);
-      m.lat = pos.lat;
-      m.lng = pos.lng;
-      m.dispLat = pos.lat;
-      m.dispLng = pos.lng;
+      let chosen = null;
+      for (let k = 0; k < 8; k++) {
+        const cand = offsetLatLng(anc.lat, anc.lng, 3 + Math.random() * 12, Math.random() * 360);
+        if (!isMobPosBlockedByBuilding(cand.lat, cand.lng, MOB_BUILDING_CLEAR_M)) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (!chosen) chosen = ensureOutdoorMobSpawnPos(anc.lat, anc.lng, st.lat, st.lng, 95);
+      m.lat = chosen.lat;
+      m.lng = chosen.lng;
+      m.dispLat = chosen.lat;
+      m.dispLng = chosen.lng;
     });
   }
   return assignIndoorMobFloors(coreMobs, st);
@@ -676,9 +753,12 @@ function findClearSlidePos(fromLat, fromLng, baseBear, stepM, checkBuilding) {
   const offsets = [45, -45, 90, -90, 135, -135, 180];
   for (let i = 0; i < offsets.length; i++) {
     const cand = offsetLatLng(fromLat, fromLng, stepM, normDeg(baseBear + offsets[i]));
-    if (!checkBuilding || (!isPointInsideAnyBuilding(cand.lat, cand.lng) && !isPointInsidePcBuilding3D(cand.lat, cand.lng, 0.75))) {
+    if (!checkBuilding || !isMobPosBlockedByBuilding(cand.lat, cand.lng, MOB_BUILDING_CLEAR_M)) {
       return cand;
     }
+  }
+  if (checkBuilding) {
+    return ensureOutdoorMobSpawnPos(fromLat, fromLng, fromLat, fromLng, 75);
   }
   return offsetLatLng(fromLat, fromLng, stepM, normDeg(baseBear + 90));
 }
@@ -786,35 +866,46 @@ function stepMobAntiStuckAndFloorClimb(state, now, dt) {
     }
 
     const checkBldg = !isIndoor && !m.isFlying;
-    if (checkBldg && isPointInsidePcBuilding3D(m.lat, m.lng, 0.75)) {
-      const pushed = pushOutOfPcBuildings3D(m.lat, m.lng, pLat, pLng);
-      if (pushed.pushed) {
-        m.lat = pushed.lat; m.lng = pushed.lng;
-        m.dispLat = pushed.lat; m.dispLng = pushed.lng;
-      }
-    } else if (checkBldg && isPointInsideAnyBuilding(m.lat, m.lng)) {
-      const toPlayer = bearingDeg(m.lat, m.lng, pLat, pLng);
-      const slid = findClearSlidePos(m.lat, m.lng, toPlayer, 3.2, true);
-      m.lat = slid.lat; m.lng = slid.lng;
-      m.dispLat = slid.lat; m.dispLng = slid.lng;
+    if (checkBldg && isMobPosBlockedByBuilding(m.lat, m.lng, 0.95)) {
+      const safe = ensureOutdoorMobSpawnPos(m.lat, m.lng, pLat, pLng, 85);
+      m.lat = safe.lat; m.lng = safe.lng;
+      m.dispLat = safe.lat; m.dispLng = safe.lng;
+      m._stuckStreak = 0;
     }
 
-    // 僅針對「射程外且確實被障礙卡死」的敵軍才觸發脫困微移，避免正常駐點射擊的遠程怪每 3 秒無故飄移
+    // 脫困保底機制：3.5 秒幾乎無位移且處於射程外（卡牆／卡建築死角）→ 先繞牆，連續兩次卡死則重定位至最近合法戶外道路防卡關
     const needAdvanceDist = Math.max(6.5, (m.range || 14) * 0.85);
     if (!m._stuckCheckAt) {
       m._stuckCheckAt = now;
       m._stuckRefLat = m.lat;
       m._stuckRefLng = m.lng;
+      m._stuckStreak = 0;
     } else if (now - m._stuckCheckAt >= 3500) {
       const movedM = distMeters(m._stuckRefLat, m._stuckRefLng, m.lat, m.lng);
-      if (movedM < 0.4 && distToPlayer > needAdvanceDist && now >= (m._meleeRecoverUntil || 0)) {
+      if (movedM < 0.45 && distToPlayer > needAdvanceDist && now >= (m._meleeRecoverUntil || 0)) {
+        m._stuckStreak = (m._stuckStreak || 0) + 1;
         const toPlayer = bearingDeg(m.lat, m.lng, pLat, pLng);
         const sideSign = (m._unstuckFlip = -(m._unstuckFlip || 1));
-        const escaped = checkBldg
-          ? findClearSlidePos(m.lat, m.lng, normDeg(toPlayer + sideSign * 45), 2.2, true)
-          : offsetLatLng(m.lat, m.lng, 2.0, normDeg(toPlayer + sideSign * 52));
+        let escaped;
+        if (checkBldg && m._stuckStreak >= 2) {
+          const roadPt = snapToNearestRoadOutsideBuildings(m.lat, m.lng, 85);
+          escaped = (roadPt && Number.isFinite(roadPt.lat) && !isMobPosBlockedByBuilding(roadPt.lat, roadPt.lng, 1.1))
+            ? roadPt
+            : ensureOutdoorMobSpawnPos(
+                offsetLatLng(m.lat, m.lng, 6.0, normDeg(toPlayer + sideSign * 65)).lat,
+                offsetLatLng(m.lat, m.lng, 6.0, normDeg(toPlayer + sideSign * 65)).lng,
+                pLat, pLng, 85
+              );
+          m._stuckStreak = 0;
+        } else {
+          escaped = checkBldg
+            ? findClearSlidePos(m.lat, m.lng, normDeg(toPlayer + sideSign * 45), 2.8, true)
+            : offsetLatLng(m.lat, m.lng, 2.0, normDeg(toPlayer + sideSign * 52));
+        }
         m.lat = escaped.lat; m.lng = escaped.lng;
         m.dispLat = escaped.lat; m.dispLng = escaped.lng;
+      } else {
+        m._stuckStreak = 0;
       }
       m._stuckCheckAt = now;
       m._stuckRefLat = m.lat;

@@ -357,7 +357,7 @@ export const state = {
   hapticEnabled: readLs(HAPTIC_KEY, "1") !== "0",
   inCover: false, peeking: false, peekUntil: 0,
   lean: 0, leanBlend: 0,
-  leanMode: readLs("ar_pc_lean_mode_v12", "toggle") === "hold" ? "hold" : "toggle",
+  leanMode: readLs("ar_pc_lean_mode_v12_hold", "hold") === "toggle" ? "toggle" : "hold",
   gamepadMode: readLs("ar_gamepad_mode_v12", ""),
 
   leftHand: readLs(LEFT_HAND_KEY, "0") === "1",

@@ -76,12 +76,50 @@ import {
   isLineOfSightBlockedByBuilding3D, raycastBuilding3DHit,
   isPointInsidePcBuilding3D, damageDestructiblesInRadius3D,
 } from "./pc_world_3d.js?v=12.0";
+import { raycastInteriorWall3D } from "./pc_interiors_3d.js?v=12.0";
 import {
   onPcVehicleDestroyed, getActivePcVehicleWeapon, getPcVehicleWeapons,
   getPcVehiclePrimaryWeapons, getPcVehicleCoaxWeapon, isPcOccupantPenetrable,
   getPcVehicleSeatMeta, computePcVehicleDynamicSpread, ensurePcVehicleMags,
 } from "./pc_controls.js?v=12.0";
 import { damageMilitaryStructuresInRadius } from "./military_zones.js?v=12.0";
+
+function raycastAnySolidWallCCD(lat1, lng1, alt1, lat2, lng2, alt2) {
+  const extHit = raycastBuilding3DHit(lat1, lng1, alt1, lat2, lng2, alt2);
+  const intHit = state?.pcInsideBuilding ? raycastInteriorWall3D(state, lat1, lng1, alt1, lat2, lng2, alt2) : null;
+  if (extHit && intHit) return (extHit.t <= intHit.t) ? extHit : intHit;
+  return intHit || extHit || null;
+}
+
+function evalRocketAltAtProg(rk, prog) {
+  const startAlt = Number.isFinite(rk.fromAltM) ? rk.fromAltM : 1.45;
+  const endAlt = Number.isFinite(rk.targetAltM) ? rk.targetAltM : 0.8;
+  if (rk.mode === "tank_shell" || rk.projectileType === "tank_shell") {
+    return startAlt + (endAlt - startAlt) * prog + Math.sin(prog * Math.PI) * 0.32;
+  }
+  if (rk.mode === "javelin") {
+    const apexY = Math.max(startAlt, endAlt) + (rk.apexM || 28);
+    if (prog < 0.42) {
+      const t = prog / 0.42;
+      return startAlt + (apexY - startAlt) * (1 - Math.pow(1 - t, 2.2));
+    }
+    const t = (prog - 0.42) / 0.58;
+    return apexY + (endAlt - apexY) * Math.pow(t, 1.85);
+  }
+  if (rk.mode === "nlaw") {
+    return startAlt + (endAlt - startAlt) * prog + Math.sin(prog * Math.PI) * (rk.apexM || 7.5);
+  }
+  const downward = startAlt > endAlt + 6;
+  const arcH = downward ? Math.min(1.6, (rk.apexM || 3.0) * 0.25) : (rk.apexM || (rk.isGl ? 8.5 : 5.0));
+  return startAlt + (endAlt - startAlt) * prog + Math.sin(prog * Math.PI) * arcH;
+}
+
+function isBlastBlockedBySolidWall(blastLat, blastLng, blastAltM, tgtLat, tgtLng, tgtAltM, blastIndoor, tgtIndoor, blastFloor, tgtFloor) {
+  if (!Number.isFinite(blastLat) || !Number.isFinite(tgtLat)) return false;
+  if (isWallBlockedBetweenCoords(blastLat, blastLng, tgtLat, tgtLng, blastIndoor, tgtIndoor, blastFloor, tgtFloor)) return true;
+  if (distMeters(blastLat, blastLng, tgtLat, tgtLng) <= 1.2) return false;
+  return Boolean(raycastAnySolidWallCCD(blastLat, blastLng, Math.max(0.45, Number(blastAltM) || 0.7), tgtLat, tgtLng, Math.max(0.6, Number(tgtAltM) || 1.1)));
+}
 
 export const PVP_MANUAL_RESPAWN_MS = 10 * 1000;
 export const CUSTOM_ROOM_RESPAWN_MS = 5 * 1000;
@@ -268,15 +306,17 @@ function computeArmorRicochet(shotHeadingDeg, targetHullHeadingDeg, targetKind, 
   return { ricochet: false, deflectYaw: shotHeadingDeg };
 }
 
-// ── V12 階段二：多掛載點武器槍口世界座標計算 ──
+// ── V12 階段二：多掛載點武器槍口世界座標計算（直升機機鼻機砲／左右機翼火箭巢精準分離）──
 function computeVehicleHardpointOrigin(vw, fireYawDeg) {
   const kind = String(state.pcVehicleKind || "");
   const isHeli = kind === "heli";
   const baseAlt = Math.max(0, Number(state.altitudeM || 0));
+  const hullYaw = normDeg(Number(state.pcVehicleHullHeading ?? fireYawDeg ?? state.heading ?? 0));
   const hp = vw?.hardpoint || (isHeli ? "nose_gun" : "main_barrel");
-  let fwdM = isHeli ? 3.2 : 2.6;
+  let fwdM = isHeli ? 2.95 : 2.6;
   let rightM = 0;
   let altAdd = isHeli ? 0.55 : 1.95;
+  let axisYaw = fireYawDeg;
 
   if (hp === "main_barrel") {
     fwdM = kind === "tank" ? 4.4 : 3.2;
@@ -294,20 +334,24 @@ function computeVehicleHardpointOrigin(vw, fireYawDeg) {
     rightM = 0;
     altAdd = 2.15;
   } else if (hp === "nose_gun") {
-    fwdM = 3.5;
+    // 機首下方 30mm 機砲砲塔（駕駛艙正下方、機頭前緣）
+    fwdM = 3.05;
     rightM = 0;
-    altAdd = 0.35;
+    altAdd = 0.45;
+    axisYaw = hullYaw;
   } else if (hp === "wing_pod" || hp === "side_pod") {
+    // 兩側短翼火箭掛載巢：左右交替發射，絕不從機頭機砲射出
     const side = (state.pcHardpointSide || 1) >= 0 ? 1 : -1;
     state.pcHardpointSide = -side;
-    fwdM = isHeli ? 1.4 : 1.1;
-    rightM = side * (isHeli ? 2.1 : 1.35);
-    altAdd = isHeli ? 0.72 : 1.95;
+    fwdM = isHeli ? 1.05 : 1.1;
+    rightM = side * (isHeli ? 2.15 : 1.35);
+    altAdd = isHeli ? 0.92 : 1.95;
+    axisYaw = isHeli ? hullYaw : fireYawDeg;
   }
 
-  let pt = offsetLatLng(state.lat, state.lng, fwdM, fireYawDeg);
+  let pt = offsetLatLng(state.lat, state.lng, fwdM, axisYaw);
   if (Math.abs(rightM) > 0.01) {
-    pt = offsetLatLng(pt.lat, pt.lng, Math.abs(rightM), normDeg(fireYawDeg + (rightM >= 0 ? 90 : -90)));
+    pt = offsetLatLng(pt.lat, pt.lng, Math.abs(rightM), normDeg(axisYaw + (rightM >= 0 ? 90 : -90)));
   }
   return { lat: pt.lat, lng: pt.lng, altM: baseAlt + altAdd };
 }
@@ -1201,10 +1245,16 @@ export function throwGrenade(type) {
   const landedAt = now + flightMs;
   const detonateAt = landedAt + GRENADE_POST_LAND_FUSE_MS;
   const myFloor = getSelfFloor();
+  const baseThrowAlt = Math.max(0.2, Number(state.altitudeM || 0)) + (state.isCrouching ? 1.05 : 1.45);
   const grenObj = {
     id: `gr_${now}_${Math.random().toString(36).slice(2, 6)}`,
     type, ownerUid: state.uid, isRemoteVisual: false,
     fromLat: state.lat, fromLng: state.lng, lat: sol.lat, lng: sol.lng,
+    fromAltM: baseThrowAlt,
+    prevLat: state.lat, prevLng: state.lng, prevAltM: baseThrowAlt,
+    apexM: clamp(1.2 + sol.distM * 0.14, 1.4, 5.2),
+    bounces: 0,
+    stopped: false,
     fromIndoor: state.aiMode === "indoor",
     floor: myFloor,
     pitch: sol.effPitch, startMs: now, landedAt, detonateAt,
@@ -1313,11 +1363,12 @@ function executePcVehicleShot(vw, isCoax, now) {
 
   // 實彈發射方向：直升機外掛火箭固定隨機身機鼻指向；其餘載具武裝隨砲塔實際轉向 (pcTurretYaw / pcTurretPitch)
   const isHeliVeh = state.pcVehicleKind === "heli";
-  const fireYawDeg = (vw.type === "heli_rocket" && isHeliVeh)
+  const isHeliRocket = isHeliVeh && (vw.type === "heli_rocket" || vw.type === "rocket_missile" || vw.id === "heli_rockets");
+  const fireYawDeg = isHeliRocket
     ? normDeg(Number(state.pcVehicleHullHeading ?? state.heading ?? 0))
     : normDeg(Number(state.pcTurretYaw ?? state.heading ?? 0));
-  const firePitchDeg = (vw.type === "heli_rocket" && isHeliVeh)
-    ? clamp(Number(state.pitch || 0) - 4, -55, 25)
+  const firePitchDeg = isHeliRocket
+    ? clamp(Number(state.pitch || 0) - 2, -55, 25)
     : clamp(Number(state.pcTurretPitch ?? state.pitch ?? 0), -55, 65);
 
   // 將砲塔與玩家視角間之實際角差投影到螢幕準心基準點（雙準心實砲指向！）
@@ -1349,8 +1400,8 @@ function executePcVehicleShot(vw, isCoax, now) {
   };
 
   // A) 主砲砲彈 (tank_shell) 與火箭彈／反甲飛彈 (rocket_missile) 分流拋射
-  if (vw.type === "rocket" || vw.type === "heli_rocket") {
-    const isTankShell = vw.projectileType === "tank_shell" || vw.id === "tank_cannon";
+  if (vw.type === "rocket" || vw.type === "heli_rocket" || vw.type === "rocket_missile" || vw.type === "tank_shell") {
+    const isTankShell = vw.type === "tank_shell" || vw.projectileType === "tank_shell" || vw.id === "tank_cannon";
     const fromAltM = muzzleOrigin.altM;
     let bestTgt = null, bestErr = 110;
     for (const t of projected) {
@@ -1404,15 +1455,15 @@ function executePcVehicleShot(vw, isCoax, now) {
       bestTgt = null;
     }
 
-    const speedMps = isTankShell ? 295 : 78;
-    const flightMs = clamp(Math.round((fireDistM / speedMps) * 1000), isTankShell ? 65 : 180, isTankShell ? 1400 : 3400);
+    const speedMps = isTankShell ? 295 : 86;
+    const flightMs = clamp(Math.round((fireDistM / speedMps) * 1000), isTankShell ? 65 : 160, isTankShell ? 1400 : 3400);
     state.flyingRockets.push({
       id: `vrk_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       weaponId: vw.id,
       mode: isTankShell ? "tank_shell" : "rocket_missile",
       projectileType: isTankShell ? "tank_shell" : "rocket_missile",
       shotHeading: fireYawDeg,
-      apexM: isTankShell ? 0.35 : 2.6,
+      apexM: isTankShell ? 0.35 : (isHeliVeh ? 1.15 : 2.6),
       vehDmgMult: isTankShell ? 1.65 : 1.35,
       ignoreFrontArmor: false,
       lockedVehicleId: (!isTankShell && bestTgt?.isVehicle) ? (bestTgt.raw.id || "") : "",
@@ -1422,13 +1473,16 @@ function executePcVehicleShot(vw, isCoax, now) {
       fromLng: muzzleOrigin.lng,
       lat: fireLat,
       lng: fireLng,
+      prevLat: muzzleOrigin.lat,
+      prevLng: muzzleOrigin.lng,
+      prevAltM: fromAltM,
       fromIndoor: false,
       floor: myFloor,
       startMs: now,
       detonateAt: now + flightMs,
       isGl: false,
       customDmg: vw.dmg,
-      customBlastM: vw.blastM || (isTankShell ? 10 : 8),
+      customBlastM: vw.blastM || (isTankShell ? 10 : 8.5),
     });
 
     state.lastFireToLat = Number(fireLat.toFixed(6));
@@ -1442,6 +1496,7 @@ function executePcVehicleShot(vw, isCoax, now) {
       spawnTankMuzzleBlast3D(state, muzzleOrigin.lat, muzzleOrigin.lng, fromAltM, fireYawDeg);
     } else {
       playGunshot("rocket", { rawWeaponId: "R02", silenced: false });
+      spawnSurfaceImpactFx3D(state, muzzleOrigin.lat, muzzleOrigin.lng, fromAltM, "missile_ignition");
     }
     triggerHaptic("launcher");
     if (!isCoax) state.firing = false;
@@ -1469,6 +1524,9 @@ function executePcVehicleShot(vw, isCoax, now) {
   const vehMuzzleAltM = muzzleOrigin.altM;
   const pitchRad = clamp(firePitchDeg, -70, 70) * (Math.PI / 180);
   const isAutocannon = vw.ammoKey === "autocannon";
+  const tracerCol = (isHeliVeh && isAutocannon)
+    ? ((state.fireSeq % 2 === 0) ? 0xfef08a : 0xffffff)
+    : (isAutocannon ? 0xfb923c : 0xfef08a);
 
   let bestHit = null;
   let vehHitWall = false;
@@ -1511,21 +1569,29 @@ function executePcVehicleShot(vw, isCoax, now) {
         }
       }
     }
-    const missDistM = Math.min(vw.range, 145);
+    let missDistM = Math.min(vw.range, 165);
+    let hitGround = false;
+    if (pitchRad < -0.025 && vehMuzzleAltM > 0.35) {
+      const groundDist = (vehMuzzleAltM - 0.18) / Math.tan(-pitchRad);
+      if (Number.isFinite(groundDist) && groundDist > 2 && groundDist <= vw.range) {
+        missDistM = groundDist;
+        hitGround = true;
+      }
+    }
     let missPt = offsetLatLng(vehMuzzlePos.lat, vehMuzzlePos.lng, missDistM, fireYawDeg);
-    let missAltM = Math.max(0.25, vehMuzzleAltM + Math.tan(pitchRad) * missDistM);
+    let missAltM = hitGround ? 0.2 : Math.max(0.25, vehMuzzleAltM + Math.tan(pitchRad) * missDistM);
     const wallStop = raycastBuilding3DHit(vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, missPt.lat, missPt.lng, missAltM);
     if (wallStop) {
       missPt = { lat: wallStop.lat, lng: wallStop.lng };
       missAltM = Math.max(0.3, wallStop.altM);
       spawnSurfaceImpactFx3D(state, missPt.lat, missPt.lng, missAltM, "concrete");
-    } else if (missAltM <= 0.35) {
-      spawnSurfaceImpactFx3D(state, missPt.lat, missPt.lng, 0.2, "dirt");
+    } else if (hitGround || missAltM <= 0.45) {
+      spawnSurfaceImpactFx3D(state, missPt.lat, missPt.lng, 0.22, "dirt");
     }
     // 機砲／重機槍破壞路燈與樹木（§2.6）
     const destRes = damageDestructiblesInRadius3D(missPt.lat, missPt.lng, isAutocannon ? 4.2 : 2.2, vw.dmg, isAutocannon ? "autocannon" : "bullet", fireYawDeg);
     if (destRes?.treesFelled > 0) playTone("tree_fall");
-    spawnVehicleTracer3D(state, vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, missPt.lat, missPt.lng, missAltM, isAutocannon ? 0xfb923c : 0xfef08a, isAutocannon ? 310 : 265);
+    spawnVehicleTracer3D(state, vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, missPt.lat, missPt.lng, missAltM, tracerCol, isAutocannon ? 320 : 265);
     if (vehHitWall) {
       state.tracers.push({ x1: mzX, y1: mzY, x2: aimX, y2: aimY, dropPx: 0, color: "rgba(148,163,184,0.7)", label: "牆體阻擋", skipLine: true, endMs: now + 200 });
     }
@@ -1540,7 +1606,7 @@ function executePcVehicleShot(vw, isCoax, now) {
     const tLng = bestHit.raw.dispLng ?? bestHit.raw.lng;
     const tAltM = Math.max(0.4, Number(bestHit.raw.altitudeM || 0) + (bestHit.isVehicle ? 1.5 : 1.1));
     if (Number.isFinite(tLat) && Number.isFinite(tLng)) {
-      spawnVehicleTracer3D(state, vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, tLat, tLng, tAltM, isAutocannon ? 0xfb923c : 0xfde047, isAutocannon ? 310 : 265);
+      spawnVehicleTracer3D(state, vehMuzzlePos.lat, vehMuzzlePos.lng, vehMuzzleAltM, tLat, tLng, tAltM, tracerCol, isAutocannon ? 320 : 265);
     }
     state.lastFireToLat = Number.isFinite(tLat) ? Number(tLat.toFixed(6)) : null;
     state.lastFireToLng = Number.isFinite(tLng) ? Number(tLng.toFixed(6)) : null;
@@ -1830,6 +1896,8 @@ export function fireOneShot() {
     const speedMps = prof.speedMps || lSol.meta.flightSpeedMps || (lSol.meta.isGrenadeLauncher ? 42 : 72);
     const javelinExtraMs = prof.mode === "javelin" ? 450 : 0;
     const flightMs = clamp(Math.round((fireDistM / speedMps) * 1000) + javelinExtraMs, 340, 4200);
+    const launchFromAlt = Math.max(0.2, Number(state.altitudeM || 0)) + (state.isCrouching ? 1.05 : 1.50);
+    const launchOrigin = getLeanShotOrigin();
     state.flyingRockets.push({
       id: `rk_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       weaponId: String(w.id || ""),
@@ -1838,8 +1906,10 @@ export function fireOneShot() {
       vehDmgMult: prof.vehDmgMult || 1.0,
       ignoreFrontArmor: Boolean(prof.ignoreFrontArmor && (lockedVeh || prof.mode === "javelin" || prof.mode === "nlaw")),
       lockedVehicleId: lockedVeh ? lockedVeh.id : "",
+      fromAltM: launchFromAlt,
       targetAltM,
-      fromLat: state.lat, fromLng: state.lng, lat: fireLat, lng: fireLng,
+      fromLat: launchOrigin.lat, fromLng: launchOrigin.lng, lat: fireLat, lng: fireLng,
+      prevLat: launchOrigin.lat, prevLng: launchOrigin.lng, prevAltM: launchFromAlt,
       fromIndoor: selfIndoor, floor: myFloor,
       startMs: now, detonateAt: now + flightMs, isGl: lSol.meta.isGrenadeLauncher,
     });
@@ -2271,11 +2341,77 @@ export function stepProjectiles(now) {
 
   for (let i = state.flyingGrenades.length - 1; i >= 0; i--) {
     const g = state.flyingGrenades[i];
+    // ── 投擲物逐幀 CCD 連續碰撞防穿牆（命中實心建築外牆／室內隔間牆即沿法線物理彈回）──
+    if (!g.isRemoteVisual && !g.stopped && Number.isFinite(g.fromLat) && Number.isFinite(g.lat) && now <= (g.landedAt || g.detonateAt)) {
+      const flightSpan = Math.max(1, (g.landedAt || g.detonateAt) - g.startMs);
+      const u = clamp((now - g.startMs) / flightSpan, 0, 1);
+      const curLat = g.fromLat + (g.lat - g.fromLat) * u;
+      const curLng = g.fromLng + (g.lng - g.fromLng) * u;
+      const baseAlt = Number.isFinite(g.fromAltM) ? g.fromAltM : 1.35;
+      const apexM = Number.isFinite(g.apexM) ? g.apexM : 2.2;
+      const curAltM = Math.max(0.22, baseAlt * (1 - u) + 0.25 * u + Math.sin(u * Math.PI) * apexM);
+      const prevLat = Number.isFinite(g.prevLat) ? g.prevLat : g.fromLat;
+      const prevLng = Number.isFinite(g.prevLng) ? g.prevLng : g.fromLng;
+      const prevAlt = Number.isFinite(g.prevAltM) ? g.prevAltM : baseAlt;
+
+      const wallHit = raycastAnySolidWallCCD(prevLat, prevLng, prevAlt, curLat, curLng, curAltM);
+      if (wallHit) {
+        const cosLat = Math.max(0.2, Math.cos((wallHit.lat * Math.PI) / 180));
+        const remE = (g.lat - wallHit.lat) * 0; // placeholder overridden below
+        void remE;
+        const vecE = (g.lat - g.fromLat) * 0 + (g.lng - wallHit.lng) * 111320 * cosLat;
+        const vecN = (g.lat - wallHit.lat) * 111320;
+        const remDist = Math.hypot(vecE, vecN);
+        const nE = Number.isFinite(wallHit.normalE) ? wallHit.normalE : 0;
+        const nN = Number.isFinite(wallHit.normalN) ? wallHit.normalN : 0;
+        // 退回牆面外 0.35m 避免嵌入碰撞體
+        const safeLat = wallHit.lat + (nN * 0.35) / 111320;
+        const safeLng = wallHit.lng + (nE * 0.35) / (111320 * cosLat);
+        g.bounces = (g.bounces || 0) + 1;
+        playTone("hit");
+        if (g.bounces >= 2 || remDist < 1.2 || wallHit.isRoof) {
+          g.fromLat = safeLat;
+          g.fromLng = safeLng;
+          g.lat = safeLat;
+          g.lng = safeLng;
+          g.fromAltM = Math.max(0.25, wallHit.altM);
+          g.prevLat = safeLat;
+          g.prevLng = safeLng;
+          g.prevAltM = Math.max(0.25, wallHit.altM);
+          g.landedAt = now;
+          g.stopped = true;
+        } else {
+          // 沿牆面法線物理反彈（恢復係數 0.42）
+          const dot = vecE * nE + vecN * nN;
+          const reflE = (vecE - 2 * dot * nE) * 0.42;
+          const reflN = (vecN - 2 * dot * nN) * 0.42;
+          const newLat = safeLat + reflN / 111320;
+          const newLng = safeLng + reflE / (111320 * cosLat);
+          g.fromLat = safeLat;
+          g.fromLng = safeLng;
+          g.lat = newLat;
+          g.lng = newLng;
+          g.fromAltM = Math.max(0.35, wallHit.altM);
+          g.apexM = Math.max(0.35, apexM * 0.38);
+          g.startMs = now;
+          g.landedAt = Math.min(g.detonateAt - 120, now + Math.max(160, Math.round((g.landedAt - now) * 0.55)));
+          g.prevLat = safeLat;
+          g.prevLng = safeLng;
+          g.prevAltM = g.fromAltM;
+        }
+      } else {
+        g.prevLat = curLat;
+        g.prevLng = curLng;
+        g.prevAltM = curAltM;
+      }
+    }
+
     if (now < g.detonateAt) continue;
     state.flyingGrenades.splice(i, 1);
 
     const gFloor = Math.round(Number(g.floor ?? myFloor));
     const gIndoor = Boolean(g.fromIndoor);
+    const gBlastAlt = Math.max(0.45, Number(g.prevAltM || 0.55));
 
     if (g.isRemoteVisual) {
       if (g.type === "smoke") {
@@ -2285,7 +2421,7 @@ export function stepProjectiles(now) {
         state.explosions.push({ lat: g.lat, lng: g.lng, startMs: now, endMs: now + 540 });
         playTone("explosion");
         const dSelf = distMeters(g.lat, g.lng, state.lat, state.lng);
-        if (dSelf <= FRAG_BLAST_M * 1.45 && !isWallBlockedBetweenCoords(g.lat, g.lng, state.lat, state.lng, gIndoor, selfIndoor, gFloor, myFloor)) {
+        if (dSelf <= FRAG_BLAST_M * 1.45 && !isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, state.lat, state.lng, (state.altitudeM || 0) + 1.2, gIndoor, selfIndoor, gFloor, myFloor)) {
           playBlastTinnitus({ type: "frag", distM: dSelf, maxRadiusM: FRAG_BLAST_M * 1.45, baseSec: BLAST_BASE_SEC });
         }
       }
@@ -2297,7 +2433,7 @@ export function stepProjectiles(now) {
     } else if (g.type === "frag") {
       state.explosions.push({ lat: g.lat, lng: g.lng, startMs: now, endMs: now + 540 }); playTone("explosion"); triggerHaptic("explosion");
       if (state.platform === "pc") {
-        spawnExplosion3D(state, g.lat, g.lng, 0.5, 0.85);
+        spawnExplosion3D(state, g.lat, g.lng, gBlastAlt, 0.85);
         const fDest = damageDestructiblesInRadius3D(g.lat, g.lng, FRAG_BLAST_M * 0.8, 95, "frag", bearingDeg(g.fromLat, g.fromLng, g.lat, g.lng));
         if (fDest?.treesFelled > 0) playTone("tree_fall");
       }
@@ -2305,13 +2441,18 @@ export function stepProjectiles(now) {
         const v9 = getV9SceneEntities();
         (v9.vehicles || []).slice().forEach((veh) => {
           if (gIndoor && Math.round(Number(veh.floor ?? 1)) !== gFloor) return;
-          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, veh.lat, veh.lng), FRAG_BLAST_M, 85, 22);
+          const vLat = veh.dispLat ?? veh.lat, vLng = veh.dispLng ?? veh.lng;
+          const vAlt = (veh.isHeli || veh.kind === "heli") ? (Number(veh.altitudeM) || 14) : 1.4;
+          if (isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, vLat, vLng, vAlt, gIndoor, false, gFloor, veh.floor ?? 1)) return;
+          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, vLat, vLng), FRAG_BLAST_M, 85, 22);
           if (dmg > 0) damageArmoredVehicle(veh, dmg, true, now);
         });
         state.dungeonEnemies.forEach((m) => {
           if (m.hp <= 0) return;
           if (gIndoor && Math.round(Number(m.floor ?? 1)) !== gFloor) return;
-          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, m.lat, m.lng), FRAG_BLAST_M, 95, 24);
+          const mLat = m.dispLat ?? m.lat, mLng = m.dispLng ?? m.lng;
+          if (isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, mLat, mLng, 1.1, gIndoor, false, gFloor, m.floor ?? 1)) return;
+          const dmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, mLat, mLng), FRAG_BLAST_M, 95, 24);
           applyExplosiveToMob(m, dmg);
         });
       }
@@ -2324,7 +2465,8 @@ export function stepProjectiles(now) {
           if (!inCustomRoom && (e.shieldOn || e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
           if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
           const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
-          if (isWallBlockedBetweenCoords(g.lat, g.lng, eLat, eLng, gIndoor, Boolean(e.inIndoorCqb), gFloor, e.floor ?? 1)) return;
+          const eAlt = Math.max(0.6, Number(e.altitudeM || 0) + 1.15);
+          if (isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, eLat, eLng, eAlt, gIndoor, Boolean(e.inIndoorCqb), gFloor, e.floor ?? 1)) return;
           const distE = distMeters(g.lat, g.lng, eLat, eLng);
           const dmg = calcShapedBlastDamage(distE, FRAG_BLAST_M, 95, 22);
           if (dmg > 0) {
@@ -2334,7 +2476,7 @@ export function stepProjectiles(now) {
         });
       }
       const selfD = distMeters(g.lat, g.lng, state.lat, state.lng);
-      const selfWallBlocked = isWallBlockedBetweenCoords(g.lat, g.lng, state.lat, state.lng, gIndoor, selfIndoor, gFloor, myFloor);
+      const selfWallBlocked = isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, state.lat, state.lng, (state.altitudeM || 0) + 1.15, gIndoor, selfIndoor, gFloor, myFloor);
       if (!selfWallBlocked) {
         if (selfD <= FRAG_BLAST_M * 1.45) {
           playBlastTinnitus({ type: "frag", distM: selfD, maxRadiusM: FRAG_BLAST_M * 1.45, baseSec: BLAST_BASE_SEC });
@@ -2347,7 +2489,9 @@ export function stepProjectiles(now) {
       if (!inCustomRoom) {
         state.dungeonEnemies.forEach((m) => {
           if (gIndoor && Math.round(Number(m.floor ?? 1)) !== gFloor) return;
-          if (m.hp > 0 && !m.isNest && distMeters(g.lat, g.lng, m.lat, m.lng) <= FLASH_RADIUS_M) {
+          const mLat = m.dispLat ?? m.lat, mLng = m.dispLng ?? m.lng;
+          if (isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, mLat, mLng, 1.35, gIndoor, false, gFloor, m.floor ?? 1)) return;
+          if (m.hp > 0 && !m.isNest && distMeters(g.lat, g.lng, mLat, mLng) <= FLASH_RADIUS_M) {
             m.stunUntil = now + 4500;
             if (m.chargeEndAt) { m.chargeEndAt = 0; deps.showToast("閃光彈成功中斷首領大招蓄力！", 2000); }
           }
@@ -2360,11 +2504,12 @@ export function stepProjectiles(now) {
           if (!inCustomRoom && (e.shieldOn || e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
           if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
           const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
-          if (isWallBlockedBetweenCoords(g.lat, g.lng, eLat, eLng, gIndoor, Boolean(e.inIndoorCqb), gFloor, e.floor ?? 1)) return;
+          const eAlt = Math.max(0.6, Number(e.altitudeM || 0) + 1.35);
+          if (isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, eLat, eLng, eAlt, gIndoor, Boolean(e.inIndoorCqb), gFloor, e.floor ?? 1)) return;
           if (distMeters(g.lat, g.lng, eLat, eLng) <= FLASH_RADIUS_M) sendPvpFlashEvent(uid, g.lat, g.lng);
         });
       }
-      if (!isWallBlockedBetweenCoords(g.lat, g.lng, state.lat, state.lng, gIndoor, selfIndoor, gFloor, myFloor)) {
+      if (!isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, state.lat, state.lng, (state.altitudeM || 0) + 1.35, gIndoor, selfIndoor, gFloor, myFloor)) {
         applyFlashEffectToSelf(g.lat, g.lng, now, "");
       }
     }
@@ -2386,14 +2531,33 @@ export function stepProjectiles(now) {
       }
     }
 
+    const prog = clamp((now - rk.startMs) / Math.max(1, rk.detonateAt - rk.startMs), 0, 1);
+    const curLat = rk.fromLat + (rk.lat - rk.fromLat) * prog;
+    const curLng = rk.fromLng + (rk.lng - rk.fromLng) * prog;
+    const curAltM = evalRocketAltAtProg(rk, prog);
+    const prevLat = Number.isFinite(rk.prevLat) ? rk.prevLat : rk.fromLat;
+    const prevLng = Number.isFinite(rk.prevLng) ? rk.prevLng : rk.fromLng;
+    const prevAltM = Number.isFinite(rk.prevAltM) ? rk.prevAltM : (Number.isFinite(rk.fromAltM) ? rk.fromAltM : 1.45);
+
+    // ── 重武彈道逐幀 CCD 連續防穿牆（火箭筒／坦克砲彈／直升機與步戰車飛彈／40mm 榴彈撞牆立即提前引爆）──
+    let wallDetonated = false;
+    if (prog >= 0.025 && prog < 0.995) {
+      const ccdWall = raycastAnySolidWallCCD(prevLat, prevLng, prevAltM, curLat, curLng, curAltM);
+      if (ccdWall) {
+        rk.lat = ccdWall.lat;
+        rk.lng = ccdWall.lng;
+        rk.targetAltM = Math.max(0.4, ccdWall.altM);
+        rk.detonateAt = now;
+        wallDetonated = true;
+      }
+    }
+    rk.prevLat = curLat;
+    rk.prevLng = curLng;
+    rk.prevAltM = curAltM;
+
     // 飛行途中真實載具 3D 實物命中檢測（未鎖定火箭／坦克砲彈直射命中裝甲車／坦克／直升機立即引爆！）
     let directHitVehicle = null;
-    const prog = clamp((now - rk.startMs) / Math.max(1, rk.detonateAt - rk.startMs), 0, 1);
-    if (!inCustomRoom && prog >= 0.10 && prog < 0.98 && !rk.lockedVehicleId && v9Live?.vehicles?.length) {
-      const curLat = rk.fromLat + (rk.lat - rk.fromLat) * prog;
-      const curLng = rk.fromLng + (rk.lng - rk.fromLng) * prog;
-      const startAlt = Number(rk.fromAltM ?? 1.45);
-      const curAltM = startAlt + (Number(rk.targetAltM || 0.7) - startAlt) * prog + Math.sin(prog * Math.PI) * (rk.apexM || 5);
+    if (!wallDetonated && !inCustomRoom && prog >= 0.08 && prog < 0.98 && !rk.lockedVehicleId && v9Live?.vehicles?.length) {
       for (const veh of v9Live.vehicles) {
         if (!veh || veh.hp <= 0 || veh.crashing || veh.wrecked) continue;
         if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) continue;
@@ -2412,11 +2576,11 @@ export function stepProjectiles(now) {
       }
     }
 
-    if (!directHitVehicle && now < rk.detonateAt) continue;
+    if (!wallDetonated && !directHitVehicle && now < rk.detonateAt) continue;
     state.flyingRockets.splice(i, 1);
 
     const isTankShell = rk.mode === "tank_shell" || rk.projectileType === "tank_shell";
-    const expAlt = Number(rk.targetAltM || 1.0);
+    const expAlt = Math.max(0.45, Number(rk.targetAltM || 1.0));
     const expScale = rk.isGl ? 0.92 : (rk.mode === "javelin" ? 1.75 : (isTankShell ? 1.55 : 1.45));
     const shotHeading = Number.isFinite(rk.shotHeading) ? rk.shotHeading : bearingDeg(rk.fromLat, rk.fromLng, rk.lat, rk.lng);
 
@@ -2456,16 +2620,20 @@ export function stepProjectiles(now) {
       (v9.vehicles || []).slice().forEach((veh) => {
         if (!veh || veh.hp <= 0 || veh.crashing || veh.wrecked) return;
         if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) return;
-        const isDirect = Boolean((directHitVehicle && directHitVehicle.id === veh.id) || (rk.lockedVehicleId && rk.lockedVehicleId === veh.id));
-        const dVeh = isDirect ? 0 : distMeters(rk.lat, rk.lng, veh.dispLat ?? veh.lat, veh.dispLng ?? veh.lng);
+        const isDirect = Boolean((directHitVehicle && directHitVehicle.id === veh.id) || (!wallDetonated && rk.lockedVehicleId && rk.lockedVehicleId === veh.id));
+        const vLat = veh.dispLat ?? veh.lat, vLng = veh.dispLng ?? veh.lng;
+        const vAlt = (veh.isHeli || veh.kind === "heli") ? (Number(veh.altitudeM) || 14) : 1.4;
+        if (!isDirect && isBlastBlockedBySolidWall(rk.lat, rk.lng, expAlt, vLat, vLng, vAlt, rkIndoor, false, rkFloor, veh.floor ?? 1)) return;
+        const dVeh = isDirect ? 0 : distMeters(rk.lat, rk.lng, vLat, vLng);
         const dmg = isDirect ? vehMax : calcShapedBlastDamage(dVeh, blastR, vehMax, 45);
         if (dmg > 0) {
           damageArmoredVehicle(veh, dmg, true, now, { ignoreFrontArmor: Boolean(rk.ignoreFrontArmor && isDirect) });
         }
       });
-      // 工會戰工事／外圍節點／主核心爆裂傷害
+      // 工會戰工事／外圍節點／主核心爆裂傷害（含牆體遮擋判定）
       if (isGuildWarActive(state)) {
         getGuildWarShootableObjects().forEach((gwObj) => {
+          if (isBlastBlockedBySolidWall(rk.lat, rk.lng, expAlt, gwObj.lat, gwObj.lng, 1.3, rkIndoor, false, rkFloor, 1)) return;
           const dGw = distMeters(rk.lat, rk.lng, gwObj.lat, gwObj.lng);
           const dmgGw = calcShapedBlastDamage(dGw, blastR, vehMax, 45);
           if (dmgGw > 0) damageGuildWarObject(gwObj, dmgGw, true, now);
@@ -2474,7 +2642,9 @@ export function stepProjectiles(now) {
       state.dungeonEnemies.forEach((m) => {
         if (m.hp <= 0) return;
         if (rkIndoor && Math.round(Number(m.floor ?? 1)) !== rkFloor) return;
-        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, m.lat, m.lng), blastR, mobMax, 28);
+        const mLat = m.dispLat ?? m.lat, mLng = m.dispLng ?? m.lng;
+        if (isBlastBlockedBySolidWall(rk.lat, rk.lng, expAlt, mLat, mLng, 1.15, rkIndoor, false, rkFloor, m.floor ?? 1)) return;
+        const dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, mLat, mLng), blastR, mobMax, 28);
         applyExplosiveToMob(m, dmg);
       });
     }
@@ -2488,7 +2658,8 @@ export function stepProjectiles(now) {
         if (!inCustomRoom && (e.shieldOn || e.npcSafe || e.inRandomZombie || !isSameExtractionPlane(e.inExtraction, e.extractionSiteId))) return;
         if (!isSameIndoorCqbPlane(e.inIndoorCqb)) return;
         const eLat = e.dispLat ?? e.lat, eLng = e.dispLng ?? e.lng;
-        if (isWallBlockedBetweenCoords(rk.lat, rk.lng, eLat, eLng, rkIndoor, Boolean(e.inIndoorCqb), rkFloor, e.floor ?? 1)) return;
+        const eAlt = Math.max(0.6, Number(e.altitudeM || 0) + 1.15);
+        if (isBlastBlockedBySolidWall(rk.lat, rk.lng, expAlt, eLat, eLng, eAlt, rkIndoor, Boolean(e.inIndoorCqb), rkFloor, e.floor ?? 1)) return;
         if (state.platform === "pc" && e.inIndoorCqb) return;
         let dmg = calcShapedBlastDamage(distMeters(rk.lat, rk.lng, eLat, eLng), blastR, mobMax, 24);
         if (state.platform === "pc" && e.platform !== "pc" && applyPcNerf) dmg = Math.max(1, Math.round(dmg * 0.70));
@@ -2500,7 +2671,7 @@ export function stepProjectiles(now) {
       });
     }
     const selfD = distMeters(rk.lat, rk.lng, state.lat, state.lng);
-    if (!isWallBlockedBetweenCoords(rk.lat, rk.lng, state.lat, state.lng, rkIndoor, selfIndoor, rkFloor, myFloor)) {
+    if (!isBlastBlockedBySolidWall(rk.lat, rk.lng, expAlt, state.lat, state.lng, (state.altitudeM || 0) + 1.15, rkIndoor, selfIndoor, rkFloor, myFloor)) {
       if (selfD <= blastR * 1.45) {
         playBlastTinnitus({ type: rk.isGl ? "gl" : "rocket", distM: selfD, maxRadiusM: blastR * 1.45, baseSec: BLAST_BASE_SEC });
       }

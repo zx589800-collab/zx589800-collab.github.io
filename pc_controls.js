@@ -47,18 +47,18 @@ export const PLATFORM_MODE_KEY = "ar_platform_mode_v12";
 export const VEHICLE_BOARD_RANGE_M = 7.5;
 export const PC_UI_SCALE_KEY = "ar_pc_ui_scale_v12";
 export const PC_SHOW_TOUCH_KEY = "ar_pc_show_touch_v12";
-export const PC_LEAN_MODE_KEY = "ar_pc_lean_mode_v12";
+export const PC_LEAN_MODE_KEY = "ar_pc_lean_mode_v12_hold";
 
 export function applyPcUiPreferences() {
   if (typeof document === "undefined") return;
   let scale = 1.5;
   let showTouch = false;
-  let leanMode = "toggle";
+  let leanMode = "hold";
   try {
     const rawScale = Number(localStorage.getItem(PC_UI_SCALE_KEY));
     if (Number.isFinite(rawScale) && rawScale >= 1.0 && rawScale <= 1.75) scale = rawScale;
     showTouch = localStorage.getItem(PC_SHOW_TOUCH_KEY) === "1";
-    leanMode = localStorage.getItem(PC_LEAN_MODE_KEY) === "hold" ? "hold" : "toggle";
+    leanMode = localStorage.getItem(PC_LEAN_MODE_KEY) === "toggle" ? "toggle" : "hold";
   } catch (_) {}
   document.body.style.setProperty("--pc-ui-scale", String(scale));
   document.body.classList.toggle("pc-show-touch", showTouch);
@@ -613,14 +613,34 @@ export function triggerPcLean(st, dir, isRelease = false) {
     if (st) st.lean = 0;
     return;
   }
-  const mode = st.leanMode === "hold" ? "hold" : "toggle";
+  const now = deps?.now ? deps.now() : Date.now();
+  const isBlockedAction = Boolean(
+    st.moveState === "run" || st.isJumping || st.isFalling || (now < Number(st.reloadingUntil || 0))
+  );
+  if (isBlockedAction) {
+    st.lean = 0;
+    return;
+  }
+  const mode = st.leanMode === "toggle" ? "toggle" : "hold";
   if (mode === "hold") {
+    const qDown = keysDown.has("KeyQ") || mouseLeanLeftDown;
+    const eDown = keysDown.has("KeyE") || mouseLeanRightDown;
+    if (qDown && eDown) {
+      st.lean = 0;
+      return;
+    }
     if (isRelease) {
-      if (st.lean === dir) st.lean = 0;
+      if (qDown && !eDown) st.lean = -1;
+      else if (eDown && !qDown) st.lean = 1;
+      else st.lean = 0;
     } else {
       st.lean = dir;
     }
   } else if (!isRelease) {
+    if (keysDown.has("KeyQ") && keysDown.has("KeyE")) {
+      st.lean = 0;
+      return;
+    }
     st.lean = st.lean === dir ? 0 : dir;
   }
 }
@@ -663,12 +683,43 @@ export function triggerPcJump(st) {
   return true;
 }
 
-// ── 地面載具／計程車沿真實路網節點駛入（嚴禁直線穿牆；不動直升機邏輯 §2.3.7） ──
+// ── 地面載具／計程車沿真實路網節點駛入（前方 5~8m 安全路面尋位＋雙格式欄位回傳，杜絕地面載具無法召喚或卡建築） ──
+function packApproachResult(startPt, targetPt, ordered, headingDeg) {
+  const waypoints = Array.isArray(ordered) && ordered.length > 0 ? ordered : [startPt, targetPt];
+  return {
+    startLat: startPt.lat,
+    startLng: startPt.lng,
+    targetLat: targetPt.lat,
+    targetLng: targetPt.lng,
+    heading: headingDeg,
+    roadPath: waypoints,
+    startPt: { lat: startPt.lat, lng: startPt.lng },
+    targetPt: { lat: targetPt.lat, lng: targetPt.lng },
+    waypoints,
+    arriveHead: headingDeg,
+  };
+}
+
+function findSafeGroundSpotAhead(playerLat, playerLng, preferHeading = 0) {
+  const tryDists = [6.5, 5.2, 8.0, 10.5];
+  const tryOffsets = [0, 18, -18, 42, -42, 78, -78, 120, -120, 180];
+  for (let di = 0; di < tryDists.length; di++) {
+    for (let ai = 0; ai < tryOffsets.length; ai++) {
+      const cand = offsetLatLng(playerLat, playerLng, tryDists[di], normDeg(preferHeading + tryOffsets[ai]));
+      if (!isPointInsideAnyBuilding(cand.lat, cand.lng) && !isPointInsidePcBuilding3D(cand.lat, cand.lng, 1.5)) {
+        return cand;
+      }
+    }
+  }
+  const snapped = snapToNearestRoadOutsideBuildings(playerLat, playerLng, 85);
+  return snapped?.snapped ? { lat: snapped.lat, lng: snapped.lng } : offsetLatLng(playerLat, playerLng, 6.5, preferHeading);
+}
+
 export function buildRoadNetworkApproachPath(playerLat, playerLng, preferHeading = 0, minApproachM = 35, maxApproachM = 58) {
-  const rawSpot = offsetLatLng(playerLat, playerLng, 7.5, normDeg(preferHeading + 15));
-  const snapped = snapToNearestRoadOutsideBuildings(rawSpot.lat, rawSpot.lng, 85);
-  const targetLat = snapped?.snapped ? snapped.lat : rawSpot.lat;
-  const targetLng = snapped?.snapped ? snapped.lng : rawSpot.lng;
+  const rawSpot = findSafeGroundSpotAhead(playerLat, playerLng, preferHeading);
+  const snapped = snapToNearestRoadOutsideBuildings(rawSpot.lat, rawSpot.lng, 36);
+  const targetLat = (snapped?.snapped && !isPointInsidePcBuilding3D(snapped.lat, snapped.lng, 1.2)) ? snapped.lat : rawSpot.lat;
+  const targetLng = (snapped?.snapped && !isPointInsidePcBuilding3D(snapped.lat, snapped.lng, 1.2)) ? snapped.lng : rawSpot.lng;
 
   const roads = getCachedRoads() || [];
   let bestRoad = null;
@@ -714,7 +765,7 @@ export function buildRoadNetworkApproachPath(playerLat, playerLng, preferHeading
           const remain = maxApproachM - accum;
           const useLat = segD > remain ? (curLat + (nLat - curLat) * (remain / segD)) : nLat;
           const useLng = segD > remain ? (curLng + (nLng - curLng) * (remain / segD)) : nLng;
-          if (isPointInsideAnyBuilding(useLat, useLng)) break;
+          if (isPointInsideAnyBuilding(useLat, useLng) || isPointInsidePcBuilding3D(useLat, useLng, 1.2)) break;
           path.push({ lat: useLat, lng: useLng });
           accum += Math.min(segD, remain);
           curLat = useLat;
@@ -727,20 +778,12 @@ export function buildRoadNetworkApproachPath(playerLat, playerLng, preferHeading
     const fwdWalk = walkDir(1);
     const revWalk = walkDir(-1);
     const chosen = fwdWalk.accum >= revWalk.accum ? fwdWalk : revWalk;
-    if (chosen.path.length >= 2 && chosen.accum >= 12) {
-      // 反轉使順序為「生成起點 → 沿路節點 → 停靠終點」
+    if (chosen.path.length >= 2 && chosen.accum >= 10) {
       const ordered = chosen.path.reverse();
       const start = ordered[0];
       const end = ordered[ordered.length - 1];
       const prev = ordered[ordered.length - 2] || start;
-      return {
-        startLat: start.lat,
-        startLng: start.lng,
-        targetLat: end.lat,
-        targetLng: end.lng,
-        heading: bearingDeg(prev.lat, prev.lng, end.lat, end.lng),
-        roadPath: ordered,
-      };
+      return packApproachResult(start, end, ordered, bearingDeg(prev.lat, prev.lng, end.lat, end.lng));
     }
   }
 
@@ -752,29 +795,17 @@ export function buildRoadNetworkApproachPath(playerLat, playerLng, preferHeading
     let okPt = { lat: targetLat, lng: targetLng };
     for (let d = 6; d <= minApproachM + 8; d += 5) {
       const p = offsetLatLng(targetLat, targetLng, d, dir);
-      if (isPointInsideAnyBuilding(p.lat, p.lng)) break;
+      if (isPointInsideAnyBuilding(p.lat, p.lng) || isPointInsidePcBuilding3D(p.lat, p.lng, 1.2)) break;
       clearDist = d;
       okPt = p;
     }
-    if (clearDist >= 16) {
-      return {
-        startLat: okPt.lat,
-        startLng: okPt.lng,
-        targetLat,
-        targetLng,
-        heading: bearingDeg(okPt.lat, okPt.lng, targetLat, targetLng),
-        roadPath: [okPt, { lat: targetLat, lng: targetLng }],
-      };
+    if (clearDist >= 12) {
+      const endPt = { lat: targetLat, lng: targetLng };
+      return packApproachResult(okPt, endPt, [okPt, endPt], bearingDeg(okPt.lat, okPt.lng, targetLat, targetLng));
     }
   }
-  return {
-    startLat: targetLat,
-    startLng: targetLng,
-    targetLat,
-    targetLng,
-    heading: preferHeading,
-    roadPath: [{ lat: targetLat, lng: targetLng }],
-  };
+  const safePt = { lat: targetLat, lng: targetLng };
+  return packApproachResult(safePt, safePt, [safePt], preferHeading);
 }
 
 const PC_SUPPLY_WHEEL_ITEMS = [
@@ -805,8 +836,15 @@ const PC_SPAWN_PRESETS = [
   { name: "台南車站前路面", lat: 22.9974, lng: 120.2121 },
 ];
 
+const VEHICLE_KIND_ALIASES = {
+  armored_car: "apc",
+  tactical_suv: "humvee",
+  helicopter: "heli",
+};
+
 export function getPcVehicleMeta(kind) {
-  return PC_VEHICLE_CATALOG.find((v) => v.kind === kind) || null;
+  const norm = VEHICLE_KIND_ALIASES[kind] || kind;
+  return PC_VEHICLE_CATALOG.find((v) => v.kind === norm) || null;
 }
 
 export function detectDefaultPlatform() {
@@ -856,6 +894,8 @@ export function clearPcLastAlivePos(uid) {
 
 let deps = null;
 const keysDown = new Set();
+let mouseLeanLeftDown = false;
+let mouseLeanRightDown = false;
 let mouseDragging = false;
 let pointerLocked = false;
 let lastMouseX = 0;
@@ -1463,8 +1503,8 @@ export function initPcControls(injectedDeps) {
       st.pcFreelookActive = false;
       deps.setRiotHeld?.(false);
     }
-    if (code === "KeyQ" && st.leanMode === "hold") triggerPcLean(st, -1, true);
-    if (code === "KeyE" && st.leanMode === "hold") triggerPcLean(st, 1, true);
+    if (code === "KeyQ" && st.leanMode !== "toggle") triggerPcLean(st, -1, true);
+    if (code === "KeyE" && st.leanMode !== "toggle") triggerPcLean(st, 1, true);
     if ((code === "KeyC" && st.pcWheelMode === "throwable") || (code === "KeyV" && st.pcWheelMode === "supply")) {
       closePcWheel(st);
     }
@@ -1472,13 +1512,15 @@ export function initPcControls(injectedDeps) {
 
   window.addEventListener("blur", () => {
     keysDown.clear();
+    mouseLeanLeftDown = false;
+    mouseLeanRightDown = false;
     mouseDragging = false;
     const st = deps?.getState?.();
     if (st) {
       st.firing = false;
       st.pcCoaxFiring = false;
       st.pcFreelookActive = false;
-      if (st.leanMode === "hold") st.lean = 0;
+      st.lean = 0;
       closePcWheel(st);
       deps.setRiotHeld?.(false);
     }
@@ -1507,9 +1549,11 @@ export function initPcControls(injectedDeps) {
       togglePcPointerLock();
     } else if (ev.button === 3) {
       ev.preventDefault();
+      mouseLeanLeftDown = true;
       if (!st.pcVehicleKind) triggerPcLean(st, -1, false);
     } else if (ev.button === 4) {
       ev.preventDefault();
+      mouseLeanRightDown = true;
       if (!st.pcVehicleKind) triggerPcLean(st, 1, false);
     }
   }, true);
@@ -1609,10 +1653,12 @@ export function initPcControls(injectedDeps) {
       st.firing = false;
     } else if (ev.button === 2) {
       st.pcCoaxFiring = false;
-    } else if (ev.button === 3 && st.leanMode === "hold") {
-      triggerPcLean(st, -1, true);
-    } else if (ev.button === 4 && st.leanMode === "hold") {
-      triggerPcLean(st, 1, true);
+    } else if (ev.button === 3) {
+      mouseLeanLeftDown = false;
+      if (st.leanMode !== "toggle") triggerPcLean(st, -1, true);
+    } else if (ev.button === 4) {
+      mouseLeanRightDown = false;
+      if (st.leanMode !== "toggle") triggerPcLean(st, 1, true);
     }
   });
 
@@ -1712,9 +1758,28 @@ export function stepPcControls(now, dt) {
     }
   }
 
-  const targetLean = (!st.pcVehicleKind && !st.swimming && !st.underwater) ? (Number(st.lean) || 0) : 0;
-  if (st.pcVehicleKind || st.swimming || st.underwater) st.lean = 0;
-  st.leanBlend = Number(st.leanBlend || 0) + (targetLean - Number(st.leanBlend || 0)) * Math.min(1, safeDt * 11.5);
+  const leanBlocked = Boolean(
+    st.pcVehicleKind
+    || st.swimming
+    || st.underwater
+    || st.moveState === "run"
+    || st.isJumping
+    || st.isFalling
+    || (now < Number(st.reloadingUntil || 0))
+  );
+  if (leanBlocked) {
+    st.lean = 0;
+  } else if (st.leanMode !== "toggle") {
+    const qDown = keysDown.has("KeyQ") || mouseLeanLeftDown;
+    const eDown = keysDown.has("KeyE") || mouseLeanRightDown;
+    if (qDown && eDown) st.lean = 0;
+    else if (qDown) st.lean = -1;
+    else if (eDown) st.lean = 1;
+    else st.lean = 0;
+  }
+  const targetLean = leanBlocked ? 0 : (Number(st.lean) || 0);
+  // 0.15s ~ 0.18s 平滑插值回正與傾斜（alpha ~ 13.5/s）
+  st.leanBlend = Number(st.leanBlend || 0) + (targetLean - Number(st.leanBlend || 0)) * Math.min(1, safeDt * 13.5);
   if (Math.abs(st.leanBlend) < 0.004 && targetLean === 0) st.leanBlend = 0;
 
   if (!st.pcFreelookActive) {
@@ -1725,7 +1790,7 @@ export function stepPcControls(now, dt) {
     if (Math.abs(st.pcFreelookPitchOffset) < 0.05) st.pcFreelookPitchOffset = 0;
   }
 
-  // 1) 更新路邊召喚載具駛入／直升機高空降落動畫（地面載具沿路網多段駛入；直升機保留原高空降落）
+  // 1) 更新路邊召喚載具駛入／直升機高空降落動畫（地面載具沿路網多段駛入＋底盤 0.15m 釋放重力防卡地；直升機保留原高空降落）
   if (st.pcParkedVehicle) {
     const pv = st.pcParkedVehicle;
     if (pv.arriveEndAt && now <= pv.arriveEndAt + 60) {
@@ -1746,12 +1811,12 @@ export function stepPcControls(now, dt) {
           pv.lng = smp.lng;
           pv.heading = smp.heading;
         }
-        pv.altitudeM = 0;
+        pv.altitudeM = Math.max(0, 0.15 * (1 - Math.min(1, p * 4)));
         pv.wheelSpinRad = ((pv.wheelSpinRad || 0) + safeDt * 18 * (1 - p * 0.65)) % (Math.PI * 200);
       } else {
         pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * ease;
         pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * ease;
-        pv.altitudeM = 0;
+        pv.altitudeM = Math.max(0, 0.15 * (1 - Math.min(1, p * 4)));
       }
       if (p >= 1) {
         pv.lat = pv.targetLat;
@@ -1762,6 +1827,9 @@ export function stepPcControls(now, dt) {
           pv.rotorRpm = 0.85;
           deps.playTone?.("ok");
           deps.showToast?.("武裝直升機已降落就位！請走近按 [F] 登機起飛", 2400);
+        } else {
+          deps.playTone?.("ok");
+          deps.showToast?.(`${pv.name || "載具"} 已停妥於前方路面！走近按 [F] 上車`, 2200);
         }
       }
     } else if (pv.kind === "heli" && Number(pv.rotorRpm || 0) > 0) {
@@ -2606,14 +2674,15 @@ export function callOrTogglePcVehicle(kind) {
 
   const meta = getPcVehicleMeta(kind);
   if (!meta) return false;
+  const resolvedKind = meta.kind;
   if (!Array.isArray(st.ownedPcVehicles)) st.ownedPcVehicles = [];
-  if (!st.devTestMode && !st.ownedPcVehicles.includes(kind)) {
+  if (!st.devTestMode && !st.ownedPcVehicles.includes(resolvedKind)) {
     deps.showToast?.(`尚未解鎖 ${meta.name}，請先至「榮譽積分商店」購買永久解鎖！`, 2200);
     return false;
   }
 
   if (!st.pcVehicleCdUntil || typeof st.pcVehicleCdUntil !== "object") st.pcVehicleCdUntil = {};
-  const cdEnd = Number(st.pcVehicleCdUntil[kind] || 0);
+  const cdEnd = Number(st.pcVehicleCdUntil[resolvedKind] || 0);
   if (!st.devTestMode && now < cdEnd) {
     deps.showToast?.(`${meta.name} 整修冷卻中（剩餘 ${fmtMMSS(cdEnd - now)}）`, 2000);
     return false;
@@ -2639,16 +2708,13 @@ export function callOrTogglePcVehicle(kind) {
     startPt = offsetLatLng(targetPt.lat, targetPt.lng, 34, normDeg(head - 18));
     arriveHead = bearingDeg(startPt.lat, startPt.lng, targetPt.lat, targetPt.lng);
   } else {
-    // §2.3.5 地面載具嚴格沿真實連通路網生成並駛入（不穿牆、不穿建築）
+    // §2.3.5 地面載具沿路網／前方 5~8m 安全路面生成（防卡建築、不穿牆、不陷入地下）
     const approach = buildRoadNetworkApproachPath(st.lat, st.lng, head);
-    if (!approach) {
-      deps.showToast?.("附近無連通道路可供車輛駛入，請移步至街道路邊再呼叫！", 2400);
-      return false;
-    }
-    targetPt = approach.targetPt;
-    startPt = approach.startPt;
-    roadPath = approach.waypoints;
-    arriveHead = approach.arriveHead;
+    const fallbackPt = findSafeGroundSpotAhead(st.lat, st.lng, head);
+    targetPt = approach?.targetPt || (Number.isFinite(approach?.targetLat) ? { lat: approach.targetLat, lng: approach.targetLng } : fallbackPt);
+    startPt = approach?.startPt || (Number.isFinite(approach?.startLat) ? { lat: approach.startLat, lng: approach.startLng } : targetPt);
+    roadPath = approach?.waypoints || approach?.roadPath || [startPt, targetPt];
+    arriveHead = Number.isFinite(approach?.arriveHead) ? approach.arriveHead : (Number.isFinite(approach?.heading) ? approach.heading : head);
   }
 
   if (!st.devTestMode) {
@@ -2656,7 +2722,7 @@ export function callOrTogglePcVehicle(kind) {
   }
 
   st.pcParkedVehicle = {
-    kind: meta.kind,
+    kind: resolvedKind,
     name: meta.name,
     lat: startPt.lat,
     lng: startPt.lng,
@@ -2666,8 +2732,8 @@ export function callOrTogglePcVehicle(kind) {
     targetLng: targetPt.lng,
     roadPath,
     heading: arriveHead,
-    startAltM: isHeliCall ? 38 : 0,
-    altitudeM: isHeliCall ? 38 : 0,
+    startAltM: isHeliCall ? 38 : 0.15,
+    altitudeM: isHeliCall ? 38 : 0.15,
     rotorRpm: isHeliCall ? 0.92 : 0,
     wheelSpinRad: 0,
     hp: meta.hp,

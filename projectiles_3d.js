@@ -70,8 +70,10 @@ export const LAUNCHER_BALLISTIC_PROFILES = {
 
 export function getLauncherBallisticProfile(weaponId, isGl = false) {
   const id = String(weaponId || "").toUpperCase();
-  if (id === "TANK_SHELL" || id === "TANK_120") return LAUNCHER_BALLISTIC_PROFILES.TANK_SHELL;
-  if (id === "ROCKET_MISSILE" || id === "IFV_ATGM" || id === "HELI_ROCKET") return LAUNCHER_BALLISTIC_PROFILES.ROCKET_MISSILE;
+  if (id === "TANK_SHELL" || id === "TANK_120" || id === "TANK_CANNON") return LAUNCHER_BALLISTIC_PROFILES.TANK_SHELL;
+  if (id === "ROCKET_MISSILE" || id === "IFV_ATGM" || id === "IFV_MISSILE" || id === "HELI_ROCKET" || id === "HELI_ROCKETS") {
+    return LAUNCHER_BALLISTIC_PROFILES.ROCKET_MISSILE;
+  }
   if (LAUNCHER_BALLISTIC_PROFILES[id]) return LAUNCHER_BALLISTIC_PROFILES[id];
   if (isGl || id === "P13" || id === "P14" || id === "R01" || id === "R03" || id === "R06" || id === "R07" || id === "R10") {
     return {
@@ -144,12 +146,14 @@ export function evalProjectileWorldPos(rk, state, p, liveVehicles = []) {
 
 // ── 3D 物件池 ──
 const rocketMeshPool = new Map();
+const missileRecyclePool = new Map(); // poolKey -> Array<entry>
+const MAX_RECYCLE_PER_MODE = 8;
 const smokeParticles = [];
 const explosionBursts = [];
 const scorchDecals = [];
 const gwStructPool = new Map();
 const gwBeaconPool = new Map();
-const MAX_SMOKE_PARTICLES = 64;
+const MAX_SMOKE_PARTICLES = 76;
 const MAX_EXPLOSION_BURSTS = 14;
 const MAX_SCORCH_DECALS = 50;
 const METERS_PER_DEG_LAT = 111320;
@@ -180,7 +184,7 @@ function createRocketMesh(prof) {
     glow.position.set(0, 0, -1.6);
     glow.scale.set(0.11, 0.11, 3.8);
     g.add(glow);
-    return { root: g, flame: null, flameMat: glowMat, coreMat };
+    return { root: g, flame: null, flameInner: null, flameMat: glowMat, flameInnerMat: null, coreMat, baseScale: s };
   }
 
   if (prof.mode === "grenade40") {
@@ -192,42 +196,90 @@ function createRocketMesh(prof) {
     tip.position.set(0, 0, 0.12 * s);
     tip.scale.set(0.082 * s, 0.082 * s, 0.11 * s);
     g.add(tip);
-    return { root: g, flame: null, flameMat: null };
+    return { root: g, flame: null, flameInner: null, flameMat: null, flameInnerMat: null, coreMat: null, baseScale: s };
   }
 
-  // 火箭／飛彈彈體主筒
-  const body = new THREE.Mesh(UNIT_CYL, getVoxelMaterial(prof.bodyCol, { roughness: 0.52, metalness: 0.35 }));
+  // 火箭／飛彈彈體主筒（低面數實彈構型）
+  const body = new THREE.Mesh(UNIT_CYL, getVoxelMaterial(prof.bodyCol, { roughness: 0.50, metalness: 0.38 }));
   body.rotation.x = Math.PI * 0.5;
-  body.scale.set(0.095 * s, 0.92 * s, 0.095 * s);
+  body.scale.set(0.10 * s, 1.02 * s, 0.10 * s);
   g.add(body);
 
+  // 彈身白色識別環
+  const band = new THREE.Mesh(UNIT_CYL, getVoxelMaterial(0xe2e8f0, { roughness: 0.45, metalness: 0.2 }));
+  band.rotation.x = Math.PI * 0.5;
+  band.position.set(0, 0, 0.18 * s);
+  band.scale.set(0.104 * s, 0.12 * s, 0.104 * s);
+  g.add(band);
+
   // 彈頭錐
-  const nose = new THREE.Mesh(UNIT_CONE, getVoxelMaterial(prof.tipCol, { roughness: 0.38, metalness: 0.3 }));
+  const nose = new THREE.Mesh(UNIT_CONE, getVoxelMaterial(prof.tipCol, { roughness: 0.35, metalness: 0.32 }));
   nose.rotation.x = Math.PI * 0.5;
-  nose.position.set(0, 0, 0.56 * s);
-  nose.scale.set(0.105 * s, 0.28 * s, 0.105 * s);
+  nose.position.set(0, 0, 0.62 * s);
+  nose.scale.set(0.108 * s, 0.30 * s, 0.108 * s);
   g.add(nose);
 
   // 四片十字尾翼
   const finMat = getVoxelMaterial(0x1e293b, { roughness: 0.6, metalness: 0.4 });
   const finH = new THREE.Mesh(UNIT_BOX, finMat);
-  finH.position.set(0, 0, -0.36 * s);
-  finH.scale.set(0.36 * s, 0.025 * s, 0.18 * s);
+  finH.position.set(0, 0, -0.40 * s);
+  finH.scale.set(0.38 * s, 0.028 * s, 0.20 * s);
   g.add(finH);
   const finV = new THREE.Mesh(UNIT_BOX, finMat);
-  finV.position.set(0, 0, -0.36 * s);
-  finV.scale.set(0.025 * s, 0.36 * s, 0.18 * s);
+  finV.position.set(0, 0, -0.40 * s);
+  finV.scale.set(0.028 * s, 0.38 * s, 0.20 * s);
   g.add(finV);
 
-  // 推進尾焰（發光橘黃錐體）
-  const flameMat = new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.92 });
+  // 雙層發光推進尾焰（外層橘紅噴焰＋內層亮黃高溫焰芯）
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.90, depthWrite: false });
   const flame = new THREE.Mesh(UNIT_CONE, flameMat);
   flame.rotation.x = -Math.PI * 0.5;
-  flame.position.set(0, 0, -0.68 * s);
-  flame.scale.set(0.14 * s, 0.56 * s, 0.14 * s);
+  flame.position.set(0, 0, -0.78 * s);
+  flame.scale.set(0.17 * s, 0.72 * s, 0.17 * s);
   g.add(flame);
 
-  return { root: g, flame, flameMat };
+  const flameInnerMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.96, depthWrite: false });
+  const flameInner = new THREE.Mesh(UNIT_CONE, flameInnerMat);
+  flameInner.rotation.x = -Math.PI * 0.5;
+  flameInner.position.set(0, 0, -0.66 * s);
+  flameInner.scale.set(0.095 * s, 0.44 * s, 0.095 * s);
+  g.add(flameInner);
+
+  return { root: g, flame, flameInner, flameMat, flameInnerMat, coreMat: null, baseScale: s };
+}
+
+function acquireRocketMesh(prof, worldRoot) {
+  const poolKey = prof.id || prof.mode || "R02";
+  const bucket = missileRecyclePool.get(poolKey);
+  if (bucket && bucket.length > 0) {
+    const reused = bucket.pop();
+    reused.lastSmokeMs = 0;
+    reused.root.visible = true;
+    if (reused.root.parent !== worldRoot) worldRoot.add(reused.root);
+    return reused;
+  }
+  const created = { ...createRocketMesh(prof), lastSmokeMs: 0, mode: prof.mode, poolKey };
+  worldRoot.add(created.root);
+  return created;
+}
+
+function releaseRocketMesh(entry, worldRoot) {
+  if (!entry) return;
+  const poolKey = entry.poolKey || entry.mode || "R02";
+  let bucket = missileRecyclePool.get(poolKey);
+  if (!bucket) {
+    bucket = [];
+    missileRecyclePool.set(poolKey, bucket);
+  }
+  if (bucket.length < MAX_RECYCLE_PER_MODE) {
+    entry.root.visible = false;
+    bucket.push(entry);
+    return;
+  }
+  if (worldRoot && entry.root?.parent === worldRoot) worldRoot.remove(entry.root);
+  entry.flameMat?.dispose?.();
+  entry.flameInnerMat?.dispose?.();
+  entry.coreMat?.dispose?.();
 }
 
 // ── 產生單顆 3D 體積煙霧／火焰粒子（鎖定真實世界經緯度，杜絕載具移動時煙霧跟著畫面跑）──
@@ -474,8 +526,7 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
     let entry = rocketMeshPool.get(key);
     if (!entry) {
       const prof = getLauncherBallisticProfile(rk.weaponId, rk.isGl);
-      entry = { ...createRocketMesh(prof), lastSmokeMs: 0, mode: prof.mode };
-      worldRoot.add(entry.root);
+      entry = acquireRocketMesh(prof, worldRoot);
       rocketMeshPool.set(key, entry);
     }
     entry.root.visible = true;
@@ -483,13 +534,16 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
     entry.root.lookAt(nextPos.x, nextPos.y, nextPos.z);
 
     if (entry.flame) {
-      const flicker = 0.78 + Math.sin(tSec * 55 + i) * 0.28;
-      entry.flame.scale.y = 0.56 * flicker;
+      const bs = entry.baseScale || 1.0;
+      const flicker = 0.76 + Math.sin(tSec * 58 + i) * 0.28;
+      entry.flame.scale.y = 0.72 * bs * flicker;
+      if (entry.flameInner) entry.flameInner.scale.y = 0.44 * bs * (0.85 + Math.cos(tSec * 72 + i) * 0.22);
     }
 
-    // 持續噴出真實世界鎖定 3D 軌跡：戰車砲彈僅留 0.25s 金橘短光絲、火箭彈留 1.8s 濃白煙
+    // 持續噴出真實世界鎖定 3D 軌跡：戰車砲彈僅留 0.25s 金橘短光絲、飛彈／火箭留 1.8s 白灰濃煙尾跡
     const isTankShell = rk.mode === "tank_shell" || rk.projectileType === "tank_shell";
-    const smokeInterval = isTankShell ? 24 : (rk.isGl ? 70 : 30);
+    const isMissile = rk.mode === "rocket_missile" || rk.projectileType === "rocket_missile";
+    const smokeInterval = isTankShell ? 24 : (rk.isGl ? 70 : (isMissile ? 22 : 30));
     if (now - entry.lastSmokeMs >= smokeInterval) {
       entry.lastSmokeMs = now;
       const smGeo = localXZToLatLng(curPos.x, curPos.z, state.lat, state.lng);
@@ -504,6 +558,19 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
           spread: 0.08,
           growRate: 0.35,
           life: 0.25,
+          opacity: 0.72,
+        });
+      } else if (isMissile) {
+        // 白灰推進尾煙＋近距離橘紅噴焰火星
+        spawnSmokeOrFirePuff3D(curPos.x, curPos.y, curPos.z, {
+          lat: smGeo?.lat,
+          lng: smGeo?.lng,
+          color: (i + Math.floor(now / 22)) % 2 === 0 ? 0xe2e8f0 : 0x94a3b8,
+          radius: 0.28,
+          riseSpeed: 0.38,
+          spread: 0.34,
+          growRate: 2.15,
+          life: 1.85,
           opacity: 0.72,
         });
       } else {
@@ -523,9 +590,7 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
   }
   for (const [key, entry] of rocketMeshPool.entries()) {
     if (!activeRkKeys.has(key)) {
-      if (entry.root?.parent === worldRoot) worldRoot.remove(entry.root);
-      entry.flameMat?.dispose?.();
-      entry.coreMat?.dispose?.();
+      releaseRocketMesh(entry, worldRoot);
       rocketMeshPool.delete(key);
     }
   }
@@ -839,7 +904,7 @@ export function spawnScorchDecal3D(state, lat, lng, radiusM = 1.8, altM = 0.06) 
   scorchDecals.push({ mesh, mat, lat, lng, altM, age: 0, life: 45, baseOpacity: 0.68 });
 }
 
-// ── 戰術表面命中反饋（水泥碎屑／木屑／金屬火花／水柱，§2.6.1）──
+// ── 戰術表面命中反饋（水泥碎屑／地面塵土／木屑／金屬火花／水柱／飛彈點火尾焰，§2.6.1）──
 export function spawnSurfaceImpactFx3D(state, lat, lng, altM = 0.8, surfaceType = "concrete") {
   if (!isScene3DReady() || !state || !Number.isFinite(lat)) return;
   const wp = geoToWorldPos(state.lat, state.lng, lat, lng, 0, 0);
@@ -848,6 +913,26 @@ export function spawnSurfaceImpactFx3D(state, lat, lng, altM = 0.8, surfaceType 
     for (let i = 0; i < 4; i++) {
       spawnSmokeOrFirePuff3D(wp.x, cy, wp.z, {
         lat, lng, color: 0xe0f2fe, radius: 0.24, riseSpeed: 3.4, spread: 1.4, growRate: 1.6, life: 0.55, opacity: 0.72,
+      });
+    }
+    return;
+  }
+  if (surfaceType === "missile_ignition") {
+    spawnSmokeOrFirePuff3D(wp.x, cy, wp.z, {
+      lat, lng, isFire: true, color: 0xf97316, radius: 0.36, riseSpeed: 0.3, spread: 1.2, growRate: 1.6, life: 0.24, opacity: 0.94,
+    });
+    for (let i = 0; i < 2; i++) {
+      spawnSmokeOrFirePuff3D(wp.x, cy, wp.z, {
+        lat, lng, color: i === 0 ? 0xe2e8f0 : 0x94a3b8, radius: 0.32, riseSpeed: 0.55, spread: 1.5, growRate: 2.1, life: 0.95, opacity: 0.68,
+      });
+    }
+    return;
+  }
+  if (surfaceType === "dirt") {
+    for (let i = 0; i < 4; i++) {
+      spawnSmokeOrFirePuff3D(wp.x, cy, wp.z, {
+        lat, lng, color: i % 2 === 0 ? 0xa8a29e : 0x78716c, radius: 0.28,
+        riseSpeed: 1.55, spread: 1.85, growRate: 2.1, life: 0.68, opacity: 0.74,
       });
     }
     return;
@@ -870,9 +955,19 @@ export function clearProjectilesAndWar3D() {
   for (const e of rocketMeshPool.values()) {
     if (worldRoot && e.root?.parent === worldRoot) worldRoot.remove(e.root);
     e.flameMat?.dispose?.();
+    e.flameInnerMat?.dispose?.();
     e.coreMat?.dispose?.();
   }
   rocketMeshPool.clear();
+  for (const bucket of missileRecyclePool.values()) {
+    for (const e of bucket) {
+      if (worldRoot && e.root?.parent === worldRoot) worldRoot.remove(e.root);
+      e.flameMat?.dispose?.();
+      e.flameInnerMat?.dispose?.();
+      e.coreMat?.dispose?.();
+    }
+  }
+  missileRecyclePool.clear();
   for (const sp of smokeParticles) { if (worldRoot && sp.mesh?.parent === worldRoot) worldRoot.remove(sp.mesh); sp.mat?.dispose?.(); }
   smokeParticles.length = 0;
   for (const dc of scorchDecals) { if (worldRoot && dc.mesh?.parent === worldRoot) worldRoot.remove(dc.mesh); dc.mat?.dispose?.(); }

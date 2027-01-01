@@ -222,30 +222,33 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
   const pos = geoToWorldPos(playerLat, playerLng, building.centerLat, building.centerLng, 0, baseY);
   group.position.set(pos.x, pos.y, pos.z);
 
-  const floorMat = new THREE.MeshLambertMaterial({ color: isRooftop ? 0x52525b : pal.floor });
-  const wallMat = new THREE.MeshLambertMaterial({ color: pal.wall });
-  const trimMat = new THREE.MeshLambertMaterial({ color: pal.trim });
-  const propMat = new THREE.MeshLambertMaterial({ color: pal.prop });
-  const ceilMat = new THREE.MeshLambertMaterial({ color: pal.ceil });
-  const stairMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+  const floorMat = new THREE.MeshLambertMaterial({ color: isRooftop ? 0x52525b : pal.floor, side: THREE.DoubleSide });
+  const wallMat = new THREE.MeshLambertMaterial({ color: pal.wall, side: THREE.DoubleSide });
+  const trimMat = new THREE.MeshLambertMaterial({ color: pal.trim, side: THREE.DoubleSide });
+  const propMat = new THREE.MeshLambertMaterial({ color: pal.prop, side: THREE.DoubleSide });
+  const ceilMat = new THREE.MeshLambertMaterial({ color: pal.ceil, side: THREE.DoubleSide });
+  const stairMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, side: THREE.DoubleSide });
 
-  // 地板
-  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, 0.18, halfD * 2), floorMat);
-  floorMesh.position.set(0, -0.09, 0);
+  // 地板（微外擴 0.16m 確保牆角 100% 密合不透光）
+  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.32, 0.22, halfD * 2 + 0.32), floorMat);
+  floorMesh.position.set(0, -0.11, 0);
   group.add(floorMesh);
 
   const wallsLocal = [];
   const windowsLocal = [];
+  const furnitureBoxes = [];
+  const stairX = halfW - 1.35;
+  const stairZ = -halfD + 1.35;
 
   if (isRooftop) {
-    // 屋頂女兒牆（高度 1.15m，可供探頭狙擊）
+    // 屋頂女兒牆（高度 1.15m，雙面閉合可供探頭狙擊）
     const parapetH = 1.15;
-    const t = 0.28;
+    const t = 0.30;
     const edges = [
-      [0, -halfD, halfW * 2, parapetH, t],
-      [0, halfD, halfW * 2, parapetH, t],
-      [-halfW, 0, t, parapetH, halfD * 2],
-      [halfW, 0, t, parapetH, halfD * 2],
+      [0, -halfD, halfW * 2 + t, parapetH, t],
+      [0, halfD, halfW * 2 + t, parapetH, t],
+      [-halfW, 0, t, parapetH, halfD * 2 + t],
+      [halfW, 0, t, parapetH, halfD * 2 + t],
     ];
     edges.forEach(([ex, ez, ew, eh, ed]) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(ew, eh, ed), wallMat);
@@ -260,36 +263,50 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
       { x: halfW - 0.65, z: 0, kind: "rooftop" }
     );
   } else {
-    // 天花板
-    const ceilMesh = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, 0.14, halfD * 2), ceilMat);
-    ceilMesh.position.set(0, FLOOR_HEIGHT_M - 0.07, 0);
+    // 天花板（雙面閉合＋外擴密合，100% 遮蔽外部天空）
+    const ceilMesh = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.32, 0.20, halfD * 2 + 0.32), ceilMat);
+    ceilMesh.position.set(0, FLOOR_HEIGHT_M - 0.10, 0);
     group.add(ceilMesh);
 
-    // 外牆（南側留 1.8m 出入口門框，其餘三面留 1.05m 高腰窗框供探頭射擊）
-    const wallT = 0.24;
+    // 外牆（厚度 0.30m，南側 1F 留 2.0m 出入口門框，其餘三面留 1.05m 高腰窗框供探頭射擊）
+    const wallT = 0.30;
     const sillH = 1.05;
     const headerH = 0.72;
-    const doorW = Math.min(2.2, halfW * 0.45);
+    const doorW = floor === 1 ? Math.min(2.2, halfW * 0.45) : 0;
     const sideW = Math.max(0.5, halfW - doorW * 0.5);
 
-    // 南側外牆左/右段 + 門楣
-    const sLeft = new THREE.Mesh(new THREE.BoxGeometry(sideW, FLOOR_HEIGHT_M, wallT), wallMat);
-    sLeft.position.set(-halfW + sideW * 0.5, FLOOR_HEIGHT_M * 0.5, halfD);
-    group.add(sLeft);
-    const sRight = new THREE.Mesh(new THREE.BoxGeometry(sideW, FLOOR_HEIGHT_M, wallT), wallMat);
-    sRight.position.set(halfW - sideW * 0.5, FLOOR_HEIGHT_M * 0.5, halfD);
-    group.add(sRight);
-    const sTop = new THREE.Mesh(new THREE.BoxGeometry(doorW, 0.85, wallT), trimMat);
-    sTop.position.set(0, FLOOR_HEIGHT_M - 0.425, halfD);
-    group.add(sTop);
+    if (doorW > 0) {
+      const sLeft = new THREE.Mesh(new THREE.BoxGeometry(sideW + 0.16, FLOOR_HEIGHT_M, wallT), wallMat);
+      sLeft.position.set(-halfW + sideW * 0.5 - 0.08, FLOOR_HEIGHT_M * 0.5, halfD);
+      group.add(sLeft);
+      const sRight = new THREE.Mesh(new THREE.BoxGeometry(sideW + 0.16, FLOOR_HEIGHT_M, wallT), wallMat);
+      sRight.position.set(halfW - sideW * 0.5 + 0.08, FLOOR_HEIGHT_M * 0.5, halfD);
+      group.add(sRight);
+      const sTop = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.1, 0.85, wallT), trimMat);
+      sTop.position.set(0, FLOOR_HEIGHT_M - 0.425, halfD);
+      group.add(sTop);
+    } else {
+      const sFull = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.32, FLOOR_HEIGHT_M, wallT), wallMat);
+      sFull.position.set(0, FLOOR_HEIGHT_M * 0.5, halfD);
+      group.add(sFull);
+    }
 
-    // 北／西／東三面外牆（含低矮窗台與頂部楣樑，留出視野窗戶）
+    // 北／西／東三面外牆（地下室封閉無開窗，地上樓層含窗台與頂部楣樑）
     const windowWalls = [
-      { cx: 0, cz: -halfD, len: halfW * 2, alongX: true, peekX: 0, peekZ: -halfD + 0.75 },
-      { cx: -halfW, cz: 0, len: halfD * 2, alongX: false, peekX: -halfW + 0.75, peekZ: 0 },
-      { cx: halfW, cz: 0, len: halfD * 2, alongX: false, peekX: halfW - 0.75, peekZ: 0 },
+      { cx: 0, cz: -halfD, len: halfW * 2 + 0.30, alongX: true, peekX: 0, peekZ: -halfD + 0.75 },
+      { cx: -halfW, cz: 0, len: halfD * 2 + 0.30, alongX: false, peekX: -halfW + 0.75, peekZ: 0 },
+      { cx: halfW, cz: 0, len: halfD * 2 + 0.30, alongX: false, peekX: halfW - 0.75, peekZ: 0 },
     ];
     windowWalls.forEach((ww) => {
+      if (floor < 1) {
+        const solidWall = new THREE.Mesh(
+          new THREE.BoxGeometry(ww.alongX ? ww.len : wallT, FLOOR_HEIGHT_M, ww.alongX ? wallT : ww.len),
+          wallMat
+        );
+        solidWall.position.set(ww.cx, FLOOR_HEIGHT_M * 0.5, ww.cz);
+        group.add(solidWall);
+        return;
+      }
       const sill = new THREE.Mesh(
         new THREE.BoxGeometry(ww.alongX ? ww.len : wallT, sillH, ww.alongX ? wallT : ww.len),
         wallMat
@@ -321,58 +338,64 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
       windowsLocal.push({ x: ww.peekX, z: ww.peekZ, kind: "window" });
     });
 
-    // 室內隔間牆（依 ROOM_LAYOUTS 12 種格局）
+    // 室內隔間牆（厚度 0.28m >= 0.25m，完整綁定物理碰撞線段，避開玄關門與樓梯口）
     const layout = ROOM_LAYOUTS[layoutIdx];
+    const partWallT = 0.28;
     layout.forEach(([nx1, nz1, nx2, nz2]) => {
-      const x1 = nx1 * halfW * 1.85;
-      const z1 = nz1 * halfD * 1.85;
-      const x2 = nx2 * halfW * 1.85;
-      const z2 = nz2 * halfD * 1.85;
+      const x1 = nx1 * halfW * 1.78;
+      const z1 = nz1 * halfD * 1.78;
+      const x2 = nx2 * halfW * 1.78;
+      const z2 = nz2 * halfD * 1.78;
       const len = Math.hypot(x2 - x1, z2 - z1);
       if (len < 0.8) return;
       const mx = (x1 + x2) * 0.5;
       const mz = (z1 + z2) * 0.5;
+      // 避免阻擋樓梯井出口與南門玄關
+      if (Math.hypot(mx - stairX, mz - stairZ) < 2.2) return;
+      if (Math.hypot(mx, mz - (halfD - 1.2)) < 2.0) return;
       const rotY = Math.atan2(x2 - x1, z2 - z1);
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.18, FLOOR_HEIGHT_M - 0.14, len), wallMat);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(partWallT, FLOOR_HEIGHT_M - 0.14, len), wallMat);
       wall.position.set(mx, (FLOOR_HEIGHT_M - 0.14) * 0.5, mz);
       wall.rotation.y = rotY;
       group.add(wall);
-      wallsLocal.push({ x1, z1, x2, z2 });
+      wallsLocal.push({ x1, z1, x2, z2, halfT: partWallT * 0.5 });
     });
 
-    // 室內家具與戰術掩體（依 FURNITURE_SETS 8 種配置）
+    // 室內家具與戰術掩體（完整記錄 AABB 物理碰撞盒，自動避讓樓梯／門框）
     const furn = FURNITURE_SETS[furnIdx];
     furn.forEach(([nx, nz, fw, fh, fd]) => {
-      const fx = nx * halfW * 1.5;
-      const fz = nz * halfD * 1.5;
-      const scaleW = clamp(fw, 0.7, halfW * 0.55);
-      const scaleD = clamp(fd, 0.6, halfD * 0.55);
+      const fx = nx * halfW * 1.45;
+      const fz = nz * halfD * 1.45;
+      const scaleW = clamp(fw, 0.7, halfW * 0.52);
+      const scaleD = clamp(fd, 0.6, halfD * 0.52);
+      if (Math.hypot(fx - stairX, fz - stairZ) < 2.4) return;
+      if (Math.hypot(fx, fz - (halfD - 1.4)) < 2.2) return;
       const m = new THREE.Mesh(new THREE.BoxGeometry(scaleW, fh, scaleD), propMat);
       m.position.set(fx, fh * 0.5, fz);
       group.add(m);
+      furnitureBoxes.push({ x: fx, z: fz, halfW: scaleW * 0.5, halfD: scaleD * 0.5 });
     });
   }
 
   // 樓梯井標示區塊（東北角，供 F 鍵上/下樓、下地下室或上頂樓）
-  const stairX = halfW - 1.35;
-  const stairZ = -halfD + 1.35;
   for (let s = 0; s < 5; s++) {
     const step = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.22, 0.34), stairMat);
     step.position.set(stairX, 0.11 + s * 0.26, stairZ + (s - 2) * 0.34);
     group.add(step);
   }
 
-  // 電梯井靜態結構（3 層以上或含地下室時固定生成於西北角，0 讀寫確定性幾何）
+  // 電梯井靜態結構（3 層以上或含地下室時固定生成於西北角，0 讀寫確定性幾何＋碰撞盒）
   if (!isRooftop && (levels >= 3 || minFloor < 1) && halfW >= 5.2 && halfD >= 5.2) {
     const elevX = -halfW + 1.35;
     const elevZ = -halfD + 1.35;
-    const shaftMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
-    const doorMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+    const shaftMat = new THREE.MeshLambertMaterial({ color: 0x334155, side: THREE.DoubleSide });
+    const doorMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, side: THREE.DoubleSide });
     const box = new THREE.Mesh(new THREE.BoxGeometry(1.9, FLOOR_HEIGHT_M - 0.18, 1.9), shaftMat);
     box.position.set(elevX, (FLOOR_HEIGHT_M - 0.18) * 0.5, elevZ);
     const door = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.15, 0.08), doorMat);
     door.position.set(elevX, 1.08, elevZ + 0.96);
     group.add(box, door);
+    furnitureBoxes.push({ x: elevX, z: elevZ, halfW: 0.96, halfD: 0.96 });
   }
 
   return {
@@ -394,6 +417,7 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
     stairLocal: { x: stairX, z: stairZ },
     windowsLocal,
     wallsLocal,
+    furnitureBoxes,
     lastUsedAt: Date.now(),
   };
 }
@@ -548,16 +572,154 @@ export function resolvePcInteriorMovement(state, curLat, curLng, nextLat, nextLn
     return { lat: nextLat, lng: nextLng, blocked: false, leftRoof: true };
   }
 
-  const maxX = Math.max(1.2, ib.halfW - 0.55);
-  const maxZ = Math.max(1.2, ib.halfD - 0.55);
-  const clampedX = clamp(lx, -maxX, maxX);
-  const clampedZ = clamp(lz, -maxZ, maxZ);
-  const blocked = clampedX !== lx || clampedZ !== lz;
+  const playerR = 0.42;
+  const maxX = Math.max(1.2, ib.halfW - 0.52);
+  const maxZ = Math.max(1.2, ib.halfD - 0.52);
+  let px = clamp(lx, -maxX, maxX);
+  let pz = clamp(lz, -maxZ, maxZ);
+  let blocked = px !== lx || pz !== lz;
+
+  const rec = interiorCache.get(`${ib.id}_F${ib.floor}`);
+  if (rec && !ib.isRooftop) {
+    // 1) 內隔間牆（>=0.28m 厚）實體碰撞推出，嚴禁穿牆
+    const walls = Array.isArray(rec.wallsLocal) ? rec.wallsLocal : [];
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const minDist = playerR + Number(w.halfT || 0.14);
+      const vx = w.x2 - w.x1;
+      const vz = w.z2 - w.z1;
+      const lenSq = vx * vx + vz * vz;
+      const t = lenSq > 1e-6 ? clamp(((px - w.x1) * vx + (pz - w.z1) * vz) / lenSq, 0, 1) : 0;
+      const cx = w.x1 + vx * t;
+      const cz = w.z1 + vz * t;
+      const dx = px - cx;
+      const dz = pz - cz;
+      const d = Math.hypot(dx, dz);
+      if (d < minDist) {
+        if (d > 1e-4) {
+          const push = minDist - d;
+          px += (dx / d) * push;
+          pz += (dz / d) * push;
+        } else {
+          // 退回上一幀法線方向
+          const prevX = (curLng - ib.centerLng) * 111320 * cosLat;
+          const prevZ = -(curLat - ib.centerLat) * 111320;
+          const pd = Math.hypot(prevX - cx, prevZ - cz) || 1;
+          px = cx + ((prevX - cx) / pd) * minDist;
+          pz = cz + ((prevZ - cz) / pd) * minDist;
+        }
+        blocked = true;
+      }
+    }
+
+    // 2) 室內家具掩體與電梯井 AABB 實體碰撞推出，嚴禁穿透物件
+    const boxes = Array.isArray(rec.furnitureBoxes) ? rec.furnitureBoxes : [];
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      const ex = b.halfW + playerR;
+      const ez = b.halfD + playerR;
+      const dx = px - b.x;
+      const dz = pz - b.z;
+      if (Math.abs(dx) < ex && Math.abs(dz) < ez) {
+        const penX = ex - Math.abs(dx);
+        const penZ = ez - Math.abs(dz);
+        if (penX < penZ) {
+          px += dx >= 0 ? penX : -penX;
+        } else {
+          pz += dz >= 0 ? penZ : -penZ;
+        }
+        blocked = true;
+      }
+    }
+
+    // 再次夾緊外牆邊界，防複合推擠穿透外牆
+    px = clamp(px, -maxX, maxX);
+    pz = clamp(pz, -maxZ, maxZ);
+  }
+
   return {
-    lat: ib.centerLat - clampedZ / 111320,
-    lng: ib.centerLng + clampedX / (111320 * cosLat),
+    lat: ib.centerLat - pz / 111320,
+    lng: ib.centerLng + px / (111320 * cosLat),
     blocked,
   };
+}
+
+// ── 室內隔間牆與外牆連續碰撞射線檢測（供火箭／砲彈／榴彈／手榴彈逐幀 CCD 與爆風穿牆遮擋判定）──
+export function raycastInteriorWall3D(state, lat1, lng1, alt1, lat2, lng2, alt2) {
+  const ib = state?.pcInsideBuilding;
+  if (!ib || ib.isRooftop) return null;
+  const key = `${ib.id}_F${ib.floor}`;
+  const rec = interiorCache.get(key);
+  if (!rec) return null;
+  const cosLat = Math.max(0.25, Math.cos((ib.centerLat * Math.PI) / 180));
+  const x1 = (lng1 - ib.centerLng) * 111320 * cosLat;
+  const z1 = -(lat1 - ib.centerLat) * 111320;
+  const x2 = (lng2 - ib.centerLng) * 111320 * cosLat;
+  const z2 = -(lat2 - ib.centerLat) * 111320;
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const segLen = Math.hypot(dx, dz);
+  const floorBase = Math.max(0, (ib.floor - 1) * (ib.floorH || 3.4));
+  const ceilTop = floorBase + (ib.floorH || 3.4);
+
+  const walls = [];
+  // 四面實心外牆（排除南牆正門開口 ±1.4m）
+  const hw = ib.halfW || 6;
+  const hd = ib.halfD || 6;
+  walls.push({ x1: -hw, z1: -hd, x2: hw, z2: -hd, halfT: 0.16 });
+  walls.push({ x1: -hw, z1: -hd, x2: -hw, z2: hd, halfT: 0.16 });
+  walls.push({ x1: hw, z1: -hd, x2: hw, z2: hd, halfT: 0.16 });
+  walls.push({ x1: -hw, z1: hd, x2: -1.4, z2: hd, halfT: 0.16 });
+  walls.push({ x1: 1.4, z1: hd, x2: hw, z2: hd, halfT: 0.16 });
+  if (Array.isArray(rec.wallsLocal)) {
+    for (let i = 0; i < rec.wallsLocal.length; i++) walls.push(rec.wallsLocal[i]);
+  }
+
+  const steps = clamp(Math.ceil(Math.max(segLen, Math.abs(alt2 - alt1)) / 0.3), 2, 48);
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const px = x1 + dx * t;
+    const pz = z1 + dz * t;
+    const py = alt1 + (alt2 - alt1) * t;
+    const prevT = (i - 1) / steps;
+    const pLat = lat1 + (lat2 - lat1) * prevT;
+    const pLng = lng1 + (lng2 - lng1) * prevT;
+    const pAlt = alt1 + (alt2 - alt1) * prevT;
+
+    // 撞到樓地板或天花板
+    if (py >= ceilTop - 0.12 && alt1 < ceilTop - 0.12) {
+      return { lat: pLat, lng: pLng, altM: ceilTop - 0.15, distM: segLen * prevT, t: prevT, normalE: 0, normalN: 0, isRoof: true };
+    }
+    for (let w = 0; w < walls.length; w++) {
+      const seg = walls[w];
+      const wx = seg.x2 - seg.x1;
+      const wz = seg.z2 - seg.z1;
+      const wLen2 = wx * wx + wz * wz;
+      if (wLen2 < 1e-6) continue;
+      const u = clamp(((px - seg.x1) * wx + (pz - seg.z1) * wz) / wLen2, 0, 1);
+      const cx = seg.x1 + wx * u;
+      const cz = seg.z1 + wz * u;
+      const dist = Math.hypot(px - cx, pz - cz);
+      if (dist <= (seg.halfT || 0.15) + 0.12) {
+        const wLen = Math.sqrt(wLen2);
+        let nE = -wz / wLen;
+        let nN = -wx / wLen; // 注意：world Z = -North，所以 normalN = -nZ
+        // 讓法線指向射線來源方向
+        if (dx * nE + (-dz) * nN > 0) { nE = -nE; nN = -nN; }
+        return {
+          lat: pLat,
+          lng: pLng,
+          altM: Math.max(floorBase + 0.25, pAlt),
+          distM: segLen * prevT,
+          t: prevT,
+          normalE: nE,
+          normalN: nN,
+          isRoof: false,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 export function findNearestWindowOrRoofPeek(state) {

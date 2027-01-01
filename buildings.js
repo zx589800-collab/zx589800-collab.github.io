@@ -645,26 +645,38 @@ function parseOverpassBuildingsAndParts(elements, refLat, refLng) {
 
 const ROAD_WIDTH_BY_CLASS = {
   motorway: 14.2,
+  motorway_link: 7.4,
   trunk: 13.4,
+  trunk_link: 7.2,
   primary: 12.6,
+  primary_link: 7.0,
   secondary: 9.2,
+  secondary_link: 6.4,
   tertiary: 8.2,
+  tertiary_link: 6.0,
   unclassified: 6.8,
   residential: 6.4,
   living_street: 4.8,
-  service: 4.4,
+  service: 4.6,
+  road: 6.4,
 };
 
 const ROAD_DEFAULT_LANES_OP = {
   motorway: 4,
+  motorway_link: 2,
   trunk: 4,
+  trunk_link: 2,
   primary: 4,
+  primary_link: 2,
   secondary: 2,
+  secondary_link: 2,
   tertiary: 2,
+  tertiary_link: 1,
   unclassified: 2,
   residential: 2,
   living_street: 1,
   service: 1,
+  road: 2,
 };
 
 const FOOTWAY_HW_SET = new Set(["footway", "path", "pedestrian", "steps", "cycleway"]);
@@ -714,7 +726,7 @@ function parseOverpassRoadsAndRails(elements, refLat, refLng) {
     if (tags.covered === "yes" || tags.indoor === "yes") continue;
     if (hw === "service") {
       const sv = String(tags.service || "");
-      if (sv === "parking_aisle" || sv === "driveway" || sv === "drive-through" || sv === "emergency_access") continue;
+      if (sv === "drive-through" || sv === "emergency_access") continue;
       if (tags.access === "private" || tags.access === "no") continue;
     }
 
@@ -724,6 +736,9 @@ function parseOverpassRoadsAndRails(elements, refLat, refLng) {
       const lat = Number(el.geometry[j]?.lat);
       const lng = Number(el.geometry[j]?.lon);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      if (pts.length > 0 && Math.abs(lat - pts[pts.length - 1][0]) < 1e-7 && Math.abs(lng - pts[pts.length - 1][1]) < 1e-7) {
+        continue;
+      }
       pts.push([lat, lng]);
       sumLat += lat;
       sumLng += lng;
@@ -1042,8 +1057,8 @@ export async function refreshNearbyBuildings(lat, lng, force = false) {
     const latS = lat.toFixed(5);
     const lngS = lng.toFixed(5);
     const query = pcModeEnabled
-      ? `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["building:part"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["public_transport"="platform"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|footway|path|pedestrian|steps|cycleway)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["railway"~"^(rail|light_rail|subway|tram)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["waterway"~"^(river|canal|stream)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"~"^(forest|farmland|grass|meadow|orchard|recreation_ground|basin|reservoir|military)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["military"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["aeroway"~"^(aerodrome|runway|apron|helipad|terminal)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["natural"~"^(water|wood|sand|beach)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["leisure"~"^(park|pitch|track|garden)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["amenity"="marketplace"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});node["railway"="station"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`
-      : `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"="military"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["aeroway"~"^(aerodrome|runway|apron|terminal)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
+      ? `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["building:part"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["public_transport"="platform"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service|road|footway|path|pedestrian|steps|cycleway)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["railway"~"^(rail|light_rail|subway|tram)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["waterway"~"^(river|canal|stream)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"~"^(forest|farmland|grass|meadow|orchard|recreation_ground|basin|reservoir|military)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["military"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["aeroway"~"^(aerodrome|runway|apron|helipad|terminal)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["natural"~"^(water|wood|sand|beach)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["leisure"~"^(park|pitch|track|garden)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["amenity"="marketplace"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});node["railway"="station"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`
+      : `[out:json][timeout:8];(way["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});relation["building"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service|road)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["landuse"="military"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS});way["aeroway"~"^(aerodrome|runway|apron|terminal)$"](around:${BUILDING_SCAN_RADIUS_M},${latS},${lngS}););out body geom;`;
 
     const res = await fetchFromOverpass(query);
     if (res && Array.isArray(res.elements)) {
