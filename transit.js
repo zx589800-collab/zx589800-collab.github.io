@@ -110,6 +110,7 @@ function checkTransitGuards(st, now, mode) {
     return "大眾交通系統僅供 PC 虛擬街道模式使用（手機請透過真實 GPS 移動）！";
   }
   if (now < (st.deadUntil || 0)) return "陣亡倒數中無法搭乘交通工具！";
+  if (st.pcInsideBuilding) return "建築室內無法呼叫計程車或大眾交通，請先走出戶外道路！";
   if (st.swimming || st.underwater) return "水中無法呼叫計程車或搭乘大眾交通！請先游回岸邊";
   if (!st.devTestMode && (now - Number(st.lastCombatAt || 0) < 12000)) {
     const remSec = Math.max(1, Math.ceil((12000 - (now - Number(st.lastCombatAt || 0))) / 1000));
