@@ -349,7 +349,7 @@ export const state = {
 
   quickThrowables: { flash: 2, smoke: 2, frag: 2 },
   quickSupplies: createDefaultQuickSupplies(),
-  shieldOn: true, forcedShieldUntil: 0, shieldLockUntil: 0, deadUntil: 0,
+  shieldOn: true, forcedShieldUntil: 0, shieldLockUntil: 0, shieldUnlockFireGuardUntil: 0, deadUntil: 0,
   lastCombatAt: 0, quickBattleCdUntil: Number(readLs("ar_quick_battle_cd_v12", "0")) || 0,
   manualRevivePending: false, reviveSyringeCdUntil: 0,
   coverSystemEnabled: readLs(COVER_DETECT_KEY, "1") !== "0",
