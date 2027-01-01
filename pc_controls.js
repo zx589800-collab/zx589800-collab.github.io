@@ -897,7 +897,7 @@ function isUiOverlayBlocked() {
 function isInteractiveClickTarget(target) {
   if (!target || typeof target.closest !== "function") return false;
   return Boolean(target.closest(
-    "button, a, input, textarea, select, label, .modal, .modal-backdrop, .map-overlay, .hud-top, .hud-bottom, .context-dock, .mission-tracker, .death-overlay, .ad-overlay, .tut-box, .pc-wheel-overlay, .pc-hud-strip, .radar-wrap"
+    "button, a, input, textarea, select, label, .modal, .modal-backdrop, .map-overlay, .hud-top, .hud-bottom, .context-dock, .mission-tracker, .death-overlay, .ad-overlay, .tut-box, .pc-wheel-overlay, .pc-hud-strip, .radar-wrap, .shield-banner"
   ));
 }
 
@@ -1311,6 +1311,7 @@ export function initPcControls(injectedDeps) {
       ev.ctrlKey && (
         code === "KeyW" || code === "KeyA" || code === "KeyS" || code === "KeyD"
         || code === "KeyR" || code === "KeyF" || code === "KeyG" || code === "KeyT"
+        || code === "KeyL"
         || code === "KeyB" || code === "KeyM" || code === "KeyV" || code === "KeyC"
         || code === "KeyQ" || code === "KeyE" || code === "KeyH" || code === "KeyZ"
         || code === "Space" || code === "Tab"
@@ -1422,18 +1423,21 @@ export function initPcControls(injectedDeps) {
       ev.preventDefault();
       releasePcPointerLock();
       deps.openMapModal?.();
-    } else if (code === "KeyT") {
+    } else if (code === "KeyT" && !ev.repeat) {
       ev.preventDefault();
-      if (ev.shiftKey) {
-        if (st.swimming || st.underwater) {
-          deps.showToast?.("水中無法呼叫計程車或載具", 1800);
-          return;
-        }
-        releasePcPointerLock();
-        deps.openTransitModal?.("taxi");
-      } else {
-        deps.toggleFlashlight?.();
+      if (st.swimming || st.underwater) {
+        deps.showToast?.("水中無法呼叫計程車或交通工具", 1800);
+        return;
       }
+      if (st.inDungeon || st.guildWarActive || st.inCustomRoom) {
+        deps.showToast?.("副本或對戰進行中無法呼叫交通工具", 1800);
+        return;
+      }
+      releasePcPointerLock();
+      deps.openTransitModal?.("taxi");
+    } else if (code === "KeyL" && !ev.repeat) {
+      ev.preventDefault();
+      deps.toggleFlashlight?.();
     } else if (code === "KeyG") {
       ev.preventDefault();
       releasePcPointerLock();
@@ -1561,11 +1565,22 @@ export function initPcControls(injectedDeps) {
           lastMouseY = ev.clientY;
         }
         if (st.pcSeatSwap) return;
+        if (st.shieldOn) {
+          st.firing = false;
+          st.pcCoaxFiring = false;
+          deps.quickDisableAutoShield?.("lmb");
+          return;
+        }
         st.firing = true;
         deps.fireShot?.();
       } else if (ev.button === 2) {
         ev.preventDefault();
         if (st.pcVehicleKind) {
+          if (st.shieldOn) {
+            st.pcCoaxFiring = false;
+            deps.showToast?.("自動保護啟動中（無法開火・左鍵快速解除）", 1400);
+            return;
+          }
           // §2.3.1 雙火控：有同軸機槍之載具（坦克／步戰車／裝甲車）右鍵獨立擊發同軸機槍（可與左鍵齊射）；無同軸機槍者右鍵不開火
           const coax = getPcVehicleCoaxWeapon(st.pcVehicleKind, Number(st.pcVehicleSeat || 1));
           if (coax && !st.pcSeatSwap) {
