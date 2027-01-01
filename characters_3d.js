@@ -1932,9 +1932,17 @@ function animateCharacterRig(rig, item, now) {
     rig.rightShin.rotation.set(-rKnee, 0, 0);
   }
 
+  const rawLean = Number(item?.raw?.leanBlend ?? item?.raw?.lean ?? 0);
+  const clampedLean = Math.max(-1, Math.min(1, Number.isFinite(rawLean) ? rawLean : 0));
+  rig.curLean = Number.isFinite(rig.curLean)
+    ? rig.curLean + (clampedLean - rig.curLean) * 0.22
+    : clampedLean;
+  const peekRollZ = -rig.curLean * 0.30; // ~17° 左右側身探頭傾角
+  rig.torso.position.x = rig.curLean * 0.22;
+
   const totalLeanX = leanX + rocketLean + crouchLean;
-  rig.torso.rotation.set(totalLeanX, baseBladeY + Math.sin(phase) * (legAmp * 0.14), 0);
-  rig.head.rotation.set(-totalLeanX * 0.72, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : -baseBladeY, 0);
+  rig.torso.rotation.set(totalLeanX, baseBladeY + Math.sin(phase) * (legAmp * 0.14), peekRollZ);
+  rig.head.rotation.set(-totalLeanX * 0.72, item.category === "npc" ? Math.sin(tSec * 1.1) * 0.22 : -baseBladeY, -peekRollZ * 0.35);
 
   if (item.category === "npc") {
     rig.leftArm.rotation.set(-lSwing * 0.75, 0, -0.08);
