@@ -17,7 +17,7 @@ import {
 } from "./parks_data.js?v=12.0";
 import {
   DUNGEON_DROP_POOL, DIFFICULTY_TIER_RANGES,
-  createMobFromArchetype, buildWaveMobsCore,
+  createMobFromArchetype, buildWaveMobsCore, buildMilitaryReinforceMobs,
   buildBossSummonMobs, rescaleMobsForTeamCount, recordMobAggro,
   selectMobTarget, stepMedicHeal, stepMobMovement, stepSpecialMobBehaviors,
   serializeMobs, deserializeMobs, rollRandomDropItems,
@@ -49,9 +49,18 @@ import {
   openNPCDialog, closeNPCDialog, triggerContextAction, clearV9Scene,
 } from "./road_events.js?v=12.0";
 
+export function canSpawnVehicleInDungeon(st) {
+  if (!st || !st.inDungeon) return { ok: true, reason: "" };
+  if (st.devTestMode) return { ok: true, reason: "" };
+  if (st.dungeonVehicleUsed) {
+    return { ok: false, reason: "副本規則：單次副本僅允許攜入 1 輛載具，損毀或棄車後不得再次呼叫補充" };
+  }
+  return { ok: true, reason: "" };
+}
+
 export {
   isPointInPolygon, getDistanceToLargeParkBoundary,
-  DUNGEON_DROP_POOL, buildBossSummonMobs, rescaleMobsForTeamCount,
+  DUNGEON_DROP_POOL, buildBossSummonMobs, buildMilitaryReinforceMobs, rescaleMobsForTeamCount,
   recordMobAggro, selectMobTarget, stepMedicHeal, stepMobMovement,
   serializeMobs, deserializeMobs, rollRandomDropItems,
   FIXED_NEST_UNLOCK_KILLS, RANDOM_ZOMBIE_RADIUS_M, RANDOM_ZOMBIE_CLEAR_GOAL,
