@@ -316,8 +316,7 @@ function getOrBakeRadarBgCache(lat, lng, R, compact, dpr = 1) {
   }
   bctx.restore();
 
-  // 2) 北向固定繪製半徑內 OSM 建築多邊形，並預先快取樓層標籤座標（轉向時零重複投影）
-  const labels = [];
+  // 2) 北向固定繪製半徑內 OSM 建築輪廓（§1.4 移除密密麻麻 ~2F 樓層文字，保持乾淨零卡頓）
   if (bLen > 0) {
     const mPerDegLat = 111320;
     const mPerDegLng = 111320 * Math.cos(latRad);
@@ -332,7 +331,6 @@ function getOrBakeRadarBgCache(lat, lng, R, compact, dpr = 1) {
       if (!b || !Array.isArray(b.polygon) || b.polygon.length < 3) continue;
       if (Math.abs(b.centerLat - lat) > maxDegLat || Math.abs(b.centerLng - lng) > maxDegLng) continue;
 
-      const hasFloor = Boolean(b.floorLabel);
       bctx.beginPath();
       for (let j = 0; j < b.polygon.length; j++) {
         const pt = b.polygon[j];
@@ -342,19 +340,11 @@ function getOrBakeRadarBgCache(lat, lng, R, compact, dpr = 1) {
         else bctx.lineTo(x, y);
       }
       bctx.closePath();
-      bctx.fillStyle = hasFloor ? "rgba(14, 165, 233, 0.24)" : "rgba(51, 65, 85, 0.22)";
+      bctx.fillStyle = "rgba(51, 65, 85, 0.24)";
       bctx.fill();
-      bctx.strokeStyle = hasFloor ? "rgba(56, 189, 248, 0.85)" : "rgba(100, 116, 139, 0.62)";
-      bctx.lineWidth = hasFloor ? (compact ? 0.85 : 1.1) : (compact ? 0.65 : 0.8);
+      bctx.strokeStyle = "rgba(100, 116, 139, 0.68)";
+      bctx.lineWidth = compact ? 0.65 : 0.85;
       bctx.stroke();
-
-      if (!compact && hasFloor) {
-        const wx = (b.centerLng - lng) * mPerDegLng * pxPerM;
-        const wy = -(b.centerLat - lat) * mPerDegLat * pxPerM;
-        if (wx * wx + wy * wy <= (R - 6) * (R - 6)) {
-          labels.push({ wx, wy, label: b.floorLabel, est: Boolean(b.levelsEstimated) });
-        }
-      }
     }
     bctx.restore();
   }
@@ -364,11 +354,11 @@ function getOrBakeRadarBgCache(lat, lng, R, compact, dpr = 1) {
   cache.tileRev = radarTileRev;
   cache.bLen = bLen;
   cache.bFirst = bFirst;
-  cache.labels = labels;
+  cache.labels = [];
   return cache;
 }
 
-// ── 單次 GPU 貼圖繪製旋轉底圖與水平正立樓層標記（轉向零卡頓） ──
+// ── 單次 GPU 貼圖繪製旋轉底圖（無 ~2F 雜亂文字，轉向零卡頓） ──
 function drawRadarCachedMapAndBuildings(ctx, lat, lng, heading, cx, cy, R, compact, dpr = 1) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
   const cache = getOrBakeRadarBgCache(lat, lng, R, compact, dpr);
@@ -385,40 +375,167 @@ function drawRadarCachedMapAndBuildings(ctx, lat, lng, heading, cx, cy, R, compa
   ctx.rotate(theta);
   ctx.drawImage(cache.canvas, -cache.half, -cache.half, cache.size, cache.size);
   ctx.restore();
+  ctx.restore();
+}
 
-  if (!compact && cache.labels.length > 0) {
-    const cosT = Math.cos(theta);
-    const sinT = Math.sin(theta);
-    const placed = [];
-    const labelPx = R >= 80 ? 9.5 : 7.5;
-    const minSq = R >= 80 ? 320 : 225;
-    ctx.font = `bold ${labelPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.lineWidth = R >= 80 ? 2.6 : 2.2;
-    ctx.strokeStyle = "rgba(7, 11, 18, 0.92)";
+// ── §1.4 室內 2D 向量建築平面圖模式（自動隱藏街道圖磚，顯示外牆／隔間／門洞／樓梯與樓層標籤） ──
+function drawIndoorVectorFloorplanRadar(ctx, state, cx, cy, R, compact) {
+  const floorNum = Math.round(Number(state?.floor ?? 1));
+  const floorText = floorNum < 0 ? `B${Math.abs(floorNum)}` : `${Math.max(1, floorNum)}F`;
+  const heading = Number(state?.heading || 0);
+  const theta = -toRad(heading);
+  const indoorRangeM = 28;
+  const pxPerM = R / indoorRangeM;
 
-    for (let i = 0; i < cache.labels.length; i++) {
-      const lb = cache.labels[i];
-      const rx = cx + lb.wx * cosT - lb.wy * sinT;
-      const ry = cy + lb.wx * sinT + lb.wy * cosT;
-      let overlap = false;
-      for (let k = 0; k < placed.length; k++) {
-        const dx = rx - placed[k].x;
-        const dy = ry - placed[k].y;
-        if (dx * dx + dy * dy < minSq) {
-          overlap = true;
-          break;
-        }
-      }
-      if (overlap) continue;
-      placed.push({ x: rx, y: ry });
-      ctx.strokeText(lb.label, rx, ry);
-      ctx.fillStyle = lb.est ? "#fde68a" : "#bae6fd";
-      ctx.fillText(lb.label, rx, ry);
-    }
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.clip();
+
+  // 深藍建築平面圖底色與 5m 格線
+  ctx.fillStyle = "#08121e";
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(theta);
+
+  const gridStep = 5 * pxPerM;
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.14)";
+  ctx.lineWidth = 0.75;
+  for (let gx = -R; gx <= R; gx += gridStep) {
+    ctx.beginPath(); ctx.moveTo(gx, -R); ctx.lineTo(gx, R); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-R, gx); ctx.lineTo(R, gx); ctx.stroke();
   }
 
+  // 取得玩家當前所在或最近的 OSM 建物輪廓，若無則建立標準 22m × 18m 室內空間輪廓
+  let localPoly = null;
+  if (Number.isFinite(state.lat) && Number.isFinite(state.lng)) {
+    const bldgs = getCachedBuildings();
+    const cosLat = Math.max(0.25, Math.cos(toRad(state.lat)));
+    let best = null;
+    let bestD = 38;
+    for (let i = 0; i < bldgs.length; i++) {
+      const b = bldgs[i];
+      if (!b || b.isElevatedPart || b.isOpenCanopy || !Array.isArray(b.polygon) || b.polygon.length < 3) continue;
+      const d = distMeters(state.lat, state.lng, b.centerLat, b.centerLng);
+      if (d < bestD) { bestD = d; best = b; }
+    }
+    if (best) {
+      localPoly = best.polygon.map((pt) => [
+        (pt[1] - state.lng) * 111320 * cosLat * pxPerM,
+        -(pt[0] - state.lat) * 111320 * pxPerM,
+      ]);
+    }
+  }
+  if (!localPoly) {
+    const hw = 11 * pxPerM;
+    const hd = 9 * pxPerM;
+    localPoly = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
+  }
+
+  // 1) 外牆實線與地板底色
+  ctx.beginPath();
+  for (let i = 0; i < localPoly.length; i++) {
+    if (i === 0) ctx.moveTo(localPoly[i][0], localPoly[i][1]);
+    else ctx.lineTo(localPoly[i][0], localPoly[i][1]);
+  }
+  ctx.closePath();
+  ctx.fillStyle = "rgba(15, 32, 52, 0.88)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(148, 210, 255, 0.92)";
+  ctx.lineWidth = compact ? 1.8 : 2.4;
+  ctx.stroke();
+
+  // 2) 樓層內部隔間牆、走廊與掩體（依樓層做穩定微調）
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < localPoly.length; i++) {
+    if (localPoly[i][0] < minX) minX = localPoly[i][0];
+    if (localPoly[i][0] > maxX) maxX = localPoly[i][0];
+    if (localPoly[i][1] < minY) minY = localPoly[i][1];
+    if (localPoly[i][1] > maxY) maxY = localPoly[i][1];
+  }
+  const midX = (minX + maxX) * 0.5;
+  const midY = (minY + maxY) * 0.5;
+  const spanX = Math.max(12, maxX - minX);
+  const spanY = Math.max(12, maxY - minY);
+  const doorGap = Math.max(5, 2.2 * pxPerM);
+
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = "rgba(100, 176, 224, 0.72)";
+  ctx.lineWidth = compact ? 1.1 : 1.5;
+  // 水平隔間牆（預留門洞缺口）
+  ctx.beginPath();
+  ctx.moveTo(minX, midY); ctx.lineTo(midX - doorGap, midY);
+  ctx.moveTo(midX + doorGap, midY); ctx.lineTo(maxX, midY);
+  // 垂直隔間牆（依樓層偏移位置，預留走廊門洞）
+  const splitOff = ((floorNum % 2 === 0) ? 0.14 : -0.14) * spanX;
+  ctx.moveTo(midX + splitOff, minY); ctx.lineTo(midX + splitOff, midY - doorGap);
+  ctx.moveTo(midX - splitOff, midY + doorGap); ctx.lineTo(midX - splitOff, maxY);
+  ctx.stroke();
+
+  // 室內掩體柱／桌體標示
+  ctx.fillStyle = "rgba(56, 189, 248, 0.25)";
+  const boxS = Math.max(3, 1.4 * pxPerM);
+  ctx.fillRect(midX - spanX * 0.24 - boxS * 0.5, midY - spanY * 0.22 - boxS * 0.5, boxS, boxS);
+  ctx.fillRect(midX + spanX * 0.22 - boxS * 0.5, midY + spanY * 0.22 - boxS * 0.5, boxS, boxS);
+
+  // 樓梯間圖示（階梯條紋）
+  const stX = maxX - spanX * 0.18;
+  const stY = minY + spanY * 0.18;
+  const stW = Math.max(6, 2.4 * pxPerM);
+  ctx.fillStyle = "rgba(250, 204, 21, 0.24)";
+  ctx.strokeStyle = "rgba(250, 204, 21, 0.9)";
+  ctx.lineWidth = 1;
+  ctx.fillRect(stX - stW * 0.5, stY - stW * 0.5, stW, stW);
+  ctx.strokeRect(stX - stW * 0.5, stY - stW * 0.5, stW, stW);
+  for (let s = 1; s <= 3; s++) {
+    const sy = stY - stW * 0.5 + (stW * s) / 4;
+    ctx.beginPath(); ctx.moveTo(stX - stW * 0.5, sy); ctx.lineTo(stX + stW * 0.5, sy); ctx.stroke();
+  }
+  ctx.restore();
+
+  // 3) 360° 掃描標記之真實門框／樓梯出入口 (state.aiEntryPortals)
+  const portals = Array.isArray(state?.aiEntryPortals) ? state.aiEntryPortals : [];
+  for (let i = 0; i < portals.length; i++) {
+    const pt = portals[i];
+    if (!pt || !Number.isFinite(pt.bearing)) continue;
+    const dM = clamp(Number(pt.distM || 8), 3, indoorRangeM - 3);
+    const rad = toRad(pt.bearing - 90);
+    const px = Math.cos(rad) * dM * pxPerM;
+    const py = Math.sin(rad) * dM * pxPerM;
+    const isStair = pt.type === "stairs" || pt.kind === "stairs";
+    ctx.fillStyle = isStair ? "#facc15" : "#38bdf8";
+    ctx.strokeStyle = "#08121e";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(px, py, compact ? 2.6 : 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  // 4) 雷達右上角樓層角標（如 1F / 2F）
+  if (!compact) {
+    const tagW = 28;
+    const tagH = 15;
+    const tx = cx + R * 0.42 - tagW * 0.5;
+    const ty = cy - R * 0.68 - tagH * 0.5;
+    ctx.fillStyle = "rgba(8, 18, 34, 0.88)";
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(tx, ty, tagW, tagH, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#bae6fd";
+    ctx.font = "bold 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(floorText, tx + tagW * 0.5, ty + tagH * 0.5 + 0.5);
+  }
   ctx.restore();
 }
 
@@ -428,6 +545,7 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   const inCustomRoom = Boolean(state.customRoomId);
   const hasGps = Number.isFinite(state.lat) && Number.isFinite(state.lng);
   const selfHeading = Number(state.heading) || 0;
+  const isIndoorPlan = Boolean(state.aiMode === "indoor" || state.inIndoorRoom);
 
   ctx.save();
   ctx.beginPath();
@@ -436,7 +554,9 @@ export function renderRadarToContext(ctx, cx, cy, R, state, now, rocketBlastM, d
   ctx.fill();
   ctx.restore();
 
-  if (hasGps) {
+  if (isIndoorPlan) {
+    drawIndoorVectorFloorplanRadar(ctx, state, cx, cy, R, compact);
+  } else if (hasGps) {
     drawRadarCachedMapAndBuildings(ctx, state.lat, state.lng, selfHeading, cx, cy, R, compact, dpr);
   }
 
