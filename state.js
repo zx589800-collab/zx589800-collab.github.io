@@ -319,7 +319,17 @@ export const state = {
 
   indoorMatchMode: VALID_INDOOR_MODES.has(savedIndoorMode) ? savedIndoorMode : "generic",
   accessoryScanZone: "arm",
-  clothingSig: null,
+  clothingSig: (() => {
+    try {
+      const raw = localStorage.getItem("ar_clothing_sig_v12");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && (Array.isArray(parsed.u) || Array.isArray(parsed.acc))) {
+        return parsed;
+      }
+    } catch (_) {}
+    return null;
+  })(),
 
   killTaunt: loadSavedKillTaunt(),
   lastKillerTaunt: null,
@@ -373,7 +383,8 @@ export const state = {
   launcherLockTargetId: "", launcherLockTargetName: "", launcherLockProgress: 0, launcherLockReady: false,
   guildWarState: null,
   platform: "mobile", altitudeM: 0,
-  stamina: 100, staminaExhaustedUntil: 0,
+  stamina: 100, staminaExhaustedUntil: 0, staminaFullAt: 0,
+  oxygen: 100, underwater: false,
   isCrouching: false, crouchBlend: 0,
   isJumping: false, jumpOffsetM: 0, jumpVelMps: 0, jumpLandDip: 0,
   pcCamMode: "first",
