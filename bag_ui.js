@@ -56,12 +56,13 @@ const ADR_QUOTA_ITEMS = [
 ];
 
 const AMMO_META = {
-  "9mm":  { name: "9mm 彈藥",    icon: "px:ammo_9mm",  batch: 30, step: 10, unitSell: 0.4, unitWeight: AMMO_UNIT_WEIGHT["9mm"] || 0.012 },
-  "556":  { name: "5.56mm 彈藥", icon: "px:ammo_556",  batch: 30, step: 10, unitSell: 0.5, unitWeight: AMMO_UNIT_WEIGHT["556"] || 0.015 },
-  "762":  { name: "7.62mm 彈藥", icon: "px:ammo_762",  batch: 20, step: 10, unitSell: 0.8, unitWeight: AMMO_UNIT_WEIGHT["762"] || 0.022 },
-  "12g":  { name: "12G 霰彈",    icon: "px:ammo_12g",  batch: 12, step: 6,  unitSell: 1.5, unitWeight: AMMO_UNIT_WEIGHT["12g"] || 0.045 },
-  "338":  { name: ".338 狙擊彈", icon: "px:ammo_338",  batch: 10, step: 5,  unitSell: 2.5, unitWeight: AMMO_UNIT_WEIGHT["338"] || 0.040 },
-  "40mm": { name: "40mm 榴彈",   icon: "px:ammo_40mm", batch: 1,  step: 1,  unitSell: 25,  unitWeight: AMMO_UNIT_WEIGHT["40mm"] || 0.25 },
+  "9mm":        { name: "9mm 彈藥",    icon: "px:ammo_9mm",  batch: 30, step: 10, unitSell: 0.4, unitWeight: AMMO_UNIT_WEIGHT["9mm"] || 0.012 },
+  "556":        { name: "5.56mm 彈藥", icon: "px:ammo_556",  batch: 30, step: 10, unitSell: 0.5, unitWeight: AMMO_UNIT_WEIGHT["556"] || 0.015 },
+  "762":        { name: "7.62mm 彈藥", icon: "px:ammo_762",  batch: 20, step: 10, unitSell: 0.8, unitWeight: AMMO_UNIT_WEIGHT["762"] || 0.022 },
+  "12g":        { name: "12G 霰彈",    icon: "px:ammo_12g",  batch: 12, step: 6,  unitSell: 1.5, unitWeight: AMMO_UNIT_WEIGHT["12g"] || 0.045 },
+  "338":        { name: ".338 狙擊彈", icon: "px:ammo_338",  batch: 10, step: 5,  unitSell: 2.5, unitWeight: AMMO_UNIT_WEIGHT["338"] || 0.040 },
+  "40mm":       { name: "40mm 榴彈",   icon: "px:ammo_40mm", batch: 1,  step: 1,  unitSell: 25,  unitWeight: AMMO_UNIT_WEIGHT["40mm"] || 0.25 },
+  autocannon:   { name: "車載機砲彈",  icon: "px:ammo_40mm", batch: 30, step: 15, unitSell: 1.5, unitWeight: AMMO_UNIT_WEIGHT.autocannon || 0.055 },
 };
 
 const INV_NAMES = {
