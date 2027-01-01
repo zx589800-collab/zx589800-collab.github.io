@@ -161,7 +161,9 @@ function computeWorldCameraOffsets(state, now = Date.now(), baseZoom = 1) {
     const jOff = Math.max(0, Number(state.jumpOffsetM || 0));
     const lDip = clamp(Number(state.jumpLandDip || 0), 0, 1);
     const leanB = clamp(Number(state.leanBlend || 0), -1, 1);
-    camOffsetY += jOff - cr * 0.62 - lDip * 0.16;
+    const swimBob = (state.swimming && !state.underwater) ? Math.sin(now * 0.0042) * 0.035 : 0;
+    const swimEyeDrop = (state.swimming || state.underwater) ? -1.05 + swimBob : 0;
+    camOffsetY += jOff - cr * 0.62 - lDip * 0.16 + swimEyeDrop;
 
     if (Math.abs(leanB) > 0.01) {
       const sideM = Math.abs(leanB) * 0.50;
@@ -3078,23 +3080,7 @@ export function renderArFrame({
           statusY -= 28;
         }
 
-        // 3) 水下氧氣條 O2（純透明無框，低於 25% 閃紅）
-        const o2 = clamp(Number(state.oxygen ?? 100), 0, 100);
-        if (state.underwater || o2 < 99.5) {
-          const bw = 160;
-          const lowO2 = o2 < 25;
-          const barCol = lowO2 ? (Math.sin(now * 0.016) > 0 ? "#ef4444" : "#fca5a5") : "#38bdf8";
-          ctx.save();
-          ctx.font = "800 11.5px ui-monospace, SFMono-Regular, monospace";
-          ctx.textAlign = "center";
-          drawOutlinedText(ctx, `O2 ${Math.round(o2)}%`, cxMid, statusY - 10, barCol, "rgba(0,0,0,0.85)", 2.8);
-          ctx.fillStyle = "rgba(15, 23, 42, 0.35)";
-          ctx.fillRect(cxMid - bw * 0.5, statusY, bw, 4);
-          ctx.fillStyle = barCol;
-          ctx.fillRect(cxMid - bw * 0.5, statusY, bw * (o2 / 100), 4);
-          ctx.restore();
-          statusY -= 28;
-        }
+        // 3) 水下氧氣條已統一由 DOM #hud-oxygen-row 呈現（避免與 Canvas 重複堆疊）
 
         // 4) 腿部骨折狀態指示（純透明浮空紅骨標示＋剩餘秒數，無邊框無底色）
         if (now < (state.fractureUntil || 0)) {

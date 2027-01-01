@@ -116,7 +116,11 @@ let cachedNightBulbMat = null;
 let cachedLampGlowMat = null;
 let cachedWaterShaderDay = null;
 let cachedWaterShaderNight = null;
+const WATER_SURFACE_Y = 0.068;
 const waterUniformTime = { value: 0 };
+const waterUniformFogColor = { value: new THREE.Color(0x94bddc) };
+const waterUniformFogDensity = { value: 0.0024 };
+const waterUniformUnderwater = { value: 0.0 };
 
 // ── 全球五大區域風格包（依 geo_region.js 與經緯度自動切換）──
 export function resolveRegionalStylePack(lat, lng, countryCode = "") {
@@ -735,26 +739,32 @@ function getLampGlowMaterial() {
   return cachedLampGlowMat;
 }
 
-// §1.2 低耗能動態波紋＋菲涅爾天空色反射水面著色器（無實時平面反射 RenderTarget，GTX 1050 穩跑 60 FPS）
+// §1.2 低耗能動態雙層波紋＋菲涅爾天空色反射＋霧化融合水面著色器（雙面可見、GTX 1050 穩跑 60 FPS）
 function getWaterSurfaceMaterial(isNight) {
   if (isNight && cachedWaterShaderNight) return cachedWaterShaderNight;
   if (!isNight && cachedWaterShaderDay) return cachedWaterShaderDay;
-  const deepCol = isNight ? new THREE.Color(0x092234) : new THREE.Color(0x165b7d);
-  const shallowCol = isNight ? new THREE.Color(0x13425c) : new THREE.Color(0x2d8fb0);
-  const skyRefCol = isNight ? new THREE.Color(0x243b59) : new THREE.Color(0x9bd3f0);
+  const deepCol = isNight ? new THREE.Color(0x092438) : new THREE.Color(0x0f5f87);
+  const shallowCol = isNight ? new THREE.Color(0x164a66) : new THREE.Color(0x2898bd);
+  const skyRefCol = isNight ? new THREE.Color(0x27405f) : new THREE.Color(0xa9dcf7);
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: waterUniformTime,
       uDeep: { value: deepCol },
       uShallow: { value: shallowCol },
       uSky: { value: skyRefCol },
+      uFogColor: waterUniformFogColor,
+      uFogDensity: waterUniformFogDensity,
+      uUnderwater: waterUniformUnderwater,
     },
     vertexShader: `
       varying vec3 vWorldPos;
+      varying float vFogDepth;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        vec4 mvPos = viewMatrix * wp;
+        vFogDepth = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
       }
     `,
     fragmentShader: `
@@ -762,23 +772,37 @@ function getWaterSurfaceMaterial(isNight) {
       uniform vec3 uDeep;
       uniform vec3 uShallow;
       uniform vec3 uSky;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      uniform float uUnderwater;
       varying vec3 vWorldPos;
+      varying float vFogDepth;
       void main() {
-        vec2 p = vWorldPos.xz * 0.22;
-        float w1 = sin(p.x * 1.4 + uTime * 1.35 + cos(p.y * 1.1 - uTime * 0.9)) * 0.5 + 0.5;
-        float w2 = sin((p.x - p.y) * 2.1 - uTime * 1.7) * 0.5 + 0.5;
-        float ripple = (w1 * 0.6 + w2 * 0.4);
-        vec3 baseCol = mix(uDeep, uShallow, ripple * 0.72);
+        vec2 p = vWorldPos.xz * 0.28;
+        float w1 = sin(p.x * 1.45 + uTime * 1.45 + cos(p.y * 1.18 - uTime * 0.95)) * 0.5 + 0.5;
+        float w2 = sin((p.x * 0.85 - p.y * 1.15) * 2.25 - uTime * 1.85) * 0.5 + 0.5;
+        float w3 = sin((p.x + p.y * 0.7) * 3.8 + uTime * 2.4) * 0.5 + 0.5;
+        float ripple = w1 * 0.48 + w2 * 0.34 + w3 * 0.18;
+        vec3 baseCol = mix(uDeep, uShallow, ripple * 0.78);
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 3.0);
-        float sparkle = smoothstep(0.84, 0.99, ripple) * 0.16;
-        vec3 col = mix(baseCol, uSky, clamp(fresnel * 0.55 + sparkle, 0.0, 0.75));
-        gl_FragColor = vec4(col, 0.91);
+        float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 2.8);
+        float crestFoam = smoothstep(0.76, 0.97, ripple) * 0.26;
+        vec3 surfaceCol = mix(baseCol, uSky, clamp(fresnel * 0.58 + crestFoam, 0.0, 0.82));
+        vec3 underCol = mix(vec3(0.08, 0.42, 0.52), uSky * 1.05, clamp(w3 * 0.35 + (1.0 - fresnel) * 0.55, 0.0, 0.85));
+        vec3 col = mix(surfaceCol, underCol, step(0.5, uUnderwater));
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        float alpha = mix(0.88, 0.72, step(0.5, uUnderwater));
+        gl_FragColor = vec4(col, alpha);
       }
     `,
     transparent: true,
     depthWrite: true,
-    side: THREE.FrontSide,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   if (isNight) cachedWaterShaderNight = mat;
   else cachedWaterShaderDay = mat;
@@ -1101,7 +1125,7 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
   const propDensity = Number.isFinite(preset?.propDensity) ? preset.propDensity : 1.0;
 
   const waterMat = getWaterSurfaceMaterial(isNight);
-  const bankMat = getVoxelMaterial(isNight ? 0x3b444e : 0x9c9586, { roughness: 0.92, metalness: 0.04 });
+  const bankMat = getVoxelMaterial(isNight ? 0x475569 : 0x9aa5b1, { roughness: 0.90, metalness: 0.03 });
   const hardscapeMat = getParkMaterial("path", isNight);
   const grassMat = getParkMaterial("grass", isNight);
   const colorByKind = {
@@ -1121,7 +1145,7 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
   const forestPolys = [];
   const grassPolys = [];
 
-  // 1) 渲染多邊形地景（嚴格保留 Multipolygon 內洞；水域下沉 -0.32m 附自然岸邊緩坡杜絕 Z-fighting）
+  // 1) 渲染多邊形地景（嚴格保留 Multipolygon 內洞；水域置於地表圖磚之上 WATER_SURFACE_Y 讓波紋著色器清晰可見）
   for (let i = 0; i < landuses.length && i < 120; i++) {
     const lu = landuses[i];
     if (!lu || !Array.isArray(lu.polygon) || lu.polygon.length < 3) continue;
@@ -1173,33 +1197,33 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
       let yPos = 0.042;
       if (lu.kind === "water") {
         mat = waterMat;
-        yPos = -0.32;
-        // 水體外緣岸坡防破圖邊帶
+        yPos = WATER_SURFACE_Y;
+        // 貼地低矮淺色石緣（高 0.06m、不凸出水面，徹底消除黑色水平切邊黑線）
         for (let k = 0; k < outerXZ.length; k++) {
           const p0 = outerXZ[k];
           const p1 = outerXZ[(k + 1) % outerXZ.length];
           const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
           const slen = Math.hypot(dx, dz);
-          if (slen < 1.5 || slen > 140) continue;
-          const bankGeo = new THREE.BoxGeometry(1.1, 0.36, slen + 0.2);
+          if (slen < 2.2 || slen > 110) continue;
+          const bankGeo = new THREE.BoxGeometry(0.55, 0.06, slen + 0.12);
           bankGeo._pcOwned = true;
           const bMesh = new THREE.Mesh(bankGeo, bankMat);
-          bMesh.position.set((p0[0] + p1[0]) * 0.5, -0.16, (p0[1] + p1[1]) * 0.5);
+          bMesh.position.set((p0[0] + p1[0]) * 0.5, 0.032, (p0[1] + p1[1]) * 0.5);
           bMesh.rotation.y = Math.atan2(dx, dz);
           landuseLayerGroup.add(bMesh);
         }
       } else if (lu.kind === "hardscape") {
         mat = hardscapeMat;
-        yPos = 0.058;
+        yPos = 0.054;
       } else if (lu.kind === "grass") {
         mat = grassMat;
-        yPos = 0.048;
+        yPos = 0.046;
       } else if (lu.kind === "athletic_track") {
         mat = getVoxelMaterial(colorByKind.athletic_track, { roughness: 0.90, metalness: 0.02 });
-        yPos = 0.064;
+        yPos = 0.060;
       } else if (lu.kind === "pitch") {
         mat = getVoxelMaterial(colorByKind.pitch, { roughness: 0.90, metalness: 0.02 });
-        yPos = 0.068;
+        yPos = 0.064;
       } else {
         mat = getVoxelMaterial(colorByKind[lu.kind] || colorByKind.grass, { roughness: 0.92, metalness: 0.02 });
         yPos = lu.kind === "sand" ? 0.036 : 0.042;
@@ -1207,12 +1231,16 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.y = yPos;
-      if (lu.kind !== "water") mesh.receiveShadow = useShadows;
+      if (lu.kind === "water") {
+        mesh.renderOrder = 1;
+      } else {
+        mesh.receiveShadow = useShadows;
+      }
       landuseLayerGroup.add(mesh);
     } catch (_) {}
   }
 
-  // 2) 渲染線段水道（河川、運河、溪流）：河床水面下沉 -0.32m 並附兩岸護岸斜坡
+  // 2) 渲染線段水道（河川、運河、溪流）：水面置於地表圖磚之上 WATER_SURFACE_Y 並附貼地淺色石岸
   for (let i = 0; i < waterways.length && i < 65; i++) {
     const ww = waterways[i];
     if (!ww || !Array.isArray(ww.points) || ww.points.length < 2) continue;
@@ -1238,17 +1266,18 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
       wGeo.rotateX(-Math.PI * 0.5);
       wGeo._pcOwned = true;
       const wMesh = new THREE.Mesh(wGeo, waterMat);
-      wMesh.position.set(midX, -0.32, midZ);
+      wMesh.position.set(midX, WATER_SURFACE_Y, midZ);
       wMesh.rotation.y = yaw;
+      wMesh.renderOrder = 1;
       landuseLayerGroup.add(wMesh);
 
-      // 兩岸混凝土／土石堤岸斜邊
+      // 兩岸貼地石砌護岸（低矮不凸出、無黑線裂縫）
       const perpX = dz / len, perpZ = -dx / len;
-      const bankGeo = new THREE.BoxGeometry(0.95, 0.38, len + 0.5);
+      const bankGeo = new THREE.BoxGeometry(0.55, 0.06, len + 0.4);
       bankGeo._pcOwned = true;
       for (const side of [-1, 1]) {
         const bMesh = new THREE.Mesh(bankGeo, bankMat);
-        bMesh.position.set(midX + perpX * (widthM * 0.5 + 0.35) * side, -0.15, midZ + perpZ * (widthM * 0.5 + 0.35) * side);
+        bMesh.position.set(midX + perpX * (widthM * 0.5 + 0.28) * side, 0.032, midZ + perpZ * (widthM * 0.5 + 0.28) * side);
         bMesh.rotation.y = yaw;
         landuseLayerGroup.add(bMesh);
       }
@@ -3496,6 +3525,64 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
 
 let lastSyncedPcActive = null;
 
+function syncPcInteriorOutdoorVisibility(state) {
+  const ib = state?.pcInsideBuilding;
+  const insideEnclosed = Boolean(ib && !ib.isRooftop);
+  const isPeeking = Boolean(insideEnclosed && state?.stance === "peek");
+
+  if (!insideEnclosed) {
+    if (bldgLayerGroup) bldgLayerGroup.visible = true;
+    if (chunkBldgLayerGroup) {
+      chunkBldgLayerGroup.visible = true;
+      for (let i = 0; i < chunkBldgLayerGroup.children.length; i++) {
+        chunkBldgLayerGroup.children[i].visible = true;
+      }
+    }
+    if (propLayerGroup) propLayerGroup.visible = true;
+    if (poiLayerGroup) poiLayerGroup.visible = true;
+    if (heroLandmarkGroup) heroLandmarkGroup.visible = true;
+    return;
+  }
+
+  if (!isPeeking) {
+    // 室內一般探索：完全隱藏室外建築與街景圖層，徹底杜絕他棟或本棟外牆輪廓滲入室內
+    if (bldgLayerGroup) bldgLayerGroup.visible = false;
+    if (chunkBldgLayerGroup) chunkBldgLayerGroup.visible = false;
+    if (propLayerGroup) propLayerGroup.visible = false;
+    if (poiLayerGroup) poiLayerGroup.visible = false;
+    if (heroLandmarkGroup) heroLandmarkGroup.visible = false;
+    return;
+  }
+
+  // 窗邊探頭模式：保留遠處街道與天際線，僅隱藏本棟所屬鄰近區塊外牆避免擋住窗景
+  if (bldgLayerGroup) bldgLayerGroup.visible = false;
+  if (propLayerGroup) propLayerGroup.visible = true;
+  if (poiLayerGroup) poiLayerGroup.visible = false;
+  if (heroLandmarkGroup) heroLandmarkGroup.visible = true;
+  if (chunkBldgLayerGroup) {
+    chunkBldgLayerGroup.visible = true;
+    const hideRadiusM = Math.max(85, Math.max(Number(ib.halfW || 8), Number(ib.halfD || 8)) + 78);
+    const hasOrigin = Number.isFinite(originLat) && Number.isFinite(originLng)
+      && Number.isFinite(ib.centerLat) && Number.isFinite(ib.centerLng);
+    const ibLoc = hasOrigin ? latLngToLocalXZ(ib.centerLat, ib.centerLng, originLat, originLng) : null;
+    for (let i = 0; i < chunkBldgLayerGroup.children.length; i++) {
+      const ch = chunkBldgLayerGroup.children[i];
+      if (!ch) continue;
+      if (ch.userData?.chunkKey === "roof_props" || ch.userData?.chunkKey === "canopy_pillars") {
+        ch.visible = false;
+        continue;
+      }
+      if (!ibLoc) {
+        ch.visible = false;
+        continue;
+      }
+      const cx = (ch.userData?.centerX || 0) + ch.position.x;
+      const cz = (ch.userData?.centerZ || 0) + ch.position.z;
+      ch.visible = Math.hypot(cx - ibLoc.x, cz - ibLoc.z) > hideRadiusM;
+    }
+  }
+}
+
 export function forceRebuildPcWorld3D() {
   pendingAsyncRebuild = true;
   lastBuildSig = "";
@@ -3513,16 +3600,31 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   }
   applyWeatherToScene3D(pcActive, dt);
 
-  // §2.10.2 水下青綠迷霧覆寫（能見度約 18~28m）
-  if (pcActive && state?.underwater) {
-    const sc = getScene3D();
-    if (sc?.worldScene) {
+  // §2.10.2 水下青綠迷霧覆寫（相機低於水面時啟動深藍綠水下霧，浮出即由 applyWeatherToScene3D 自動還原）
+  const isCamUnderwater = Boolean(
+    pcActive && (state?.underwater || (state?.swimming && Number(state.altitudeM || 0) < -0.45))
+  );
+  const sc = getScene3D();
+  if (sc?.worldScene) {
+    if (isCamUnderwater) {
       if (!sc.worldScene._uwFog) {
-        sc.worldScene._uwFog = new THREE.FogExp2(0x0b4c5f, 0.056);
+        sc.worldScene._uwFog = new THREE.FogExp2(0x0a4d60, 0.062);
       }
       sc.worldScene.fog = sc.worldScene._uwFog;
-      if (!sc.worldScene._uwBg) sc.worldScene._uwBg = new THREE.Color(0x073444);
+      if (!sc.worldScene._uwBg) sc.worldScene._uwBg = new THREE.Color(0x073848);
       sc.worldScene.background = sc.worldScene._uwBg;
+      waterUniformUnderwater.value = 1.0;
+      waterUniformFogColor.value.setHex(0x0a4d60);
+      waterUniformFogDensity.value = 0.062;
+    } else {
+      waterUniformUnderwater.value = 0.0;
+      if (sc.worldScene.fog?.color) {
+        waterUniformFogColor.value.copy(sc.worldScene.fog.color);
+        waterUniformFogDensity.value = Number.isFinite(sc.worldScene.fog.density) ? sc.worldScene.fog.density : 0.0024;
+      } else {
+        waterUniformFogColor.value.setHex(0x94bddc);
+        waterUniformFogDensity.value = 0.0024;
+      }
     }
   }
 
@@ -3588,6 +3690,8 @@ export function syncPcVirtualWorld3D(state, now, dt) {
     runLayer("landmarkSigns", () => rebuildLandmarkSigns3D());
     runLayer("heroLandmarks", () => syncHeroLandmarksRegistry3D(lat, lng, originLat, originLng));
   }
+
+  syncPcInteriorOutdoorVisibility(state);
 
   const wp = geoToWorldPos(lat, lng, originLat, originLng, 0, 0);
   pcWorldRoot.position.set(wp.x, -EYE_HEIGHT_M, wp.z);
