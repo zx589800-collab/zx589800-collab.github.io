@@ -20,6 +20,7 @@ import {
   getCachedFootways, getCachedWaterways,
   getCachedLanduses, getCachedLandmarkPois, refreshNearbyBuildings,
   subscribeBuildingsUpdated, getBuildingLoadMeta, postWorldWorkerTask,
+  resolveBuildingFloorBounds,
 } from "./buildings.js?v=12.0";
 import { getCurrentWeatherState, applyWeatherToScene3D } from "./weather_sky.js?v=12.0";
 import { isPointInPolygon } from "./parks_data.js?v=12.0";
@@ -79,6 +80,26 @@ let activeParksMeta = [];
 let activeBridgeDecks = []; // [{ x1, z1, x2, z2, halfW, elevM, rampLenM, refLat, refLng, cosLat }]
 let activeWaterBodies = []; // [{ kind, subKind, minLat, maxLat, minLng, maxLng, ring, holes }]
 let activeWaterwaySegs = []; // [{ lat1, lng1, lat2, lng2, halfW, kind }]
+
+// §2.6 戰術破壞與樹木摧毀狀態池（防 ReferenceError 中斷首幀 3D 建置管線）
+let destructibleTrees = [];
+let destructibleLamps = [];
+const fallingTreesPool = [];
+const destroyedPropKeys = new Set();
+let activeTreeMeshes = null;
+let activePalmMeshes = null;
+let activeLampMeshes = null;
+const ZERO_MAT4 = new THREE.Matrix4().makeScale(0, 0, 0);
+let sharedStumpGeo = null;
+let sharedFallTrunkGeo = null;
+let sharedFallLeafGeo = null;
+
+function finalizeInstancedMesh(inst) {
+  if (!inst) return inst;
+  if (inst.instanceMatrix) inst.instanceMatrix.needsUpdate = true;
+  inst.frustumCulled = false;
+  return inst;
+}
 
 // ==========================================================
 // 1. 共用快取貼圖與材質池（杜絕每次重建重複 new Material / Texture.clone 造成 WebGL 爆記憶體）
@@ -1334,7 +1355,7 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
         dummy.updateMatrix();
         instT.setMatrixAt(idx, dummy.matrix);
       });
-      landuseLayerGroup.add(instT);
+      landuseLayerGroup.add(finalizeInstancedMesh(instT));
 
       if (broadList.length > 0) {
         const instB = new THREE.InstancedMesh(broadGeo, bMat, broadList.length);
@@ -1345,7 +1366,7 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
           dummy.updateMatrix();
           instB.setMatrixAt(idx, dummy.matrix);
         });
-        landuseLayerGroup.add(instB);
+        landuseLayerGroup.add(finalizeInstancedMesh(instB));
       }
       if (coneList.length > 0) {
         const instC = new THREE.InstancedMesh(coneGeo, cMat, coneList.length);
@@ -1356,7 +1377,7 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
           dummy.updateMatrix();
           instC.setMatrixAt(idx, dummy.matrix);
         });
-        landuseLayerGroup.add(instC);
+        landuseLayerGroup.add(finalizeInstancedMesh(instC));
       }
     }
 
@@ -1372,7 +1393,7 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
         dummy.updateMatrix();
         instFar.setMatrixAt(idx, dummy.matrix);
       });
-      landuseLayerGroup.add(instFar);
+      landuseLayerGroup.add(finalizeInstancedMesh(instFar));
     }
   }
 }
@@ -2302,7 +2323,7 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
       dummy.updateMatrix();
       instSl.setMatrixAt(idx, dummy.matrix);
     });
-    roadLayerGroup.add(instSl);
+    roadLayerGroup.add(finalizeInstancedMesh(instSl));
   }
 
   if (bridgePiers.length > 0) {
@@ -2317,7 +2338,7 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
       dummy.updateMatrix();
       instPier.setMatrixAt(idx, dummy.matrix);
     });
-    roadLayerGroup.add(instPier);
+    roadLayerGroup.add(finalizeInstancedMesh(instPier));
   }
 
   if (barrierPositions.length > 0) {
@@ -2337,7 +2358,7 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
       dummy.updateMatrix();
       instTop.setMatrixAt(idx, dummy.matrix);
     });
-    roadLayerGroup.add(instBase, instTop);
+    roadLayerGroup.add(finalizeInstancedMesh(instBase), finalizeInstancedMesh(instTop));
   }
 }
 
@@ -2480,8 +2501,9 @@ function buildFallbackExtrudedBuildings(refLat, refLng, isNight, preset, bldgs, 
       }
     }
 
-    const levels = clamp(Number(b.levels || (3 + Math.floor(hashSeed(minLat, minLng) * 4))), 2, 36);
-    const heightM = Number.isFinite(b.heightM) && b.heightM >= 4 ? clamp(b.heightM, 4, 150) : Math.max(6.4, levels * 3.2);
+    const bounds = resolveBuildingFloorBounds(b);
+    const levels = bounds.maxFloor;
+    const heightM = bounds.heightM;
     const archetype = classifyBuildingArchetype(b, levels);
     const styleIdx = Math.floor(hashSeed(minLat, minLng) * 6);
     const wallMat = archetype === "taiwan_default"
@@ -2508,6 +2530,11 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
   clearGroupChildren(propLayerGroup);
   buildingColliders = [];
   landmarkColliders = [];
+  destructibleTrees = [];
+  destructibleLamps = [];
+  activeTreeMeshes = null;
+  activePalmMeshes = null;
+  activeLampMeshes = null;
 
   const effPreset = preset || getPcQualityPreset();
   const useShadows = Boolean(effPreset?.shadows);
@@ -2589,10 +2616,11 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
     const cLat = (minLat + maxLat) * 0.5;
     const cLng = (minLng + maxLng) * 0.5;
     const isCanopy = Boolean(b.isOpenCanopy);
-    const levels = clamp(Number(b.levels || (3 + Math.floor(hashSeed(minLat, minLng) * 4))), 2, 36);
+    const bounds = isCanopy ? null : resolveBuildingFloorBounds(b);
+    const levels = isCanopy ? 1 : bounds.maxFloor;
     const heightM = isCanopy
       ? Math.max(3.4, Number(b.heightM || 3.8))
-      : (Number.isFinite(b.heightM) && b.heightM >= 4 ? clamp(b.heightM, 4, 150) : Math.max(6.4, levels * 3.2));
+      : bounds.heightM;
     const holes = Array.isArray(b.holes) ? b.holes : [];
     if (!isCanopy) {
       buildingColliders.push({ minLat, maxLat, minLng, maxLng, cLat, cLng, ring, holes, topM: heightM });
@@ -2766,7 +2794,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
             instDummy.updateMatrix();
             instP.setMatrixAt(idx, instDummy.matrix);
           });
-          rpGrp.add(instP);
+          rpGrp.add(finalizeInstancedMesh(instP));
         }
         if (tankList.length > 0) {
           const tGeo = new THREE.CylinderGeometry(0.62, 0.62, 1.5, 8); tGeo._pcOwned = true;
@@ -2780,7 +2808,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
             instDummy.updateMatrix();
             instT.setMatrixAt(idx, instDummy.matrix);
           });
-          rpGrp.add(instT);
+          rpGrp.add(finalizeInstancedMesh(instT));
         }
         if (hvacList.length > 0) {
           const hGeo = new THREE.BoxGeometry(1.4, 0.95, 1.1); hGeo._pcOwned = true;
@@ -2794,7 +2822,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
             instDummy.updateMatrix();
             instH.setMatrixAt(idx, instDummy.matrix);
           });
-          rpGrp.add(instH);
+          rpGrp.add(finalizeInstancedMesh(instH));
         }
         chunkBldgLayerGroup.add(rpGrp);
       }
@@ -2815,7 +2843,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
           instDummy.updateMatrix();
           instPil.setMatrixAt(idx, instDummy.matrix);
         });
-        cpGrp.add(instPil);
+        cpGrp.add(finalizeInstancedMesh(instPil));
         chunkBldgLayerGroup.add(cpGrp);
       }
     }).catch(() => {
@@ -2948,7 +2976,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
         skyDummy.updateMatrix();
         instSky.setMatrixAt(idx, skyDummy.matrix);
       });
-      bldgLayerGroup.add(instSky);
+      bldgLayerGroup.add(finalizeInstancedMesh(instSky));
     }
   }
 
@@ -3440,6 +3468,12 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
     });
     propLayerGroup.add(instRh);
   }
+  if (propLayerGroup) {
+    for (let ci = 0; ci < propLayerGroup.children.length; ci++) {
+      const ch = propLayerGroup.children[ci];
+      if (ch && ch.isInstancedMesh) finalizeInstancedMesh(ch);
+    }
+  }
 }
 
 let lastSyncedPcActive = null;
@@ -3484,7 +3518,7 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   // 低耗能更新水面波紋時間參數與倒樹動畫池
   const safeDt = Math.min(0.06, Math.max(0.004, Number(dt || 0.016)));
   waterUniformTime.value += safeDt;
-  stepFallingTrees3D(safeDt);
+  try { stepFallingTrees3D(safeDt); } catch (err) { console.warn("[PC 3D] stepFallingTrees3D:", err); }
 
   const lat = state.lat, lng = state.lng;
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
@@ -3524,14 +3558,17 @@ export function syncPcVirtualWorld3D(state, now, dt) {
     lastBuildSig = sig;
     lastNightBucket = nightBucket;
     lastWorldRebuildMs = now;
-    evictFarGpuResources(lat, lng);
-    rebuildGroundTiles(originLat, originLng, altM, nightBucket === 1);
-    rebuildLanduseTerrain3D(originLat, originLng, nightBucket === 1, preset);
-    rebuildParks3D(originLat, originLng, nightBucket === 1, preset);
-    rebuildRoads3D(originLat, originLng, nightBucket === 1, preset);
-    rebuildBuildingsAndProps(originLat, originLng, nightBucket === 1, preset);
-    rebuildLandmarkSigns3D();
-    syncHeroLandmarksRegistry3D(lat, lng, originLat, originLng);
+    const runLayer = (name, fn) => {
+      try { fn(); } catch (err) { console.warn(`[PC 3D] ${name} rebuild error:`, err); }
+    };
+    runLayer("evictFarGpuResources", () => evictFarGpuResources(lat, lng));
+    runLayer("groundTiles", () => rebuildGroundTiles(originLat, originLng, altM, nightBucket === 1));
+    runLayer("landuseTerrain", () => rebuildLanduseTerrain3D(originLat, originLng, nightBucket === 1, preset));
+    runLayer("parks", () => rebuildParks3D(originLat, originLng, nightBucket === 1, preset));
+    runLayer("roads", () => rebuildRoads3D(originLat, originLng, nightBucket === 1, preset));
+    runLayer("buildingsAndProps", () => rebuildBuildingsAndProps(originLat, originLng, nightBucket === 1, preset));
+    runLayer("landmarkSigns", () => rebuildLandmarkSigns3D());
+    runLayer("heroLandmarks", () => syncHeroLandmarksRegistry3D(lat, lng, originLat, originLng));
   }
 
   const wp = geoToWorldPos(lat, lng, originLat, originLng, 0, 0);
