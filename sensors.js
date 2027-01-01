@@ -420,6 +420,17 @@ export function startGpsWatch() {
   );
 }
 
+export function stopGpsWatch() {
+  if (gpsWatchId !== null && navigator.geolocation) {
+    try { navigator.geolocation.clearWatch(gpsWatchId); } catch (_) {}
+    gpsWatchId = null;
+  }
+  if (gpsGlideRaf) {
+    try { cancelAnimationFrame(gpsGlideRaf); } catch (_) {}
+    gpsGlideRaf = 0;
+  }
+}
+
 // ── 尋找後置廣角／超廣角鏡頭（無則回傳 null，自動退回主鏡頭） ──
 async function findRearWideDeviceId() {
   if (!navigator.mediaDevices?.enumerateDevices) return null;
@@ -737,11 +748,29 @@ function handleOrientationEvent(ev, isAbsEvent) {
   }
 }
 
+let boundAbsOrientHandler = null;
+let boundRelOrientHandler = null;
+
 function attachOrientationListeners() {
   if (orientationListenersAttached) return;
   orientationListenersAttached = true;
-  window.addEventListener("deviceorientationabsolute", (ev) => handleOrientationEvent(ev, true), true);
-  window.addEventListener("deviceorientation", (ev) => handleOrientationEvent(ev, false), true);
+  boundAbsOrientHandler = (ev) => handleOrientationEvent(ev, true);
+  boundRelOrientHandler = (ev) => handleOrientationEvent(ev, false);
+  window.addEventListener("deviceorientationabsolute", boundAbsOrientHandler, true);
+  window.addEventListener("deviceorientation", boundRelOrientHandler, true);
+}
+
+export function stopOrientationSensors() {
+  if (boundAbsOrientHandler) {
+    try { window.removeEventListener("deviceorientationabsolute", boundAbsOrientHandler, true); } catch (_) {}
+    boundAbsOrientHandler = null;
+  }
+  if (boundRelOrientHandler) {
+    try { window.removeEventListener("deviceorientation", boundRelOrientHandler, true); } catch (_) {}
+    boundRelOrientHandler = null;
+  }
+  orientationListenersAttached = false;
+  hasAbsoluteOrientation = false;
 }
 
 export function requestIosSensorPermissionsSync(fromInGameTap = false) {
