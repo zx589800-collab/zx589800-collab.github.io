@@ -33,7 +33,9 @@ import { syncVehiclesAndCrates3D } from "./vehicles_crates_3d.js?v=12.0";
 import { syncProjectilesAndWar3D, getLauncherBallisticProfile } from "./projectiles_3d.js?v=12.0";
 import { getActiveGuildWar, isGuildWarActive, getGuildWarBeacons } from "./guild_war.js?v=12.0";
 import { syncPcVirtualWorld3D, isLineOfSightBlockedByBuilding3D, isPointInsidePcBuilding3D } from "./pc_world_3d.js?v=12.0";
-import { getBuildingLoadMeta } from "./buildings.js?v=12.0";
+import { syncPcInteriors3D, getInteriorInteractHint } from "./pc_interiors_3d.js?v=12.0";
+import { syncMilitaryZones3D } from "./military_zones.js?v=12.0";
+import { getBuildingLoadMeta, getCachedLanduses } from "./buildings.js?v=12.0";
 import { drawWeatherOverlay2D } from "./weather_sky.js?v=12.0";
 import { setFirstPersonHandTheme } from "./weapons_3d.js?v=12.0";
 import {
@@ -1541,6 +1543,8 @@ export function renderArFrame({
   }
   if (scene3dReady) {
     try { syncPcVirtualWorld3D(state, now, safeDt); } catch (_) {}
+    try { syncPcInteriors3D(state); } catch (_) {}
+    try { syncMilitaryZones3D(state, now, safeDt); } catch (_) {}
     try {
       const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange && !t.raw?.isNest && !t.raw?.pcVehicleKind);
       chars3DActive = Boolean(syncCharacters3D({ state, targets: targetsFor3D, npcs: visibleNpcs, now, dt: safeDt, sizeBoost }));
@@ -2203,6 +2207,49 @@ export function renderArFrame({
           ctx.stroke();
         } else if ((!chars3DActive || !t._has3DRig) && !t.cqbCloseRange) {
           drawPlayerAvatar(ctx, t.raw, x, y, t.w, t.h, now, getEntityViewDir8(state, t.raw), t.isAlly);
+        }
+
+        // §3.2 窗戶／天台探頭反光（stance === "peek" 且距離 >= 35m）
+        if (!t.isTest && !t.isAlly && t.raw?.stance === "peek" && t.dist >= 35) {
+          const gPulse = 0.55 + 0.45 * Math.sin(now * 0.018);
+          const gx = t.sx + t.w * 0.08;
+          const gy = y + t.h * 0.22;
+          const gr = clamp(t.w * 0.24, 6, 18) * gPulse;
+          ctx.save();
+          ctx.strokeStyle = `rgba(254, 249, 195, ${0.85 * gPulse})`;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(gx - gr, gy); ctx.lineTo(gx + gr, gy);
+          ctx.moveTo(gx, gy - gr); ctx.lineTo(gx, gy + gr);
+          ctx.stroke();
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.arc(gx, gy, Math.max(2, gr * 0.25), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // §3.6 手機 AR 條件式全息樹幹掩體投影（僅在手機端看到 PC 玩家位於公園／林地內時顯示半透明青綠全息樹幹）
+        if (state.platform !== "pc" && !t.isTest && t.raw?.platform === "pc" && t.dist <= 95 && Number.isFinite(t.raw.lat) && Number.isFinite(t.raw.lng)) {
+          const lus = getCachedLanduses();
+          const inTreeArea = Array.isArray(lus) && lus.some((lu) =>
+            (lu.kind === "forest" || lu.kind === "grass")
+            && t.raw.lat >= lu.minLat && t.raw.lat <= lu.maxLat
+            && t.raw.lng >= lu.minLng && t.raw.lng <= lu.maxLng
+          );
+          if (inTreeArea) {
+            const tw = clamp(t.w * 0.34, 8, 26);
+            const th = clamp(t.h * 1.35, 34, 150);
+            const tx = x - tw * 0.55;
+            const ty = y + t.h - th;
+            ctx.save();
+            ctx.fillStyle = "rgba(45, 212, 191, 0.18)";
+            ctx.strokeStyle = "rgba(94, 234, 212, 0.52)";
+            ctx.lineWidth = 1.1;
+            ctx.fillRect(tx, ty, tw, th);
+            ctx.strokeRect(tx, ty, tw, th);
+            ctx.restore();
+          }
         }
 
         const tracerAge = t.raw.localFireTracerAt ? (now - t.raw.localFireTracerAt) : 9999;
@@ -3036,6 +3083,67 @@ export function renderArFrame({
           ctx.textAlign = "center";
           drawOutlinedText(ctx, `腿部骨折 ${fRem}s（蹲下加快痊癒／醫療針即治）`, cxMid, statusY, "#f87171", "rgba(0,0,0,0.88)", 3);
           ctx.restore();
+          statusY -= 24;
+        }
+
+        // 5) §3.4 & §3.3 防空／反裝甲飛彈鎖定警告（純透明閃紅提示）
+        if (now < (state.aaLockWarnUntil || 0)) {
+          const pulse = 0.55 + 0.45 * Math.sin(now * 0.022);
+          ctx.save();
+          ctx.globalAlpha = pulse;
+          ctx.font = "900 14.5px sans-serif";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, `防空鎖定警告：${state.aaLockSource || "防空飛彈"}`, cxMid, statusY, "#ff4d5e", "rgba(0,0,0,0.90)", 3.5);
+          ctx.restore();
+          statusY -= 24;
+        }
+
+        // 6) §3.3 全球軍事基地／軍民合用機場三段警戒（純透明無框）
+        if (state.militaryZoneName && (state.militaryAlertStage > 0 || state.militaryZoneKind === "civil_terminal")) {
+          const stg = Number(state.militaryAlertStage || 0);
+          const mCol = state.militaryZoneKind === "civil_terminal"
+            ? "#86efac"
+            : (stg >= 3 ? "#ff4d5e" : (stg === 2 ? "#fb923c" : "#fde047"));
+          const stgTxt = state.militaryZoneKind === "civil_terminal"
+            ? "安全區"
+            : (stg >= 3 ? "第 3 段全面敵對" : (stg === 2 ? "第 2 段警戒" : "第 1 段警告"));
+          ctx.save();
+          ctx.font = "800 12px sans-serif";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, `${state.militaryZoneName} · ${stgTxt}`, cxMid, statusY, mCol, "rgba(0,0,0,0.88)", 2.8);
+          ctx.restore();
+          statusY -= 22;
+        }
+
+        // 7) §3.1 建築室內樓層／探頭／手電筒／[F] 進出提示 & §3.5 搭乘隊友載具提示
+        if (state.pcPassengerDriverUid) {
+          ctx.save();
+          ctx.font = "800 12px sans-serif";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, `搭乘隊友載具 · ${state.pcPassengerSeat || 2} 號位（[F] 下車）`, cxMid, statusY, "#7dd3fc", "rgba(0,0,0,0.86)", 2.8);
+          ctx.restore();
+          statusY -= 22;
+        } else if (state.platform === "pc" && !state.pcVehicleKind) {
+          const ib = state.pcInsideBuilding;
+          if (ib) {
+            const flTxt = ib.isRooftop ? "頂樓天台" : `${ib.floor}F / ${ib.levels}F`;
+            const peekTxt = state.stance === "peek" ? " · 探頭瞄準" : "";
+            const flashTxt = state.pcFlashlightOn ? " · 手電筒 ON" : " · [T]手電筒";
+            ctx.save();
+            ctx.font = "800 11.5px sans-serif";
+            ctx.textAlign = "center";
+            drawOutlinedText(ctx, `建築室內 ${flTxt}${peekTxt}${flashTxt}`, cxMid, statusY, "#e2e8f0", "rgba(0,0,0,0.86)", 2.6);
+            ctx.restore();
+            statusY -= 20;
+          }
+          const hint = getInteriorInteractHint(state);
+          if (hint?.label) {
+            ctx.save();
+            ctx.font = "800 12px sans-serif";
+            ctx.textAlign = "center";
+            drawOutlinedText(ctx, hint.label, cxMid, statusY, "#fde68a", "rgba(0,0,0,0.86)", 2.8);
+            ctx.restore();
+          }
         }
       }
     }
