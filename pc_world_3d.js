@@ -3038,7 +3038,21 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
 
   const dummy = new THREE.Object3D();
 
-  // A) 多面體低模行道樹
+  // 重置當下區塊可破壞樹木與路燈註冊表（保留跨區塊重建之已毀紀錄 destroyedPropKeys）
+  destructibleTrees.length = 0;
+  destructibleLamps.length = 0;
+  activeTreeMeshes = null;
+  activePalmMeshes = null;
+  activeLampMeshes = null;
+
+  const cosOriginLat = Math.max(0.2, Math.cos((refLat * Math.PI) / 180));
+  const localToLatLng = (lx, lz) => ({
+    lat: refLat - lz / METERS_PER_DEG_LAT,
+    lng: refLng + lx / (METERS_PER_DEG_LAT * cosOriginLat),
+  });
+  const propGridKey = (prefix, latV, lngV) => `${prefix}_${Math.round(latV * 35000)}_${Math.round(lngV * 35000)}`;
+
+  // A) 多面體低模行道樹（支援重武器／機砲／載具衝撞摧毀＋零重建隱藏實例＋樹樁）
   if (treePositions.length > 0) {
     const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 2.4, 6); trunkGeo._pcOwned = true;
     const blobGeo = new THREE.DodecahedronGeometry(1.18, 0); blobGeo._pcOwned = true;
@@ -3047,8 +3061,30 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
     const leafAccent = new THREE.InstancedMesh(blobGeo, getVoxelMaterial(isNight ? 0x245a38 : 0x6c8747, { roughness: 0.86, metalness: 0.02 }), treePositions.length);
     trunks.castShadow = useShadows;
     leafMain.castShadow = useShadows;
+    activeTreeMeshes = { trunks, leafMain, leafAccent };
+
     treePositions.forEach((p, idx) => {
       const sc = p.sc || 1;
+      const geoPt = localToLatLng(p.x, p.z);
+      const pKey = propGridKey("tr", geoPt.lat, geoPt.lng);
+      const alreadyDead = destroyedPropKeys.has(pKey);
+      destructibleTrees.push({
+        key: pKey, idx, type: "broadleaf", x: p.x, z: p.z,
+        lat: geoPt.lat, lng: geoPt.lng, sc, yaw: p.yaw || 0,
+        isThick: sc >= 1.12,
+        hp: alreadyDead ? 0 : (sc >= 1.12 ? 155 : 95),
+        maxHp: sc >= 1.12 ? 155 : 95,
+        destroyed: alreadyDead,
+      });
+      if (alreadyDead) {
+        trunks.setMatrixAt(idx, ZERO_MAT4);
+        leafMain.setMatrixAt(idx * 2, ZERO_MAT4);
+        leafMain.setMatrixAt(idx * 2 + 1, ZERO_MAT4);
+        leafAccent.setMatrixAt(idx, ZERO_MAT4);
+        addTreeStumpAtLocal(p.x, p.z, sc);
+        return;
+      }
+
       dummy.rotation.set(0, p.yaw || 0, 0);
       dummy.scale.set(sc, sc, sc);
       dummy.position.set(p.x, 1.2 * sc, p.z);
@@ -3081,8 +3117,28 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
     const frondGeo = new THREE.BoxGeometry(0.45, 0.12, 2.45); frondGeo._pcOwned = true;
     const pTrunks = new THREE.InstancedMesh(pTrunkGeo, getVoxelMaterial(0x7c5a3a, { roughness: 0.92 }), palmPositions.length);
     const pFronds = new THREE.InstancedMesh(frondGeo, getVoxelMaterial(isNight ? 0x1d5230 : 0x4b8f3c, { roughness: 0.85 }), palmPositions.length * 4);
+    activePalmMeshes = { pTrunks, pFronds };
+
     palmPositions.forEach((p, idx) => {
       const sc = p.sc || 1;
+      const geoPt = localToLatLng(p.x, p.z);
+      const pKey = propGridKey("pm", geoPt.lat, geoPt.lng);
+      const alreadyDead = destroyedPropKeys.has(pKey);
+      destructibleTrees.push({
+        key: pKey, idx, type: "palm", x: p.x, z: p.z,
+        lat: geoPt.lat, lng: geoPt.lng, sc, yaw: p.yaw || 0,
+        isThick: false,
+        hp: alreadyDead ? 0 : 90,
+        maxHp: 90,
+        destroyed: alreadyDead,
+      });
+      if (alreadyDead) {
+        pTrunks.setMatrixAt(idx, ZERO_MAT4);
+        for (let f = 0; f < 4; f++) pFronds.setMatrixAt(idx * 4 + f, ZERO_MAT4);
+        addTreeStumpAtLocal(p.x, p.z, sc);
+        return;
+      }
+
       dummy.rotation.set(0.06, p.yaw || 0, 0);
       dummy.scale.set(sc, sc, sc);
       dummy.position.set(p.x, 2.55 * sc, p.z);
@@ -3100,7 +3156,7 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
     propLayerGroup.add(pTrunks, pFronds);
   }
 
-  // B) 街道路燈（歐洲區切換古典圓球鑄鐵燈柱，其餘為現代彎臂路燈；夜間／黃昏於地面鋪設暖橘黃漸層光暈貼花，零 PointLight）
+  // B) 街道路燈（被擊毀後同步熄滅地面光暈貼花）
   if (lampPositions.length > 0) {
     const isEuroLamp = activeRegionPack === "europe";
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, isEuroLamp ? 4.6 : 5.8, 6); poleGeo._pcOwned = true;
@@ -3122,7 +3178,27 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
       glowGeo._pcOwned = true;
       glowDecals = new THREE.InstancedMesh(glowGeo, getLampGlowMaterial(), lampPositions.length);
     }
+    activeLampMeshes = { poles, arms, bulbs, glowDecals };
+
     lampPositions.forEach((p, idx) => {
+      const geoPt = localToLatLng(p.x, p.z);
+      const pKey = propGridKey("lp", geoPt.lat, geoPt.lng);
+      const alreadyDead = destroyedPropKeys.has(pKey);
+      destructibleLamps.push({
+        key: pKey, idx, x: p.x, z: p.z,
+        lat: geoPt.lat, lng: geoPt.lng,
+        hp: alreadyDead ? 0 : 40,
+        maxHp: 40,
+        destroyed: alreadyDead,
+      });
+      if (alreadyDead) {
+        poles.setMatrixAt(idx, ZERO_MAT4);
+        bulbs.setMatrixAt(idx, ZERO_MAT4);
+        if (arms) arms.setMatrixAt(idx, ZERO_MAT4);
+        if (glowDecals) glowDecals.setMatrixAt(idx, ZERO_MAT4);
+        return;
+      }
+
       dummy.rotation.set(0, p.yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.position.set(p.x, isEuroLamp ? 2.3 : 2.9, p.z);
@@ -3385,6 +3461,19 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   }
   applyWeatherToScene3D(pcActive, dt);
 
+  // §2.10.2 水下青綠迷霧覆寫（能見度約 18~28m）
+  if (pcActive && state?.underwater) {
+    const sc = getScene3D();
+    if (sc?.worldScene) {
+      if (!sc.worldScene._uwFog) {
+        sc.worldScene._uwFog = new THREE.FogExp2(0x0b4c5f, 0.056);
+      }
+      sc.worldScene.fog = sc.worldScene._uwFog;
+      if (!sc.worldScene._uwBg) sc.worldScene._uwBg = new THREE.Color(0x073444);
+      sc.worldScene.background = sc.worldScene._uwBg;
+    }
+  }
+
   if (!pcActive) {
     if (pcWorldRoot) pcWorldRoot.visible = false;
     return false;
@@ -3392,8 +3481,10 @@ export function syncPcVirtualWorld3D(state, now, dt) {
   if (!ensurePcWorldGroups()) return false;
   pcWorldRoot.visible = true;
 
-  // 低耗能更新水面波紋時間參數
-  waterUniformTime.value += Math.min(0.06, Math.max(0.004, Number(dt || 0.016)));
+  // 低耗能更新水面波紋時間參數與倒樹動畫池
+  const safeDt = Math.min(0.06, Math.max(0.004, Number(dt || 0.016)));
+  waterUniformTime.value += safeDt;
+  stepFallingTrees3D(safeDt);
 
   const lat = state.lat, lng = state.lng;
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
@@ -3645,9 +3736,8 @@ export function getBridgeDeckElevationAt(lat, lng, curAltM = 0) {
   return { onBridge: found, deckY: found ? Number(bestY.toFixed(2)) : 0 };
 }
 
-// ── §1.2 真實水域判定（湖／河／海）與外海 100m 空氣牆邊界保護 ──
-export function getWaterSurfaceInfoAt(lat, lng) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { inWater: false, subKind: "" };
+// ── §1.2 + §2.10 真實水域判定（湖／河／海＋水深估算）與外海 100m 空氣牆邊界保護 ──
+function isRawPointInWater(lat, lng) {
   for (let i = 0; i < activeWaterBodies.length; i++) {
     const wb = activeWaterBodies[i];
     if (lat < wb.minLat || lat > wb.maxLat || lng < wb.minLng || lng > wb.maxLng) continue;
@@ -3669,18 +3759,255 @@ export function getWaterSurfaceInfoAt(lat, lng) {
   return { inWater: false, subKind: "" };
 }
 
+export function getWaterSurfaceInfoAt(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { inWater: false, subKind: "", depthM: 0 };
+  const base = isRawPointInWater(lat, lng);
+  if (!base.inWater) return { inWater: false, subKind: "", depthM: 0 };
+
+  // 4 方向快速探測距離岸邊遠近，平滑區分淺水涉水 (0.45~0.85m) 與深水游泳／下潛 (1.6~8.5m)
+  const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+  let shoreNear = false;
+  let midDeep = true;
+  for (let a = 0; a < 4; a++) {
+    const rad = (a * Math.PI) / 2;
+    const pNearLat = lat + (Math.cos(rad) * 2.2) / METERS_PER_DEG_LAT;
+    const pNearLng = lng + (Math.sin(rad) * 2.2) / (METERS_PER_DEG_LAT * cosLat);
+    if (!isRawPointInWater(pNearLat, pNearLng).inWater) {
+      shoreNear = true;
+      midDeep = false;
+      break;
+    }
+    const pMidLat = lat + (Math.cos(rad) * 7.5) / METERS_PER_DEG_LAT;
+    const pMidLng = lng + (Math.sin(rad) * 7.5) / (METERS_PER_DEG_LAT * cosLat);
+    if (!isRawPointInWater(pMidLat, pMidLng).inWater) {
+      midDeep = false;
+    }
+  }
+  const maxD = base.subKind === "ocean" ? 8.5 : (base.subKind === "lake" ? 4.8 : 3.4);
+  const depthM = shoreNear ? 0.60 : (midDeep ? maxD : Math.min(2.2, maxD));
+  return { inWater: true, subKind: base.subKind, depthM };
+}
+
 export function isBeyondOffshoreBoundary(lat, lng) {
-  const info = getWaterSurfaceInfoAt(lat, lng);
+  const info = isRawPointInWater(lat, lng);
   if (!info.inWater || info.subKind !== "ocean") return false;
-  // 以 8 方向量測離岸距離：若超過 OFFSHORE_LIMIT_M (100m) 仍全為海水則達外海邊界
   const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
   for (let a = 0; a < 8; a++) {
     const rad = (a * Math.PI) / 4;
     const probeLat = lat + (Math.cos(rad) * OFFSHORE_LIMIT_M) / METERS_PER_DEG_LAT;
     const probeLng = lng + (Math.sin(rad) * OFFSHORE_LIMIT_M) / (METERS_PER_DEG_LAT * cosLat);
-    if (!getWaterSurfaceInfoAt(probeLat, probeLng).inWater) return false;
+    if (!isRawPointInWater(probeLat, probeLng).inWater) return false;
   }
   return true;
+}
+
+// ==========================================================
+// §2.6 戰術破壞與森林樹木摧毀（物件池倒樹 0.8s＋樹樁＋路燈熄滅＋載具撞樹分級）
+// ==========================================================
+function recordDestroyedPropKey(key) {
+  if (!key) return;
+  destroyedPropKeys.add(key);
+  if (destroyedPropKeys.size > 320) {
+    const first = destroyedPropKeys.values().next().value;
+    if (first) destroyedPropKeys.delete(first);
+  }
+}
+
+function addTreeStumpAtLocal(x, z, sc = 1) {
+  if (!propLayerGroup) return;
+  if (!sharedStumpGeo) {
+    sharedStumpGeo = new THREE.CylinderGeometry(0.18, 0.26, 0.56, 6);
+  }
+  const mesh = new THREE.Mesh(sharedStumpGeo, getVoxelMaterial(0x5c4028, { roughness: 0.94, metalness: 0.02 }));
+  mesh.position.set(x, 0.28 * sc, z);
+  mesh.scale.set(sc, sc, sc);
+  propLayerGroup.add(mesh);
+}
+
+function spawnFallingTreeAnim(tree, impactHeadingDeg = 0) {
+  if (!propLayerGroup) return;
+  if (fallingTreesPool.length >= 10) {
+    const old = fallingTreesPool.shift();
+    if (old?.pivot?.parent) old.pivot.parent.remove(old.pivot);
+  }
+  if (!sharedFallTrunkGeo) {
+    sharedFallTrunkGeo = new THREE.CylinderGeometry(0.15, 0.23, 2.5, 6);
+    sharedFallTrunkGeo.translate(0, 1.25, 0);
+  }
+  if (!sharedFallLeafGeo) {
+    sharedFallLeafGeo = new THREE.DodecahedronGeometry(1.15, 0);
+  }
+  const pivot = new THREE.Group();
+  pivot.position.set(tree.x, 0.25 * tree.sc, tree.z);
+  const fallYaw = -((Number(impactHeadingDeg) || 0) * Math.PI) / 180;
+  pivot.rotation.order = "YXZ";
+  pivot.rotation.y = fallYaw;
+
+  const trunk = new THREE.Mesh(sharedFallTrunkGeo, getVoxelMaterial(0x5c4028, { roughness: 0.92 }));
+  trunk.scale.set(tree.sc, tree.sc * (tree.type === "palm" ? 1.8 : 1.0), tree.sc);
+  pivot.add(trunk);
+
+  const crown = new THREE.Mesh(sharedFallLeafGeo, getVoxelMaterial(0x557038, { roughness: 0.88 }));
+  crown.position.set(0, (tree.type === "palm" ? 4.4 : 3.0) * tree.sc, 0);
+  crown.scale.setScalar(tree.sc * (tree.type === "palm" ? 0.95 : 1.15));
+  pivot.add(crown);
+
+  propLayerGroup.add(pivot);
+  fallingTreesPool.push({ pivot, age: 0, fallDur: 0.8, life: 5.0 });
+}
+
+function stepFallingTrees3D(safeDt) {
+  for (let i = fallingTreesPool.length - 1; i >= 0; i--) {
+    const ft = fallingTreesPool[i];
+    ft.age += safeDt;
+    if (ft.age >= ft.life || !ft.pivot.parent) {
+      if (ft.pivot.parent) ft.pivot.parent.remove(ft.pivot);
+      fallingTreesPool.splice(i, 1);
+      continue;
+    }
+    const p = clamp(ft.age / ft.fallDur, 0, 1);
+    // 加速倒伏曲線（傾倒約 86°）
+    const ease = p * p;
+    ft.pivot.rotation.x = -ease * 1.48;
+  }
+}
+
+function hideTreeInstanceAndFell(tree, impactHeadingDeg = 0) {
+  if (!tree || tree.destroyed) return false;
+  tree.destroyed = true;
+  tree.hp = 0;
+  recordDestroyedPropKey(tree.key);
+
+  if (tree.type === "broadleaf" && activeTreeMeshes) {
+    const { trunks, leafMain, leafAccent } = activeTreeMeshes;
+    trunks.setMatrixAt(tree.idx, ZERO_MAT4);
+    leafMain.setMatrixAt(tree.idx * 2, ZERO_MAT4);
+    leafMain.setMatrixAt(tree.idx * 2 + 1, ZERO_MAT4);
+    leafAccent.setMatrixAt(tree.idx, ZERO_MAT4);
+    trunks.instanceMatrix.needsUpdate = true;
+    leafMain.instanceMatrix.needsUpdate = true;
+    leafAccent.instanceMatrix.needsUpdate = true;
+  } else if (tree.type === "palm" && activePalmMeshes) {
+    const { pTrunks, pFronds } = activePalmMeshes;
+    pTrunks.setMatrixAt(tree.idx, ZERO_MAT4);
+    for (let f = 0; f < 4; f++) pFronds.setMatrixAt(tree.idx * 4 + f, ZERO_MAT4);
+    pTrunks.instanceMatrix.needsUpdate = true;
+    pFronds.instanceMatrix.needsUpdate = true;
+  }
+
+  addTreeStumpAtLocal(tree.x, tree.z, tree.sc);
+  spawnFallingTreeAnim(tree, impactHeadingDeg);
+  return true;
+}
+
+function hideLampInstance(lamp) {
+  if (!lamp || lamp.destroyed) return false;
+  lamp.destroyed = true;
+  lamp.hp = 0;
+  recordDestroyedPropKey(lamp.key);
+
+  if (activeLampMeshes) {
+    const { poles, arms, bulbs, glowDecals } = activeLampMeshes;
+    poles.setMatrixAt(lamp.idx, ZERO_MAT4);
+    bulbs.setMatrixAt(lamp.idx, ZERO_MAT4);
+    poles.instanceMatrix.needsUpdate = true;
+    bulbs.instanceMatrix.needsUpdate = true;
+    if (arms) {
+      arms.setMatrixAt(lamp.idx, ZERO_MAT4);
+      arms.instanceMatrix.needsUpdate = true;
+    }
+    if (glowDecals) {
+      // 同步熄滅該路燈於地面的照明光暈貼花
+      glowDecals.setMatrixAt(lamp.idx, ZERO_MAT4);
+      glowDecals.instanceMatrix.needsUpdate = true;
+    }
+  }
+  return true;
+}
+
+// ── 武器爆炸／機砲／子彈對路邊街景與森林樹木破壞判定 (§2.6.2 & §2.6.5) ──
+export function damageDestructiblesInRadius3D(lat, lng, radiusM = 6, dmg = 80, weaponType = "bullet", impactHeadingDeg = 0) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { treesFelled: 0, lampsBroken: 0 };
+  const isHeavyOrd = weaponType === "tank_shell" || weaponType === "rocket_missile" || weaponType === "frag" || weaponType === "explosive";
+  const isAutocannon = weaponType === "autocannon";
+  let treesFelled = 0;
+  let lampsBroken = 0;
+
+  // 1) 路燈破壞（任何武器／爆炸命中皆可破壞並熄滅地面光暈）
+  for (let i = 0; i < destructibleLamps.length; i++) {
+    const lp = destructibleLamps[i];
+    if (lp.destroyed) continue;
+    const d = distMeters(lat, lng, lp.lat, lp.lng);
+    if (d <= Math.max(1.6, radiusM)) {
+      lp.hp -= Math.max(15, Number(dmg) || 35);
+      if (lp.hp <= 0) {
+        if (hideLampInstance(lp)) lampsBroken += 1;
+      }
+    }
+  }
+
+  // 2) 森林／行道樹木破壞（重火砲／爆炸直接倒伏；機砲累積破壞；輕武器不擊倒）
+  if (isHeavyOrd || isAutocannon) {
+    const treeR = isHeavyOrd ? Math.max(4.5, radiusM) : Math.max(2.2, radiusM);
+    for (let i = 0; i < destructibleTrees.length; i++) {
+      const tr = destructibleTrees[i];
+      if (tr.destroyed) continue;
+      const d = distMeters(lat, lng, tr.lat, tr.lng);
+      if (d <= treeR) {
+        const effDmg = isHeavyOrd ? Math.max(180, Number(dmg) || 180) : Math.max(38, Number(dmg) || 45);
+        tr.hp -= effDmg;
+        if (tr.hp <= 0) {
+          if (hideTreeInstanceAndFell(tr, impactHeadingDeg)) treesFelled += 1;
+        }
+      }
+    }
+  }
+
+  return { treesFelled, lampsBroken };
+}
+
+// ── 載具撞樹分級結算 (§2.6.5) ──
+export function checkVehicleTreeCollision3D(lat, lng, vehKind, speedMps = 0, headingDeg = 0) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || destructibleTrees.length === 0) {
+    return { hit: false, vehDmg: 0, riderDmg: 0, speedMult: 1, hardStop: false, felled: false };
+  }
+  const kind = String(vehKind || "");
+  const isHeli = kind === "heli";
+  const hitRadius = isHeli ? 3.8 : (kind === "motorcycle" ? 1.25 : (kind === "tank" || kind === "ifv" || kind === "apc" ? 2.6 : 2.0));
+
+  for (let i = 0; i < destructibleTrees.length; i++) {
+    const tr = destructibleTrees[i];
+    if (tr.destroyed) continue;
+    const d = distMeters(lat, lng, tr.lat, tr.lng);
+    if (d > hitRadius) continue;
+
+    if (kind === "tank") {
+      hideTreeInstanceAndFell(tr, headingDeg);
+      return { hit: true, vehDmg: 5, riderDmg: 0, speedMult: 0.88, hardStop: false, felled: true };
+    }
+    if (kind === "ifv" || kind === "apc") {
+      hideTreeInstanceAndFell(tr, headingDeg);
+      return { hit: true, vehDmg: 17, riderDmg: 0, speedMult: 0.70, hardStop: false, felled: true };
+    }
+    if (kind === "humvee" || kind === "ugv") {
+      if (!tr.isThick) {
+        hideTreeInstanceAndFell(tr, headingDeg);
+        return { hit: true, vehDmg: 32, riderDmg: 0, speedMult: 0.62, hardStop: false, felled: true };
+      }
+      return { hit: true, vehDmg: 50, riderDmg: 0, speedMult: 0, hardStop: true, felled: false };
+    }
+    if (isHeli) {
+      hideTreeInstanceAndFell(tr, headingDeg);
+      return { hit: true, vehDmg: 88, riderDmg: 0, speedMult: 0.45, hardStop: false, felled: true };
+    }
+    // pickup / car / motorcycle：硬攔停＋依車速受重傷，機車同步施加騎士撞擊傷害
+    const spdScale = clamp(speedMps / 16, 0.5, 1.35);
+    const vehDmg = Math.round((kind === "motorcycle" ? 45 : 62) * spdScale);
+    const riderDmg = kind === "motorcycle" ? Math.round(24 * spdScale) : 0;
+    return { hit: true, vehDmg, riderDmg, speedMult: 0, hardStop: true, felled: false };
+  }
+
+  return { hit: false, vehDmg: 0, riderDmg: 0, speedMult: 1, hardStop: false, felled: false };
 }
 
 export function clearPcVirtualWorld3D() {
@@ -3702,6 +4029,12 @@ export function clearPcVirtualWorld3D() {
     });
     loadedHeroLandmarks.clear();
   }
+  destructibleTrees.length = 0;
+  destructibleLamps.length = 0;
+  fallingTreesPool.length = 0;
+  activeTreeMeshes = null;
+  activePalmMeshes = null;
+  activeLampMeshes = null;
   buildingColliders = [];
   landmarkColliders = [];
   activeParksMeta = [];
