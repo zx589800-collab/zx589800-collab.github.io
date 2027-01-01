@@ -15,7 +15,8 @@ import {
 import {
   refreshNearbyBuildings, snapToNearestRoadOutsideBuildings, getCachedRoads, isPointInsideAnyBuilding,
 } from "./buildings.js?v=12.0";
-import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
+import { refreshNearbyParkSites, canSpawnVehicleInDungeon } from "./dungeon.js?v=12.0";
+import { resolvePcInteriorMovement } from "./pc_interiors_3d.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
 import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
 
@@ -151,13 +152,127 @@ export function getActivePcVehicleWeapon(st) {
   return list[idx] || list[0];
 }
 
+export const PC_VEHICLE_SEATS = {
+  motorcycle: [
+    { seat: 1, role: "driver",    label: "駕駛",       exposed: true,  allowHandWeapon: false },
+    { seat: 2, role: "passenger", label: "後座乘客",   exposed: true,  allowHandWeapon: true  },
+  ],
+  car: [
+    { seat: 1, role: "driver",    label: "駕駛",       exposed: false, allowHandWeapon: false },
+    { seat: 2, role: "passenger", label: "副駕駛",     exposed: false, allowHandWeapon: true  },
+    { seat: 3, role: "passenger", label: "左後乘客",   exposed: false, allowHandWeapon: true  },
+    { seat: 4, role: "passenger", label: "右後乘客",   exposed: false, allowHandWeapon: true  },
+  ],
+  pickup: [
+    { seat: 1, role: "driver",    label: "駕駛",       exposed: false, allowHandWeapon: false },
+    { seat: 2, role: "gunner",    label: "貨斗重機槍", exposed: true,  allowHandWeapon: false },
+    { seat: 3, role: "passenger", label: "副駕駛",     exposed: false, allowHandWeapon: true  },
+    { seat: 4, role: "passenger", label: "貨斗乘客",   exposed: true,  allowHandWeapon: true  },
+  ],
+  humvee: [
+    { seat: 1, role: "driver",    label: "駕駛",       exposed: false, allowHandWeapon: false },
+    { seat: 2, role: "gunner",    label: "車頂重機槍", exposed: true,  allowHandWeapon: false },
+    { seat: 3, role: "passenger", label: "左後座",     exposed: false, allowHandWeapon: true  },
+    { seat: 4, role: "passenger", label: "右後座",     exposed: false, allowHandWeapon: true  },
+  ],
+  ugv: [
+    { seat: 1, role: "driver",    label: "遠端遙控操作", exposed: false, allowHandWeapon: false },
+  ],
+  apc: [
+    { seat: 1, role: "driver",    label: "駕駛／20mm機砲", exposed: false, allowHandWeapon: false },
+    { seat: 2, role: "gunner",    label: "車頂機槍手",     exposed: true,  allowHandWeapon: false },
+    { seat: 3, role: "passenger", label: "載員 1",         exposed: false, allowHandWeapon: false },
+    { seat: 4, role: "passenger", label: "載員 2",         exposed: false, allowHandWeapon: false },
+    { seat: 5, role: "passenger", label: "載員 3",         exposed: false, allowHandWeapon: false },
+    { seat: 6, role: "passenger", label: "載員 4",         exposed: false, allowHandWeapon: false },
+  ],
+  ifv: [
+    { seat: 1, role: "driver",    label: "駕駛／30mm機砲", exposed: false, allowHandWeapon: false },
+    { seat: 2, role: "gunner",    label: "車頂機槍手",     exposed: true,  allowHandWeapon: false },
+    { seat: 3, role: "passenger", label: "載員 1",         exposed: false, allowHandWeapon: false },
+    { seat: 4, role: "passenger", label: "載員 2",         exposed: false, allowHandWeapon: false },
+    { seat: 5, role: "passenger", label: "載員 3",         exposed: false, allowHandWeapon: false },
+    { seat: 6, role: "passenger", label: "載員 4",         exposed: false, allowHandWeapon: false },
+  ],
+  tank: [
+    { seat: 1, role: "driver",    label: "駕駛／120mm主砲", exposed: false, allowHandWeapon: false },
+    { seat: 2, role: "gunner",    label: "車頂機槍手",      exposed: true,  allowHandWeapon: false },
+    { seat: 3, role: "passenger", label: "裝填／觀察員",    exposed: false, allowHandWeapon: false },
+  ],
+  heli: [
+    { seat: 1, role: "driver",    label: "主駕駛／30mm機砲", exposed: false, allowHandWeapon: false },
+    { seat: 2, role: "gunner",    label: "副駕駛武器官",     exposed: false, allowHandWeapon: false },
+    { seat: 3, role: "passenger", label: "左艙門乘員",       exposed: false, allowHandWeapon: true  },
+    { seat: 4, role: "passenger", label: "右艙門乘員",       exposed: false, allowHandWeapon: true  },
+  ],
+};
+
+export function getPcVehicleSeatMeta(kind, seat = 1) {
+  const list = PC_VEHICLE_SEATS[kind] || PC_VEHICLE_SEATS.car;
+  const idx = clamp(Math.round(Number(seat || 1)) - 1, 0, list.length - 1);
+  return list[idx] || list[0];
+}
+
 export function isPcOccupantPenetrable(kind) {
   return kind === "motorcycle" || kind === "car" || kind === "pickup";
 }
 
 export function getPcVehicleSeatCount(kind) {
+  const list = PC_VEHICLE_SEATS[kind];
+  if (Array.isArray(list) && list.length > 0) return list.length;
   const meta = getPcVehicleMeta(kind);
   return Number(meta?.seats || 2);
+}
+
+export function findNearbyAllyVehicle(st, maxDistM = VEHICLE_BOARD_RANGE_M) {
+  if (!st || !st.partyKey || st.pcVehicleKind || st.pcPassengerDriverUid || !st.enemies) return null;
+  let best = null;
+  let bestD = maxDistM;
+  st.enemies.forEach((ally, uid) => {
+    if (!ally || !ally.online || ally.partyKey !== st.partyKey) return;
+    if (!ally.pcVehicleKind || getPcVehicleSeatCount(ally.pcVehicleKind) < 2) return;
+    const lat = ally.dispLat ?? ally.lat;
+    const lng = ally.dispLng ?? ally.lng;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const d = distMeters(st.lat, st.lng, lat, lng);
+    if (d < bestD) {
+      bestD = d;
+      best = { uid, codename: ally.codename || "隊友", kind: ally.pcVehicleKind, distM: d };
+    }
+  });
+  return best;
+}
+
+export function boardAllyVehicle(st, driverUid, seat = 2) {
+  if (!st || !driverUid || !st.enemies) return false;
+  const driver = st.enemies.get(driverUid);
+  if (!driver || !driver.pcVehicleKind) return false;
+  const maxSeats = getPcVehicleSeatCount(driver.pcVehicleKind);
+  if (maxSeats < 2) return false;
+  const targetSeat = clamp(Math.round(Number(seat || 2)), 2, maxSeats);
+  st.pcPassengerDriverUid = driverUid;
+  st.pcPassengerSeat = targetSeat;
+  st.pcVehicleSeat = targetSeat;
+  deps?.playTone?.("ok");
+  const sMeta = getPcVehicleSeatMeta(driver.pcVehicleKind, targetSeat);
+  deps?.showToast?.(`已搭乘隊友 ${driver.codename || ""} 的載具（${targetSeat} 號：${sMeta.label}）`, 2000);
+  deps?.updateHudDom?.();
+  deps?.syncSelf?.(true);
+  return true;
+}
+
+export function leaveAllyVehicle(st, reason = "") {
+  if (!st || !st.pcPassengerDriverUid) return false;
+  st.pcPassengerDriverUid = "";
+  st.pcPassengerSeat = 0;
+  st.pcVehicleSeat = 1;
+  st.altitudeM = 0;
+  st.speedKmh = 0;
+  deps?.playTone?.("ok");
+  deps?.showToast?.(reason || "已離開隊友載具", 1600);
+  deps?.updateHudDom?.();
+  deps?.syncSelf?.(true);
+  return true;
 }
 
 // ── 計算載具動態散佈倍率（穩定器分級＋車速＋砲塔急轉＋連射擴散 §2.3.3） ──
@@ -1309,12 +1424,16 @@ export function initPcControls(injectedDeps) {
       deps.openMapModal?.();
     } else if (code === "KeyT") {
       ev.preventDefault();
-      if (st.swimming || st.underwater) {
-        deps.showToast?.("水中無法呼叫計程車或載具", 1800);
-        return;
+      if (ev.shiftKey) {
+        if (st.swimming || st.underwater) {
+          deps.showToast?.("水中無法呼叫計程車或載具", 1800);
+          return;
+        }
+        releasePcPointerLock();
+        deps.openTransitModal?.("taxi");
+      } else {
+        deps.toggleFlashlight?.();
       }
-      releasePcPointerLock();
-      deps.openTransitModal?.("taxi");
     } else if (code === "KeyG") {
       ev.preventDefault();
       releasePcPointerLock();
@@ -1791,6 +1910,28 @@ export function stepPcControls(now, dt) {
   const shiftHeld = keysDown.has("ShiftLeft") || keysDown.has("ShiftRight") || Boolean(st._gpSprint);
   const spaceHeld = keysDown.has("Space") || Boolean(st._gpHandbrake) || Boolean(st._gpSurface);
   const descendHeld = keysDown.has("ControlLeft") || keysDown.has("ControlRight") || Boolean(st._gpDive);
+
+  // ── §3.5 搭乘隊友載具乘客同步（免受防作弊瞬移罰則，自動隨駕駛同步位移與高度）──
+  if (st.pcPassengerDriverUid && !st.pcVehicleKind) {
+    const driver = st.enemies?.get?.(st.pcPassengerDriverUid);
+    if (!driver || !driver.online || !driver.pcVehicleKind) {
+      leaveAllyVehicle(st, "駕駛已離線或離開載具，已自動下車");
+    } else {
+      const dLat = driver.dispLat ?? driver.lat;
+      const dLng = driver.dispLng ?? driver.lng;
+      if (Number.isFinite(dLat) && Number.isFinite(dLng)) {
+        st.lat = dLat;
+        st.lng = dLng;
+      }
+      st.altitudeM = Number(driver.altitudeM || 0);
+      st.speedKmh = Number(driver.speedKmh || 0);
+      st.pcTurretDuck = Boolean(keysDown.has("ControlLeft") || keysDown.has("ControlRight") || st._gpDive);
+      st.moveState = "idle";
+      st.vehicleShieldOn = false;
+      st.isFalling = false;
+      return;
+    }
+  }
 
   // ── 載具真實物理駕駛系統（旋翼升轉／輪式慣性轉向／機車過彎內傾／履帶原地轉向／砲塔轉速慣性）──
   if (veh && Number.isFinite(st.lat) && Number.isFinite(st.lng)) {
@@ -2343,7 +2484,11 @@ export function stepPcControls(now, dt) {
     const nextLat = st.lat + northM / METERS_PER_DEG_LAT;
     const nextLng = st.lng + eastM / (METERS_PER_DEG_LAT * cosLat);
 
-    if (isBeyondOffshoreBoundary(nextLat, nextLng)) {
+    if (st.pcInsideBuilding) {
+      const col = resolvePcInteriorMovement(st, st.lat, st.lng, nextLat, nextLng);
+      st.lat = col.lat;
+      st.lng = col.lng;
+    } else if (isBeyondOffshoreBoundary(nextLat, nextLng)) {
       if (!st._offshoreWarnAt || now - st._offshoreWarnAt > 3000) {
         st._offshoreWarnAt = now;
         deps?.showToast?.("已達外海 100m 安全邊界，請游回岸邊！", 1800);
@@ -2414,6 +2559,13 @@ export function callOrTogglePcVehicle(kind) {
 
   if (st.swimming || st.underwater) {
     deps.showToast?.("水中無法呼叫計程車或載具！請先游回岸邊", 2200);
+    return false;
+  }
+
+  // §3.2 副本單一載具入場規則（單次副本僅允許攜入 1 輛載具，損毀後禁止補充）
+  const dgVehCheck = canSpawnVehicleInDungeon(st);
+  if (!dgVehCheck.ok) {
+    deps.showToast?.(dgVehCheck.reason, 2600);
     return false;
   }
 
@@ -2532,6 +2684,7 @@ export function onPcVehicleDestroyed(customMsg = "") {
   const now = deps?.now ? deps.now() : Date.now();
   if (!st.pcVehicleCdUntil || typeof st.pcVehicleCdUntil !== "object") st.pcVehicleCdUntil = {};
   if (meta) st.pcVehicleCdUntil[meta.kind] = now + meta.cdMs;
+  if (st.inDungeon) st.dungeonVehicleUsed = true;
   st.pcVehicleKind = "";
   st.pcVehicleHp = 0;
   st.pcVehicleArmor = 0;
