@@ -9,7 +9,9 @@
 // ==========================================================
 import { $, clamp, normDeg, diffDeg, distMeters, offsetLatLng, bearingDeg, escHtml, fmtMMSS } from "./utils.js?v=12.0";
 import { pxIconHtml } from "./pixel_icons.js?v=12.0";
-import { resolvePcMovementCollision } from "./pc_world_3d.js?v=12.0";
+import {
+  resolvePcMovementCollision, getBridgeDeckElevationAt, isBeyondOffshoreBoundary,
+} from "./pc_world_3d.js?v=12.0";
 import { refreshNearbyBuildings, snapToNearestRoadOutsideBuildings } from "./buildings.js?v=12.0";
 import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
@@ -1262,8 +1264,16 @@ export function stepPcControls(now, dt) {
       eastM = (vF * Math.sin(hRad) + vR * Math.cos(hRad)) * safeDt;
       actualSpeedMps = Math.hypot(vF, vR);
     } else {
-      // 2) 地面載具（輪式車輛：慣性油門＋煞車倒車＋Space手煞＋車速連動轉向；履帶戰車：重甲慣性＋原地迴轉＋砲塔獨立穩定）
-      if ((st.altitudeM || 0) > 0) st.altitudeM = Math.max(0, (Number(st.altitudeM) || 0) - 18 * safeDt);
+      // 2) 地面載具（輪式車輛：慣性油門＋煞車倒車＋Space手煞＋車速連動轉向；履帶戰車：重甲慣性＋原地迴轉＋砲塔獨立穩定；橋梁平滑上橋）
+      const bridgeRes = getBridgeDeckElevationAt(st.lat, st.lng, st.altitudeM || 0);
+      const targetGroundY = bridgeRes.onBridge ? bridgeRes.deckY : 0;
+      const curAlt = Number(st.altitudeM || 0);
+      if (Math.abs(curAlt - targetGroundY) > 0.02) {
+        const rate = bridgeRes.onBridge ? 22 : 18;
+        st.altitudeM = curAlt + clamp(targetGroundY - curAlt, -rate * safeDt, rate * safeDt);
+      } else {
+        st.altitudeM = targetGroundY;
+      }
       const isTracked = veh.driveType === "tracked";
       const topFwd = Math.min(PC_MAX_SPEED_CLAMP_MPS, veh.maxSpeedMps * (shiftHeld ? 1.08 : 1.0));
       const topRev = veh.reverseMps || 7.5;
@@ -1356,18 +1366,27 @@ export function stepPcControls(now, dt) {
       const cosLat = Math.max(0.2, Math.cos((st.lat * Math.PI) / 180));
       const nextLat = st.lat + northM / METERS_PER_DEG_LAT;
       const nextLng = st.lng + eastM / (METERS_PER_DEG_LAT * cosLat);
-      const vehRadiusM = isHeli ? 3.2 : 2.1;
-      const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0, vehRadiusM);
-      st.lat = col.lat;
-      st.lng = col.lng;
-      if (col.collided) {
-        if (isHeli) {
-          st.pcVehicleVelMps *= 0.15;
-          st.pcVehicleVelRightMps *= 0.15;
-          actualSpeedMps = Math.hypot(st.pcVehicleVelMps, st.pcVehicleVelRightMps);
-        } else {
-          st.pcVehicleVelMps *= 0.18;
-          actualSpeedMps = Math.abs(st.pcVehicleVelMps);
+      if (!isHeli && isBeyondOffshoreBoundary(nextLat, nextLng)) {
+        st.pcVehicleVelMps *= 0.1;
+        actualSpeedMps = Math.abs(st.pcVehicleVelMps);
+        if (!st._offshoreWarnAt || now - st._offshoreWarnAt > 3000) {
+          st._offshoreWarnAt = now;
+          deps?.showToast?.("已達外海安全邊界，請折返岸邊！", 1800);
+        }
+      } else {
+        const vehRadiusM = isHeli ? 3.2 : 2.1;
+        const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0, vehRadiusM);
+        st.lat = col.lat;
+        st.lng = col.lng;
+        if (col.collided) {
+          if (isHeli) {
+            st.pcVehicleVelMps *= 0.15;
+            st.pcVehicleVelRightMps *= 0.15;
+            actualSpeedMps = Math.hypot(st.pcVehicleVelMps, st.pcVehicleVelRightMps);
+          } else {
+            st.pcVehicleVelMps *= 0.18;
+            actualSpeedMps = Math.abs(st.pcVehicleVelMps);
+          }
         }
       }
 
@@ -1396,9 +1415,17 @@ export function stepPcControls(now, dt) {
     return;
   }
 
-  // ── 徒步移動、Ctrl 蹲下與 Space 跳躍物理（非載具狀態）──
-  if ((st.altitudeM || 0) > 0) {
-    st.altitudeM = Math.max(0, (Number(st.altitudeM) || 0) - 18 * safeDt);
+  // ── 徒步移動、Ctrl 蹲下、橋梁高程平滑跟隨與 Space 跳躍物理（非載具狀態）──
+  {
+    const bridgeFoot = getBridgeDeckElevationAt(st.lat, st.lng, st.altitudeM || 0);
+    const targetFootY = bridgeFoot.onBridge ? bridgeFoot.deckY : 0;
+    const curAlt = Number(st.altitudeM || 0);
+    if (Math.abs(curAlt - targetFootY) > 0.02) {
+      const rate = bridgeFoot.onBridge ? 20 : 18;
+      st.altitudeM = curAlt + clamp(targetFootY - curAlt, -rate * safeDt, rate * safeDt);
+    } else {
+      st.altitudeM = targetFootY;
+    }
   }
   st.pcVehicleVelMps = 0;
   st.pcVehicleVelRightMps = 0;
@@ -1466,9 +1493,16 @@ export function stepPcControls(now, dt) {
     const nextLat = st.lat + northM / METERS_PER_DEG_LAT;
     const nextLng = st.lng + eastM / (METERS_PER_DEG_LAT * cosLat);
 
-    const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0, 0.75);
-    st.lat = col.lat;
-    st.lng = col.lng;
+    if (isBeyondOffshoreBoundary(nextLat, nextLng)) {
+      if (!st._offshoreWarnAt || now - st._offshoreWarnAt > 3000) {
+        st._offshoreWarnAt = now;
+        deps?.showToast?.("已達外海 100m 安全邊界，請游回岸邊！", 1800);
+      }
+    } else {
+      const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0, 0.75);
+      st.lat = col.lat;
+      st.lng = col.lng;
+    }
     st.speedKmh = Number((footSpeed * 3.6).toFixed(1));
     st.moveState = st.isJumping ? "jump" : (wantCrouch ? "crouch_walk" : (canFootSprint ? "run" : "walk"));
     st.movingUntil = now + 450;
