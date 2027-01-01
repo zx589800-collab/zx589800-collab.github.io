@@ -3500,36 +3500,103 @@ body.pc-mode #radar-tag {
   margin-top: 6px;
 }
 
-/* 2. 左上玩家血條 / 護甲 / 耐力能量條卡片放大 */
+/* 2. 左上玩家血條 / 護甲 / 耐力 / 氧氣條：純透明無底色無邊框浮空顯示（強化文字陰影確保任意底色清晰） */
 body.pc-mode #player-hud-card {
   width: clamp(205px, calc(238px * var(--pc-k)), 276px);
-  padding: 9px 12px;
+  padding: 2px 0;
   margin-top: 8px;
-  border-radius: 12px;
-  background: rgba(7, 13, 26, 0.72);
-  border: 1px solid rgba(56, 189, 248, 0.28);
-  backdrop-filter: blur(5px);
+  border-radius: 0;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
 }
 
 body.pc-mode #player-hud-card .player-name {
   font-size: clamp(14px, calc(15.5px * var(--pc-k)), 18px);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.95);
 }
 
 body.pc-mode #player-hud-card .bar-lbl {
   font-size: clamp(11px, calc(12.5px * var(--pc-k)), 15px);
   min-width: 32px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.95);
 }
 
 body.pc-mode #player-hud-card .hp-track,
 body.pc-mode #player-hud-card .armor-track,
 body.pc-mode #player-hud-card .stamina-track,
+body.pc-mode #player-hud-card .oxygen-track,
 body.pc-mode #player-hud-card .filter-track {
-  height: clamp(15px, calc(17px * var(--pc-k)), 21px);
-  border-radius: 6px;
+  height: clamp(13px, calc(15px * var(--pc-k)), 18px);
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.42);
+  border: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
 }
 
 body.pc-mode #player-hud-card .bar-in-val {
-  font-size: clamp(11px, calc(12px * var(--pc-k)), 14px);
+  font-size: clamp(10.5px, calc(11.5px * var(--pc-k)), 13.5px);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.96);
+}
+
+/* 條件式體力條平滑淡出＋無框浮空氧氣條（青藍／低於 25% 轉紅） */
+.stamina-bare-row,
+.oxygen-bare-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  transition: opacity 0.35s ease;
+}
+
+.stamina-bare-row.sta-fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.oxygen-track {
+  position: relative;
+  flex: 1;
+  height: 11px;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.48);
+  overflow: hidden;
+}
+
+.oxygen-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #06b6d4, #38bdf8);
+  transition: width 0.14s linear, background-color 0.2s ease;
+}
+
+.oxygen-fill.is-low {
+  background: linear-gradient(90deg, #dc2626, #f87171);
+  animation: o2LowPulse 0.75s ease-in-out infinite alternate;
+}
+
+@keyframes o2LowPulse {
+  from { opacity: 0.75; }
+  to { opacity: 1; }
+}
+
+/* 水下時體力條與氧氣條自動於畫面下方中央上下堆疊 */
+body.pc-mode.is-underwater #hud-oxygen-row,
+body.pc-mode.is-underwater #hud-stamina-row {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  width: clamp(190px, calc(220px * var(--pc-k)), 260px);
+  z-index: 42;
+  pointer-events: none;
+}
+
+body.pc-mode.is-underwater #hud-oxygen-row {
+  bottom: calc(106px + var(--safe-bot));
+}
+
+body.pc-mode.is-underwater #hud-stamina-row {
+  bottom: calc(128px + var(--safe-bot));
 }
 
 body.pc-mode #hud-party-roster {
@@ -3588,25 +3655,40 @@ body.pc-mode .right-edge-row .map-edge-btn {
   gap: 6px;
 }
 
-/* 5. 左下載具狀態欄放大 */
+/* 5. 左下載具狀態欄：比照玩家 HUD 純透明無邊框浮空，隱藏底部操作提示 */
 body.pc-mode #pc-veh-status-panel {
-  width: clamp(235px, calc(268px * var(--pc-k)), 310px);
-  padding: 10px 13px;
+  width: clamp(220px, calc(256px * var(--pc-k)), 296px);
+  padding: 2px 0;
+  border-radius: 0;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
 }
 
 body.pc-mode #pc-veh-status-panel .pc-veh-name,
-body.pc-mode #pc-veh-status-panel .pc-veh-speed {
-  font-size: clamp(13px, calc(14px * var(--pc-k)), 16px);
+body.pc-mode #pc-veh-status-panel .pc-veh-speed,
+body.pc-mode #pc-veh-status-panel .bar-lbl {
+  font-size: clamp(12.5px, calc(14px * var(--pc-k)), 16px);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.95);
 }
 
 body.pc-mode #pc-veh-status-panel .hp-track,
 body.pc-mode #pc-veh-status-panel .armor-track {
-  height: clamp(15px, calc(17px * var(--pc-k)), 20px);
+  height: clamp(13px, calc(15px * var(--pc-k)), 18px);
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.42);
+  border: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
 }
 
-body.pc-mode #pc-veh-status-panel .bar-in-val,
+body.pc-mode #pc-veh-status-panel .bar-in-val {
+  font-size: clamp(10.5px, calc(11.5px * var(--pc-k)), 13.5px);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.96);
+}
+
 body.pc-mode #pc-veh-status-panel .pc-veh-hint {
-  font-size: clamp(11.5px, calc(12.5px * var(--pc-k)), 14.5px);
+  display: none !important;
 }
 
 /* 6. 底部武器列收束置中並放大名稱與射程，避免橫跨 1080p 整條底邊 */
@@ -3630,7 +3712,7 @@ body.pc-mode #weapon-strip .wp-ammo {
   font-size: clamp(11.5px, calc(13px * var(--pc-k)), 15px);
 }
 
-/* 7. PC 預設隱藏手機觸控按鈕，改以右下角精簡彈藥與快捷鍵狀態塊呈現（保留原 DOM 節點與 ID） */
+/* 7. PC 預設隱藏手機觸控按鈕，並收起右下角按鍵說明浮塊（操作說明統一收納於 設定 ＞ 操作；DOM 節點完整保留） */
 body.pc-mode:not(.pc-show-touch) #btn-fire,
 body.pc-mode:not(.pc-show-touch) #btn-reload,
 body.pc-mode:not(.pc-show-touch) #btn-scope,
@@ -3642,19 +3724,51 @@ body.pc-mode:not(.pc-show-touch) .fire-cluster {
   display: none !important;
 }
 
-body.pc-mode:not(.pc-show-touch) .pc-combat-hud {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 5px;
-  padding: 11px 16px;
-  min-width: clamp(236px, calc(272px * var(--pc-k)), 320px);
-  border-radius: 14px;
-  background: rgba(7, 13, 26, 0.78);
-  border: 1px solid rgba(56, 189, 248, 0.36);
-  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.56);
-  backdrop-filter: blur(6px);
-  pointer-events: none;
+body.pc-mode #pc-combat-hud {
+  display: none !important;
+}
+
+/* 室內 2D 向量平面圖模式底色（雙平台大戰術地圖切換室內時套用） */
+.tac-map.tac-map-indoor {
+  background: #07111e !important;
+}
+
+/* 設定 ＞ 操作 內的 PC 按鍵說明排版 */
+.pc-keybinds-guide {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(7, 13, 26, 0.58);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+
+.pc-kb-group-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #38bdf8;
+  margin-bottom: 6px;
+}
+
+.pc-kb-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 10px;
+  font-size: 11px;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
+.pc-kb-grid kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  margin-right: 4px;
+  border-radius: 4px;
+  background: rgba(30, 41, 59, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .pc-combat-top {
@@ -3751,6 +3865,40 @@ body.pc-mode:not(.pc-show-touch) .pc-combat-hud {
 #map-overlay.translucent-mode .map-topbar,
 #map-overlay.translucent-mode .map-bottombar {
   background: rgba(9, 15, 27, 0.84);
+}
+
+/* 9. 手機端 360° 環境掃描即時鏡頭預覽與 36 扇區進度環容器 */
+.scan-live-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 280px;
+  height: 152px;
+  margin: 0 auto 8px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: #07111e;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+#scan-live-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.scan-sensor-chip {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(7, 13, 24, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #bae6fd;
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
 }
 
 
