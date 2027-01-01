@@ -249,14 +249,27 @@ export function recordMobAggro(mob, attackerUid, now = Date.now()) {
 
 export function selectMobTarget(mob, aliveTargets, now = Date.now()) {
   if (!mob || !Array.isArray(aliveTargets) || aliveTargets.length === 0) return null;
+  const isTargetStealthedUnderwater = (t, d) => {
+    const sub = Boolean(t?.underwater || (typeof window !== "undefined" && window.state?.uid === t?.uid && window.state?.underwater));
+    if (!sub) return false;
+    const alt = Number.isFinite(t?.altitudeM)
+      ? Number(t.altitudeM)
+      : (typeof window !== "undefined" && window.state?.uid === t?.uid ? Number(window.state?.altitudeM || 0) : 0);
+    // 潛入水下超過 1.5m 時，岸上敵軍與直升機索敵半徑大幅縮短至 14m（水下潛行迴避）
+    return alt <= -1.5 && d > 14;
+  };
   if (mob.aggroUid && now < (mob.aggroUntil || 0)) {
     const aggroTgt = aliveTargets.find((t) => t.uid === mob.aggroUid);
-    if (aggroTgt) return { target: aggroTgt, dist: distMeters(mob.lat, mob.lng, aggroTgt.lat, aggroTgt.lng) };
+    if (aggroTgt) {
+      const ad = distMeters(mob.lat, mob.lng, aggroTgt.lat, aggroTgt.lng);
+      if (!isTargetStealthedUnderwater(aggroTgt, ad)) return { target: aggroTgt, dist: ad };
+    }
   }
   let best = null;
   let bestDist = Infinity;
   for (const t of aliveTargets) {
     const d = distMeters(mob.lat, mob.lng, t.lat, t.lng);
+    if (isTargetStealthedUnderwater(t, d)) continue;
     if (d < bestDist) {
       bestDist = d;
       best = t;
