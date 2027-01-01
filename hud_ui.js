@@ -1254,9 +1254,9 @@ export function handleToggleShieldButton() {
   if (!state.shieldOn) {
     if (state.inDungeon || isCustomRoomActive(state)) { showToast("副本與對戰房進行中禁止開啟自動保護裝置", 1800); return; }
     if (now < state.shieldLockUntil) { showToast(`戰鬥鎖定中，剩餘 ${fmtMMSS(state.shieldLockUntil - now)} 才可開啟自動保護`, 2000); return; }
-    state.shieldOn = true; showToast("已開啟自動保護（PvP 免互傷，僅可於設定手動關閉）", 1800);
+    state.shieldOn = true; showToast("已開啟自動保護（無法開火・左鍵或點擊保護條可快速解除）", 1800);
   } else {
-    state.shieldOn = false; showToast("已關閉自動保護裝置，恢復 PvP 作戰", 1500);
+    state.shieldOn = false; state.shieldUnlockFireGuardUntil = now + 350; showToast("已解除自動保護，可開始作戰", 1500);
   }
   updateHudDom(); syncSelf(true);
 }
@@ -1796,7 +1796,11 @@ export function updateHudDom() {
       const forceSec = Math.max(0, Math.ceil((state.forcedShieldUntil - now) / 1000));
       shieldBanner.textContent = state.vehicleShieldOn
         ? "高速移動保護中 · 已鎖定開火與投擲"
-        : (forceSec > 0 ? `強制保護啟動中（剩 ${forceSec}s）· PvP 免互傷` : "自動保護啟動中（PvP 免互傷 · 僅可至設定手動關閉）");
+        : (forceSec > 0
+          ? `強制保護啟動中（剩 ${forceSec}s）· 無法開火`
+          : (state.platform === "pc"
+            ? "自動保護啟動中（無法開火・左鍵快速解除）"
+            : "自動保護啟動中（無法開火・點此或按 FIRE 快速解除）"));
     } else if (npcSafe && !inCustomRoom) {
       shieldBanner.classList.remove("hidden");
       shieldBanner.textContent = "NPC 對話／任務進行中 · PvP 免互射保護";
@@ -1809,11 +1813,15 @@ export function updateHudDom() {
   const curW = getCurrentWeapon(), isLauncherMode = !state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(curW));
   const btnFire = $("btn-fire");
   if (btnFire) {
-    // V12 階段二 §2.9.3：手動自動保護不取代射擊鍵（允許正常進行 PvE 副本，僅隔離 PvP）
-    btnFire.classList.toggle("shield-unlock-mode", false);
-    btnFire.classList.toggle("throw-mode", Boolean(state.heldThrowable));
-    btnFire.classList.toggle("rocket-mode", isLauncherMode);
-    if ($("fire-title")) $("fire-title").textContent = state.heldThrowable ? "THROW" : (isLauncherMode ? "LAUNCH" : "FIRE");
+    const canQuickUnlock = Boolean(state.shieldOn && !state.vehicleShieldOn && now >= (state.forcedShieldUntil || 0));
+    btnFire.classList.toggle("shield-unlock-mode", canQuickUnlock);
+    btnFire.classList.toggle("throw-mode", !canQuickUnlock && Boolean(state.heldThrowable));
+    btnFire.classList.toggle("rocket-mode", !canQuickUnlock && isLauncherMode);
+    if ($("fire-title")) {
+      $("fire-title").textContent = canQuickUnlock
+        ? "解除保護"
+        : (state.heldThrowable ? "THROW" : (isLauncherMode ? "LAUNCH" : "FIRE"));
+    }
     const isPumpCanInterrupt = state.pumpReloadActive && state.reloadingUntil > now && (state.ammo[state.weaponIdx] || 0) >= 1;
     const actionSubMap = {
       plate: "換板中...",
