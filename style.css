@@ -3604,7 +3604,7 @@ body.pc-mode #hud-party-roster {
   font-size: clamp(12px, calc(13px * var(--pc-k)), 15px);
 }
 
-/* 3. 頂部中央 GPS / 羅盤 / 天氣與載具快捷列放大 */
+/* 3. PC 頂部中央 GPS / 羅盤與左上雷達右側無框天氣時間浮空顯示 */
 body.pc-mode .top-center-col .status-bar {
   font-size: clamp(13px, calc(14px * var(--pc-k)), 16px);
   padding: 7px 16px;
@@ -3612,20 +3612,39 @@ body.pc-mode .top-center-col .status-bar {
   border-radius: 999px;
 }
 
-body.pc-mode #pc-hud-strip {
-  top: calc(64px + var(--safe-top)) !important;
-  font-size: clamp(13px, calc(14px * var(--pc-k)), 16px) !important;
-  padding: 6px 14px !important;
-  gap: 10px !important;
+.pc-weather-hud {
+  display: none;
 }
 
-body.pc-mode #pc-hud-strip .dg-exit-btn {
+body.pc-mode #pc-hud-strip {
+  position: fixed;
+  display: inline-flex;
+  align-items: center;
+  top: calc(14px + var(--safe-top));
+  left: calc(clamp(160px, calc(196px * var(--pc-k)), 228px) + 22px + var(--safe-left));
+  right: auto;
+  transform: none;
+  z-index: 38;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  padding: 2px 4px;
+  pointer-events: none;
+  white-space: nowrap;
   font-size: clamp(12px, calc(13px * var(--pc-k)), 15px);
-  padding: 5px 12px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: rgba(241, 245, 249, 0.94);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.95);
+}
+
+body.pc-mode #pc-hud-strip.hidden {
+  display: none !important;
 }
 
 body.pc-mode .pc-pointer-hint {
-  top: calc(108px + var(--safe-top));
+  top: calc(64px + var(--safe-top));
   font-size: clamp(12px, calc(13.5px * var(--pc-k)), 15.5px);
   padding: 7px 16px;
 }
@@ -3899,6 +3918,31 @@ body.pc-mode #pc-combat-hud {
   font-size: 10px;
   font-weight: 700;
   pointer-events: none;
+}
+
+/* 10. 雙端登出按鈕防穿透／二次確認態與可點擊保護條 */
+#btn-logout {
+  position: relative;
+  z-index: 12;
+  pointer-events: auto;
+  touch-action: manipulation;
+  min-height: 44px;
+}
+
+#btn-logout.btn-logout-confirming {
+  background: linear-gradient(135deg, #d97706, #dc2626);
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.65);
+}
+
+#btn-logout:disabled {
+  opacity: 0.62;
+  cursor: wait;
+}
+
+#shield-banner {
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
 
