@@ -59,6 +59,7 @@ const AMMO_ICON_KEY = {
   "12g": "ammo_12g",
   "338": "ammo_338",
   "40mm": "ammo_40mm",
+  autocannon: "ammo_40mm",
   rocket: "rocket",
 };
 
@@ -85,6 +86,7 @@ export const AMMO_UNIT_WEIGHT = {
   "12g": 0.045,
   "338": 0.040,
   "40mm": 0.25,
+  autocannon: 0.055,
   rocket: 1.40,
 };
 
@@ -119,13 +121,14 @@ export const THROWABLE_SHOP_ITEMS = [
 ];
 
 export const AMMO_SHOP_ITEMS = [
-  { id: "9mm",    name: "9mm 戰術彈匣 (+60發)",       weight: 0.72, price: 60,  rounds: 60, maxStack: 360, desc: "手槍與衝鋒槍（上限 360 發）" },
-  { id: "556",    name: "5.56mm NATO 彈匣 (+60發)",    weight: 0.90, price: 90,  rounds: 60, maxStack: 360, desc: "突擊步槍與輕機槍（上限 360 發）" },
-  { id: "762",    name: "7.62mm 穿甲彈匣 (+40發)",    weight: 0.88, price: 120, rounds: 40, maxStack: 240, desc: "戰鬥步槍／射手步槍／狙擊槍（上限 240 發）" },
-  { id: "12g",    name: "12G 霰彈彈藥 (+24發)",       weight: 1.08, price: 85,  rounds: 24, maxStack: 120, desc: "霰彈槍（上限 120 發）" },
-  { id: "338",    name: ".338 狙擊彈匣 (+20發)",      weight: 0.80, price: 160, rounds: 20, maxStack: 100, desc: "重型狙擊槍，高穿甲（上限 100 發）" },
-  { id: "40mm",   name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.75, price: 140, rounds: 3,  maxStack: 18,  desc: "40mm 榴彈發射器（上限 18 發）" },
-  { id: "rocket", name: "高爆反裝甲火箭 (+1發)",      weight: 1.40, price: 180, rounds: 1,  maxStack: 8,   desc: "反裝甲火箭筒（上限 8 發）" },
+  { id: "9mm",        name: "9mm 戰術彈匣 (+60發)",       weight: 0.72, price: 60,  rounds: 60, maxStack: 360, desc: "手槍與衝鋒槍（上限 360 發）" },
+  { id: "556",        name: "5.56mm NATO 彈匣 (+60發)",    weight: 0.90, price: 90,  rounds: 60, maxStack: 360, desc: "突擊步槍與輕機槍（上限 360 發）" },
+  { id: "762",        name: "7.62mm 穿甲彈匣 (+40發)",    weight: 0.88, price: 120, rounds: 40, maxStack: 240, desc: "戰鬥步槍／狙擊槍／載具同軸與車頂機槍（上限 240 發）" },
+  { id: "12g",        name: "12G 霰彈彈藥 (+24發)",       weight: 1.08, price: 85,  rounds: 24, maxStack: 120, desc: "霰彈槍（上限 120 發）" },
+  { id: "338",        name: ".338 狙擊彈匣 (+20發)",      weight: 0.80, price: 160, rounds: 20, maxStack: 100, desc: "重型狙擊槍，高穿甲（上限 100 發）" },
+  { id: "40mm",       name: "40mm 榴彈發射器彈藥 (+3發)", weight: 0.75, price: 140, rounds: 3,  maxStack: 18,  desc: "40mm 榴彈發射器（上限 18 發）" },
+  { id: "autocannon", name: "車載機砲穿甲彈箱 (+60發)",   weight: 1.65, price: 190, rounds: 60, maxStack: 360, desc: "專供步戰車 30mm／裝甲車 20mm／無人戰車／直升機機鼻機砲（上限 360 發）" },
+  { id: "rocket",     name: "高爆反裝甲砲彈／火箭 (+1發)", weight: 1.40, price: 180, rounds: 1,  maxStack: 8,   desc: "反裝甲火箭筒、坦克 120mm 主砲、步戰車飛彈與直升機火箭巢（上限 8 發）" },
 ];
 
 export const SHOP_ITEMS = [
@@ -1674,7 +1677,8 @@ export function useSupplyItem(itemId) {
   }
 
   if (item.id === "med") {
-    if (st.hp >= 100) { deps.showToast("血量已滿 (100/100)", 1200); return; }
+    const isFractured = now < Number(st.fractureUntil || 0);
+    if (st.hp >= 100 && !isFractured) { deps.showToast("血量已滿 (100/100)", 1200); return; }
     const cdLeft = (st.itemCdUntil.med || 0) - now;
     if (cdLeft > 0) { deps.showToast(`恢復針劑冷卻中（剩 ${Math.ceil(cdLeft / 1000)}s）`, 1200); return; }
     consumeOne();
@@ -1683,8 +1687,15 @@ export function useSupplyItem(itemId) {
     const healAmt = Math.round(30 * healMult);
     st.hp = Math.min(100, st.hp + healAmt);
     st.itemCdUntil.med = now + item.cdMs;
+    if (isFractured) st.fractureUntil = 0;
     deps.playTone?.("hit");
-    deps.showToast(`已施打恢復針劑 +${st.hp - before} HP`, 1500);
+    const healed = st.hp - before;
+    deps.showToast(
+      isFractured
+        ? (healed > 0 ? `已施打恢復針劑 +${healed} HP，腿部骨折立即癒合！` : "已施打恢復針劑，腿部骨折立即癒合！")
+        : `已施打恢復針劑 +${healed} HP`,
+      1700
+    );
     renderSupplyStrip(); deps.updateHudDom?.(); deps.syncSelf?.(true);
     return;
   }
