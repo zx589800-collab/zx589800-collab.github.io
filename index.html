@@ -1084,41 +1084,52 @@
                 </select>
               </div>
             </div>
+            <div class="slider-block compact-block">
+              <div class="slider-head">
+                <span>徒步側身探頭方式（Q / E / 滑鼠側鍵）</span>
+                <select id="sel-pc-lean-mode" class="mini-select">
+                  <option value="toggle" selected>按一下切換（預設・奔跑自動回正）</option>
+                  <option value="hold">按住側身（放開自動回正）</option>
+                </select>
+              </div>
+            </div>
             <label class="toggle-row" style="border-bottom:none;padding-bottom:2px;">
               <span>PC 顯示觸控戰鬥按鈕（預設隱藏以維持純淨戰場視野）</span>
               <input id="chk-pc-touch-btns" type="checkbox" />
             </label>
             <div class="pc-keybinds-guide" id="pc-keybinds-guide">
-              <div class="pc-kb-group-title">步兵作戰按鍵</div>
+              <div class="pc-kb-group-title">步兵／水中作戰按鍵</div>
               <div class="pc-kb-grid">
-                <div><kbd>W A S D</kbd> 移動</div>
-                <div><kbd>Shift</kbd> 奔跑衝刺</div>
-                <div><kbd>Ctrl</kbd> 蹲下隱蔽</div>
-                <div><kbd>Space</kbd> 跳躍</div>
-                <div><kbd>滑鼠左鍵</kbd> 開火射擊</div>
-                <div><kbd>滑鼠右鍵</kbd> 開鏡／瞄準</div>
+                <div><kbd>W A S D</kbd> 移動／游泳</div>
+                <div><kbd>Shift</kbd> 奔跑／水中快泳</div>
+                <div><kbd>Ctrl</kbd> 蹲下／水中下潛</div>
+                <div><kbd>Space</kbd> 跳躍／水中上浮</div>
+                <div><kbd>Q / E</kbd> 左右側身（同步滑鼠側鍵）</div>
+                <div><kbd>滑鼠左／右鍵</kbd> 射擊／開鏡瞄準</div>
+                <div><kbd>Tab / 滾輪</kbd> 循環切換隨身武器</div>
+                <div><kbd>1 / 2 / 3</kbd> 直切主武／副武／重武</div>
                 <div><kbd>R</kbd> 戰術換彈</div>
-                <div><kbd>1 / 2 / 3</kbd> 主武／副武／重武</div>
-                <div><kbd>Alt</kbd> 舉起防爆盾</div>
-                <div><kbd>Q</kbd> 投擲物輪盤</div>
-                <div><kbd>E</kbd> 戰術道具輪盤</div>
-                <div><kbd>F</kbd> 互動／進出載具或建築</div>
-                <div><kbd>B</kbd> 開啟背包倉庫</div>
-                <div><kbd>Tab</kbd> 半透明戰術地圖</div>
-                <div><kbd>M</kbd> 全螢幕戰術地圖</div>
-                <div><kbd>滑鼠中鍵</kbd> 呼出／鎖定游標</div>
+                <div><kbd>Alt</kbd> 按住舉防爆盾</div>
+                <div><kbd>C</kbd> 按住投擲物輪盤</div>
+                <div><kbd>V</kbd> 按住戰術道具輪盤</div>
+                <div><kbd>H</kbd> 載具車庫／召喚選單</div>
+                <div><kbd>F</kbd> 互動／進出載具</div>
+                <div><kbd>`</kbd> 半透明戰術地圖</div>
+                <div><kbd>M / B / 中鍵</kbd> 全圖／背包／切換游標</div>
               </div>
-              <div class="pc-kb-group-title" style="margin-top:8px;">載具駕駛與砲塔按鍵</div>
+              <div class="pc-kb-group-title" style="margin-top:8px;">載具駕駛與雙火控按鍵</div>
               <div class="pc-kb-grid">
                 <div><kbd>W / S</kbd> 油門／倒車（直升機前傾後仰）</div>
-                <div><kbd>A / D</kbd> 載具左右轉向</div>
-                <div><kbd>Space / Ctrl</kbd> 直升機爬升／下降</div>
-                <div><kbd>滑鼠左鍵</kbd> 主武／機砲射擊</div>
-                <div><kbd>滑鼠右鍵</kbd> 切換副武（火箭彈／瞄準）</div>
-                <div><kbd>R</kbd> 載具彈藥裝填</div>
-                <div><kbd>C</kbd> 第一／第三人稱視角切換</div>
-                <div><kbd>E</kbd> 車內補給道具（禁投擲物）</div>
-                <div><kbd>F</kbd> 下車離開載具</div>
+                <div><kbd>A / D</kbd> 轉向（直升機側飛）</div>
+                <div><kbd>Space / Ctrl</kbd> 直升機爬升／下降；2 號機槍縮艙</div>
+                <div><kbd>滑鼠左鍵</kbd> 載具主武器射擊</div>
+                <div><kbd>滑鼠右鍵</kbd> 同軸機槍獨立射擊（可齊射）</div>
+                <div><kbd>Tab / 滾輪</kbd> 切換載具主武器</div>
+                <div><kbd>Z</kbd> 載具光學瞄準鏡縮放</div>
+                <div><kbd>1 ~ 6</kbd> 切換載具座位（讀條）</div>
+                <div><kbd>Alt</kbd> 按住車內自由環顧（鎖砲塔）</div>
+                <div><kbd>C</kbd> 座艙／第三人稱視角切換</div>
+                <div><kbd>V / R / F</kbd> 車內補給／裝填／下車</div>
               </div>
             </div>
           </div>
@@ -1153,6 +1164,16 @@
           <div class="settings-section-box">
             <div class="settings-sec-title"><span data-px="gamepad" data-px-size="14"></span> 藍牙手把與頭手分離控制</div>
             <div id="gamepad-status-text" class="muted small-note">手把狀態：未偵測到手把（配對後按任意鍵即自動啟用，Switch 右手把 + 鍵開啟任務）</div>
+            <div class="slider-block compact-block">
+              <div class="slider-head">
+                <span>手把操控模式（跨平台獨立持久化）</span>
+                <select id="sel-gamepad-mode" class="mini-select">
+                  <option value="mobile">手機 AR 操控模式（頭手分離／AR 專用）</option>
+                  <option value="pc">PC 電腦操控模式（雙搖桿移動／載具雙火控）</option>
+                </select>
+              </div>
+              <div class="muted small-note">首次依目前平台帶入預設值；手動切換後永久記憶且不影響另一模式設定。</div>
+            </div>
             <label class="toggle-row">
               <span>手把頭手分離瞄準（頭部轉動觀察 · 搖桿獨立控槍口）</span>
               <input id="chk-aim-split" type="checkbox" />
