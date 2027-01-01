@@ -35,11 +35,12 @@ function disposeGroup(group) {
 
 function ensureMilitaryRoot() {
   const ctx = getScene3D();
-  if (!ctx || !ctx.scene) return null;
+  const host = ctx?.worldRoot || ctx?.worldScene;
+  if (!host) return null;
   if (!militaryRootGroup) {
     militaryRootGroup = new THREE.Group();
     militaryRootGroup.name = "military_zones_root";
-    ctx.scene.add(militaryRootGroup);
+    host.add(militaryRootGroup);
   }
   return militaryRootGroup;
 }
@@ -339,7 +340,7 @@ export function syncMilitaryZones3D(state, now = Date.now(), dt = 0.016) {
       zoneMeshCache.set(z.id, rec);
     }
     rec.lastSeenAt = now;
-    const pos = geoToWorldPos(z.centerLat, z.centerLng, state.lat, state.lng, 0);
+    const pos = geoToWorldPos(state.lat, state.lng, z.centerLat, z.centerLng, 0, 0);
     rec.group.position.set(pos.x, pos.y, pos.z);
 
     // 旋轉防空雷達盤
