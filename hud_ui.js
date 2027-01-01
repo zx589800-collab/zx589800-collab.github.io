@@ -46,7 +46,7 @@ import {
   startSpaceScan360, stopSpaceScan360, getSpaceScanState, applyAutoEnvMode,
   stopClothingScanPreview,
 } from "./vision_ai.js?v=12.0";
-import { switchCameraForVr } from "./sensors.js?v=12.0";
+import { switchCameraForVr, requestIosSensorPermissionsSync } from "./sensors.js?v=12.0";
 import { captureAcLedger, getAcLockState } from "./world_spawner.js?v=12.0";
 import {
   getCurrentZoom, startWeaponEquip, syncDistanceWheelPanel,
@@ -751,6 +751,92 @@ function syncScanFloorBoundsFromInputs() {
   scanFloorVal = clamp(scanFloorVal, minAllowed, scanMaxFloorVal);
 }
 
+function drawSpaceScanLivePreview(scanSt) {
+  const canvas = $("scan-live-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const video = $("cam-video");
+  if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const scale = Math.max(w / vw, h / vh);
+    const dw = vw * scale;
+    const dh = vh * scale;
+    try {
+      ctx.drawImage(video, (w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
+    } catch (_) {}
+    ctx.fillStyle = "rgba(4, 10, 20, 0.36)";
+    ctx.fillRect(0, 0, w, h);
+  } else {
+    ctx.fillStyle = "#07111e";
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // 繪製中央 36 扇區（每格 10°）覆蓋進度環
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const ringR = Math.min(w, h) * 0.36;
+  const sectors = Array.isArray(scanSt?.sectors) && scanSt.sectors.length === 36
+    ? scanSt.sectors
+    : null;
+  const curH = Number(scanSt?.virtualHeading ?? state.heading ?? 0);
+  const curSec = Math.floor((((curH % 360) + 360) % 360) / 10) % 36;
+
+  ctx.save();
+  for (let i = 0; i < 36; i++) {
+    const a0 = ((i * 10 - 90) * Math.PI) / 180;
+    const a1 = (((i + 1) * 10 - 90) * Math.PI) / 180 - 0.03;
+    const filled = sectors ? Boolean(sectors[i]) : false;
+    const isCur = i === curSec;
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringR, a0, a1);
+    ctx.lineWidth = isCur ? 8 : (filled ? 6.5 : 4.5);
+    ctx.strokeStyle = isCur
+      ? "#fde047"
+      : (filled ? (scanSt?.completed ? "#4ade80" : "#2ef2b8") : "rgba(148, 163, 184, 0.32)");
+    ctx.stroke();
+  }
+
+  // 門框與樓梯候選點標記於圓環外側
+  const doors = Array.isArray(scanSt?.doorCandidates) ? scanSt.doorCandidates : [];
+  doors.forEach((d) => {
+    const rad = (((d.headingDeg || 0) - 90) * Math.PI) / 180;
+    const px = cx + Math.cos(rad) * (ringR + 9);
+    const py = cy + Math.sin(rad) * (ringR + 9);
+    ctx.fillStyle = "#4ade80";
+    ctx.beginPath();
+    ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  const stairs = Array.isArray(scanSt?.stairCandidates) ? scanSt.stairCandidates : [];
+  stairs.forEach((s) => {
+    const rad = (((s.headingDeg || 0) - 90) * Math.PI) / 180;
+    const px = cx + Math.cos(rad) * (ringR + 9);
+    const py = cy + Math.sin(rad) * (ringR + 9);
+    ctx.fillStyle = "#facc15";
+    ctx.beginPath();
+    ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 中心進度百分比文字
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "800 16px ui-monospace, SFMono-Regular, monospace";
+  ctx.fillStyle = scanSt?.completed ? "#4ade80" : "#f8fafc";
+  ctx.fillText(`${scanSt?.pct ?? 0}%`, cx, cy - 5);
+  ctx.font = "700 10px ui-monospace, SFMono-Regular, monospace";
+  ctx.fillStyle = "#bae6fd";
+  ctx.fillText(`${Math.round(((curH % 360) + 360) % 360)}°`, cx, cy + 12);
+  ctx.restore();
+}
+
 export function renderSpaceScanUi(scanSt = getSpaceScanState()) {
   syncScanFloorBoundsFromInputs();
   const sug = scanSt.suggestion || detectEnvironmentSuggestion(false);
@@ -776,6 +862,11 @@ export function renderSpaceScanUi(scanSt = getSpaceScanState()) {
     }
   }
 
+  if ($("scan-sensor-src")) {
+    $("scan-sensor-src").textContent = `感測來源：${scanSt.sourceLabel || "初始化中"}`;
+  }
+  drawSpaceScanLivePreview(scanSt);
+
   if ($("scan-deg-text")) {
     $("scan-deg-text").textContent = `${scanSt.accumDeg}° / 360° (${scanSt.pct}%)${scanSt.completed ? " 完成" : ""}`;
   }
@@ -785,8 +876,8 @@ export function renderSpaceScanUi(scanSt = getSpaceScanState()) {
   if ($("scan-portal-status")) {
     const dCnt = scanSt.doorCount || 0, sCnt = scanSt.stairCount || 0;
     $("scan-portal-status").textContent = (dCnt > 0 || sCnt > 0)
-      ? `已偵測門框 ${dCnt} 處 · 樓梯轉接口 ${sCnt} 處（已去重）`
-      : "門框／樓梯偵測：旋轉鏡頭以標記上下樓轉換點";
+      ? `已標記門框 ${dCnt} 處 · 樓梯轉接口 ${sCnt} 處（已去重）`
+      : "門框／樓梯偵測：旋轉鏡頭自動偵測或點擊下方手動標記";
   }
   if ($("scan-ai-result")) {
     $("scan-ai-result").textContent = `AI 統一判讀結果：${aiLabel}（${confPct}% · ${sug.reason || "環境分析中"}）`;
@@ -857,6 +948,9 @@ export function openSpaceScanModal(launchConfig) {
       return;
     }
   }
+
+  // 在使用者點擊開啟掃描的當下立即補請求 iOS 動作／方向權限
+  requestIosSensorPermissionsSync(false);
 
   pendingScanLaunch = launchConfig;
   scanMaxFloorVal = Math.max(1, Number(state.maxFloor || 1));
@@ -1353,14 +1447,24 @@ export function updateHudDom() {
   if ($("hud-armor-num")) $("hud-armor-num").textContent = `${Math.round(state.armorHp ?? 0)}/${maxArm}`;
   if ($("hud-armor-fill")) $("hud-armor-fill").style.width = `${clamp(((state.armorHp ?? 0) / Math.max(1, maxArm)) * 100, 0, 100)}%`;
 
-  // V12：PC 奔跑耐力能量條（徒步衝刺時即時反映體力與過熱疲勞狀態）
+  // V12：PC 條件式奔跑耐力能量條（跑步／跳躍／水下或回復中 < 100% 才顯示，回滿 100% 後 1.5 秒淡出）
   const staRow = $("hud-stamina-row");
   if (staRow) {
-    const showSta = state.platform === "pc";
+    const isPc = state.platform === "pc";
+    const staVal = Math.round(clamp(Number(state.stamina ?? 100), 0, 100));
+    const exhausted = now < (state.staminaExhaustedUntil || 0);
+    const staActive = isPc && (staVal < 100 || exhausted || state.moveState === "run" || state.isJumping || Boolean(state.underwater));
+    if (staActive) {
+      state.staminaFullAt = 0;
+    } else if (isPc && !staRow.classList.contains("hidden") && !state.staminaFullAt) {
+      state.staminaFullAt = now;
+    }
+    const sinceFull = state.staminaFullAt ? (now - state.staminaFullAt) : 99999;
+    const showSta = isPc && (staActive || sinceFull < 1500);
+    const isFading = isPc && !staActive && sinceFull >= 1150 && sinceFull < 1500;
     staRow.classList.toggle("hidden", !showSta);
+    staRow.classList.toggle("sta-fading", isFading);
     if (showSta) {
-      const staVal = Math.round(clamp(Number(state.stamina ?? 100), 0, 100));
-      const exhausted = now < (state.staminaExhaustedUntil || 0);
       if ($("hud-stamina-fill")) {
         $("hud-stamina-fill").style.width = `${staVal}%`;
         $("hud-stamina-fill").classList.toggle("is-low", exhausted || staVal < 25);
@@ -1368,6 +1472,25 @@ export function updateHudDom() {
       if ($("hud-stamina-num")) {
         const stanceTag = state.isJumping ? " 跳" : (state.isCrouching ? " 蹲" : "");
         $("hud-stamina-num").textContent = exhausted ? `恢復中 ${staVal}%` : `${staVal}%${stanceTag}`;
+      }
+    }
+  }
+
+  // V12：無框浮空氧氣條（青藍色，低於 25% 轉紅，水下時與體力條於畫面下方中央上下堆疊）
+  const o2Row = $("hud-oxygen-row");
+  const isUnderwater = Boolean(state.underwater);
+  document.body?.classList?.toggle("is-underwater", isUnderwater);
+  if (o2Row) {
+    const o2Val = Math.round(clamp(Number(state.oxygen ?? 100), 0, 100));
+    const showO2 = isUnderwater || o2Val < 100;
+    o2Row.classList.toggle("hidden", !showO2);
+    if (showO2) {
+      if ($("hud-oxygen-fill")) {
+        $("hud-oxygen-fill").style.width = `${o2Val}%`;
+        $("hud-oxygen-fill").classList.toggle("is-low", o2Val < 25);
+      }
+      if ($("hud-oxygen-num")) {
+        $("hud-oxygen-num").textContent = `${o2Val}%`;
       }
     }
   }
