@@ -29,6 +29,7 @@ export const ROOM_BAN_ITEMS = [
   { key: "shotgun",  icon: "ammo_12g", label: "霰彈槍" },
   { key: "lmg",      icon: "gun",      label: "輕機槍" },
   { key: "riot",     icon: "shield",   label: "防爆盾" },
+  { key: "no_pc_nerf", icon: "sword",  label: "取消PC對手機-30%（同傷競技）" },
 ];
 
 const MATCH_MODE_LABELS = {
