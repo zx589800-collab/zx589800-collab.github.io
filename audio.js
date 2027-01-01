@@ -47,6 +47,22 @@ function getCtx() {
   return audioCtx;
 }
 
+export function suspendAudioEngine() {
+  try { stopVehicleEngineAudio(); } catch (_) {}
+  try {
+    if (activeTinnitusNodes) {
+      activeTinnitusNodes.osc?.stop?.();
+      activeTinnitusNodes.gain?.disconnect?.();
+      activeTinnitusNodes = null;
+    }
+  } catch (_) {}
+  try {
+    if (audioCtx && audioCtx.state === "running") {
+      audioCtx.suspend().catch(() => {});
+    }
+  } catch (_) {}
+}
+
 // 共用主輸出匯流排：低通濾波（耳鳴壓抑用）→ 輕量壓縮器（防連發破音）→ 主音量 → destination
 function getOutputNode(ctx) {
   if (!masterFilter || !masterGain || masterFilter.context !== ctx) {
