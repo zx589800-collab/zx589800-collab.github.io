@@ -90,7 +90,7 @@ import {
 import {
   initVisionAi, setCoverUserDisabled, resetCoverSampleState, syncAiModeUi, setAiVisionMode,
   setSpaceFloor, adjustSpaceFloor, manualAdjustSpaceFloor, setSpaceFloorBounds, formatFloorLabel,
-  stepSpaceScan360, getSpaceScanState, applyAutoEnvMode, stepDynamicEnvCheck,
+  stepSpaceScan360, getSpaceScanState, markManualScanPortal, applyAutoEnvMode, stepDynamicEnvCheck,
   stepPersonAiDetection, captureSelfClothingFeature, sampleCoverCamera,
   startClothingScanPreview, stopClothingScanPreview, toggleClothingScanCamera,
   captureSelfAccessorySwatch, clearSelfAccessoryFeature, setAccessoryScanZone,
@@ -996,7 +996,7 @@ function mainLoop(ts) {
 
   if (getSpaceScanState().active) {
     const scanSt = stepSpaceScan360(now);
-    if (now - lastScanUiMs >= 140) {
+    if (now - lastScanUiMs >= 50) {
       lastScanUiMs = now;
       renderSpaceScanUi(scanSt);
     }
@@ -1426,6 +1426,11 @@ function bindUiEvents() {
   on("btn-scan-min-floor-down", "click", () => adjustScanFloorValues("min", -1));
   on("btn-scan-floor-up", "click", () => adjustScanFloorValues("cur", 1));
   on("btn-scan-floor-down", "click", () => adjustScanFloorValues("cur", -1));
+  on("btn-scan-mark-portal", "click", () => {
+    const st = markManualScanPortal("door");
+    renderSpaceScanUi(st);
+    showToast(`已手動標記目前方位 (${st.virtualHeading}°) 為門框／出入口`, 1600);
+  });
 
   bindVrHudDragging();
   on("btn-vr-exit", "click", () => setVrMode(false, true));
@@ -1567,6 +1572,7 @@ function bindUiEvents() {
   on("btn-cloth-clear", "click", () => {
     if (nowMs() < (state.shieldLockUntil || 0)) { showToast("戰鬥鎖定中無法清除特徵", 1800); return; }
     state.clothingSig = null;
+    try { localStorage.removeItem("ar_clothing_sig_v12"); } catch (_) {}
     if ($("cloth-scan-swatches")) $("cloth-scan-swatches").textContent = "尚未擷取特徵";
     if ($("cloth-scan-status")) $("cloth-scan-status").textContent = "已清除本人衣物與配件特徵";
     syncAiModeUi(); syncSelf(true);
