@@ -1224,3 +1224,188 @@ export function snapToNearestRoadOutsideBuildings(lat, lng, maxSearchM = 120) {
 
   return { lat, lng, snapped: false, roadName: "" };
 }
+
+// ==========================================================
+// 【補充規格 7】建築樓高與樓低四層判定標準（單一真相來源）
+// 優先序 1：AR 實地設定樓層（B5..30F，跳過 0F；第一位設定者鎖定至 TTL 過期）
+// 優先序 2：OSM building:levels 與 building:levels:underground
+// 優先序 3：OSM height -> Math.round(height / 3.2)（預設最低 1F）
+// 優先序 4：確定性種子 + 建築類型 + 佔地面積 Fallback（戶外 3D 與室內完全同源）
+// ==========================================================
+const AR_FLOOR_OVERRIDE_TTL_MS = 10 * 60 * 1000;
+const arBuildingFloorOverrides = new Map(); // buildingId -> { minFloor, maxFloor, setterUid, expiresAt }
+
+export function normalizeFloorBound(val, fallback = 1) {
+  let n = Math.round(Number(val));
+  if (!Number.isFinite(n)) n = fallback;
+  if (n === 0) n = fallback < 0 ? -1 : 1;
+  return clamp(n, -5, 30);
+}
+
+export function stepFloorSkippingZero(currentFloor, delta, minFloor = 1, maxFloor = 30) {
+  const lo = normalizeFloorBound(minFloor, 1);
+  const hi = Math.max(1, normalizeFloorBound(maxFloor, 1));
+  const cur = normalizeFloorBound(currentFloor, 1);
+  const dir = delta >= 0 ? 1 : -1;
+  let next = cur + dir;
+  if (next === 0) next = dir > 0 ? 1 : -1;
+  if (next < lo) return lo;
+  if (next > hi) return hi;
+  return next;
+}
+
+export function formatBuildingFloorText(floor) {
+  const n = Math.round(Number(floor) || 1);
+  if (n < 0) return `B${Math.abs(n)}`;
+  if (n === 0) return "1F";
+  return `${n}F`;
+}
+
+export function getBuildingFootprintAreaSqM(building) {
+  if (!building) return 0;
+  const poly = Array.isArray(building.polygon) ? building.polygon : (Array.isArray(building.ring) ? building.ring : null);
+  if (poly && poly.length >= 3) {
+    const refLat = building.centerLat ?? poly[0][0];
+    const cosLat = Math.max(0.2, Math.cos((refLat * Math.PI) / 180));
+    let area2 = 0;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const x1 = poly[j][1] * 111320 * cosLat;
+      const y1 = poly[j][0] * 111320;
+      const x2 = poly[i][1] * 111320 * cosLat;
+      const y2 = poly[i][0] * 111320;
+      area2 += x1 * y2 - x2 * y1;
+    }
+    return Math.abs(area2) * 0.5;
+  }
+  if (Number.isFinite(building.minLat) && Number.isFinite(building.maxLat) && Number.isFinite(building.minLng) && Number.isFinite(building.maxLng)) {
+    const refLat = (building.minLat + building.maxLat) * 0.5;
+    const cosLat = Math.max(0.2, Math.cos((refLat * Math.PI) / 180));
+    return Math.abs(building.maxLat - building.minLat) * 111320 * Math.abs(building.maxLng - building.minLng) * 111320 * cosLat;
+  }
+  return 160;
+}
+
+export function getArBuildingFloorOverride(buildingId, now = Date.now()) {
+  if (!buildingId) return null;
+  const rec = arBuildingFloorOverrides.get(String(buildingId));
+  if (!rec) return null;
+  if (rec.expiresAt && now > rec.expiresAt) {
+    arBuildingFloorOverrides.delete(String(buildingId));
+    return null;
+  }
+  return rec;
+}
+
+export function setArBuildingFloorOverride(buildingId, minFloor, maxFloor, setterUid = "", expiresAt = 0, forceReplace = false) {
+  if (!buildingId) return null;
+  const id = String(buildingId);
+  const now = Date.now();
+  const prev = getArBuildingFloorOverride(id, now);
+  // 第一位實地設定者鎖定至 TTL 過期，防多人互相蓋寫
+  if (prev && !forceReplace && prev.setterUid && setterUid && prev.setterUid !== setterUid && now < (prev.expiresAt || 0)) {
+    return prev;
+  }
+  const cleanMin = clamp(normalizeFloorBound(minFloor, 1), -5, 1);
+  const cleanMax = clamp(normalizeFloorBound(maxFloor, 1), 1, 30);
+  const rec = {
+    minFloor: cleanMin === 0 ? 1 : cleanMin,
+    maxFloor: Math.max(1, cleanMax),
+    setterUid: String(setterUid || prev?.setterUid || ""),
+    expiresAt: expiresAt > now ? expiresAt : (now + AR_FLOOR_OVERRIDE_TTL_MS),
+  };
+  arBuildingFloorOverrides.set(id, rec);
+  if (arBuildingFloorOverrides.size > 200) {
+    const firstKey = arBuildingFloorOverrides.keys().next().value;
+    if (firstKey) arBuildingFloorOverrides.delete(firstKey);
+  }
+  return rec;
+}
+
+function deterministicBuildingSeed(building) {
+  const s = String(building?.id || `${(building?.centerLat || 0).toFixed(5)}_${(building?.centerLng || 0).toFixed(5)}`);
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h >>> 0) / 4294967295;
+}
+
+export function resolveBuildingFloorBounds(building, explicitOverride = null) {
+  if (!building) {
+    return { minFloor: 1, maxFloor: 3, levels: 3, heightM: 9.6, source: "fallback" };
+  }
+  const now = Date.now();
+  const arOv = explicitOverride || getArBuildingFloorOverride(building.id, now);
+
+  // 優先序 1（最高）：AR 實地樓層覆寫
+  if (arOv && Number.isFinite(Number(arOv.maxFloor))) {
+    const maxFloor = clamp(normalizeFloorBound(arOv.maxFloor, 1), 1, 30);
+    const minFloor = clamp(normalizeFloorBound(arOv.minFloor ?? 1, 1), -5, 1);
+    return {
+      minFloor: minFloor === 0 ? 1 : minFloor,
+      maxFloor,
+      levels: maxFloor,
+      heightM: clamp(maxFloor * 3.2, 3.2, 150),
+      source: "ar_override",
+    };
+  }
+
+  const rawUg = clamp(Math.round(Number(building.underground || 0)), 0, 5);
+  const osmMinFloor = rawUg > 0 ? -rawUg : 1;
+
+  // 優先序 2：OSM building:levels 與 building:levels:underground
+  if (!building.levelsEstimated && Number.isFinite(Number(building.levels)) && Number(building.levels) >= 1) {
+    const maxFloor = clamp(Math.round(Number(building.levels)), 1, 30);
+    const heightM = Number.isFinite(Number(building.heightM)) && Number(building.heightM) >= 2.8
+      ? clamp(Number(building.heightM), 2.8, 150)
+      : maxFloor * 3.2;
+    return { minFloor: osmMinFloor, maxFloor, levels: maxFloor, heightM, source: "osm_levels" };
+  }
+
+  // 優先序 3：OSM height 換算（Math.round(height / 3.2)）
+  if (Number.isFinite(Number(building.heightM)) && Number(building.heightM) >= 2.8) {
+    const hM = clamp(Number(building.heightM), 2.8, 150);
+    const maxFloor = clamp(Math.round(hM / 3.2), 1, 30);
+    return { minFloor: osmMinFloor, maxFloor, levels: maxFloor, heightM: hM, source: "osm_height" };
+  }
+
+  // 優先序 4：確定性種子 + 建築類型 + 佔地面積 Fallback（戶外與室內同源）
+  const seed = deterministicBuildingSeed(building);
+  const area = getBuildingFootprintAreaSqM(building);
+  const bt = String(building.buildingType || "").toLowerCase();
+  const am = String(building.amenity || "").toLowerCase();
+
+  let loF = 2, hiF = 4;
+  if (/^(house|detached|bungalow|cabin|shed|garage|kiosk|hut|greenhouse|roof|canopy)$/.test(bt)) {
+    loF = 1; hiF = area > 180 ? 3 : 2;
+  } else if (/^(apartments|residential|dormitory)$/.test(bt)) {
+    if (area < 220) { loF = 3; hiF = 5; }
+    else if (area < 600) { loF = 5; hiF = 9; }
+    else { loF = 8; hiF = 14; }
+  } else if (/^(commercial|retail|office|hotel|hospital)$/.test(bt) || am === "hospital" || building.office) {
+    if (area < 280) { loF = 3; hiF = 6; }
+    else if (area < 900) { loF = 5; hiF = 11; }
+    else { loF = 8; hiF = 15; }
+  } else if (/^(industrial|warehouse|factory|school|university|college|civic|public|train_station|transportation)$/.test(bt) || am === "school") {
+    loF = 2; hiF = area > 800 ? 5 : 4;
+  } else {
+    if (area < 160) { loF = 2; hiF = 4; }
+    else if (area < 480) { loF = 3; hiF = 6; }
+    else { loF = 5; hiF = 9; }
+  }
+
+  const maxFloor = clamp(loF + Math.floor(seed * (hiF - loF + 1)), 1, 30);
+  let minFloor = osmMinFloor;
+  if (minFloor === 1 && area >= 650 && (/^(commercial|office|hotel|hospital|train_station|apartments)$/.test(bt) || am === "hospital")) {
+    minFloor = seed > 0.55 ? -2 : -1;
+  }
+  return {
+    minFloor,
+    maxFloor,
+    levels: maxFloor,
+    heightM: maxFloor * 3.2,
+    source: "fallback",
+  };
+}
+
