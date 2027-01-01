@@ -56,7 +56,8 @@ import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 import { formatWeatherHudTag } from "./weather_sky.js?v=12.0";
 import { forceRebuildPcWorld3D } from "./pc_world_3d.js?v=12.0";
 import {
-  getPcVehicleWeapons, getPcVehicleMeta, ensurePcVehicleMags,
+  getPcVehicleWeapons, getPcVehiclePrimaryWeapons, getPcVehicleCoaxWeapon,
+  getActivePcVehicleWeapon, getPcVehicleMeta, ensurePcVehicleMags,
   PC_UI_SCALE_KEY, PC_SHOW_TOUCH_KEY, applyPcUiPreferences,
 } from "./pc_controls.js?v=12.0";
 
@@ -1123,10 +1124,12 @@ export function renderWeaponStrip() {
   if (!strip) return;
   strip.innerHTML = "";
 
-  // V12：PC 駕駛載具時，武器列僅顯示載具專屬武裝（完全不顯示玩家步兵槍械）
+  // V12 階段二：PC 駕駛載具時，武器列僅顯示主武器清單（Tab／滾輪切換）＋右鍵同軸機槍狀態（完全不顯示步兵槍械）
   if (state.platform === "pc" && state.pcVehicleKind) {
     const now = nowMs();
-    const vWeaps = getPcVehicleWeapons(state.pcVehicleKind);
+    const seat = state.pcVehicleSeat || 1;
+    const vWeaps = getPcVehiclePrimaryWeapons(state.pcVehicleKind, seat);
+    const coax = getPcVehicleCoaxWeapon(state.pcVehicleKind, seat);
     const vMags = ensurePcVehicleMags(state, state.pcVehicleKind);
     const activeIdx = clamp(Number(state.pcVehicleWeaponIdx || 0), 0, Math.max(0, vWeaps.length - 1));
     const vehReloading = Boolean(state.pcVehicleReloadUntil && now < state.pcVehicleReloadUntil);
@@ -1136,14 +1139,31 @@ export function renderWeaponStrip() {
     const rTot = Math.max(300, (state.pcVehicleReloadUntil || now) - rStart);
     const rProgPct = vehReloading ? Math.round(clamp((now - rStart) / rTot, 0, 1) * 100) : 0;
 
-    strip.style.gridTemplateColumns = `repeat(${Math.max(1, vWeaps.length)}, minmax(0, 1fr))`;
+    const getRes = (ammoKey) => {
+      if (state.devTestMode) return "∞";
+      if (ammoKey === "rockets") return Math.max(0, Math.floor(Number(state.rockets || 0)));
+      if (ammoKey === "autocannon") return Math.max(0, Math.floor(Number(state.ammoReserve?.autocannon || 0)));
+      return Math.max(0, Math.floor(Number(state.ammoReserve?.["762"] || 0)));
+    };
+
+    if (vWeaps.length === 0 && !coax) {
+      strip.style.gridTemplateColumns = "1fr";
+      const emptyChip = document.createElement("button");
+      emptyChip.type = "button";
+      emptyChip.className = "w-chip veh-w-chip";
+      emptyChip.disabled = true;
+      emptyChip.innerHTML = `<span class="wp-name">載具駕駛座（無車載武裝）</span><span class="wp-range">[C] 視角 · [F] 下車</span>`;
+      strip.appendChild(emptyChip);
+      return;
+    }
+
+    const colCount = vWeaps.length + (coax ? 1 : 0);
+    strip.style.gridTemplateColumns = `repeat(${Math.max(1, colCount)}, minmax(0, 1fr))`;
 
     vWeaps.forEach((vw, idx) => {
       const maxMag = Math.max(1, Number(vw.mag || 1));
       const curMag = Math.max(0, Math.floor(Number(vMags[vw.id] ?? maxMag)));
-      const res = state.devTestMode
-        ? "∞"
-        : Math.max(0, Math.floor(Number(vw.ammoKey === "rockets" ? (state.rockets || 0) : (state.ammoReserve?.["762"] || 0))));
+      const res = getRes(vw.ammoKey);
       const isThisReloading = vehReloading && (!reloadWeapId || reloadWeapId === vw.id);
       const isEmpty = curMag <= 0 && !isThisReloading;
       const isActive = idx === activeIdx;
@@ -1158,7 +1178,8 @@ export function renderWeaponStrip() {
       const subTxt = isThisReloading
         ? `裝填中 ${(reloadRemMs / 1000).toFixed(1)}s`
         : `${curMag}/${maxMag} · 備彈 ${res}`;
-      btn.innerHTML = `<span class="wp-name">[${idx + 1}] ${escHtml(vw.name)}</span>`
+      const prefix = vWeaps.length > 1 ? "[Tab] " : "[LMB] ";
+      btn.innerHTML = `<span class="wp-name">${prefix}${escHtml(vw.name)}</span>`
         + `<span class="wp-range">${escHtml(subTxt)}</span>`
         + (isThisReloading ? `<span class="w-chip-reload-bar" style="width:${rProgPct}%"></span>` : "");
 
@@ -1173,6 +1194,21 @@ export function renderWeaponStrip() {
       });
       strip.appendChild(btn);
     });
+
+    if (coax) {
+      const cMax = Math.max(1, Number(coax.mag || 120));
+      const cCur = Math.max(0, Math.floor(Number(vMags[coax.id] ?? cMax)));
+      const cRes = getRes(coax.ammoKey);
+      const cReloading = Boolean(state.pcCoaxReloadUntil && now < state.pcCoaxReloadUntil);
+      const cRem = cReloading ? Math.max(0, state.pcCoaxReloadUntil - now) : 0;
+      const cBtn = document.createElement("button");
+      cBtn.type = "button";
+      cBtn.className = "w-chip veh-w-chip" + (cReloading ? " reloading" : "") + (cCur <= 0 && !cReloading ? " empty" : "");
+      cBtn.disabled = true;
+      cBtn.innerHTML = `<span class="wp-name">[右鍵] ${escHtml(coax.name)}</span>`
+        + `<span class="wp-range">${escHtml(cReloading ? `裝填 ${(cRem / 1000).toFixed(1)}s` : `${cCur}/${cMax} · 備彈 ${cRes}`)}</span>`;
+      strip.appendChild(cBtn);
+    }
     return;
   }
 
@@ -1218,9 +1254,9 @@ export function handleToggleShieldButton() {
   if (!state.shieldOn) {
     if (state.inDungeon || isCustomRoomActive(state)) { showToast("副本與對戰房進行中禁止開啟自動保護裝置", 1800); return; }
     if (now < state.shieldLockUntil) { showToast(`戰鬥鎖定中，剩餘 ${fmtMMSS(state.shieldLockUntil - now)} 才可開啟自動保護`, 2000); return; }
-    state.shieldOn = true; showToast("已開啟自動保護裝置（點射擊鍵可快捷解除）", 1600);
+    state.shieldOn = true; showToast("已開啟自動保護（PvP 免互傷，僅可於設定手動關閉）", 1800);
   } else {
-    state.shieldOn = false; showToast("已關閉自動保護裝置，恢復作戰", 1400);
+    state.shieldOn = false; showToast("已關閉自動保護裝置，恢復 PvP 作戰", 1500);
   }
   updateHudDom(); syncSelf(true);
 }
@@ -1581,7 +1617,7 @@ export function updateHudDom() {
         $("hud-weather-tag").textContent = `${wTag}${altTxt}`;
       }
       if ($("btn-pc-vehicle")) {
-        $("btn-pc-vehicle").textContent = state.pcVehicleKind ? `載具(${state.pcVehicleKind.toUpperCase()}) [V]` : "載具 [V]";
+        $("btn-pc-vehicle").textContent = state.pcVehicleKind ? `載具(${state.pcVehicleKind.toUpperCase()}) [H]` : "載具 [H]";
       }
     }
   }
@@ -1610,13 +1646,19 @@ export function updateHudDom() {
   const skBtn = $("btn-skirmish");
   if (skBtn) {
     const quickActive = isSkirmishActive() || isZombieHordeActive();
-    skBtn.classList.remove("exhausted");
-    skBtn.disabled = quickActive || Boolean(state.inDungeon || inCustomRoom);
-    if ($("skirmish-menu-title")) $("skirmish-menu-title").textContent = quickActive ? "快速戰鬥中" : "快速戰鬥";
+    const qbCdRem = Math.max(0, Math.ceil(((state.quickBattleCdUntil || 0) - now) / 1000));
+    if (qbCdRem > 0) hudDirty = true;
+    skBtn.classList.toggle("exhausted", qbCdRem > 0);
+    skBtn.disabled = quickActive || qbCdRem > 0 || Boolean(state.inDungeon || inCustomRoom);
+    if ($("skirmish-menu-title")) {
+      $("skirmish-menu-title").textContent = quickActive ? "快速戰鬥中" : (qbCdRem > 0 ? `快速戰鬥 (${qbCdRem}s)` : "快速戰鬥");
+    }
     if ($("skirmish-menu-sub")) {
       $("skirmish-menu-sub").textContent = state.inDungeon
         ? "副本進行中不可重複開啟"
-        : (inCustomRoom ? "對戰房內不可開啟快速戰鬥" : "單人進場 · 遭遇戰／喪屍圍城 3 輪");
+        : (inCustomRoom
+          ? "對戰房內不可開啟快速戰鬥"
+          : (qbCdRem > 0 ? `冷卻中（剩餘 ${qbCdRem} 秒）` : "單人進場 · 遭遇戰／喪屍圍城 3 輪"));
     }
   }
 
@@ -1702,17 +1744,17 @@ export function updateHudDom() {
       const curVel = Number(state.pcVehicleVelMps || 0);
       const gearTag = isHeli ? `ALT ${Math.round(state.altitudeM || 0)}m` : (curVel > 0.4 ? "D" : (curVel < -0.4 ? "R" : "N"));
 
-      if ($("pc-veh-name")) $("pc-veh-name").textContent = String(vMeta?.name || state.pcVehicleKind).toUpperCase();
+      if ($("pc-veh-name")) $("pc-veh-name").textContent = `${String(vMeta?.name || state.pcVehicleKind).toUpperCase()} · ${state.pcVehicleSeat || 1}號位`;
       if ($("pc-veh-speed")) $("pc-veh-speed").textContent = `${gearTag} · ${Math.round(state.speedKmh || 0)}/${maxKmh} km/h`;
       if ($("pc-veh-hp-fill")) $("pc-veh-hp-fill").style.width = `${clamp((curHp / maxHp) * 100, 0, 100)}%`;
       if ($("pc-veh-hp-num")) $("pc-veh-hp-num").textContent = `${curHp}/${maxHp}`;
       if ($("pc-veh-arm-fill")) $("pc-veh-arm-fill").style.width = `${clamp((curArm / maxArmV) * 100, 0, 100)}%`;
       if ($("pc-veh-arm-num")) $("pc-veh-arm-num").textContent = `${curArm}/${maxArmV}`;
       if ($("pc-veh-hint")) {
-        const camTag = state.pcCamMode === "first" ? "砲手" : "第三人稱";
+        const camTag = state.pcCamMode === "first" ? "座艙" : "第三人稱";
         $("pc-veh-hint").textContent = isHeli
-          ? `[Space升/Ctrl降] · [C]${camTag} · [R]裝填 · [F]下車`
-          : `[Space煞車] · [C]${camTag} · [R]裝填 · [F]下車`;
+          ? `[Space升/Ctrl降] · [C]${camTag} · [Tab]切武 · [Alt]環顧 · [F]下車`
+          : `[Space煞車] · [C]${camTag} · [Tab]切武 · [1-6]換位 · [F]下車`;
       }
     }
   }
@@ -1724,34 +1766,37 @@ export function updateHudDom() {
     const vWeaps = getPcVehicleWeapons(state.pcVehicleKind);
     const magSig = vWeaps.map((vw) => `${vw.id}:${vMags[vw.id] ?? vw.mag}`).join(",");
     const reloading = Boolean(state.pcVehicleReloadUntil && now < state.pcVehicleReloadUntil);
+    const coaxRel = Boolean(state.pcCoaxReloadUntil && now < state.pcCoaxReloadUntil);
     const remQ = reloading ? Math.ceil((state.pcVehicleReloadUntil - now) / 100) : 0;
+    const cRemQ = coaxRel ? Math.ceil((state.pcCoaxReloadUntil - now) / 100) : 0;
     const resR = state.devTestMode ? "inf" : Math.floor(Number(state.rockets || 0));
+    const resA = state.devTestMode ? "inf" : Math.floor(Number(state.ammoReserve?.autocannon || 0));
     const resM = state.devTestMode ? "inf" : Math.floor(Number(state.ammoReserve?.["762"] || 0));
-    vehStripSig = `v:${state.pcVehicleKind}|i:${state.pcVehicleWeaponIdx || 0}|m:${magSig}|r:${remQ}|rr:${resR}|rm:${resM}`;
-    if (reloading) hudDirty = true;
+    vehStripSig = `v:${state.pcVehicleKind}|s:${state.pcVehicleSeat || 1}|i:${state.pcVehicleWeaponIdx || 0}|m:${magSig}|r:${remQ}|cr:${cRemQ}|rr:${resR}|ra:${resA}|rm:${resM}`;
+    if (reloading || coaxRel) hudDirty = true;
   }
   if (vehStripSig !== lastVehWeaponStripSig) {
     lastVehWeaponStripSig = vehStripSig;
     renderWeaponStrip();
   }
 
-  const shieldActive = deps.isProtectionActive(now), manualUnlock = deps.isManualUnlockableShield(now), npcSafe = isNpcSafeModeActive();
+  const shieldActive = deps.isProtectionActive(now), npcSafe = isNpcSafeModeActive();
   const btnShieldSet = $("btn-toggle-shield");
   if (btnShieldSet) {
     if (state.vehicleShieldOn) { btnShieldSet.disabled = true; btnShieldSet.textContent = `載具自動保護中 (${Math.round(state.speedKmh)} km/h)`; }
     else if (now < state.forcedShieldUntil) { btnShieldSet.disabled = true; btnShieldSet.textContent = `強制保護中（剩 ${Math.ceil((state.forcedShieldUntil - now) / 1000)}s）`; }
-    else if (state.inDungeon || inCustomRoom) { btnShieldSet.disabled = true; btnShieldSet.textContent = inCustomRoom ? "自動保護（對戰房中禁止開啟）" : "自動保護（副本中禁止開啟）"; }
+    else if (state.inDungeon || inCustomRoom) { btnShieldSet.disabled = !state.shieldOn; btnShieldSet.textContent = state.shieldOn ? "自動保護：已開啟（點此手動關閉）" : (inCustomRoom ? "自動保護（對戰房中禁止開啟）" : "自動保護（副本中禁止開啟）"); }
     else if (!state.shieldOn && now < state.shieldLockUntil) { btnShieldSet.disabled = true; btnShieldSet.textContent = `戰鬥未脫離（剩 ${fmtMMSS(state.shieldLockUntil - now)}）`; }
-    else { btnShieldSet.disabled = false; btnShieldSet.textContent = state.shieldOn ? "自動保護：已開啟（點此關閉）" : "自動保護：已關閉（點此開啟）"; }
+    else { btnShieldSet.disabled = false; btnShieldSet.textContent = state.shieldOn ? "自動保護：已開啟（點此手動關閉）" : "自動保護：已關閉（點此開啟）"; }
   }
   const shieldBanner = $("shield-banner");
   if (shieldBanner) {
     if (shieldActive) {
       shieldBanner.classList.remove("hidden");
       const forceSec = Math.max(0, Math.ceil((state.forcedShieldUntil - now) / 1000));
-      shieldBanner.textContent = manualUnlock
-        ? "自動保護啟動中 · 點擊射擊鍵可快捷解除"
-        : (forceSec > 0 ? `強制保護啟動中（剩 ${forceSec}s）· 已鎖定開火與投擲` : "載具保護啟動中 · 已鎖定開火與投擲");
+      shieldBanner.textContent = state.vehicleShieldOn
+        ? "高速移動保護中 · 已鎖定開火與投擲"
+        : (forceSec > 0 ? `強制保護啟動中（剩 ${forceSec}s）· PvP 免互傷` : "自動保護啟動中（PvP 免互傷 · 僅可至設定手動關閉）");
     } else if (npcSafe && !inCustomRoom) {
       shieldBanner.classList.remove("hidden");
       shieldBanner.textContent = "NPC 對話／任務進行中 · PvP 免互射保護";
@@ -1764,10 +1809,11 @@ export function updateHudDom() {
   const curW = getCurrentWeapon(), isLauncherMode = !state.heldThrowable && (state.rocketEquipped || isLauncherWeapon(curW));
   const btnFire = $("btn-fire");
   if (btnFire) {
-    btnFire.classList.toggle("shield-unlock-mode", manualUnlock);
-    btnFire.classList.toggle("throw-mode", !manualUnlock && Boolean(state.heldThrowable));
-    btnFire.classList.toggle("rocket-mode", !manualUnlock && isLauncherMode);
-    if ($("fire-title")) $("fire-title").textContent = manualUnlock ? "解除保護" : (state.heldThrowable ? "THROW" : (isLauncherMode ? "LAUNCH" : "FIRE"));
+    // V12 階段二 §2.9.3：手動自動保護不取代射擊鍵（允許正常進行 PvE 副本，僅隔離 PvP）
+    btnFire.classList.toggle("shield-unlock-mode", false);
+    btnFire.classList.toggle("throw-mode", Boolean(state.heldThrowable));
+    btnFire.classList.toggle("rocket-mode", isLauncherMode);
+    if ($("fire-title")) $("fire-title").textContent = state.heldThrowable ? "THROW" : (isLauncherMode ? "LAUNCH" : "FIRE");
     const isPumpCanInterrupt = state.pumpReloadActive && state.reloadingUntil > now && (state.ammo[state.weaponIdx] || 0) >= 1;
     const actionSubMap = {
       plate: "換板中...",
@@ -1776,14 +1822,12 @@ export function updateHudDom() {
       filter_swap: "換濾毒罐...",
     };
     if ($("fire-sub")) {
-      $("fire-sub").textContent = manualUnlock
-        ? "點此關閉保護"
-        : (state.actionFx?.endAt > now ? (actionSubMap[state.actionFx.type] || "注射中...")
-          : (state.equipUntil > now ? "切槍中..."
-            : (isPumpCanInterrupt ? "點擊可開火"
-              : (state.reloadingUntil > now ? "換彈中..."
-                : (state.heldThrowable ? `${state.throwPreviewDist}m`
-                  : (isLauncherMode ? `${state.launcherPreviewDist}m` : (curW.auto ? "長按連發" : "單發點擊")))))));
+      $("fire-sub").textContent = state.actionFx?.endAt > now ? (actionSubMap[state.actionFx.type] || "注射中...")
+        : (state.equipUntil > now ? "切槍中..."
+          : (isPumpCanInterrupt ? "點擊可開火"
+            : (state.reloadingUntil > now ? "換彈中..."
+              : (state.heldThrowable ? `${state.throwPreviewDist}m`
+                : (isLauncherMode ? `${state.launcherPreviewDist}m` : (curW.auto ? "長按連發" : "單發點擊"))))));
     }
   }
 
@@ -1800,7 +1844,7 @@ export function updateHudDom() {
   $("scope-overlay")?.classList.toggle("hidden", zoom <= 1 || Boolean(state.ironSightActive) || state.vrMode);
   if ($("scope-label")) $("scope-label").textContent = `${zoom}x`;
 
-  // V12 PC 右下角精簡彈藥與熱鍵狀態塊同步（支援步兵武器、載具武裝與 Alt 舉盾狀態）
+  // V12 PC 右下角精簡彈藥與熱鍵狀態塊同步（支援步兵武器、載具主武器＋同軸機槍與 Alt 舉盾狀態）
   if (state.platform === "pc" && $("pc-combat-hud")) {
     const wTag = $("pc-weapon-tag");
     const aCur = $("pc-ammo-cur");
@@ -1808,23 +1852,34 @@ export function updateHudDom() {
     const rTag = $("pc-riot-tag");
     const kRow = $("pc-keybinds-row");
     if (inPcVeh) {
-      const vWeaps = getPcVehicleWeapons(state.pcVehicleKind);
-      const vw = vWeaps[state.pcVehicleWeaponIdx || 0] || vWeaps[0];
+      const vw = getActivePcVehicleWeapon(state);
+      const coax = getPcVehicleCoaxWeapon(state.pcVehicleKind, state.pcVehicleSeat || 1);
       const vMags = ensurePcVehicleMags(state, state.pcVehicleKind);
       const curM = vw ? Number(vMags[vw.id] ?? vw.mag) : 0;
       const maxM = vw ? Number(vw.mag || 1) : 1;
       const resCount = vw
-        ? (state.devTestMode ? "∞" : String(Math.floor(vw.ammoKey === "rockets" ? Number(state.rockets || 0) : Number(state.ammoReserve?.[vw.ammoKey] || 0))))
+        ? (state.devTestMode
+          ? "∞"
+          : String(Math.floor(
+            vw.ammoKey === "rockets"
+              ? Number(state.rockets || 0)
+              : (vw.ammoKey === "autocannon" ? Number(state.ammoReserve?.autocannon || 0) : Number(state.ammoReserve?.["762"] || 0))
+          )))
         : "0";
       const reloadingV = Boolean(state.pcVehicleReloadUntil && now < state.pcVehicleReloadUntil);
-      if (wTag) wTag.textContent = reloadingV ? `${vw?.name || "車載武器"} · 裝填中` : `${vw?.name || "車載武器"} · ${vw?.ammoLabel || ""}`;
-      if (aCur) {
-        aCur.textContent = String(curM);
-        aCur.classList.toggle("is-low", curM <= Math.max(1, Math.floor(maxM * 0.25)));
+      const coaxTag = coax ? ` · [右鍵]同軸 ${vMags[coax.id] ?? coax.mag}` : "";
+      if (wTag) {
+        wTag.textContent = !vw
+          ? "駕駛座（無武裝）"
+          : (reloadingV ? `${vw.name} · 裝填中` : `${vw.name}${coaxTag}`);
       }
-      if (aRes) aRes.textContent = resCount;
+      if (aCur) {
+        aCur.textContent = vw ? String(curM) : "-";
+        aCur.classList.toggle("is-low", Boolean(vw) && curM <= Math.max(1, Math.floor(maxM * 0.25)));
+      }
+      if (aRes) aRes.textContent = vw ? resCount : "-";
       if (rTag) rTag.classList.add("hidden");
-      if (kRow) kRow.innerHTML = "左鍵射擊 · 右鍵切砲 · R裝填 · C切換視角<br />E道具 · Tab地圖 · B背包 · F下車";
+      if (kRow) kRow.innerHTML = "左鍵主武 · 右鍵同軸 · Tab/滾輪切武 · Z倍鏡<br />C視角 · V補給 · Alt環顧 · 1~6換位 · F下車";
     } else {
       const isRel = Boolean(state.reloadingUntil && now < state.reloadingUntil);
       const curMag = state.heldThrowable
@@ -1859,7 +1914,7 @@ export function updateHudDom() {
             : (state.riotActive ? `舉盾中 ${Math.round(state.riotHp)}` : `Alt 盾 ${Math.round(state.riotHp)}/${effRiotMax}`);
         }
       }
-      if (kRow) kRow.innerHTML = "左鍵射擊 · 右鍵開鏡 · R換彈 · Alt舉盾<br />Q投擲 · E道具 · Tab地圖 · B背包 · F互動";
+      if (kRow) kRow.innerHTML = "Q/E側身 · C投擲 · V補給 · H載具 · Alt舉盾<br />Tab/滾輪切槍 · ~地圖 · B背包 · F互動";
     }
   }
 
