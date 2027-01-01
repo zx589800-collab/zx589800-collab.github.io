@@ -24,6 +24,18 @@ UNIT_RING.rotateX(-Math.PI * 0.5);
 
 // ── 發射器型號專屬規格（取代單純線條敷衍）──
 export const LAUNCHER_BALLISTIC_PROFILES = {
+  TANK_SHELL: {
+    id: "TANK_SHELL", name: "120mm 戰車砲彈", mode: "tank_shell",
+    lockCapable: false, lockTimeMs: 0, lockConeDeg: 0, maxLockDistM: 0,
+    speedMps: 295, apexM: 0.35, vehDmgMult: 1.5, ignoreFrontArmor: false,
+    bodyCol: 0xfef08a, tipCol: 0xffffff, scale: 1.0,
+  },
+  ROCKET_MISSILE: {
+    id: "ROCKET_MISSILE", name: "載具反裝甲火箭／飛彈", mode: "rocket_missile",
+    lockCapable: false, lockTimeMs: 0, lockConeDeg: 0, maxLockDistM: 0,
+    speedMps: 78, apexM: 2.8, vehDmgMult: 1.35, ignoreFrontArmor: false,
+    bodyCol: 0x3f6212, tipCol: 0xf97316, scale: 1.15,
+  },
   R05: {
     id: "R05", name: "FGM-148 標槍", mode: "javelin",
     lockCapable: true, lockTimeMs: 2200, lockConeDeg: 14, maxLockDistM: 300,
@@ -58,6 +70,8 @@ export const LAUNCHER_BALLISTIC_PROFILES = {
 
 export function getLauncherBallisticProfile(weaponId, isGl = false) {
   const id = String(weaponId || "").toUpperCase();
+  if (id === "TANK_SHELL" || id === "TANK_120") return LAUNCHER_BALLISTIC_PROFILES.TANK_SHELL;
+  if (id === "ROCKET_MISSILE" || id === "IFV_ATGM" || id === "HELI_ROCKET") return LAUNCHER_BALLISTIC_PROFILES.ROCKET_MISSILE;
   if (LAUNCHER_BALLISTIC_PROFILES[id]) return LAUNCHER_BALLISTIC_PROFILES[id];
   if (isGl || id === "P13" || id === "P14" || id === "R01" || id === "R03" || id === "R06" || id === "R07" || id === "R10") {
     return {
@@ -70,14 +84,13 @@ export function getLauncherBallisticProfile(weaponId, isGl = false) {
   return LAUNCHER_BALLISTIC_PROFILES.R02;
 }
 
-// ── 計算飛彈／火箭於進度 p ∈ [0, 1] 時的 3D 世界位置（含標槍攻頂曲線、直升機高空發射與追蹤移動載具）──
+// ── 計算飛彈／砲彈／火箭於進度 p ∈ [0, 1] 時的 3D 世界位置（支援戰車砲彈低伸平直彈道與火箭重力弧線）──
 export function evalProjectileWorldPos(rk, state, p, liveVehicles = []) {
   const selfFloor = Number.isFinite(state.floor) ? state.floor : 1;
   const startWp = geoToWorldPos(state.lat, state.lng, rk.fromLat, rk.fromLng, (rk.floor ?? selfFloor) - selfFloor, 0);
   const startAlt = Number.isFinite(rk.fromAltM) ? rk.fromAltM : 1.45;
   const startY = startWp.y + startAlt;
 
-  // 若為標槍／NLAW 追蹤鎖定載具，即時追隨目標載具最新座標與高度（含空中直升機！）
   let tgtLat = rk.lat;
   let tgtLng = rk.lng;
   let tgtAltM = Number(rk.targetAltM || 0.8);
@@ -101,8 +114,11 @@ export function evalProjectileWorldPos(rk, state, p, liveVehicles = []) {
   const z = startWp.z + (endWp.z - startWp.z) * p;
 
   let y;
-  if (rk.mode === "javelin") {
-    // 標槍攻頂彈道：前 42% 陡峭爬升至高空頂點，接著俯衝直擊載具頂部！
+  if (rk.mode === "tank_shell" || rk.projectileType === "tank_shell") {
+    // 戰車 120mm 主砲：極高速平直彈道（僅微幅重力下墜）
+    const arc = Math.sin(p * Math.PI) * 0.32;
+    y = startY + (endY - startY) * p + arc;
+  } else if (rk.mode === "javelin") {
     const apexY = Math.max(startY, endY) + (rk.apexM || 28);
     if (p < 0.42) {
       const t = p / 0.42;
@@ -114,11 +130,9 @@ export function evalProjectileWorldPos(rk, state, p, liveVehicles = []) {
       y = apexY + (endY - apexY) * dive;
     }
   } else if (rk.mode === "nlaw") {
-    // NLAW 低伸預測軌跡：輕微抬升掠頂迫近引爆
     const arc = Math.sin(p * Math.PI) * (rk.apexM || 7.5);
     y = startY + (endY - startY) * p + arc;
   } else {
-    // 傳統火箭筒／40mm 拋物線重力弧線（高空向下俯射時壓低弧度呈現直衝彈道）
     const downward = startAlt > tgtAltM + 6;
     const arcH = downward ? Math.min(1.6, (rk.apexM || 3.0) * 0.25) : (rk.apexM || (rk.isGl ? 8.5 : 5.0));
     const arc = Math.sin(p * Math.PI) * arcH;
@@ -132,10 +146,12 @@ export function evalProjectileWorldPos(rk, state, p, liveVehicles = []) {
 const rocketMeshPool = new Map();
 const smokeParticles = [];
 const explosionBursts = [];
+const scorchDecals = [];
 const gwStructPool = new Map();
 const gwBeaconPool = new Map();
-const MAX_SMOKE_PARTICLES = 56;
+const MAX_SMOKE_PARTICLES = 64;
 const MAX_EXPLOSION_BURSTS = 14;
+const MAX_SCORCH_DECALS = 50;
 const METERS_PER_DEG_LAT = 111320;
 let lastRefLat = null;
 let lastRefLng = null;
@@ -153,6 +169,20 @@ function createRocketMesh(prof) {
   const g = new THREE.Group();
   const s = prof.scale || 1.0;
 
+  // 戰車主砲高速砲彈：細長高亮度白金針狀彈芯＋短尾焰線（絕不使用尾翼火箭模型與濃白煙）
+  if (prof.mode === "tank_shell") {
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const core = new THREE.Mesh(UNIT_BOX, coreMat);
+    core.scale.set(0.065, 0.065, 2.2);
+    g.add(core);
+    const glowMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.78 });
+    const glow = new THREE.Mesh(UNIT_BOX, glowMat);
+    glow.position.set(0, 0, -1.6);
+    glow.scale.set(0.11, 0.11, 3.8);
+    g.add(glow);
+    return { root: g, flame: null, flameMat: glowMat, coreMat };
+  }
+
   if (prof.mode === "grenade40") {
     const body = new THREE.Mesh(UNIT_CYL, getVoxelMaterial(prof.bodyCol, { roughness: 0.45, metalness: 0.35 }));
     body.rotation.x = Math.PI * 0.5;
@@ -165,7 +195,7 @@ function createRocketMesh(prof) {
     return { root: g, flame: null, flameMat: null };
   }
 
-  // 彈體主筒
+  // 火箭／飛彈彈體主筒
   const body = new THREE.Mesh(UNIT_CYL, getVoxelMaterial(prof.bodyCol, { roughness: 0.52, metalness: 0.35 }));
   body.rotation.x = Math.PI * 0.5;
   body.scale.set(0.095 * s, 0.92 * s, 0.095 * s);
@@ -317,6 +347,10 @@ export function spawnExplosion3D(state, lat, lng, altM = 1.0, scale = 1.0) {
     scale, floorOffsetY: -safeAltM + 0.16, age: 0, life: 1.55,
   });
 
+  if (safeAltM <= 3.8) {
+    spawnScorchDecal3D(state, lat, lng, 1.8 * scale, 0.06);
+  }
+
   // 同步噴出 6 朵錨定世界座標的立體黑煙柱
   for (let i = 0; i < 6; i++) {
     const sx = cx + (Math.random() - 0.5) * 1.8 * scale;
@@ -453,28 +487,45 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
       entry.flame.scale.y = 0.56 * flicker;
     }
 
-    // 持續噴出真實世界鎖定 3D 煙霧軌跡（不再只是平面線條，且絕不跟隨載具移動）
-    const smokeInterval = rk.isGl ? 70 : 32;
+    // 持續噴出真實世界鎖定 3D 軌跡：戰車砲彈僅留 0.25s 金橘短光絲、火箭彈留 1.8s 濃白煙
+    const isTankShell = rk.mode === "tank_shell" || rk.projectileType === "tank_shell";
+    const smokeInterval = isTankShell ? 24 : (rk.isGl ? 70 : 30);
     if (now - entry.lastSmokeMs >= smokeInterval) {
       entry.lastSmokeMs = now;
       const smGeo = localXZToLatLng(curPos.x, curPos.z, state.lat, state.lng);
-      spawnSmokeOrFirePuff3D(curPos.x, curPos.y, curPos.z, {
-        lat: smGeo?.lat,
-        lng: smGeo?.lng,
-        color: rk.mode === "javelin" ? 0xe2e8f0 : (rk.isGl ? 0x94a3b8 : 0xcbd5e1),
-        radius: rk.isGl ? 0.14 : 0.24,
-        riseSpeed: 0.45,
-        spread: 0.35,
-        growRate: 1.8,
-        life: rk.isGl ? 0.55 : 1.05,
-        opacity: rk.isGl ? 0.35 : 0.62,
-      });
+      if (isTankShell) {
+        spawnSmokeOrFirePuff3D(curPos.x, curPos.y, curPos.z, {
+          lat: smGeo?.lat,
+          lng: smGeo?.lng,
+          isFire: true,
+          color: 0xf59e0b,
+          radius: 0.08,
+          riseSpeed: 0.08,
+          spread: 0.08,
+          growRate: 0.35,
+          life: 0.25,
+          opacity: 0.72,
+        });
+      } else {
+        spawnSmokeOrFirePuff3D(curPos.x, curPos.y, curPos.z, {
+          lat: smGeo?.lat,
+          lng: smGeo?.lng,
+          color: rk.mode === "javelin" ? 0xe2e8f0 : (rk.isGl ? 0x94a3b8 : 0xdbeafe),
+          radius: rk.isGl ? 0.14 : 0.26,
+          riseSpeed: 0.42,
+          spread: 0.36,
+          growRate: 1.9,
+          life: rk.isGl ? 0.55 : 1.75,
+          opacity: rk.isGl ? 0.35 : 0.65,
+        });
+      }
     }
   }
   for (const [key, entry] of rocketMeshPool.entries()) {
     if (!activeRkKeys.has(key)) {
       if (entry.root?.parent === worldRoot) worldRoot.remove(entry.root);
       entry.flameMat?.dispose?.();
+      entry.coreMat?.dispose?.();
       rocketMeshPool.delete(key);
     }
   }
@@ -504,6 +555,27 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
     const r = sp.baseR * (1 + frac * sp.growRate);
     sp.mesh.scale.set(r, r, r);
     sp.mat.opacity = sp.startOpacity * (1 - frac);
+  }
+
+  // 2.5) 更新物件池焦黑彈坑／燒灼貼花（最多 50 處，超過 420m 自動隱藏並依世界座標錨定）
+  for (let i = scorchDecals.length - 1; i >= 0; i--) {
+    const dc = scorchDecals[i];
+    dc.age += safeDt;
+    if (dc.age >= dc.life) {
+      if (dc.mesh.parent === worldRoot) worldRoot.remove(dc.mesh);
+      dc.mat?.dispose?.();
+      scorchDecals.splice(i, 1);
+      continue;
+    }
+    const wp = geoToWorldPos(state.lat, state.lng, dc.lat, dc.lng, 0, 0);
+    const d2 = wp.x * wp.x + wp.z * wp.z;
+    dc.mesh.visible = d2 <= 420 * 420;
+    if (dc.mesh.visible) {
+      dc.mesh.position.set(wp.x, wp.y + dc.altM, wp.z);
+      if (dc.life - dc.age < 5) {
+        dc.mat.opacity = Math.max(0, dc.baseOpacity * ((dc.life - dc.age) / 5));
+      }
+    }
   }
 
   // 3) 更新 3D 載具／火箭爆炸火球、衝擊波與飛散碎片（每幀錨定原始爆炸經緯度，絕不跟著畫面或載具漂移）
@@ -557,7 +629,6 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
     for (let i = 0; i < structs.length; i++) {
       const s = structs[i];
       if (!s || s.hp <= 0) continue;
-      // 隱蔽地雷：僅於 8m 內對敵方顯示微弱紅點，友方始終可見
       const d = distMeters(state.lat, state.lng, s.lat, s.lng);
       if (s.kind === "mine" && s.ownerSide !== guildWar.side && d > 8) continue;
       if (d > 140) continue;
@@ -611,12 +682,13 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
     }
   }
 
-  // 5) 更新 3D 車載機砲／機槍世界空間曳光彈（從真實機鼻／砲塔射出，絕不借用手持槍 2D 線條）
+  // 5) 更新 3D 車載機砲／機槍／跳彈世界空間曳光彈
   for (let i = vehicleTracerBolts.length - 1; i >= 0; i--) {
     const vb = vehicleTracerBolts[i];
     vb.age += safeDt;
     if (vb.age >= vb.life) {
       if (vb.mesh.parent === worldRoot) worldRoot.remove(vb.mesh);
+      if (vb.ownMat) vb.mesh.material?.dispose?.();
       vehicleTracerBolts.splice(i, 1);
       continue;
     }
@@ -642,41 +714,175 @@ export function syncProjectilesAndWar3D({ state, vehicles = [], guildWar = null,
 const vehicleTracerBolts = [];
 let sharedVehBoltGeo = null;
 let sharedVehBoltMat = null;
+let sharedDecalGeo = null;
 
-export function spawnVehicleTracer3D(state, fromLat, fromLng, fromAltM, toLat, toLng, toAltM, colorHex = 0xfef08a) {
+export function spawnVehicleTracer3D(state, fromLat, fromLng, fromAltM, toLat, toLng, toAltM, colorHex = 0xfef08a, customSpeedMps = 260) {
   if (!isScene3DReady() || !state) return;
   const { worldRoot } = getScene3D();
   if (!worldRoot || !Number.isFinite(fromLat) || !Number.isFinite(toLat)) return;
-  if (vehicleTracerBolts.length >= 24) {
+  if (vehicleTracerBolts.length >= 28) {
     const old = vehicleTracerBolts.shift();
     if (old?.mesh?.parent === worldRoot) worldRoot.remove(old.mesh);
+    if (old?.ownMat) old.mesh.material?.dispose?.();
   }
   if (!sharedVehBoltGeo) {
     sharedVehBoltGeo = new THREE.BoxGeometry(0.085, 0.085, 2.8);
   }
   if (!sharedVehBoltMat) {
-    sharedVehBoltMat = new THREE.MeshBasicMaterial({ color: colorHex });
+    sharedVehBoltMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
   }
-  const mesh = new THREE.Mesh(sharedVehBoltGeo, sharedVehBoltMat);
+  const ownMat = colorHex !== 0xfef08a;
+  const mat = ownMat ? new THREE.MeshBasicMaterial({ color: colorHex }) : sharedVehBoltMat;
+  const mesh = new THREE.Mesh(sharedVehBoltGeo, mat);
   const wp = geoToWorldPos(state.lat, state.lng, fromLat, fromLng, 0, 0);
   mesh.position.set(wp.x, wp.y + fromAltM, wp.z);
   worldRoot.add(mesh);
   const dist = Math.max(8, distMeters(fromLat, fromLng, toLat, toLng));
-  const life = clamp(dist / 260, 0.08, 0.36);
+  const life = clamp(dist / Math.max(60, customSpeedMps), 0.07, 0.42);
   vehicleTracerBolts.push({
-    mesh, fromLat, fromLng, fromAltM, toLat, toLng, toAltM, age: 0, life,
+    mesh, ownMat, fromLat, fromLng, fromAltM, toLat, toLng, toAltM, age: 0, life,
   });
+}
+
+// ── 戰車 120mm 主砲開火：雙側砲口制退器爆焰＋地面衝擊波塵環 (§2.4.1) ──
+export function spawnTankMuzzleBlast3D(state, lat, lng, altM = 2.0, yawDeg = 0) {
+  if (!isScene3DReady() || !state || !Number.isFinite(lat)) return;
+  const wp = geoToWorldPos(state.lat, state.lng, lat, lng, 0, 0);
+  const rad = yawDeg * DEG2RAD;
+  const rightX = Math.cos(rad);
+  const rightZ = Math.sin(rad);
+  const cy = wp.y + altM;
+  // 雙側砲口制退器橫向噴焰
+  for (const side of [-1, 1]) {
+    const px = wp.x + rightX * side * 0.65;
+    const pz = wp.z + rightZ * side * 0.65;
+    spawnSmokeOrFirePuff3D(px, cy, pz, {
+      lat, lng, isFire: true, color: 0xfde047, radius: 0.45, riseSpeed: 0.4, spread: 1.8, growRate: 1.8, life: 0.22, opacity: 0.92,
+    });
+    spawnSmokeOrFirePuff3D(px + rightX * side * 0.6, cy, pz + rightZ * side * 0.6, {
+      lat, lng, color: 0xcbd5e1, radius: 0.55, riseSpeed: 0.8, spread: 2.4, growRate: 2.0, life: 0.65, opacity: 0.55,
+    });
+  }
+  // 地面衝擊波塵土環
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    spawnSmokeOrFirePuff3D(wp.x + Math.cos(a) * 1.6, wp.y + 0.35, wp.z + Math.sin(a) * 1.6, {
+      lat, lng, color: 0x94a3b8, radius: 0.52, riseSpeed: 0.65, spread: 2.2, growRate: 2.2, life: 0.85, opacity: 0.48,
+    });
+  }
+}
+
+// ── 重甲跳彈 3D 視覺特效：彈道高角彈飛火花與金屬亮白火星 (§2.4.2) ──
+export function spawnRicochetFx3D(state, hitLat, hitLng, hitAltM = 1.4, deflectYawDeg = 0, deflectPitchDeg = 28) {
+  if (!isScene3DReady() || !state || !Number.isFinite(hitLat)) return;
+  const distM = 28;
+  const cosLat = Math.max(0.2, Math.cos(hitLat * DEG2RAD));
+  const yRad = deflectYawDeg * DEG2RAD;
+  const pRad = deflectPitchDeg * DEG2RAD;
+  const horiz = distM * Math.cos(pRad);
+  const endLat = hitLat + (Math.cos(yRad) * horiz) / METERS_PER_DEG_LAT;
+  const endLng = hitLng + (Math.sin(yRad) * horiz) / (METERS_PER_DEG_LAT * cosLat);
+  const endAltM = hitAltM + Math.sin(pRad) * distM;
+  spawnVehicleTracer3D(state, hitLat, hitLng, hitAltM, endLat, endLng, endAltM, 0xffffff, 180);
+
+  const wp = geoToWorldPos(state.lat, state.lng, hitLat, hitLng, 0, 0);
+  for (let i = 0; i < 5; i++) {
+    spawnSmokeOrFirePuff3D(wp.x, wp.y + hitAltM, wp.z, {
+      lat: hitLat, lng: hitLng, isFire: true,
+      color: i % 2 === 0 ? 0xffffff : 0xfacc15,
+      radius: 0.16, riseSpeed: 2.8, spread: 4.2, growRate: 0.4, life: 0.34, opacity: 0.95,
+    });
+  }
+}
+
+// ── 水下射擊氣泡軌跡 (§2.10.4) ──
+export function spawnUnderwaterBubbleTracer3D(state, fromLat, fromLng, fromAltM, toLat, toLng, toAltM) {
+  if (!isScene3DReady() || !state || !Number.isFinite(fromLat) || !Number.isFinite(toLat)) return;
+  const steps = 6;
+  for (let i = 1; i <= steps; i++) {
+    const u = i / (steps + 1);
+    const lat = fromLat + (toLat - fromLat) * u;
+    const lng = fromLng + (toLng - fromLng) * u;
+    const alt = fromAltM + (toAltM - fromAltM) * u;
+    const wp = geoToWorldPos(state.lat, state.lng, lat, lng, 0, 0);
+    spawnSmokeOrFirePuff3D(wp.x, wp.y + alt, wp.z, {
+      lat, lng, color: 0xbae6fd, radius: 0.09, riseSpeed: 1.5, spread: 0.25, growRate: 0.6, life: 0.55, opacity: 0.62,
+    });
+  }
+}
+
+// ── 焦黑彈坑／燒灼貼花物件池 (上限 50 處 FIFO 回收，§2.6.1) ──
+export function spawnScorchDecal3D(state, lat, lng, radiusM = 1.8, altM = 0.06) {
+  if (!isScene3DReady() || !state || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  const { worldRoot } = getScene3D();
+  if (!worldRoot) return;
+  if (scorchDecals.length >= MAX_SCORCH_DECALS) {
+    const old = scorchDecals.shift();
+    if (old?.mesh?.parent === worldRoot) worldRoot.remove(old.mesh);
+    old?.mat?.dispose?.();
+  }
+  if (!sharedDecalGeo) {
+    sharedDecalGeo = new THREE.CircleGeometry(1, 14);
+    sharedDecalGeo.rotateX(-Math.PI * 0.5);
+  }
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x0f172a,
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(sharedDecalGeo, mat);
+  mesh.scale.setScalar(clamp(radiusM, 0.4, 4.5));
+  const wp = geoToWorldPos(state.lat, state.lng, lat, lng, 0, 0);
+  mesh.position.set(wp.x, wp.y + altM, wp.z);
+  worldRoot.add(mesh);
+  scorchDecals.push({ mesh, mat, lat, lng, altM, age: 0, life: 45, baseOpacity: 0.68 });
+}
+
+// ── 戰術表面命中反饋（水泥碎屑／木屑／金屬火花／水柱，§2.6.1）──
+export function spawnSurfaceImpactFx3D(state, lat, lng, altM = 0.8, surfaceType = "concrete") {
+  if (!isScene3DReady() || !state || !Number.isFinite(lat)) return;
+  const wp = geoToWorldPos(state.lat, state.lng, lat, lng, 0, 0);
+  const cy = wp.y + altM;
+  if (surfaceType === "water") {
+    for (let i = 0; i < 4; i++) {
+      spawnSmokeOrFirePuff3D(wp.x, cy, wp.z, {
+        lat, lng, color: 0xe0f2fe, radius: 0.24, riseSpeed: 3.4, spread: 1.4, growRate: 1.6, life: 0.55, opacity: 0.72,
+      });
+    }
+    return;
+  }
+  const col = surfaceType === "metal" ? 0xfde047 : (surfaceType === "wood" ? 0x92400e : 0x94a3b8);
+  const isFire = surfaceType === "metal";
+  for (let i = 0; i < 3; i++) {
+    spawnSmokeOrFirePuff3D(wp.x, cy, wp.z, {
+      lat, lng, isFire, color: col, radius: isFire ? 0.12 : 0.22,
+      riseSpeed: isFire ? 2.4 : 1.1, spread: isFire ? 3.0 : 1.4, growRate: isFire ? 0.5 : 1.7, life: isFire ? 0.28 : 0.52, opacity: 0.78,
+    });
+  }
+  if (surfaceType === "explosive") {
+    spawnScorchDecal3D(state, lat, lng, 2.2, 0.07);
+  }
 }
 
 export function clearProjectilesAndWar3D() {
   const { worldRoot } = getScene3D();
-  for (const e of rocketMeshPool.values()) if (worldRoot && e.root?.parent === worldRoot) worldRoot.remove(e.root);
+  for (const e of rocketMeshPool.values()) {
+    if (worldRoot && e.root?.parent === worldRoot) worldRoot.remove(e.root);
+    e.flameMat?.dispose?.();
+    e.coreMat?.dispose?.();
+  }
   rocketMeshPool.clear();
   for (const sp of smokeParticles) { if (worldRoot && sp.mesh?.parent === worldRoot) worldRoot.remove(sp.mesh); sp.mat?.dispose?.(); }
   smokeParticles.length = 0;
+  for (const dc of scorchDecals) { if (worldRoot && dc.mesh?.parent === worldRoot) worldRoot.remove(dc.mesh); dc.mat?.dispose?.(); }
+  scorchDecals.length = 0;
   for (const b of explosionBursts) disposeExplosionBurst(b, worldRoot);
   explosionBursts.length = 0;
-  for (const vb of vehicleTracerBolts) { if (worldRoot && vb.mesh?.parent === worldRoot) worldRoot.remove(vb.mesh); }
+  for (const vb of vehicleTracerBolts) {
+    if (worldRoot && vb.mesh?.parent === worldRoot) worldRoot.remove(vb.mesh);
+    if (vb.ownMat) vb.mesh.material?.dispose?.();
+  }
   vehicleTracerBolts.length = 0;
   for (const m of gwStructPool.values()) if (worldRoot && m.parent === worldRoot) worldRoot.remove(m);
   gwStructPool.clear();
