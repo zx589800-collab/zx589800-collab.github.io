@@ -35,7 +35,7 @@ import { getActiveGuildWar, isGuildWarActive, getGuildWarBeacons } from "./guild
 import { syncPcVirtualWorld3D, isLineOfSightBlockedByBuilding3D, isPointInsidePcBuilding3D } from "./pc_world_3d.js?v=12.0";
 import { syncPcInteriors3D, getInteriorInteractHint } from "./pc_interiors_3d.js?v=12.0";
 import { syncMilitaryZones3D } from "./military_zones.js?v=12.0";
-import { getBuildingLoadMeta, getCachedLanduses } from "./buildings.js?v=12.0";
+import { getBuildingLoadMeta, getCachedLanduses, formatBuildingFloorText } from "./buildings.js?v=12.0";
 import { drawWeatherOverlay2D } from "./weather_sky.js?v=12.0";
 import { setFirstPersonHandTheme } from "./weapons_3d.js?v=12.0";
 import {
@@ -1542,9 +1542,30 @@ export function renderArFrame({
     }
   }
   if (scene3dReady) {
-    try { syncPcVirtualWorld3D(state, now, safeDt); } catch (_) {}
-    try { syncPcInteriors3D(state); } catch (_) {}
-    try { syncMilitaryZones3D(state, now, safeDt); } catch (_) {}
+    try {
+      syncPcVirtualWorld3D(state, now, safeDt);
+    } catch (err) {
+      if (!renderArFrame._lastPcWorldErr || (now - renderArFrame._lastPcWorldErr) > 3000) {
+        renderArFrame._lastPcWorldErr = now;
+        console.warn("[PC 3D] syncPcVirtualWorld3D error:", err);
+      }
+    }
+    try {
+      syncPcInteriors3D(state);
+    } catch (err) {
+      if (!renderArFrame._lastPcIntErr || (now - renderArFrame._lastPcIntErr) > 3000) {
+        renderArFrame._lastPcIntErr = now;
+        console.warn("[PC 3D] syncPcInteriors3D error:", err);
+      }
+    }
+    try {
+      syncMilitaryZones3D(state, now, safeDt);
+    } catch (err) {
+      if (!renderArFrame._lastPcMilErr || (now - renderArFrame._lastPcMilErr) > 3000) {
+        renderArFrame._lastPcMilErr = now;
+        console.warn("[PC 3D] syncMilitaryZones3D error:", err);
+      }
+    }
     try {
       const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange && !t.raw?.isNest && !t.raw?.pcVehicleKind);
       chars3DActive = Boolean(syncCharacters3D({ state, targets: targetsFor3D, npcs: visibleNpcs, now, dt: safeDt, sizeBoost }));
@@ -3126,9 +3147,11 @@ export function renderArFrame({
         } else if (state.platform === "pc" && !state.pcVehicleKind) {
           const ib = state.pcInsideBuilding;
           if (ib) {
-            const flTxt = ib.isRooftop ? "頂樓天台" : `${ib.floor}F / ${ib.levels}F`;
+            const flTxt = ib.isRooftop
+              ? "頂樓天台"
+              : `${formatBuildingFloorText(ib.floor)} / ${formatBuildingFloorText(ib.levels)}`;
             const peekTxt = state.stance === "peek" ? " · 探頭瞄準" : "";
-            const flashTxt = state.pcFlashlightOn ? " · 手電筒 ON" : " · [T]手電筒";
+            const flashTxt = state.pcFlashlightOn ? " · 手電筒 ON" : " · [L]手電筒";
             ctx.save();
             ctx.font = "800 11.5px sans-serif";
             ctx.textAlign = "center";
