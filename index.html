@@ -1496,6 +1496,23 @@
         </div>
       </div>
     </div>
+
+    <!-- V12 Phase 3 小隊副本 15 秒就緒確認彈窗 (Ready Check) -->
+    <div id="modal-ready-check" class="modal hidden" style="max-width:440px;">
+      <div class="modal-head">
+        <h3 id="ready-check-title">小隊出擊就緒確認</h3>
+        <button type="button" class="modal-close" id="btn-ready-check-cancel">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="ready-check-desc" class="stats-box" style="margin:0 0 8px 0;font-size:12px;">全員就緒後將同步進入 1:1 共享副本場景（單次副本僅限攜入 1 輛載具，損毀不得重叫）。</div>
+        <div id="ready-check-timer" class="muted" style="font-size:13px;font-weight:700;margin-bottom:8px;color:#fbbf24;">倒數：15 秒</div>
+        <div id="ready-check-list" class="shop-list" style="margin-bottom:10px;"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" id="btn-ready-check-decline" class="btn-secondary">取消出擊</button>
+          <button type="button" id="btn-ready-check-confirm" class="btn-primary">確認就緒並立即進場</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- VR 右眼同步彈窗／輪盤／死亡選單鏡像層 -->
