@@ -28,7 +28,7 @@ import {
   clearTestSiteCooldown, refreshNearbyParkSites, spawnAirdropNow, removeActiveAirdrop,
   stepAirdropSpawner, getAllDungeonSites, getSiteById, getSiteVariant, getSiteStatus,
   tryClaimSiteSlot, releaseSiteSlot, attachDungeonSlotListener, detachDungeonSlotListener,
-  buildDungeonMapMarkers, buildWaveMobs, rollRandomDropItems, getModeReward,
+  buildDungeonMapMarkers, buildWaveMobs, buildMilitaryReinforceMobs, rollRandomDropItems, getModeReward,
   grantRandomCraftParts, stepV9Scene, openLootCrate, clearV9Scene, getV9SceneEntities,
   getDistanceToLargeParkBoundary, getActiveExtractionPoint, abandonActiveMission,
   getDungeonDeathSalvageCoins,
@@ -139,7 +139,13 @@ import {
   clearPcLastAlivePos, openPcSpawnMapModal, applyPcUiPreferences,
   cyclePcVehicleWeapon, requestPcVehicleSeat, togglePcCameraMode, togglePcVehicleOptics,
   triggerPcLean, triggerPcJump, onPcVehicleDestroyed,
+  findNearbyAllyVehicle, boardAllyVehicle, leaveAllyVehicle,
 } from "./pc_controls.js?v=12.0";
+import {
+  enterPcBuildingInterior, exitPcBuildingInterior, stepInteriorFloor,
+  getInteriorInteractHint, togglePcFlashlight, clearPcInteriors3D,
+} from "./pc_interiors_3d.js?v=12.0";
+import { stepMilitaryZoneLogic, clearMilitaryZones3D } from "./military_zones.js?v=12.0";
 import {
   initTransitSystem, openTransitModal, openTaxiDestinationMapModal,
   getNearestTrainStation, getNearestAirport,
@@ -501,14 +507,96 @@ function isAnyMissionOrDungeonActive(st, now = nowMs()) {
   return Boolean(getActiveActivityBlockReason(st, now));
 }
 
+let readyCheckTimerId = null;
+
+function closeSquadReadyCheck() {
+  if (readyCheckTimerId) {
+    clearInterval(readyCheckTimerId);
+    readyCheckTimerId = null;
+  }
+  state.readyCheck = null;
+  closeAllModals();
+}
+
+function openSquadReadyCheck(site, v, useKey, isJoin, onConfirm) {
+  const now = nowMs();
+  const allies = [];
+  if (state.partyKey && state.enemies) {
+    state.enemies.forEach((p) => {
+      if (p && p.online && p.partyKey === state.partyKey) allies.push(p);
+    });
+  }
+  const expiresAt = now + 15000;
+  state.readyCheck = { siteId: site.id, expiresAt };
+  const titleEl = $("ready-check-title");
+  const descEl = $("ready-check-desc");
+  const timerEl = $("ready-check-timer");
+  const listEl = $("ready-check-list");
+  if (titleEl) titleEl.textContent = `小隊出擊就緒確認 · ${site.name}`;
+  if (descEl) {
+    descEl.textContent = `${v.label}（${allies.length + 1} 人 1:1 共享場景 · 單次副本僅限攜入 1 輛載具，損毀不得重叫）`;
+  }
+  const renderRows = () => {
+    if (!listEl) return;
+    const selfTag = state.platform === "pc" ? "[PC]" : "[AR]";
+    const rows = [
+      `<div class="shop-item"><div><b>${selfTag} ${escHtml(state.codename || "自己")}（隊長）</b></div><span class="party-count-chip" style="color:#86efac;">就緒</span></div>`,
+      ...allies.map((a) => {
+        const pt = a.platform === "pc" ? "[PC]" : "[AR]";
+        return `<div class="shop-item"><div><b>${pt} ${escHtml(a.codename || "隊員")}</b></div><span class="party-count-chip" style="color:#fde047;">待確認／自動同步</span></div>`;
+      }),
+    ];
+    listEl.innerHTML = rows.join("");
+  };
+  renderRows();
+
+  const updateTick = () => {
+    const left = Math.max(0, Math.ceil((expiresAt - nowMs()) / 1000));
+    if (timerEl) timerEl.textContent = `倒數：${left} 秒（逾時將自動同步出擊）`;
+    if (left <= 0) {
+      closeSquadReadyCheck();
+      onConfirm?.();
+    }
+  };
+  if (readyCheckTimerId) clearInterval(readyCheckTimerId);
+  readyCheckTimerId = setInterval(updateTick, 500);
+  updateTick();
+
+  const confirmBtn = $("btn-ready-check-confirm");
+  const declineBtn = $("btn-ready-check-decline");
+  const cancelBtn = $("btn-ready-check-cancel");
+  if (confirmBtn) {
+    confirmBtn.onclick = () => {
+      closeSquadReadyCheck();
+      onConfirm?.();
+    };
+  }
+  if (declineBtn) {
+    declineBtn.onclick = () => {
+      closeSquadReadyCheck();
+      showToast("已取消小隊副本出擊", 1600);
+    };
+  }
+  if (cancelBtn) {
+    cancelBtn.onclick = () => closeSquadReadyCheck();
+  }
+  releasePcPointerLock();
+  openModal("modal-ready-check");
+}
+
 // ── 副本進出、撤離與死亡 30% 純遊戲幣廣告領回 ──
-async function enterDungeon(useKey = false, isJoin = false) {
+async function enterDungeon(useKey = false, isJoin = false, skipReadyCheck = false) {
   const site = getSelectedDungeonSite();
   if (!site) return;
   if (isCustomRoomActive(state)) { showToast("自訂對戰房進行中無法進入副本", 2000); return; }
   const blockReason = getActiveActivityBlockReason(state, nowMs());
   if (blockReason) { showToast(blockReason, 2000); return; }
   const now = nowMs(), v = getSiteVariant(site, now);
+  const teamCountPreview = getDungeonTeamCount(now);
+  if (!skipReadyCheck && !isJoin && !site.isTest && teamCountPreview >= 2) {
+    openSquadReadyCheck(site, v, useKey, isJoin, () => enterDungeon(useKey, isJoin, true));
+    return;
+  }
   const res = isJoin
     ? { ok: true, runId: getSiteStatus(site, state, now).slot?.runId || `join_${now}` }
     : await tryClaimSiteSlot(db, fb, site, v.modeId, v.difficulty, useKey, state);
@@ -518,6 +606,7 @@ async function enterDungeon(useKey = false, isJoin = false) {
   state.preDungeonVitals = { hp: state.hp, armorHp: state.armorHp };
   state.testSnapshot = site.isTest ? createVitalsSnapshot() : null;
   state.dungeonDownOrigin = null;
+  state.dungeonVehicleUsed = Boolean(state.pcVehicleKind);
   state.preRaidLoadoutIds = state.loadoutIds.slice();
   state.raidFoundWeapons = []; state.raidFoundMods = [];
 
@@ -653,6 +742,7 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
 
   state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, nowMs() + FORCE_PROTECT_MS);
   state.inDungeon = false; state.dungeon = null; state.dungeonEnemies = [];
+  state.dungeonVehicleUsed = false;
   $("boss-warn-banner")?.classList.add("hidden"); $("dg-spectate-bar")?.classList.add("hidden"); $("dg-wipe-overlay")?.classList.add("hidden");
   $("btn-extract-now")?.classList.add("hidden");
   clampAllSlotAmmo();
@@ -986,11 +1076,18 @@ async function logoutToLobby(isKicked = false) {
   state.swimming = false; state.underwater = false; state.waterDepthM = 0; state.oxygen = 100;
   state.isFalling = false; state.fallPeakAltM = 0; state.fractureUntil = 0;
   state.lean = 0; state.leanBlend = 0; state.pcVehicleZoom = 1; state.pcSeatSwap = null;
+  state.pcInsideBuilding = null; state.pcFlashlightOn = false; state.stance = "normal"; state.pcPeekAnchor = null;
+  state.dungeonVehicleUsed = false; state.readyCheck = null;
+  state.militaryAlertStage = 0; state.militaryZoneName = ""; state.militaryZoneKind = ""; state.militaryAaLockUntil = 0;
+  state.pcPassengerDriverUid = ""; state.pcPassengerSeat = 0; state.aaLockWarnUntil = 0; state.aaLockSource = "";
+  if (readyCheckTimerId) { clearInterval(readyCheckTimerId); readyCheckTimerId = null; }
   state.stamina = 100; state.staminaExhaustedUntil = 0;
   document.body.classList.remove("pc-mode");
   setBuildingsPcMode(false);
   setPcRenderQuality(null, false);
   clearPcVirtualWorld3D();
+  clearPcInteriors3D();
+  clearMilitaryZones3D();
   $("rz-prompt-wrap")?.classList.add("hidden");
   $("btn-join-random-zombie")?.classList.add("hidden");
   resetWorldSession();
@@ -1151,6 +1248,24 @@ function mainLoop(ts) {
     stepAirdropSpawner(state.lat, state.lng, state.inDungeon, now);
     stepDungeonAi(now, dt);
     stepV9Scene(state, now, dt);
+    stepMilitaryZoneLogic(state, now, dt, {
+      onAlertStageChange: (stage, zoneLabel) => {
+        playTone("hit");
+        if (stage === 2) showToast(`已闖入【${zoneLabel}】第 2 段警戒！6 秒內未撤離將遭全面開火`, 2600);
+        else if (stage >= 3) showToast(`【${zoneLabel}】進入第 3 段全面敵對！駐軍與防空雷達已啟動`, 2800);
+      },
+      onMilitaryAaStrike: (dmg, zoneLabel) => {
+        playTone("explosion");
+        applyPlayerDamage(dmg, `${zoneLabel} 防空飛彈`, "torso", { isExplosive: true, isPve: true, vehDmgMult: 1.8 });
+      },
+      onMilitaryReinforce: (zone) => {
+        if (!state.inDungeon && Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.length < 10) {
+          const fresh = buildMilitaryReinforceMobs(zone.centerLat, zone.centerLng, getSelfFloor(), now);
+          state.dungeonEnemies.push(...fresh);
+          showToast(`營區通訊塔呼叫增援！正規軍反甲／防空小隊（+${fresh.length}）已出動`, 2600);
+        }
+      },
+    });
   }
 
   if ($("riot-overlay")) $("riot-overlay").style.opacity = state.riotActive ? "1" : "0";
@@ -1244,11 +1359,71 @@ function triggerPrimaryContextInteract() {
     }
   };
 
-  // V12 PC 專屬實體互動（下車、上路邊載具、搭路邊計程車、進車站／進機場）
+  // V12 PC 專屬實體互動（下車、搭乘隊友載具、進出建築物與樓梯、上路邊載具、搭路邊計程車、進車站／進機場）
   if (state.platform === "pc" && now >= (state.deadUntil || 0)) {
-    if (state.pcVehicleKind) {
+    if (state.pcPassengerDriverUid) {
+      actions.push({ label: "離開隊友載具", run: () => leaveAllyVehicle(state) });
+    } else if (state.pcVehicleKind) {
       actions.push({ label: `下車並停放「${state.pcVehicleKind.toUpperCase()}」於路邊`, run: () => dismountPcVehicle(false) });
     } else {
+      const intHint = getInteriorInteractHint(state);
+      if (intHint) {
+        if (intHint.action === "enter_building" && intHint.building) {
+          actions.push({
+            label: intHint.label,
+            run: () => {
+              if (enterPcBuildingInterior(state, intHint.building, 1)) {
+                playTone("ok");
+                showToast(`已進入建築內部（1F · [T] 手電筒 · 樓梯可上頂樓）`, 2000);
+                syncSelf(true);
+              }
+            },
+          });
+        } else if (intHint.action === "exit_building") {
+          actions.push({
+            label: intHint.label,
+            run: () => {
+              if (exitPcBuildingInterior(state)) {
+                playTone("ok");
+                showToast("已走出建築回到街道", 1500);
+                syncSelf(true);
+              }
+            },
+          });
+        } else if (intHint.action === "stairs_up" || intHint.action === "stairs_both") {
+          actions.push({
+            label: "走樓梯往上一層",
+            run: () => {
+              const r = stepInteriorFloor(state, +1);
+              if (r) {
+                playTone("ok");
+                showToast(r.isRooftop ? "已抵達建築頂樓天台（靠女兒牆瞄準可探頭）" : `已上樓至 ${r.floor}F`, 1800);
+                syncSelf(true);
+              }
+            },
+          });
+        }
+        if (intHint.action === "stairs_down" || intHint.action === "stairs_both") {
+          actions.push({
+            label: "走樓梯往下一層",
+            run: () => {
+              const r = stepInteriorFloor(state, -1);
+              if (r) {
+                playTone("ok");
+                showToast(`已下樓至 ${r.floor}F`, 1600);
+                syncSelf(true);
+              }
+            },
+          });
+        }
+      }
+      const nearAllyVeh = findNearbyAllyVehicle(state, VEHICLE_BOARD_RANGE_M);
+      if (nearAllyVeh) {
+        actions.push({
+          label: `搭乘隊友「${nearAllyVeh.codename}」的載具 (${nearAllyVeh.distM.toFixed(1)}m)`,
+          run: () => boardAllyVehicle(state, nearAllyVeh.uid, 2),
+        });
+      }
       if (state.pcParkedVehicle) {
         const pv = state.pcParkedVehicle;
         const d = distMeters(state.lat, state.lng, pv.lat, pv.lng);
@@ -2165,6 +2340,11 @@ async function boot() {
     openTaxiMapPicker: () => openTaxiDestinationMapModal(),
     openGuildModal: () => openGuildModal(),
     openShopPtsTab: () => openShopModal("pts"),
+    toggleFlashlight: () => {
+      const onNow = togglePcFlashlight(state);
+      playTone("ok");
+      showToast(onNow ? "戰術手電筒：開啟" : "戰術手電筒：關閉", 1100);
+    },
     triggerInteract: triggerPrimaryContextInteract,
   });
 
