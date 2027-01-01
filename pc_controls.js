@@ -10,9 +10,11 @@
 import { $, clamp, normDeg, diffDeg, distMeters, offsetLatLng, bearingDeg, escHtml, fmtMMSS } from "./utils.js?v=12.0";
 import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 import {
-  resolvePcMovementCollision, getBridgeDeckElevationAt, isBeyondOffshoreBoundary,
+  resolvePcMovementCollision, getBridgeDeckElevationAt, getWaterSurfaceInfoAt, isBeyondOffshoreBoundary,
 } from "./pc_world_3d.js?v=12.0";
-import { refreshNearbyBuildings, snapToNearestRoadOutsideBuildings } from "./buildings.js?v=12.0";
+import {
+  refreshNearbyBuildings, snapToNearestRoadOutsideBuildings, getCachedRoads, isPointInsideAnyBuilding,
+} from "./buildings.js?v=12.0";
 import { refreshNearbyParkSites } from "./dungeon.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
 import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
@@ -21,6 +23,8 @@ const METERS_PER_DEG_LAT = 111320;
 const PC_FOOT_WALK_MPS = 4.8;
 const PC_FOOT_CROUCH_MPS = 2.85;
 const PC_FOOT_SPRINT_MPS = 8.4;
+const PC_SWIM_BASE_MPS = 3.35;
+const PC_SWIM_FAST_MULT = 1.56;
 const PC_MAX_SPEED_CLAMP_MPS = 45.0; // 162 km/h 上限（容納武裝直升機 145 km/h）
 const HELI_CLIMB_MPS = 16.5;
 const JUMP_STAMINA_COST = 18;
@@ -29,7 +33,12 @@ const JUMP_GRAVITY_MPS2 = 16.0;
 const STAMINA_DRAIN_PER_SEC = 22;
 const STAMINA_REGEN_IDLE_PER_SEC = 18;
 const STAMINA_REGEN_WALK_PER_SEC = 10;
+const STAMINA_REGEN_SWIM_SLOW = 9;
+const STAMINA_REGEN_SWIM_TREAD = 17;
 const STAMINA_EXHAUST_LOCK_MS = 2600;
+const OXYGEN_DRAIN_PER_SEC = 2.5; // 閉氣 40 秒
+const OXYGEN_RECOVER_PER_SEC = 28;
+const OXYGEN_SUFFOCATE_DPS = 9;
 const PC_LAST_POS_PREFIX = "ar_pc_last_pos_v12_";
 
 export const HELI_MAX_ALT_M = 58;
@@ -37,15 +46,18 @@ export const PLATFORM_MODE_KEY = "ar_platform_mode_v12";
 export const VEHICLE_BOARD_RANGE_M = 7.5;
 export const PC_UI_SCALE_KEY = "ar_pc_ui_scale_v12";
 export const PC_SHOW_TOUCH_KEY = "ar_pc_show_touch_v12";
+export const PC_LEAN_MODE_KEY = "ar_pc_lean_mode_v12";
 
 export function applyPcUiPreferences() {
   if (typeof document === "undefined") return;
   let scale = 1.5;
   let showTouch = false;
+  let leanMode = "toggle";
   try {
     const rawScale = Number(localStorage.getItem(PC_UI_SCALE_KEY));
     if (Number.isFinite(rawScale) && rawScale >= 1.0 && rawScale <= 1.75) scale = rawScale;
     showTouch = localStorage.getItem(PC_SHOW_TOUCH_KEY) === "1";
+    leanMode = localStorage.getItem(PC_LEAN_MODE_KEY) === "hold" ? "hold" : "toggle";
   } catch (_) {}
   document.body.style.setProperty("--pc-ui-scale", String(scale));
   document.body.classList.toggle("pc-show-touch", showTouch);
@@ -53,47 +65,140 @@ export function applyPcUiPreferences() {
   if (selScale) selScale.value = String(scale);
   const chkTouch = $("chk-pc-touch-btns");
   if (chkTouch) chkTouch.checked = showTouch;
+  const selLean = $("sel-pc-lean-mode");
+  if (selLean) selLean.value = leanMode;
 }
 
-// ── PC 載具武裝配置與對應彈藥／彈匣／裝填時間規則 ──
-// 所有載具機砲、重機槍、主砲與外掛火箭彈均具真實彈匣容量與裝填時間（不再無限連射或瞬補）
+// ── PC 載具武裝配置、彈藥重劃分（762 機槍 / autocannon 機砲 / rockets 火箭與主砲）與雙火控 ──
 export const PC_VEHICLE_WEAPONS = {
+  motorcycle: [],
+  car: [],
   tank: [
-    { id: "tank_cannon", name: "120mm 主砲", type: "rocket", ammoKey: "rockets", ammoLabel: "火箭彈", mag: 1, reloadMs: 3200, dmg: 245, blastM: 9.5, rpm: 24, range: 650, spread: 0.45, recoil: 1.0, auto: false },
-    { id: "tank_coax", name: "同軸 30mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 40, reloadMs: 2600, dmg: 34, rpm: 380, range: 450, spread: 1.15, recoil: 0.35, auto: true },
+    { id: "tank_cannon", name: "120mm 主砲", type: "tank_shell", ammoKey: "rockets", ammoLabel: "火箭彈", hardpoint: "main_barrel", seat: 1, mag: 1, reloadMs: 3200, dmg: 245, blastM: 9.5, rpm: 24, range: 650, spread: 0.40, recoil: 1.0, auto: false },
+    { id: "tank_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 1, coax: true, mag: 60, reloadMs: 2500, dmg: 24, rpm: 620, range: 400, spread: 1.15, recoil: 0.20, auto: true },
+    { id: "tank_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 2, mag: 60, reloadMs: 2700, dmg: 26, rpm: 520, range: 380, spread: 1.35, recoil: 0.25, auto: true },
   ],
   ifv: [
-    { id: "ifv_autocannon", name: "30mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 30, reloadMs: 2500, dmg: 38, rpm: 320, range: 480, spread: 1.05, recoil: 0.42, auto: true },
-    { id: "ifv_missile", name: "反甲火箭彈", type: "rocket", ammoKey: "rockets", ammoLabel: "火箭彈", mag: 2, reloadMs: 3400, dmg: 215, blastM: 8.5, rpm: 40, range: 600, spread: 0.5, recoil: 0.85, auto: false },
+    { id: "ifv_autocannon", name: "30mm 主機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "main_barrel", seat: 1, mag: 30, reloadMs: 2500, dmg: 42, rpm: 320, range: 480, spread: 1.02, recoil: 0.42, auto: true },
+    { id: "ifv_missile", name: "反甲火箭彈", type: "rocket_missile", ammoKey: "rockets", ammoLabel: "火箭彈", hardpoint: "side_pod", seat: 1, mag: 2, reloadMs: 3400, dmg: 215, blastM: 8.5, rpm: 40, range: 600, spread: 0.50, recoil: 0.85, auto: false },
+    { id: "ifv_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 1, coax: true, mag: 60, reloadMs: 2400, dmg: 23, rpm: 620, range: 380, spread: 1.15, recoil: 0.18, auto: true },
+    { id: "ifv_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 2, mag: 60, reloadMs: 2600, dmg: 25, rpm: 520, range: 360, spread: 1.35, recoil: 0.24, auto: true },
   ],
   apc: [
-    { id: "apc_autocannon", name: "20mm 機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 45, reloadMs: 2600, dmg: 30, rpm: 420, range: 420, spread: 1.2, recoil: 0.32, auto: true },
+    { id: "apc_autocannon", name: "20mm 主機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "main_barrel", seat: 1, mag: 45, reloadMs: 2600, dmg: 34, rpm: 420, range: 440, spread: 1.15, recoil: 0.34, auto: true },
+    { id: "apc_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 1, coax: true, mag: 60, reloadMs: 2400, dmg: 23, rpm: 600, range: 380, spread: 1.18, recoil: 0.18, auto: true },
+    { id: "apc_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 2, mag: 60, reloadMs: 2600, dmg: 25, rpm: 520, range: 360, spread: 1.35, recoil: 0.24, auto: true },
   ],
   ugv: [
-    { id: "ugv_autocannon", name: "遙控機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 50, reloadMs: 2400, dmg: 28, rpm: 440, range: 380, spread: 1.25, recoil: 0.3, auto: true },
+    { id: "ugv_autocannon", name: "遙控機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "main_barrel", seat: 1, mag: 50, reloadMs: 2400, dmg: 30, rpm: 440, range: 400, spread: 1.22, recoil: 0.30, auto: true },
   ],
   humvee: [
-    { id: "humvee_hmg", name: "車頂重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 60, reloadMs: 2800, dmg: 25, rpm: 480, range: 380, spread: 1.35, recoil: 0.28, auto: true },
+    { id: "humvee_hmg", name: "車頂重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 2, mag: 60, reloadMs: 2800, dmg: 26, rpm: 480, range: 380, spread: 1.35, recoil: 0.28, auto: true },
   ],
   pickup: [
-    { id: "pickup_hmg", name: "貨斗重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 50, reloadMs: 2600, dmg: 23, rpm: 500, range: 350, spread: 1.45, recoil: 0.26, auto: true },
+    { id: "pickup_hmg", name: "貨斗重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "bed_mg", seat: 2, mag: 50, reloadMs: 2600, dmg: 24, rpm: 500, range: 350, spread: 1.45, recoil: 0.26, auto: true },
   ],
   heli: [
-    { id: "heli_chaingun", name: "30mm 機鼻機砲", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", mag: 50, reloadMs: 2800, dmg: 32, rpm: 450, range: 540, spread: 1.15, recoil: 0.34, auto: true },
-    { id: "heli_rockets", name: "4連裝外掛火箭彈", type: "heli_rocket", ammoKey: "rockets", ammoLabel: "火箭彈", mag: 4, reloadMs: 3600, dmg: 205, blastM: 8.8, rpm: 100, range: 620, spread: 0.65, recoil: 0.78, auto: false },
+    { id: "heli_chaingun", name: "30mm 機鼻機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "nose_gun", seat: 1, mag: 50, reloadMs: 2800, dmg: 36, rpm: 450, range: 540, spread: 1.10, recoil: 0.34, auto: true },
+    { id: "heli_rockets", name: "4連裝外掛火箭彈", type: "rocket_missile", ammoKey: "rockets", ammoLabel: "火箭彈", hardpoint: "wing_pod", seat: 1, mag: 4, reloadMs: 3600, dmg: 205, blastM: 8.8, rpm: 100, range: 620, spread: 0.65, recoil: 0.78, auto: false },
   ],
 };
+
+// ── 砲塔轉速、俯仰角與穩定器參數表（§2.3.2 & §2.3.3） ──
+const PC_TURRET_SPECS = {
+  tank:   { yawRate: 26, pitchRate: 10, minPitch: -8,  maxPitch: 20, stabilizer: "heavy",   hasTurret: true },
+  ifv:    { yawRate: 52, pitchRate: 25, minPitch: -10, maxPitch: 50, stabilizer: "heavy",   hasTurret: true },
+  apc:    { yawRate: 56, pitchRate: 26, minPitch: -10, maxPitch: 50, stabilizer: "heavy",   hasTurret: true },
+  ugv:    { yawRate: 68, pitchRate: 30, minPitch: -12, maxPitch: 45, stabilizer: "light",   hasTurret: true },
+  humvee: { yawRate: 84, pitchRate: 45, minPitch: -15, maxPitch: 55, stabilizer: "none",    hasTurret: true },
+  pickup: { yawRate: 82, pitchRate: 45, minPitch: -15, maxPitch: 55, stabilizer: "none",    hasTurret: true },
+  heli:   { yawRate: 95, pitchRate: 55, minPitch: -45, maxPitch: 15, stabilizer: "heli",    hasTurret: true, maxRelYaw: 60 },
+  car:    { yawRate: 140, pitchRate: 80, minPitch: -25, maxPitch: 45, stabilizer: "none",   hasTurret: false },
+  motorcycle: { yawRate: 140, pitchRate: 80, minPitch: -25, maxPitch: 45, stabilizer: "none", hasTurret: false },
+};
+
+export function getPcVehicleTurretSpec(kind) {
+  return PC_TURRET_SPECS[kind] || PC_TURRET_SPECS.humvee;
+}
 
 export function getPcVehicleWeapons(kind) {
   return PC_VEHICLE_WEAPONS[kind] || [];
 }
 
+export function getPcVehiclePrimaryWeapons(kind, seat = 1) {
+  const list = PC_VEHICLE_WEAPONS[kind] || [];
+  if (!list.length) return [];
+  if (seat === 2) {
+    const s2 = list.filter((w) => w.seat === 2);
+    if (s2.length > 0) return s2;
+  }
+  const primary = list.filter((w) => !w.coax && (w.seat !== 2 || kind === "humvee" || kind === "pickup"));
+  return primary.length > 0 ? primary : list.filter((w) => !w.coax);
+}
+
+export function getPcVehicleCoaxWeapon(kind, seat = 1) {
+  if (seat !== 1) return null;
+  const list = PC_VEHICLE_WEAPONS[kind] || [];
+  return list.find((w) => w.coax) || null;
+}
+
 export function getActivePcVehicleWeapon(st) {
   if (!st || !st.pcVehicleKind) return null;
-  const list = PC_VEHICLE_WEAPONS[st.pcVehicleKind];
+  const seat = Number(st.pcVehicleSeat || 1);
+  const list = getPcVehiclePrimaryWeapons(st.pcVehicleKind, seat);
   if (!Array.isArray(list) || list.length === 0) return null;
   const idx = clamp(Number(st.pcVehicleWeaponIdx || 0), 0, list.length - 1);
   return list[idx] || list[0];
+}
+
+export function isPcOccupantPenetrable(kind) {
+  return kind === "motorcycle" || kind === "car" || kind === "pickup";
+}
+
+export function getPcVehicleSeatCount(kind) {
+  const meta = getPcVehicleMeta(kind);
+  return Number(meta?.seats || 2);
+}
+
+// ── 計算載具動態散佈倍率（穩定器分級＋車速＋砲塔急轉＋連射擴散 §2.3.3） ──
+export function computePcVehicleDynamicSpread(st, weapon) {
+  if (!st || !weapon) return 1.0;
+  const base = Number(weapon.spread || 1.0);
+  const kind = st.pcVehicleKind || "";
+  const seat = Number(st.pcVehicleSeat || 1);
+  const spec = getPcVehicleTurretSpec(kind);
+  const speedKmh = Math.abs(Number(st.speedKmh || 0));
+  const steerAbs = Math.abs(Number(st.pcVehicleSteerAngle || 0));
+  const sharpTurn = steerAbs > 0.55 && speedKmh > 14;
+
+  let speedMult = 1.0;
+  if (spec.stabilizer === "heavy" && seat === 1) {
+    // 重型裝甲（坦克／步戰車／裝甲車，具部分穩定器）
+    if (speedKmh < 10) speedMult = 1.0;
+    else if (speedKmh < 38 && !sharpTurn) speedMult = 1.3 + ((speedKmh - 10) / 28) * 0.2;
+    else speedMult = sharpTurn ? 2.15 : 1.85;
+  } else if (spec.stabilizer === "heli") {
+    // 武裝直升機
+    const bankAbs = Math.abs(Number(st.pcVehicleRollTilt || 0));
+    if (speedKmh < 14 && bankAbs < 0.14) speedMult = 1.08;
+    else if (speedKmh < 75 && bankAbs < 0.26) speedMult = 1.45;
+    else speedMult = 1.9 + clamp(bankAbs * 1.2, 0, 0.4);
+  } else {
+    // 無穩定器輕型載具與 2 號頂部機槍／民用車乘客
+    if (speedKmh < 6) speedMult = 1.0;
+    else if (speedKmh < 36 && !sharpTurn) speedMult = 1.8 + ((speedKmh - 6) / 30) * 0.4;
+    else speedMult = sharpTurn ? 2.95 : 2.55;
+  }
+
+  // 砲塔急轉微懲罰（+0.2x ~ +0.3x）與連射擴散（Bloom 上限 +0.65x）
+  const slewVel = Math.hypot(Number(st.pcTurretYawVel || 0), Number(st.pcTurretPitchVel || 0));
+  const slewPenalty = slewVel > 18 ? clamp((slewVel - 18) / 80, 0, 0.30) : 0;
+  const bloom = clamp(Number(st.pcVehSpreadBloom || 0), 0, 0.65);
+
+  const totalMult = speedMult + slewPenalty + bloom;
+  const deg = clamp(base * totalMult, 0.28, 7.8);
+  st.pcVehCurrentSpreadDeg = deg;
+  return deg;
 }
 
 export function ensurePcVehicleMags(st, kind = null) {
@@ -113,9 +218,10 @@ export function ensurePcVehicleMags(st, kind = null) {
         st.rockets = Math.max(0, avail - load);
         st.pcVehicleMags[vw.id] = load;
       } else {
-        const avail = Math.max(0, Math.floor(Number(st.ammoReserve?.["762"] || 0)));
+        const rKey = vw.ammoKey === "autocannon" ? "autocannon" : "762";
+        const avail = Math.max(0, Math.floor(Number(st.ammoReserve?.[rKey] || 0)));
         const load = Math.min(maxMag, avail);
-        if (st.ammoReserve) st.ammoReserve["762"] = Math.max(0, avail - load);
+        if (st.ammoReserve) st.ammoReserve[rKey] = Math.max(0, avail - load);
         st.pcVehicleMags[vw.id] = load;
       }
     } else {
@@ -128,11 +234,57 @@ export function ensurePcVehicleMags(st, kind = null) {
 
 export const PC_VEHICLE_CATALOG = [
   {
+    kind: "motorcycle",
+    name: "雙輪摩托車",
+    icon: "vehicle",
+    pointsCost: 120,
+    callCoins: 40,
+    seats: 2,
+    penetrable: true,
+    maxSpeedMps: 35.6, // 128 km/h
+    reverseMps: 4.5,
+    accelMps2: 18.5,
+    brakeMps2: 26.0,
+    dragMps2: 4.8,
+    turnDegPerSec: 118,
+    driveType: "moto",
+    driveLabel: "輕量雙輪",
+    hp: 160,
+    armor: 0,
+    cdMs: 5 * 60 * 1000,
+    isHeli: false,
+    desc: "最高 128 km/h 平價高機動雙輪機車，可鑽窄巷（2 人座 · 乘員全暴露，無重甲）。",
+  },
+  {
+    kind: "car",
+    name: "四輪民用汽車",
+    icon: "vehicle",
+    pointsCost: 220,
+    callCoins: 70,
+    seats: 4,
+    penetrable: true,
+    maxSpeedMps: 32.8, // 118 km/h
+    reverseMps: 10.0,
+    accelMps2: 15.2,
+    brakeMps2: 25.0,
+    dragMps2: 5.0,
+    turnDegPerSec: 96,
+    driveType: "wheeled",
+    driveLabel: "民用四輪",
+    hp: 260,
+    armor: 0,
+    cdMs: 6 * 60 * 1000,
+    isHeli: false,
+    desc: "最高 118 km/h 平價民用轎車，4 人座代步首選（車窗可遭子彈穿透傷人）。",
+  },
+  {
     kind: "pickup",
     name: "武裝皮卡",
     icon: "vehicle",
     pointsCost: 400,
     callCoins: 120,
+    seats: 4,
+    penetrable: true,
     maxSpeedMps: 30.6, // 110 km/h
     reverseMps: 9.5,
     accelMps2: 14.5,
@@ -142,10 +294,10 @@ export const PC_VEHICLE_CATALOG = [
     driveType: "wheeled",
     driveLabel: "高速四驅",
     hp: 380,
-    armor: 180,
+    armor: 120,
     cdMs: 10 * 60 * 1000,
     isHeli: false,
-    desc: "最高 110 km/h 高機動皮卡，加速輕快，配貨斗重機槍（機槍彈藥）。",
+    desc: "最高 110 km/h 高機動皮卡（4 人座），配貨斗重機槍（7.62 機槍彈藥；車體可穿透）。",
   },
   {
     kind: "humvee",
@@ -153,6 +305,8 @@ export const PC_VEHICLE_CATALOG = [
     icon: "vehicle",
     pointsCost: 650,
     callCoins: 180,
+    seats: 4,
+    penetrable: false,
     maxSpeedMps: 26.4, // 95 km/h
     reverseMps: 8.5,
     accelMps2: 11.2,
@@ -165,7 +319,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 260,
     cdMs: 12 * 60 * 1000,
     isHeli: false,
-    desc: "最高 95 km/h 防彈裝甲車，配車頂重機槍（機槍彈藥），適合突擊推進。",
+    desc: "最高 95 km/h 防彈裝甲車（4 人座），2 號位車頂重機槍（7.62 機槍彈藥）。",
   },
   {
     kind: "ugv",
@@ -173,6 +327,8 @@ export const PC_VEHICLE_CATALOG = [
     icon: "ugv",
     pointsCost: 900,
     callCoins: 240,
+    seats: 1,
+    penetrable: false,
     maxSpeedMps: 14.4, // 52 km/h
     reverseMps: 6.5,
     accelMps2: 10.5,
@@ -185,7 +341,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 340,
     cdMs: 12 * 60 * 1000,
     isHeli: false,
-    desc: "最高 52 km/h 履帶遙控戰車，原地極速迴轉，配遙控機砲（機槍彈藥）。",
+    desc: "最高 52 km/h 單人遙控履帶戰車，原地極速迴轉，配遙控機砲（機砲彈藥）。",
   },
   {
     kind: "apc",
@@ -193,6 +349,8 @@ export const PC_VEHICLE_CATALOG = [
     icon: "apc",
     pointsCost: 1200,
     callCoins: 320,
+    seats: 6,
+    penetrable: false,
     maxSpeedMps: 22.2, // 80 km/h
     reverseMps: 7.5,
     accelMps2: 8.6,
@@ -205,7 +363,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 480,
     cdMs: 15 * 60 * 1000,
     isHeli: false,
-    desc: "最高 80 km/h 厚實八輪裝甲車，沉穩慣性配 20mm 機砲塔（機槍彈藥）。",
+    desc: "最高 80 km/h 六人座八輪裝甲車，左鍵 20mm 主機砲（機砲彈藥）＋右鍵同軸機槍（7.62）。",
   },
   {
     kind: "ifv",
@@ -213,6 +371,8 @@ export const PC_VEHICLE_CATALOG = [
     icon: "apc",
     pointsCost: 1600,
     callCoins: 450,
+    seats: 6,
+    penetrable: false,
     maxSpeedMps: 18.9, // 68 km/h
     reverseMps: 7.0,
     accelMps2: 7.4,
@@ -225,7 +385,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 640,
     cdMs: 16 * 60 * 1000,
     isHeli: false,
-    desc: "最高 68 km/h 履帶戰車（支援原地轉向），配 30mm 機砲＋反甲火箭彈。",
+    desc: "最高 68 km/h 六人座履帶步戰車，30mm 主機砲＋反甲火箭彈＋右鍵同軸機槍。",
   },
   {
     kind: "tank",
@@ -233,6 +393,8 @@ export const PC_VEHICLE_CATALOG = [
     icon: "tank",
     pointsCost: 2400,
     callCoins: 650,
+    seats: 2,
+    penetrable: false,
     maxSpeedMps: 16.1, // 58 km/h
     reverseMps: 6.2,
     accelMps2: 5.6,
@@ -245,7 +407,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 950,
     cdMs: 20 * 60 * 1000,
     isHeli: false,
-    desc: "最高 58 km/h 重甲主戰坦克，獨立穩定砲塔配 120mm 主砲＋同軸機砲。",
+    desc: "最高 58 km/h 重甲主戰坦克（正面傾甲具跳彈），120mm 主砲＋右鍵同軸機槍＋2 號車頂機槍。",
   },
   {
     kind: "heli",
@@ -253,21 +415,252 @@ export const PC_VEHICLE_CATALOG = [
     icon: "heli",
     pointsCost: 2800,
     callCoins: 800,
+    seats: 4,
+    penetrable: false,
     maxSpeedMps: 40.3, // 145 km/h
     strafeMps: 22.0,
     accelMps2: 16.5,
     brakeMps2: 18.0,
     dragMps2: 5.2,
-    turnDegPerSec: 95,
+    turnDegPerSec: 50,
     driveType: "heli",
     driveLabel: "高空旋翼",
     hp: 950,
     armor: 420,
     cdMs: 20 * 60 * 1000,
     isHeli: true,
-    desc: "最高 145 km/h 武裝直升機，Space 爬升／Ctrl 下降，配 30mm 機砲＋4連裝火箭彈。",
+    desc: "最高 145 km/h 四人座武裝直升機，30mm 雲台機砲（機砲彈藥）＋4連裝火箭彈。",
   },
 ];
+
+// ── 載具座位切換（1~6 鍵讀條，嚴禁瞬間切位） ──
+export function requestPcVehicleSeat(st, seatNum, now = Date.now()) {
+  if (!st || !st.pcVehicleKind) return false;
+  const maxSeats = getPcVehicleSeatCount(st.pcVehicleKind);
+  const targetSeat = Math.round(Number(seatNum) || 1);
+  if (targetSeat < 1 || targetSeat > maxSeats) {
+    deps?.showToast?.(`此載具共有 ${maxSeats} 個座位（1 ~ ${maxSeats} 號）`, 1400);
+    return false;
+  }
+  const curSeat = Number(st.pcVehicleSeat || 1);
+  if (st.pcSeatSwap) {
+    if (st.pcSeatSwap.targetSeat === targetSeat || targetSeat === curSeat) {
+      st.pcSeatSwap = null;
+      deps?.showToast?.("已取消切換座位", 1100);
+      return true;
+    }
+  }
+  if (targetSeat === curSeat) return false;
+  const isMoto = st.pcVehicleKind === "motorcycle";
+  const isRoofHatch = targetSeat === 2 || curSeat === 2;
+  const durMs = isMoto ? 1000 : (isRoofHatch && st.pcVehicleKind !== "car" && st.pcVehicleKind !== "heli" ? 1500 : 1200);
+  st.pcSeatSwap = {
+    fromSeat: curSeat,
+    targetSeat,
+    startAt: now,
+    endAt: now + durMs,
+  };
+  st.firing = false;
+  st.pcCoaxFiring = false;
+  deps?.playTone?.("ok");
+  deps?.showToast?.(`正在移動至 ${targetSeat} 號座位（${(durMs / 1000).toFixed(1)}s）...`, 1200);
+  return true;
+}
+
+export function cyclePcVehicleWeapon(st, dir = 1) {
+  if (!st || !st.pcVehicleKind) return false;
+  const seat = Number(st.pcVehicleSeat || 1);
+  const vWeaps = getPcVehiclePrimaryWeapons(st.pcVehicleKind, seat);
+  if (vWeaps.length <= 1) return false;
+  st.pcVehicleWeaponIdx = ((Number(st.pcVehicleWeaponIdx || 0) + (dir >= 0 ? 1 : -1)) + vWeaps.length) % vWeaps.length;
+  st.pcVehicleReloadStartAt = 0;
+  st.pcVehicleReloadUntil = 0;
+  st.pcVehicleReloadWeaponId = "";
+  const vw = vWeaps[st.pcVehicleWeaponIdx];
+  deps?.playTone?.("ok");
+  deps?.showToast?.(`主武器切換：${vw.name}（${vw.ammoLabel}）`, 1400);
+  deps?.updateHudDom?.();
+  return true;
+}
+
+export function togglePcVehicleOptics(st) {
+  if (!st || !st.pcVehicleKind) return false;
+  const cur = Number(st.pcVehicleZoom || 1);
+  const next = cur <= 1 ? 2 : (cur <= 2 ? 4 : 1);
+  st.pcVehicleZoom = next;
+  deps?.playTone?.("ok");
+  deps?.showToast?.(next > 1 ? `載具光學瞄準鏡：${next}x` : "載具光學瞄準鏡：關閉 (1x)", 1100);
+  return true;
+}
+
+export function triggerPcLean(st, dir, isRelease = false) {
+  if (!st || st.pcVehicleKind || st.swimming || st.underwater) {
+    if (st) st.lean = 0;
+    return;
+  }
+  const mode = st.leanMode === "hold" ? "hold" : "toggle";
+  if (mode === "hold") {
+    if (isRelease) {
+      if (st.lean === dir) st.lean = 0;
+    } else {
+      st.lean = dir;
+    }
+  } else if (!isRelease) {
+    st.lean = st.lean === dir ? 0 : dir;
+  }
+}
+
+export function triggerPcJump(st) {
+  if (!st || st.pcVehicleKind || st.pcBoarding || st.swimming || st.underwater) return false;
+  const now = deps?.now ? deps.now() : Date.now();
+  if (now < (st.deadUntil || 0)) return false;
+  if (now < (st.fractureUntil || 0)) {
+    if (now - (st._lastJumpWarnAt || 0) >= 1300) {
+      st._lastJumpWarnAt = now;
+      deps?.playTone?.("empty");
+      deps?.showToast?.("腿部骨折中，無法跳躍或衝刺（使用醫療針可立即康復）", 1700);
+    }
+    return false;
+  }
+  const grounded = !st.isJumping && !st.isFalling && (Number(st.jumpOffsetM || 0) <= 0.02);
+  if (!grounded) return false;
+  const exhausted = now < (st.staminaExhaustedUntil || 0);
+  const curSta = Number(st.stamina ?? 100);
+  if (!st.devTestMode && (exhausted || curSta < JUMP_STAMINA_COST)) {
+    if (now - (st._lastJumpWarnAt || 0) >= 1300) {
+      st._lastJumpWarnAt = now;
+      deps?.playTone?.("empty");
+      deps?.showToast?.(`能量不足，無法跳躍（需 ${JUMP_STAMINA_COST}% 耐力能量）`, 1400);
+    }
+    return false;
+  }
+  if (!st.devTestMode) {
+    st.stamina = Math.max(0, curSta - JUMP_STAMINA_COST);
+    if (st.stamina <= 0) st.staminaExhaustedUntil = now + STAMINA_EXHAUST_LOCK_MS;
+  }
+  st.isJumping = true;
+  st.isCrouching = false;
+  st.lean = 0;
+  st.jumpVelMps = JUMP_LAUNCH_MPS;
+  st.jumpLandDip = 0.26;
+  deps?.playTone?.("ok");
+  deps?.updateHudDom?.();
+  return true;
+}
+
+// ── 地面載具／計程車沿真實路網節點駛入（嚴禁直線穿牆；不動直升機邏輯 §2.3.7） ──
+export function buildRoadNetworkApproachPath(playerLat, playerLng, preferHeading = 0, minApproachM = 35, maxApproachM = 58) {
+  const rawSpot = offsetLatLng(playerLat, playerLng, 7.5, normDeg(preferHeading + 15));
+  const snapped = snapToNearestRoadOutsideBuildings(rawSpot.lat, rawSpot.lng, 85);
+  const targetLat = snapped?.snapped ? snapped.lat : rawSpot.lat;
+  const targetLng = snapped?.snapped ? snapped.lng : rawSpot.lng;
+
+  const roads = getCachedRoads() || [];
+  let bestRoad = null;
+  let bestSegIdx = -1;
+  let bestProj = null;
+  let bestDist = Infinity;
+
+  for (let ri = 0; ri < roads.length; ri++) {
+    const r = roads[ri];
+    if (!r || r.isRail || !Array.isArray(r.points) || r.points.length < 2) continue;
+    for (let i = 0; i < r.points.length - 1; i++) {
+      const [aLat, aLng] = r.points[i];
+      const [bLat, bLng] = r.points[i + 1];
+      const dx = bLng - aLng;
+      const dy = bLat - aLat;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-12 ? clamp(((targetLng - aLng) * dx + (targetLat - aLat) * dy) / lenSq, 0, 1) : 0;
+      const pLat = aLat + dy * t;
+      const pLng = aLng + dx * t;
+      const d = distMeters(targetLat, targetLng, pLat, pLng);
+      if (d < bestDist) {
+        bestDist = d;
+        bestRoad = r;
+        bestSegIdx = i;
+        bestProj = { lat: pLat, lng: pLng };
+      }
+    }
+  }
+
+  // 若找到路網折線，沿同一道路向後退 35m~58m 並記錄真實路徑點，每點通過建物避障驗證
+  if (bestRoad && bestDist <= 38 && bestProj) {
+    const pts = bestRoad.points;
+    const walkDir = (stepSign) => {
+      const path = [{ lat: bestProj.lat, lng: bestProj.lng }];
+      let accum = 0;
+      let curLat = bestProj.lat;
+      let curLng = bestProj.lng;
+      let idx = stepSign > 0 ? bestSegIdx + 1 : bestSegIdx;
+      while (idx >= 0 && idx < pts.length && accum < maxApproachM) {
+        const [nLat, nLng] = pts[idx];
+        const segD = distMeters(curLat, curLng, nLat, nLng);
+        if (segD > 0.5) {
+          const remain = maxApproachM - accum;
+          const useLat = segD > remain ? (curLat + (nLat - curLat) * (remain / segD)) : nLat;
+          const useLng = segD > remain ? (curLng + (nLng - curLng) * (remain / segD)) : nLng;
+          if (isPointInsideAnyBuilding(useLat, useLng)) break;
+          path.push({ lat: useLat, lng: useLng });
+          accum += Math.min(segD, remain);
+          curLat = useLat;
+          curLng = useLng;
+        }
+        idx += stepSign;
+      }
+      return { path, accum };
+    };
+    const fwdWalk = walkDir(1);
+    const revWalk = walkDir(-1);
+    const chosen = fwdWalk.accum >= revWalk.accum ? fwdWalk : revWalk;
+    if (chosen.path.length >= 2 && chosen.accum >= 12) {
+      // 反轉使順序為「生成起點 → 沿路節點 → 停靠終點」
+      const ordered = chosen.path.reverse();
+      const start = ordered[0];
+      const end = ordered[ordered.length - 1];
+      const prev = ordered[ordered.length - 2] || start;
+      return {
+        startLat: start.lat,
+        startLng: start.lng,
+        targetLat: end.lat,
+        targetLng: end.lng,
+        heading: bearingDeg(prev.lat, prev.lng, end.lat, end.lng),
+        roadPath: ordered,
+      };
+    }
+  }
+
+  // 備援：以射線步進檢查無穿牆的最長空曠道路方向
+  const tryAngles = [0, 90, 180, 270, 45, 135, 225, 315];
+  for (let a = 0; a < tryAngles.length; a++) {
+    const dir = normDeg(preferHeading + tryAngles[a]);
+    let clearDist = 0;
+    let okPt = { lat: targetLat, lng: targetLng };
+    for (let d = 6; d <= minApproachM + 8; d += 5) {
+      const p = offsetLatLng(targetLat, targetLng, d, dir);
+      if (isPointInsideAnyBuilding(p.lat, p.lng)) break;
+      clearDist = d;
+      okPt = p;
+    }
+    if (clearDist >= 16) {
+      return {
+        startLat: okPt.lat,
+        startLng: okPt.lng,
+        targetLat,
+        targetLng,
+        heading: bearingDeg(okPt.lat, okPt.lng, targetLat, targetLng),
+        roadPath: [okPt, { lat: targetLat, lng: targetLng }],
+      };
+    }
+  }
+  return {
+    startLat: targetLat,
+    startLng: targetLng,
+    targetLat,
+    targetLng,
+    heading: preferHeading,
+    roadPath: [{ lat: targetLat, lng: targetLng }],
+  };
+}
 
 const PC_SUPPLY_WHEEL_ITEMS = [
   { id: "med",           icon: "med",            label: "急救針" },
@@ -457,7 +850,7 @@ function renderPcWheelOverlay(st) {
   }
   const items = getWheelItems(mode);
   const sel = st.pcWheelSelectedIdx;
-  const title = mode === "throwable" ? "投擲物輪盤 [Q]" : "道具補給輪盤 [E]";
+  const title = mode === "throwable" ? "投擲物輪盤 [C]" : "道具補給輪盤 [V]";
   const ringR = 116;
   const nodesHtml = items.map((it, idx) => {
     const angle = (idx / items.length) * Math.PI * 2 - Math.PI / 2;
@@ -493,7 +886,11 @@ function renderPcWheelOverlay(st) {
 function openPcWheel(st, mode) {
   if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
   if (mode === "throwable" && st.pcVehicleKind) {
-    deps?.showToast?.("載具駕駛中無法使用投擲物，僅可使用 [E] 道具補給", 1700);
+    deps?.showToast?.("載具駕駛中無法使用投擲物，僅可使用 [V] 道具補給", 1700);
+    return;
+  }
+  if (mode === "throwable" && (st.swimming || st.underwater)) {
+    deps?.showToast?.("水中僅能使用衝鋒槍與手槍，禁用投擲物", 1700);
     return;
   }
   if (st.pcWheelMode === mode) return;
@@ -502,6 +899,7 @@ function openPcWheel(st, mode) {
   st.pcWheelVecX = 0;
   st.pcWheelVecY = 0;
   st.firing = false;
+  st.pcCoaxFiring = false;
   renderPcWheelOverlay(st);
 }
 
@@ -552,7 +950,11 @@ function confirmPcWheelSelection(st) {
     else deps?.useSupplyItem?.(chosen.id);
   } else if (mode === "throwable") {
     if (st.pcVehicleKind) {
-      deps?.showToast?.("載具駕駛中無法使用投擲物，僅可使用 [E] 道具補給", 1700);
+      deps?.showToast?.("載具駕駛中無法使用投擲物，僅可使用 [V] 道具補給", 1700);
+      return true;
+    }
+    if (st.swimming || st.underwater) {
+      deps?.showToast?.("水中僅能使用衝鋒槍與手槍", 1700);
       return true;
     }
     if (chosen.id === "cancel") deps?.cancelThrowable?.();
@@ -640,7 +1042,7 @@ export function startPcVehicleBoarding(type = "vehicle") {
   return true;
 }
 
-// ── 下車並將載具停放於原路邊（保留可再次按 F 上車）──
+// ── 下車並將載具停放於原路邊（直升機下機後旋翼於 3.5s 內依慣性減速至靜止）──
 export function dismountPcVehicle(stowCompletely = false) {
   const st = deps?.getState?.();
   if (!st || !st.pcVehicleKind) return false;
@@ -656,6 +1058,7 @@ export function dismountPcVehicle(stowCompletely = false) {
   const vMaxHp = st.pcVehicleMaxHp || meta?.hp || 400;
   const vArm = st.pcVehicleArmor || 0;
   const vMaxArm = st.pcVehicleMaxArmor || meta?.armor || 200;
+  const prevRotor = meta?.isHeli ? clamp(Number(st.pcHeliRotorRpm || 0), 0, 1) : 0;
 
   if (!stowCompletely && meta) {
     st.pcParkedVehicle = {
@@ -669,8 +1072,9 @@ export function dismountPcVehicle(stowCompletely = false) {
       armor: vArm,
       maxArmor: vMaxArm,
       arriveEndAt: 0,
+      engineOn: false,
+      rotorRpm: prevRotor,
     };
-    // 修正參數順序：offsetLatLng(lat, lng, distM, bearDeg) 退至車門左側 2.8m
     const sidePt = offsetLatLng(vLat, vLng, 2.8, normDeg(vHead - 90));
     const safePt = resolvePcMovementCollision(vLat, vLng, sidePt.lat, sidePt.lng, 0);
     st.lat = safePt.lat;
@@ -682,7 +1086,18 @@ export function dismountPcVehicle(stowCompletely = false) {
   st.pcVehicleKind = "";
   st.pcVehicleHp = 0;
   st.pcVehicleArmor = 0;
+  st.pcVehicleSeat = 1;
+  st.pcTurretDuck = false;
+  st.pcSeatSwap = null;
   st.pcVehicleWeaponIdx = 0;
+  st.pcVehicleZoom = 1;
+  st.pcFreelookActive = false;
+  st.pcFreelookYawOffset = 0;
+  st.pcFreelookPitchOffset = 0;
+  st.pcCoaxFiring = false;
+  st.pcHeliEngineOn = false;
+  st.pcHeliRotorRpm = 0;
+  st.pcVehWaterFloodAt = 0;
   st.pcVehicleRecoil = 0;
   st.pcVehicleVelMps = 0;
   st.pcVehicleVelRightMps = 0;
@@ -725,8 +1140,14 @@ export function initPcControls(injectedDeps) {
     if (isTypingTarget(ev.target)) return;
     const code = ev.code || "";
 
-    // Escape 永遠優先關閉彈窗／地圖，並在返回戰場時提示／自動恢復控制
+    // Escape：優先取消換位讀條或關閉彈窗／地圖
     if (code === "Escape") {
+      if (st.pcSeatSwap) {
+        ev.preventDefault();
+        st.pcSeatSwap = null;
+        deps.showToast?.("已取消切換座位", 1100);
+        return;
+      }
       if (isUiOverlayBlocked()) {
         ev.preventDefault();
         deps.closeMapModal?.();
@@ -736,8 +1157,8 @@ export function initPcControls(injectedDeps) {
       return;
     }
 
-    // Tab：開關半透明戰術地圖疊層（即使地圖已開啟亦可再按 Tab 立即關閉並回到戰場）
-    if (code === "Tab" && !ev.repeat) {
+    // `（Backquote）：開關半透明戰術地圖疊層（正式取代原 Tab，開啟中再按可立即關閉）
+    if (code === "Backquote" && !ev.repeat) {
       const mapEl = $("map-overlay");
       const mapOpen = Boolean(mapEl && !mapEl.classList.contains("hidden"));
       const modalBd = $("modal-backdrop");
@@ -776,19 +1197,34 @@ export function initPcControls(injectedDeps) {
         code === "KeyW" || code === "KeyA" || code === "KeyS" || code === "KeyD"
         || code === "KeyR" || code === "KeyF" || code === "KeyG" || code === "KeyT"
         || code === "KeyB" || code === "KeyM" || code === "KeyV" || code === "KeyC"
-        || code === "KeyQ" || code === "KeyE" || code === "Space"
+        || code === "KeyQ" || code === "KeyE" || code === "KeyH" || code === "KeyZ"
+        || code === "Space" || code === "Tab"
         || code === "Digit1" || code === "Digit2" || code === "Digit3"
+        || code === "Digit4" || code === "Digit5" || code === "Digit6"
       )
     ) {
       ev.preventDefault();
     }
 
-    // Alt（左／右 Alt）：按住舉起防爆盾，放開收盾（防止觸發瀏覽器選單列失焦；載具內禁用）
+    // Tab：徒步循環切換隨身武器；車內循環切換載具主武器（防瀏覽器跳焦點）
+    if (code === "Tab" && !ev.repeat) {
+      ev.preventDefault();
+      if (st.pcVehicleKind) {
+        cyclePcVehicleWeapon(st, 1);
+      } else {
+        deps.cycleWeapon?.(1);
+      }
+      return;
+    }
+
+    // Alt（左／右 Alt）：徒步按住舉防爆盾；車內按住自由環顧（鎖定砲塔與直升機機頭）
     if (code === "AltLeft" || code === "AltRight") {
       ev.preventDefault();
       if (!ev.repeat) {
         if (st.pcVehicleKind) {
-          deps.showToast?.("載具駕駛中無法舉盾", 1300);
+          st.pcFreelookActive = true;
+        } else if (st.swimming || st.underwater) {
+          deps.showToast?.("水中無法舉起防爆盾", 1300);
         } else {
           deps.setRiotHeld?.(true);
         }
@@ -796,43 +1232,73 @@ export function initPcControls(injectedDeps) {
       return;
     }
 
-    // 按住 Q（投擲物）／按住 E（道具補給）開啟戰術輪盤（不跳滑鼠，以滑鼠位移選向）
+    // Q / E：徒步左右側身 Peeking（預設 Toggle，設定頁可改 Hold；車內不側身）
     if (code === "KeyQ" && !ev.repeat) {
       ev.preventDefault();
-      openPcWheel(st, "throwable");
+      if (!st.pcVehicleKind) triggerPcLean(st, -1, false);
       return;
     }
     if (code === "KeyE" && !ev.repeat) {
       ev.preventDefault();
+      if (!st.pcVehicleKind) triggerPcLean(st, 1, false);
+      return;
+    }
+
+    // C（雙情境不衝突）：徒步按住開啟投擲物輪盤；上車後切換座艙／第三人稱視角
+    if (code === "KeyC" && !ev.repeat) {
+      ev.preventDefault();
+      if (st.pcVehicleKind) {
+        togglePcCameraMode();
+      } else {
+        openPcWheel(st, "throwable");
+      }
+      return;
+    }
+
+    // V：按住開啟右側戰術道具補給輪盤（徒步與車內皆可用）
+    if (code === "KeyV" && !ev.repeat) {
+      ev.preventDefault();
       openPcWheel(st, "supply");
+      return;
+    }
+
+    // H：開啟載具召喚／車庫選單（正式取代原 V 鍵；水中禁止）
+    if (code === "KeyH" && !ev.repeat) {
+      ev.preventDefault();
+      if (st.swimming || st.underwater) {
+        deps.showToast?.("水中無法呼叫計程車或載具", 1800);
+        return;
+      }
+      releasePcPointerLock();
+      deps.openModal?.("modal-pc-vehicle");
+      openPcVehicleModal();
+      return;
+    }
+
+    // Z：車內切換載具光學瞄準鏡倍率（1x / 2x / 4x）
+    if (code === "KeyZ" && !ev.repeat) {
+      ev.preventDefault();
+      if (st.pcVehicleKind) {
+        togglePcVehicleOptics(st);
+      }
       return;
     }
 
     if (code === "KeyR") {
       ev.preventDefault();
       deps.triggerReload?.();
-    } else if (code === "Digit1" || code === "Digit2" || code === "Digit3") {
-      const slotIdx = code === "Digit1" ? 0 : (code === "Digit2" ? 1 : 2);
+    } else if (
+      code === "Digit1" || code === "Digit2" || code === "Digit3"
+      || code === "Digit4" || code === "Digit5" || code === "Digit6"
+    ) {
+      const num = Number(code.slice(5));
       if (st.pcVehicleKind) {
-        const vWeaps = getPcVehicleWeapons(st.pcVehicleKind);
-        if (slotIdx < vWeaps.length) {
-          if (st.pcVehicleWeaponIdx !== slotIdx) {
-            st.pcVehicleWeaponIdx = slotIdx;
-            st.pcVehicleReloadStartAt = 0;
-            st.pcVehicleReloadUntil = 0;
-            st.pcVehicleReloadWeaponId = "";
-          }
-          const vw = vWeaps[slotIdx];
-          deps.playTone?.("ok");
-          deps.showToast?.(`車載武器切換：${vw.name}（彈藥：${vw.ammoLabel}）`, 1600);
-          deps.updateHudDom?.();
-        }
-      } else {
-        deps.selectWeaponSlot?.(slotIdx);
+        // 載具內 1~6 專屬切換座位（觸發換位讀條；徹底移除車內數字鍵切武器）
+        ev.preventDefault();
+        requestPcVehicleSeat(st, num, deps.now ? deps.now() : Date.now());
+      } else if (num <= 3) {
+        deps.selectWeaponSlot?.(num - 1);
       }
-    } else if (code === "KeyC" && !ev.repeat) {
-      ev.preventDefault();
-      togglePcCameraMode();
     } else if (code === "KeyB") {
       ev.preventDefault();
       releasePcPointerLock();
@@ -841,13 +1307,12 @@ export function initPcControls(injectedDeps) {
       ev.preventDefault();
       releasePcPointerLock();
       deps.openMapModal?.();
-    } else if (code === "KeyV") {
-      ev.preventDefault();
-      releasePcPointerLock();
-      deps.openModal?.("modal-pc-vehicle");
-      openPcVehicleModal();
     } else if (code === "KeyT") {
       ev.preventDefault();
+      if (st.swimming || st.underwater) {
+        deps.showToast?.("水中無法呼叫計程車或載具", 1800);
+        return;
+      }
       releasePcPointerLock();
       deps.openTransitModal?.("taxi");
     } else if (code === "KeyG") {
@@ -859,34 +1324,8 @@ export function initPcControls(injectedDeps) {
       deps.triggerInteract?.();
     } else if (code === "Space") {
       ev.preventDefault();
-      if (!st.pcVehicleKind && !ev.repeat && !st.pcBoarding) {
-        const now = deps.now ? deps.now() : Date.now();
-        if (now < (st.deadUntil || 0)) return;
-        const grounded = !st.isJumping && (Number(st.jumpOffsetM || 0) <= 0.02);
-        if (grounded) {
-          const exhausted = now < (st.staminaExhaustedUntil || 0);
-          const curSta = Number(st.stamina ?? 100);
-          if (!st.devTestMode && (exhausted || curSta < JUMP_STAMINA_COST)) {
-            if (now - (st._lastJumpWarnAt || 0) >= 1300) {
-              st._lastJumpWarnAt = now;
-              deps.playTone?.("empty");
-              deps.showToast?.(`能量不足，無法跳躍（需 ${JUMP_STAMINA_COST}% 耐力能量）`, 1400);
-            }
-          } else {
-            if (!st.devTestMode) {
-              st.stamina = Math.max(0, curSta - JUMP_STAMINA_COST);
-              if (st.stamina <= 0) {
-                st.staminaExhaustedUntil = now + STAMINA_EXHAUST_LOCK_MS;
-              }
-            }
-            st.isJumping = true;
-            st.isCrouching = false;
-            st.jumpVelMps = JUMP_LAUNCH_MPS;
-            st.jumpLandDip = 0.26;
-            deps.playTone?.("ok");
-            deps.updateHudDom?.();
-          }
-        }
+      if (!st.pcVehicleKind && !ev.repeat && !st.pcBoarding && !st.swimming && !st.underwater) {
+        triggerPcJump(st);
       }
     }
   });
@@ -898,9 +1337,12 @@ export function initPcControls(injectedDeps) {
     if (!st || st.platform !== "pc") return;
     if (code === "AltLeft" || code === "AltRight") {
       ev.preventDefault();
+      st.pcFreelookActive = false;
       deps.setRiotHeld?.(false);
     }
-    if ((code === "KeyQ" && st.pcWheelMode === "throwable") || (code === "KeyE" && st.pcWheelMode === "supply")) {
+    if (code === "KeyQ" && st.leanMode === "hold") triggerPcLean(st, -1, true);
+    if (code === "KeyE" && st.leanMode === "hold") triggerPcLean(st, 1, true);
+    if ((code === "KeyC" && st.pcWheelMode === "throwable") || (code === "KeyV" && st.pcWheelMode === "supply")) {
       closePcWheel(st);
     }
   });
@@ -911,6 +1353,9 @@ export function initPcControls(injectedDeps) {
     const st = deps?.getState?.();
     if (st) {
       st.firing = false;
+      st.pcCoaxFiring = false;
+      st.pcFreelookActive = false;
+      if (st.leanMode === "hold") st.lean = 0;
       closePcWheel(st);
       deps.setRiotHeld?.(false);
     }
@@ -922,27 +1367,50 @@ export function initPcControls(injectedDeps) {
     pointerLocked = Boolean(gs && document.pointerLockElement === gs);
     if (!pointerLocked) {
       const st = deps?.getState?.();
-      if (st) st.firing = false;
+      if (st) {
+        st.firing = false;
+        st.pcCoaxFiring = false;
+      }
     }
     syncLockHint();
   });
 
-  // 全域滑鼠中鍵切換呼出／收回滑鼠游標（並阻止瀏覽器中鍵自動捲動）
+  // 全域滑鼠中鍵切換游標＋滑鼠側鍵 (Mouse4/Mouse5) 同步左右側身
   window.addEventListener("mousedown", (ev) => {
     const st = deps?.getState?.();
     if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
     if (ev.button === 1) {
       ev.preventDefault();
       togglePcPointerLock();
+    } else if (ev.button === 3) {
+      ev.preventDefault();
+      if (!st.pcVehicleKind) triggerPcLean(st, -1, false);
+    } else if (ev.button === 4) {
+      ev.preventDefault();
+      if (!st.pcVehicleKind) triggerPcLean(st, 1, false);
     }
   }, true);
 
   window.addEventListener("auxclick", (ev) => {
     const st = deps?.getState?.();
-    if (st?.platform === "pc" && st?.inGame && ev.button === 1) {
+    if (st?.platform === "pc" && st?.inGame && (ev.button === 1 || ev.button === 3 || ev.button === 4)) {
       ev.preventDefault();
     }
   });
+
+  // 滑鼠滾輪循環切換隨身武器／載具主武器
+  window.addEventListener("wheel", (ev) => {
+    const st = deps?.getState?.();
+    if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked() || st.pcWheelMode) return;
+    if (isInteractiveClickTarget(ev.target)) return;
+    const dir = ev.deltaY > 0 ? 1 : (ev.deltaY < 0 ? -1 : 0);
+    if (!dir) return;
+    if (st.pcVehicleKind) {
+      cyclePcVehicleWeapon(st, dir);
+    } else {
+      deps.cycleWeapon?.(dir);
+    }
+  }, { passive: true });
 
   // 關鍵修復：將滑鼠監聽綁定在 #game-screen（而非 pointer-events:none 的 #ar-canvas）
   const gameScreen = $("game-screen");
@@ -950,10 +1418,10 @@ export function initPcControls(injectedDeps) {
     gameScreen.addEventListener("mousedown", (ev) => {
       const st = deps?.getState?.();
       if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
-      if (ev.button === 1) return;
+      if (ev.button === 1 || ev.button === 3 || ev.button === 4) return;
       if (isInteractiveClickTarget(ev.target)) return;
 
-      // 若正在按住 Q/E 輪盤，左鍵即確認使用／裝備（不開火）
+      // 若正在按住 C/V 輪盤，左鍵即確認使用／裝備（不開火）
       if (st.pcWheelMode) {
         if (ev.button === 0) {
           ev.preventDefault();
@@ -973,21 +1441,17 @@ export function initPcControls(injectedDeps) {
           lastMouseX = ev.clientX;
           lastMouseY = ev.clientY;
         }
+        if (st.pcSeatSwap) return;
         st.firing = true;
         deps.fireShot?.();
       } else if (ev.button === 2) {
         ev.preventDefault();
         if (st.pcVehicleKind) {
-          const vWeaps = getPcVehicleWeapons(st.pcVehicleKind);
-          if (vWeaps.length > 1) {
-            st.pcVehicleWeaponIdx = ((st.pcVehicleWeaponIdx || 0) + 1) % vWeaps.length;
-            st.pcVehicleReloadStartAt = 0;
-            st.pcVehicleReloadUntil = 0;
-            st.pcVehicleReloadWeaponId = "";
-            const vw = vWeaps[st.pcVehicleWeaponIdx];
-            deps.playTone?.("ok");
-            deps.showToast?.(`車載武器切換：${vw.name}（彈藥：${vw.ammoLabel}）`, 1500);
-            deps.updateHudDom?.();
+          // §2.3.1 雙火控：有同軸機槍之載具（坦克／步戰車／裝甲車）右鍵獨立擊發同軸機槍（可與左鍵齊射）；無同軸機槍者右鍵不開火
+          const coax = getPcVehicleCoaxWeapon(st.pcVehicleKind, Number(st.pcVehicleSeat || 1));
+          if (coax && !st.pcSeatSwap) {
+            st.pcCoaxFiring = true;
+            deps.fireCoaxShot?.();
           }
         } else {
           deps.cycleScopeOrIron?.();
@@ -1009,6 +1473,12 @@ export function initPcControls(injectedDeps) {
     if (ev.button === 0) {
       mouseDragging = false;
       st.firing = false;
+    } else if (ev.button === 2) {
+      st.pcCoaxFiring = false;
+    } else if (ev.button === 3 && st.leanMode === "hold") {
+      triggerPcLean(st, -1, true);
+    } else if (ev.button === 4 && st.leanMode === "hold") {
+      triggerPcLean(st, 1, true);
     }
   });
 
@@ -1031,10 +1501,55 @@ export function initPcControls(injectedDeps) {
     const dy = pointerLocked ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
     lastMouseX = ev.clientX;
     lastMouseY = ev.clientY;
-    const sens = st.scopeIdx > 0 || st.ironSightActive ? 0.13 : 0.22;
+    const zoomDiv = st.pcVehicleKind
+      ? Math.sqrt(Math.max(1, Number(st.pcVehicleZoom || 1)))
+      : (st.scopeIdx > 0 || st.ironSightActive ? 1.65 : 1.0);
+    const sens = 0.22 / zoomDiv;
+
+    if (st.pcVehicleKind && st.pcFreelookActive) {
+      // Alt 車內自由環顧：僅旋轉觀察偏移，鎖定砲塔與機頭不亂轉
+      st.pcFreelookYawOffset = clamp((Number(st.pcFreelookYawOffset) || 0) + dx * sens, -135, 135);
+      st.pcFreelookPitchOffset = clamp((Number(st.pcFreelookPitchOffset) || 0) - dy * sens, -40, 45);
+      return;
+    }
     st.heading = normDeg((st.heading || 0) + dx * sens);
     st.pitch = clamp((st.pitch || 0) - dy * sens, -75, 75);
   });
+}
+
+function samplePolylineProgress(pts, pNorm) {
+  if (!Array.isArray(pts) || pts.length === 0) return null;
+  if (pts.length === 1) return { lat: pts[0].lat, lng: pts[0].lng, heading: 0 };
+  const p = clamp(pNorm, 0, 1);
+  let totalLen = 0;
+  const segLens = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = distMeters(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng);
+    segLens.push(d);
+    totalLen += d;
+  }
+  if (totalLen <= 0.01) {
+    const last = pts[pts.length - 1];
+    return { lat: last.lat, lng: last.lng, heading: 0 };
+  }
+  const targetD = totalLen * p;
+  let acc = 0;
+  for (let i = 0; i < segLens.length; i++) {
+    const sl = segLens[i];
+    if (acc + sl >= targetD || i === segLens.length - 1) {
+      const localT = sl > 0.001 ? clamp((targetD - acc) / sl, 0, 1) : 1;
+      const a = pts[i];
+      const b = pts[i + 1];
+      return {
+        lat: a.lat + (b.lat - a.lat) * localT,
+        lng: a.lng + (b.lng - a.lng) * localT,
+        heading: bearingDeg(a.lat, a.lng, b.lat, b.lng),
+      };
+    }
+    acc += sl;
+  }
+  const last = pts[pts.length - 1];
+  return { lat: last.lat, lng: last.lng, heading: 0 };
 }
 
 export function stepPcControls(now, dt) {
@@ -1048,44 +1563,97 @@ export function stepPcControls(now, dt) {
     hint.classList.toggle("hidden", pointerLocked || isUiOverlayBlocked());
   }
 
-  // 1) 更新路邊召喚載具駛入／直升機高空降落動畫
-  if (st.pcParkedVehicle && st.pcParkedVehicle.arriveEndAt && now <= st.pcParkedVehicle.arriveEndAt + 60) {
-    const pv = st.pcParkedVehicle;
-    const dur = Math.max(200, (pv.arriveEndAt - pv.calledAt) || 1300);
-    const p = clamp((now - pv.calledAt) / dur, 0, 1);
-    const ease = 1 - Math.pow(1 - p, 3);
-    if (pv.kind === "heli" && Number(pv.startAltM || 0) > 1) {
-      // 直升機先水平靠近降落區上方，再垂直盤旋平穩落地（拉平煞停手感）
-      const horizEase = 1 - Math.pow(1 - Math.min(1, p / 0.72), 2.6);
-      const vertEase = 1 - Math.pow(1 - p, 2.2);
-      pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * horizEase;
-      pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * horizEase;
-      pv.altitudeM = Math.max(0.05, Number(pv.startAltM) * (1 - vertEase));
-    } else {
-      pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * ease;
-      pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * ease;
-      pv.altitudeM = 0;
-    }
-    if (p >= 1) {
-      pv.lat = pv.targetLat;
-      pv.lng = pv.targetLng;
-      pv.altitudeM = pv.kind === "heli" ? 0.05 : 0;
-      pv.arriveEndAt = 0;
-      if (pv.kind === "heli") {
-        deps.playTone?.("ok");
-        deps.showToast?.("武裝直升機已降落就位！請走近按 [F] 登機起飛", 2400);
-      }
+  // 0) 載具換位讀條完成判定 + 側身與自由環顧平滑插值
+  if (st.pcSeatSwap) {
+    if (!st.pcVehicleKind) {
+      st.pcSeatSwap = null;
+    } else if (now >= Number(st.pcSeatSwap.endAt || 0)) {
+      const nextSeat = st.pcSeatSwap.targetSeat;
+      st.pcVehicleSeat = nextSeat;
+      st.pcVehicleWeaponIdx = 0;
+      st.pcSeatSwap = null;
+      deps.playTone?.("ok");
+      deps.showToast?.(`已切換至 ${nextSeat} 號座位`, 1500);
+      deps.updateHudDom?.();
     }
   }
 
-  // 2) 更新路邊小黃計程車駛入動畫
+  const targetLean = (!st.pcVehicleKind && !st.swimming && !st.underwater) ? (Number(st.lean) || 0) : 0;
+  if (st.pcVehicleKind || st.swimming || st.underwater) st.lean = 0;
+  st.leanBlend = Number(st.leanBlend || 0) + (targetLean - Number(st.leanBlend || 0)) * Math.min(1, safeDt * 11.5);
+  if (Math.abs(st.leanBlend) < 0.004 && targetLean === 0) st.leanBlend = 0;
+
+  if (!st.pcFreelookActive) {
+    const flDecay = Math.min(1, safeDt * 10.5);
+    st.pcFreelookYawOffset = (Number(st.pcFreelookYawOffset) || 0) * (1 - flDecay);
+    st.pcFreelookPitchOffset = (Number(st.pcFreelookPitchOffset) || 0) * (1 - flDecay);
+    if (Math.abs(st.pcFreelookYawOffset) < 0.05) st.pcFreelookYawOffset = 0;
+    if (Math.abs(st.pcFreelookPitchOffset) < 0.05) st.pcFreelookPitchOffset = 0;
+  }
+
+  // 1) 更新路邊召喚載具駛入／直升機高空降落動畫（地面載具沿路網多段駛入；直升機保留原高空降落）
+  if (st.pcParkedVehicle) {
+    const pv = st.pcParkedVehicle;
+    if (pv.arriveEndAt && now <= pv.arriveEndAt + 60) {
+      const dur = Math.max(200, (pv.arriveEndAt - pv.calledAt) || 1300);
+      const p = clamp((now - pv.calledAt) / dur, 0, 1);
+      const ease = 1 - Math.pow(1 - p, 2.4);
+      if (pv.kind === "heli" && Number(pv.startAltM || 0) > 1) {
+        const horizEase = 1 - Math.pow(1 - Math.min(1, p / 0.72), 2.6);
+        const vertEase = 1 - Math.pow(1 - p, 2.2);
+        pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * horizEase;
+        pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * horizEase;
+        pv.altitudeM = Math.max(0.05, Number(pv.startAltM) * (1 - vertEase));
+        pv.rotorRpm = 0.92;
+      } else if (Array.isArray(pv.roadPath) && pv.roadPath.length >= 2) {
+        const smp = samplePolylineProgress(pv.roadPath, ease);
+        if (smp) {
+          pv.lat = smp.lat;
+          pv.lng = smp.lng;
+          pv.heading = smp.heading;
+        }
+        pv.altitudeM = 0;
+        pv.wheelSpinRad = ((pv.wheelSpinRad || 0) + safeDt * 18 * (1 - p * 0.65)) % (Math.PI * 200);
+      } else {
+        pv.lat = pv.startLat + (pv.targetLat - pv.startLat) * ease;
+        pv.lng = pv.startLng + (pv.targetLng - pv.startLng) * ease;
+        pv.altitudeM = 0;
+      }
+      if (p >= 1) {
+        pv.lat = pv.targetLat;
+        pv.lng = pv.targetLng;
+        pv.altitudeM = pv.kind === "heli" ? 0.05 : 0;
+        pv.arriveEndAt = 0;
+        if (pv.kind === "heli") {
+          pv.rotorRpm = 0.85;
+          deps.playTone?.("ok");
+          deps.showToast?.("武裝直升機已降落就位！請走近按 [F] 登機起飛", 2400);
+        }
+      }
+    } else if (pv.kind === "heli" && Number(pv.rotorRpm || 0) > 0) {
+      // 停機狀態旋翼 3.5 秒自然減速停轉（不原地空轉）
+      pv.rotorRpm = Math.max(0, Number(pv.rotorRpm || 0) - safeDt / 3.5);
+    }
+  }
+
+  // 2) 更新路邊小黃計程車駛入動畫（沿真實路網駛入）
   if (st.pcTaxi && st.pcTaxi.arriveEndAt && now <= st.pcTaxi.arriveEndAt + 60) {
     const tx = st.pcTaxi;
     const dur = Math.max(200, (tx.arriveEndAt - tx.calledAt) || 1450);
     const p = clamp((now - tx.calledAt) / dur, 0, 1);
-    const ease = 1 - Math.pow(1 - p, 3);
-    tx.lat = tx.startLat + (tx.targetLat - tx.startLat) * ease;
-    tx.lng = tx.startLng + (tx.targetLng - tx.startLng) * ease;
+    const ease = 1 - Math.pow(1 - p, 2.4);
+    if (Array.isArray(tx.roadPath) && tx.roadPath.length >= 2) {
+      const smp = samplePolylineProgress(tx.roadPath, ease);
+      if (smp) {
+        tx.lat = smp.lat;
+        tx.lng = smp.lng;
+        tx.heading = smp.heading;
+      }
+    } else {
+      tx.lat = tx.startLat + (tx.targetLat - tx.startLat) * ease;
+      tx.lng = tx.startLng + (tx.targetLng - tx.startLng) * ease;
+    }
+    tx.wheelSpinRad = ((tx.wheelSpinRad || 0) + safeDt * 18 * (1 - p * 0.65)) % (Math.PI * 200);
     if (p >= 1) {
       tx.lat = tx.targetLat;
       tx.lng = tx.targetLng;
@@ -1113,22 +1681,47 @@ export function stepPcControls(now, dt) {
         st.heldThrowable = null;
         st.fragEquipped = false;
         st.riotActive = false;
+        st.swimming = false;
+        st.underwater = false;
+        st.lean = 0;
+        st.leanBlend = 0;
         if (st.pcWheelMode === "throwable") closePcWheel(st);
         st.pcVehicleHp = pv.hp || meta?.hp || 400;
         st.pcVehicleMaxHp = pv.maxHp || meta?.hp || 400;
         st.pcVehicleArmor = pv.armor || 0;
         st.pcVehicleMaxArmor = pv.maxArmor || meta?.armor || 200;
+        st.pcVehicleSeat = 1;
+        st.pcTurretDuck = false;
+        st.pcSeatSwap = null;
         st.pcVehicleWeaponIdx = 0;
+        st.pcVehicleZoom = 1;
+        st.pcFreelookActive = false;
+        st.pcFreelookYawOffset = 0;
+        st.pcFreelookPitchOffset = 0;
         st.pcVehicleRecoil = 0;
         st.pcVehicleFireCdUntil = 0;
         st.pcVehicleReloadStartAt = 0;
         st.pcVehicleReloadUntil = 0;
         st.pcVehicleReloadWeaponId = "";
         st.pcVehicleReloadPendingAdd = 0;
+        st.pcCoaxFiring = false;
+        st.pcCoaxFireCdUntil = 0;
+        st.pcCoaxReloadStartAt = 0;
+        st.pcCoaxReloadUntil = 0;
+        st.pcVehSpreadBloom = 0;
+        st.pcVehCurrentSpreadDeg = 0.25;
+        st.pcVehWaterFloodAt = 0;
+        st.pcVehWaterWarnUntil = 0;
         ensurePcVehicleMags(st, pv.kind);
         st.pcCamMode = "first";
-        st.altitudeM = meta?.isHeli ? 2.8 : 0;
+        st.altitudeM = meta?.isHeli ? 0.1 : 0;
         st.pcVehicleHullHeading = Number.isFinite(pv.heading) ? normDeg(pv.heading) : normDeg(st.heading || 0);
+        st.pcTurretYaw = st.pcVehicleHullHeading;
+        st.pcTurretPitch = 0;
+        st.pcTurretYawVel = 0;
+        st.pcTurretPitchVel = 0;
+        st.pcHeliEngineOn = Boolean(meta?.isHeli);
+        st.pcHeliRotorRpm = meta?.isHeli ? Math.max(0.15, Number(pv.rotorRpm || 0)) : 0;
         st.pcVehicleVelMps = 0;
         st.pcVehicleVelRightMps = 0;
         st.pcVehicleVertVelMps = 0;
@@ -1137,14 +1730,16 @@ export function stepPcControls(now, dt) {
         st.pcVehicleRollTilt = 0;
         st.pcParkedVehicle = null;
         deps.playTone?.("loot");
-        const weapList = getPcVehicleWeapons(pv.kind);
-        const weapHint = weapList.length > 1 ? ` · [1/2] 切換武器` : "";
+        const weapList = getPcVehiclePrimaryWeapons(pv.kind, 1);
+        const coax = getPcVehicleCoaxWeapon(pv.kind, 1);
+        const weapHint = weapList.length > 1 ? " · [Tab/滾輪] 換武器" : "";
+        const coaxHint = coax ? " · [右鍵] 同軸機槍" : "";
         const topKmh = Math.round((meta?.maxSpeedMps || 20) * 3.6);
         deps.showToast?.(
           meta?.isHeli
-            ? `已登機駕駛 ${meta.name}（極速 ${topKmh} km/h）！[C] 座艙／第三人稱${weapHint} · Space 爬升 / Ctrl 下降`
-            : `已上車駕駛 ${meta?.name || "載具"}（極速 ${topKmh} km/h · ${meta?.driveLabel || "裝甲"}）！W/S 油門煞車 · A/D 轉向 · Space 手煞 · [C] 視角`,
-          3400
+            ? `已登機駕駛 ${meta.name}（極速 ${topKmh} km/h）！旋翼啟動中 · Space 爬升 / Ctrl 下降 · [C] 視角${weapHint}`
+            : `已上車駕駛 ${meta?.name || "載具"}（極速 ${topKmh} km/h · ${meta?.driveLabel || "載具"}）！W/S 油門 · A/D 轉向 · [C] 視角 · [Z] 倍鏡${weapHint}${coaxHint}`,
+          3600
         );
         deps.updateHudDom?.();
         deps.syncSelf?.(true);
@@ -1156,9 +1751,12 @@ export function stepPcControls(now, dt) {
     return;
   }
 
-  // 車載砲管後座平滑回復
+  // 車載砲管後座平滑回復（0.1s 後退 / 0.4s 回位曲線由視覺層呈現）
   if (st.pcVehicleRecoil > 0.001) {
-    st.pcVehicleRecoil = Math.max(0, st.pcVehicleRecoil - safeDt * 4.5);
+    st.pcVehicleRecoil = Math.max(0, st.pcVehicleRecoil - safeDt * 2.5);
+  }
+  if (st.pcVehSpreadBloom > 0.001) {
+    st.pcVehSpreadBloom = Math.max(0, st.pcVehSpreadBloom - safeDt * 1.15);
   }
 
   if (now < (st.deadUntil || 0) || isUiOverlayBlocked()) {
@@ -1184,26 +1782,38 @@ export function stepPcControls(now, dt) {
   if (keysDown.has("KeyD")) right += 1;
   if (keysDown.has("KeyA")) right -= 1;
 
+  // 融合藍牙手把 PC 模式搖桿輸入
+  if (Math.abs(Number(st._gpMoveY || 0)) > 0.05) fwd = clamp(fwd + Number(st._gpMoveY || 0), -1, 1);
+  if (Math.abs(Number(st._gpMoveX || 0)) > 0.05) right = clamp(right + Number(st._gpMoveX || 0), -1, 1);
+
   const veh = st.pcVehicleKind ? getPcVehicleMeta(st.pcVehicleKind) : null;
   const isHeli = Boolean(veh?.isHeli);
-  const shiftHeld = keysDown.has("ShiftLeft") || keysDown.has("ShiftRight");
-  const spaceHeld = keysDown.has("Space");
-  const descendHeld = keysDown.has("ControlLeft") || keysDown.has("ControlRight") || keysDown.has("KeyX");
+  const shiftHeld = keysDown.has("ShiftLeft") || keysDown.has("ShiftRight") || Boolean(st._gpSprint);
+  const spaceHeld = keysDown.has("Space") || Boolean(st._gpHandbrake) || Boolean(st._gpSurface);
+  const descendHeld = keysDown.has("ControlLeft") || keysDown.has("ControlRight") || Boolean(st._gpDive);
 
-  // ── 載具真實物理駕駛系統（區分高空旋翼／輪式慣性轉向／履帶原地轉向與獨立極速）──
+  // ── 載具真實物理駕駛系統（旋翼升轉／輪式慣性轉向／機車過彎內傾／履帶原地轉向／砲塔轉速慣性）──
   if (veh && Number.isFinite(st.lat) && Number.isFinite(st.lng)) {
     st.stamina = Math.min(100, Number(st.stamina ?? 100) + STAMINA_REGEN_IDLE_PER_SEC * safeDt);
+    st.oxygen = Math.min(100, Number(st.oxygen ?? 100) + 28 * safeDt);
     st.vehicleShieldOn = false;
+    st.isFalling = false;
 
     let northM = 0;
     let eastM = 0;
     let actualSpeedMps = 0;
+    let hullTurnRateDeg = 0;
 
     if (isHeli) {
-      // 1) 武裝直升機：空氣動力慣性飛行（前後俯仰推力、左右橫移傾側、Space/Ctrl 平滑升降）
-      const climbInput = (spaceHeld ? 1 : 0) - (descendHeld ? 1 : 0);
+      // 1) 武裝直升機：旋翼 1.5~2s 升轉、達標方可升空、受限機頭偏航角速度、物理前後俯仰與側傾
+      st.pcHeliEngineOn = true;
+      const spoolRate = spaceHeld ? (1 / 1.55) : (1 / 1.9);
+      st.pcHeliRotorRpm = clamp(Number(st.pcHeliRotorRpm || 0) + spoolRate * safeDt, 0, 1);
+      const liftReady = st.pcHeliRotorRpm >= 0.72;
+
+      const climbInput = (spaceHeld && liftReady ? 1 : 0) - (descendHeld ? 1 : 0);
       const targetVert = climbInput * (veh.climbMps || HELI_CLIMB_MPS);
-      const vLerp = Math.min(1, safeDt * (climbInput !== 0 ? 4.8 : 3.6));
+      const vLerp = Math.min(1, safeDt * (climbInput !== 0 ? 4.4 : 3.2));
       st.pcVehicleVertVelMps = (Number(st.pcVehicleVertVelMps) || 0) + (targetVert - (Number(st.pcVehicleVertVelMps) || 0)) * vLerp;
       if (Math.abs(st.pcVehicleVertVelMps) < 0.04 && climbInput === 0) st.pcVehicleVertVelMps = 0;
       const nextAlt = clamp((Number(st.altitudeM) || 0) + st.pcVehicleVertVelMps * safeDt, 0, HELI_MAX_ALT_M);
@@ -1212,26 +1822,50 @@ export function stepPcControls(now, dt) {
       }
       st.altitudeM = nextAlt;
 
-      // 機身偏航平滑對齊準心方向
+      // 機頭偏航角速度限制（Alt 自由環顧時鎖定機頭方向）
       const curHull = Number.isFinite(st.pcVehicleHullHeading) ? st.pcVehicleHullHeading : (st.heading || 0);
-      const yawErr = diffDeg(st.heading || 0, curHull);
-      st.pcVehicleHullHeading = normDeg(curHull + yawErr * Math.min(1, safeDt * 6.5));
+      let yawErr = 0;
+      if (!st.pcFreelookActive) {
+        yawErr = diffDeg(st.heading || 0, curHull);
+        const maxYawRate = (st.altitudeM || 0) < 0.8 ? 22 : 52;
+        const yawStep = clamp(yawErr, -maxYawRate * safeDt, maxYawRate * safeDt);
+        st.pcVehicleHullHeading = normDeg(curHull + yawStep);
+        hullTurnRateDeg = Math.abs(yawStep / safeDt);
+      }
+
+      // 機鼻機砲受限於機頭 ±60° 偏航、-45°~+15° 俯仰
+      const tSpec = getPcVehicleTurretSpec("heli");
+      if (!st.pcFreelookActive) {
+        const relAimYaw = clamp(diffDeg(st.heading || 0, st.pcVehicleHullHeading), -60, 60);
+        const targetTurretYaw = normDeg(st.pcVehicleHullHeading + relAimYaw);
+        const tyErr = diffDeg(targetTurretYaw, Number.isFinite(st.pcTurretYaw) ? st.pcTurretYaw : st.pcVehicleHullHeading);
+        const tyStep = clamp(tyErr, -tSpec.yawRate * safeDt, tSpec.yawRate * safeDt);
+        st.pcTurretYaw = normDeg((Number.isFinite(st.pcTurretYaw) ? st.pcTurretYaw : st.pcVehicleHullHeading) + tyStep);
+        st.pcTurretYawVel = tyStep / safeDt;
+
+        const targetPitch = clamp(Number(st.pitch || 0), tSpec.minPitch, tSpec.maxPitch);
+        const tpErr = targetPitch - Number(st.pcTurretPitch || 0);
+        const tpStep = clamp(tpErr, -tSpec.pitchRate * safeDt, tSpec.pitchRate * safeDt);
+        st.pcTurretPitch = Number(st.pcTurretPitch || 0) + tpStep;
+        st.pcTurretPitchVel = tpStep / safeDt;
+      } else {
+        st.pcTurretYawVel = 0;
+        st.pcTurretPitchVel = 0;
+      }
 
       const topFwd = Math.min(PC_MAX_SPEED_CLAMP_MPS, veh.maxSpeedMps * (shiftHeld ? 1.0 : 0.86));
-      const topRev = topFwd * 0.45;
-      const topStrafe = veh.strafeMps || 22.0;
+      const topRev = topFwd * 0.42;
+      const topStrafe = veh.strafeMps || 21.0;
       const accel = veh.accelMps2 || 16.5;
       const drag = veh.dragMps2 || 5.2;
 
       let vF = Number(st.pcVehicleVelMps || 0);
       let vR = Number(st.pcVehicleVelRightMps || 0);
-      const grounded = (st.altitudeM || 0) < 0.8;
+      const grounded = (st.altitudeM || 0) < 0.8 || !liftReady;
 
       if (grounded) {
-        // 貼地未起飛時水平滑行大幅受限，鼓勵按 Space 起飛
         vF *= Math.max(0, 1 - safeDt * 6.5);
         vR *= Math.max(0, 1 - safeDt * 6.5);
-        if (fwd > 0) vF = Math.min(5.0, vF + 6.0 * safeDt);
       } else {
         if (fwd > 0) {
           vF = Math.min(topFwd, vF + accel * safeDt);
@@ -1253,18 +1887,18 @@ export function stepPcControls(now, dt) {
       st.pcVehicleVelMps = vF;
       st.pcVehicleVelRightMps = vR;
 
-      // 旋翼姿態傾角（前進機頭下壓、煞車抬頭、左右橫移／轉向側傾）
-      const targetPitchTilt = grounded ? 0 : clamp(-vF / Math.max(10, topFwd) * 0.24, -0.24, 0.16);
-      const targetRollTilt = grounded ? 0 : clamp((-vR / Math.max(8, topStrafe) * 0.28) + clamp(-yawErr * 0.004, -0.14, 0.14), -0.32, 0.32);
-      st.pcVehiclePitchTilt = (Number(st.pcVehiclePitchTilt) || 0) + (targetPitchTilt - (Number(st.pcVehiclePitchTilt) || 0)) * Math.min(1, safeDt * 5.5);
-      st.pcVehicleRollTilt = (Number(st.pcVehicleRollTilt) || 0) + (targetRollTilt - (Number(st.pcVehicleRollTilt) || 0)) * Math.min(1, safeDt * 5.5);
+      // 物理姿態傾角：前進下壓 -18° (-0.314rad)、煞車抬頭 +14° (+0.244rad)、側傾 ±26° (±0.454rad)
+      const targetPitchTilt = grounded ? 0 : clamp(-vF / Math.max(10, topFwd) * 0.314, -0.314, 0.244);
+      const targetRollTilt = grounded ? 0 : clamp((-vR / Math.max(8, topStrafe) * 0.38) + clamp(-yawErr * 0.0055, -0.18, 0.18), -0.454, 0.454);
+      st.pcVehiclePitchTilt = (Number(st.pcVehiclePitchTilt) || 0) + (targetPitchTilt - (Number(st.pcVehiclePitchTilt) || 0)) * Math.min(1, safeDt * 5.2);
+      st.pcVehicleRollTilt = (Number(st.pcVehicleRollTilt) || 0) + (targetRollTilt - (Number(st.pcVehicleRollTilt) || 0)) * Math.min(1, safeDt * 5.2);
 
       const hRad = (st.pcVehicleHullHeading * Math.PI) / 180;
       northM = (vF * Math.cos(hRad) - vR * Math.sin(hRad)) * safeDt;
       eastM = (vF * Math.sin(hRad) + vR * Math.cos(hRad)) * safeDt;
       actualSpeedMps = Math.hypot(vF, vR);
     } else {
-      // 2) 地面載具（輪式車輛：慣性油門＋煞車倒車＋Space手煞＋車速連動轉向；履帶戰車：重甲慣性＋原地迴轉＋砲塔獨立穩定；橋梁平滑上橋）
+      // 2) 地面載具：橋梁高程平滑跟隨、油門煞車慣性、輪式車速轉向、機車過彎內傾、履帶原地迴轉、砲塔獨立慣性
       const bridgeRes = getBridgeDeckElevationAt(st.lat, st.lng, st.altitudeM || 0);
       const targetGroundY = bridgeRes.onBridge ? bridgeRes.deckY : 0;
       const curAlt = Number(st.altitudeM || 0);
@@ -1274,7 +1908,9 @@ export function stepPcControls(now, dt) {
       } else {
         st.altitudeM = targetGroundY;
       }
+
       const isTracked = veh.driveType === "tracked";
+      const isMoto = veh.driveType === "motorcycle";
       const topFwd = Math.min(PC_MAX_SPEED_CLAMP_MPS, veh.maxSpeedMps * (shiftHeld ? 1.08 : 1.0));
       const topRev = veh.reverseMps || 7.5;
       const accel = veh.accelMps2 || 10.0;
@@ -1284,8 +1920,29 @@ export function stepPcControls(now, dt) {
       let vF = Number(st.pcVehicleVelMps || 0);
       let accelFeel = 0;
 
+      // 水域浸水檢查（§2.10.5：非橋面深水 >= 1.1m 3.5秒報廢逃生計時）
+      const waterInfo = getWaterSurfaceInfoAt(st.lat, st.lng);
+      const inDeepWater = Boolean(!bridgeRes.onBridge && waterInfo?.inWater && waterInfo.depthM >= 1.1);
+      if (inDeepWater) {
+        vF *= Math.max(0.2, 1 - safeDt * 3.8);
+        if (!st.pcVehWaterFloodAt) {
+          st.pcVehWaterFloodAt = now;
+          deps.playTone?.("splash");
+          deps.showToast?.("警告：載具進水！請於 3.5 秒內按 [F] 跳車逃生！", 2600);
+        }
+        st.pcVehWaterWarnUntil = now + 400;
+        if (now - st.pcVehWaterFloodAt >= 3500) {
+          onPcVehicleDestroyed("載具因浸水報廢！已自動跳車進入游泳狀態");
+          st.swimming = true;
+          st.waterDepthM = waterInfo.depthM;
+          deps.enforceWaterWeapon?.(true);
+          return;
+        }
+      } else {
+        st.pcVehWaterFloodAt = 0;
+      }
+
       if (spaceHeld) {
-        // Space 手煞車急停
         const hbDec = brake * 1.45 * safeDt;
         vF = Math.abs(vF) <= hbDec ? 0 : (vF - Math.sign(vF) * hbDec);
         accelFeel = vF !== 0 ? -Math.sign(vF) * 0.85 : 0;
@@ -1294,7 +1951,6 @@ export function stepPcControls(now, dt) {
           vF = Math.min(0, vF + brake * safeDt);
           accelFeel = 0.65;
         } else {
-          // 接近極速時加速力道漸減，呈現真實排氣量加速曲線
           const speedRatio = clamp(vF / Math.max(1, topFwd), 0, 1);
           const effAccel = accel * (1.12 - speedRatio * 0.55);
           vF = Math.min(topFwd, vF + effAccel * safeDt);
@@ -1309,13 +1965,13 @@ export function stepPcControls(now, dt) {
           accelFeel = -0.4;
         }
       } else {
-        // 放開油門自然滑行減速
         const coastDec = (drag + Math.abs(vF) * 0.08) * safeDt;
         vF = Math.abs(vF) <= coastDec ? 0 : (vF - Math.sign(vF) * coastDec);
       }
 
       st.pcVehicleVelMps = vF;
       st.pcVehicleVelRightMps = 0;
+      st.pcVehWheelSpinRad = ((Number(st.pcVehWheelSpinRad) || 0) + vF * safeDt * (isMoto ? 3.1 : 2.2)) % (Math.PI * 200);
 
       // 方向盤／履帶轉向
       const targetSteer = right;
@@ -1327,16 +1983,14 @@ export function stepPcControls(now, dt) {
       if (Math.abs(steer) > 0.01) {
         const turnRate = veh.turnDegPerSec || 75;
         if (isTracked) {
-          // 履帶車：支援原地 360° 中心迴轉；高速行進時轉向略收斂防失控
           const speedFactor = 1.0 - clamp(Math.abs(vF) / Math.max(1, topFwd), 0, 1) * 0.28;
           const dirSign = vF < -0.5 ? -1 : 1;
           hullTurnDelta = steer * turnRate * speedFactor * dirSign * safeDt;
         } else {
-          // 輪式車：需車速帶動轉向，倒車轉向反轉；高速自然收斂增加穩定度（低速亦保留最小微調以免卡死）
           const absV = Math.abs(vF);
           if (absV > 0.25) {
-            const lowRamp = clamp(absV / 4.2, 0.25, 1.0);
-            const highDamp = 1.0 - clamp(absV / Math.max(1, topFwd), 0, 1) * 0.36;
+            const lowRamp = clamp(absV / 4.0, 0.25, 1.0);
+            const highDamp = 1.0 - clamp(absV / Math.max(1, topFwd), 0, 1) * (isMoto ? 0.28 : 0.36);
             const dirSign = vF < 0 ? -1 : 1;
             hullTurnDelta = steer * turnRate * lowRamp * highDamp * dirSign * safeDt;
           }
@@ -1344,23 +1998,51 @@ export function stepPcControls(now, dt) {
       }
 
       st.pcVehicleHullHeading = normDeg(curHull + hullTurnDelta);
-      // 輪式載具轉彎時視角輕柔跟隨車頭（55%），保留滑鼠隨時 360° 自由環顧／瞄準；履帶戰車維持砲塔完全穩定鎖定目標
-      if (!isTracked && Math.abs(hullTurnDelta) > 0.001) {
-        st.heading = normDeg((st.heading || 0) + hullTurnDelta * 0.55);
+      hullTurnRateDeg = Math.abs(hullTurnDelta / safeDt);
+      if (!isTracked && Math.abs(hullTurnDelta) > 0.001 && !st.pcFreelookActive) {
+        st.heading = normDeg((st.heading || 0) + hullTurnDelta * 0.52);
       }
 
-      // 車身避震俯仰（加速仰頭、煞車點頭）與過彎側傾
+      // 砲塔真實角速度慣性追蹤（§2.3.2）＋雙軸穩定器
+      const tSpec = getPcVehicleTurretSpec(st.pcVehicleKind);
+      let curTurretYaw = Number.isFinite(st.pcTurretYaw) ? st.pcTurretYaw : st.pcVehicleHullHeading;
+      if (!tSpec.stabilizer && Math.abs(hullTurnDelta) > 0.0005) {
+        curTurretYaw = normDeg(curTurretYaw + hullTurnDelta * 0.8);
+      }
+      if (!st.pcFreelookActive) {
+        const tyErr = diffDeg(st.heading || 0, curTurretYaw);
+        const tyStep = clamp(tyErr, -tSpec.yawRate * safeDt, tSpec.yawRate * safeDt);
+        st.pcTurretYaw = normDeg(curTurretYaw + tyStep);
+        st.pcTurretYawVel = tyStep / safeDt;
+
+        const targetPitch = clamp(Number(st.pitch || 0), tSpec.minPitch, tSpec.maxPitch);
+        const tpErr = targetPitch - Number(st.pcTurretPitch || 0);
+        const tpStep = clamp(tpErr, -tSpec.pitchRate * safeDt, tSpec.pitchRate * safeDt);
+        st.pcTurretPitch = Number(st.pcTurretPitch || 0) + tpStep;
+        st.pcTurretPitchVel = tpStep / safeDt;
+      } else {
+        st.pcTurretYaw = curTurretYaw;
+        st.pcTurretYawVel = 0;
+        st.pcTurretPitchVel = 0;
+      }
+
+      // 車身避震俯仰（加速仰頭、煞車點頭）與過彎側傾（機車內傾、四輪外傾，零正弦彈跳）
       const speedNorm = clamp(Math.abs(vF) / Math.max(1, topFwd), 0, 1);
-      const targetPitchTilt = clamp(accelFeel * (isTracked ? 0.032 : 0.045), -0.055, 0.055);
-      const targetRollTilt = clamp(-steer * speedNorm * (isTracked ? 0.03 : 0.065), -0.075, 0.075);
-      st.pcVehiclePitchTilt = (Number(st.pcVehiclePitchTilt) || 0) + (targetPitchTilt - (Number(st.pcVehiclePitchTilt) || 0)) * Math.min(1, safeDt * 7.5);
-      st.pcVehicleRollTilt = (Number(st.pcVehicleRollTilt) || 0) + (targetRollTilt - (Number(st.pcVehicleRollTilt) || 0)) * Math.min(1, safeDt * 7.5);
+      const targetPitchTilt = clamp(accelFeel * (isTracked ? 0.032 : (isMoto ? 0.062 : 0.048)), -0.07, 0.07);
+      const targetRollTilt = isMoto
+        ? clamp(steer * speedNorm * 0.34, -0.36, 0.36)
+        : clamp(-steer * speedNorm * (isTracked ? 0.03 : 0.072), -0.085, 0.085);
+      st.pcVehiclePitchTilt = (Number(st.pcVehiclePitchTilt) || 0) + (targetPitchTilt - (Number(st.pcVehiclePitchTilt) || 0)) * Math.min(1, safeDt * 7.8);
+      st.pcVehicleRollTilt = (Number(st.pcVehicleRollTilt) || 0) + (targetRollTilt - (Number(st.pcVehicleRollTilt) || 0)) * Math.min(1, safeDt * 7.8);
 
       const hRad = (st.pcVehicleHullHeading * Math.PI) / 180;
       northM = vF * Math.cos(hRad) * safeDt;
       eastM = vF * Math.sin(hRad) * safeDt;
       actualSpeedMps = Math.abs(vF);
     }
+
+    // 更新動態武器散佈角
+    st.pcVehCurrentSpreadDeg = computePcVehicleDynamicSpread(st, hullTurnRateDeg, Math.abs(st.pcTurretYawVel || 0));
 
     if (Math.hypot(northM, eastM) > 0.0005) {
       const cosLat = Math.max(0.2, Math.cos((st.lat * Math.PI) / 180));
@@ -1374,7 +2056,7 @@ export function stepPcControls(now, dt) {
           deps?.showToast?.("已達外海安全邊界，請折返岸邊！", 1800);
         }
       } else {
-        const vehRadiusM = isHeli ? 3.2 : 2.1;
+        const vehRadiusM = isHeli ? 3.2 : (veh.driveType === "motorcycle" ? 0.95 : 2.1);
         const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0, vehRadiusM);
         st.lat = col.lat;
         st.lng = col.lng;
@@ -1387,6 +2069,10 @@ export function stepPcControls(now, dt) {
             st.pcVehicleVelMps *= 0.18;
             actualSpeedMps = Math.abs(st.pcVehicleVelMps);
           }
+        }
+        // §2.6.5 載具撞樹分級判定
+        if ((actualSpeedMps > 1.4 && !isHeli) || (isHeli && (st.altitudeM || 0) < 13 && actualSpeedMps > 2.0)) {
+          deps.onVehicleTreeCheck?.(st.lat, st.lng, st.pcVehicleKind, actualSpeedMps, st.pcVehicleHullHeading);
         }
       }
 
@@ -1415,23 +2101,179 @@ export function stepPcControls(now, dt) {
     return;
   }
 
-  // ── 徒步移動、Ctrl 蹲下、橋梁高程平滑跟隨與 Space 跳躍物理（非載具狀態）──
-  {
-    const bridgeFoot = getBridgeDeckElevationAt(st.lat, st.lng, st.altitudeM || 0);
-    const targetFootY = bridgeFoot.onBridge ? bridgeFoot.deckY : 0;
-    const curAlt = Number(st.altitudeM || 0);
-    if (Math.abs(curAlt - targetFootY) > 0.02) {
-      const rate = bridgeFoot.onBridge ? 20 : 18;
-      st.altitudeM = curAlt + clamp(targetFootY - curAlt, -rate * safeDt, rate * safeDt);
-    } else {
-      st.altitudeM = targetFootY;
-    }
-  }
+  // ── 徒步移動、水域游泳／下潛 (§2.10)、橋梁高程與 PC 掉落骨折 (§2.7)、Ctrl 蹲下與 Space 跳躍 ──
   st.pcVehicleVelMps = 0;
   st.pcVehicleVelRightMps = 0;
   st.pcVehicleVertVelMps = 0;
   st.pcVehiclePitchTilt = 0;
   st.pcVehicleRollTilt = 0;
+  st.pcVehWaterFloodAt = 0;
+
+  const bridgeFoot = getBridgeDeckElevationAt(st.lat, st.lng, st.altitudeM || 0);
+  const waterInfo = getWaterSurfaceInfoAt(st.lat, st.lng);
+  const inDeepSwimWater = Boolean(!bridgeFoot.onBridge && waterInfo?.inWater && waterInfo.depthM >= 0.95);
+  const inShallowWade = Boolean(!bridgeFoot.onBridge && waterInfo?.inWater && waterInfo.depthM >= 0.15 && waterInfo.depthM < 0.95);
+  st.waterDepthM = (!bridgeFoot.onBridge && waterInfo?.inWater) ? waterInfo.depthM : 0;
+
+  const mag = Math.hypot(fwd, right);
+
+  // A) 深水游泳與下潛狀態 (§2.10)
+  if (inDeepSwimWater) {
+    if (!st.swimming) {
+      st.swimming = true;
+      st.isFalling = false;
+      st.fallVelMps = 0;
+      st.isJumping = false;
+      st.jumpOffsetM = 0;
+      st.jumpVelMps = 0;
+      st.isCrouching = false;
+      st.crouchBlend = 0;
+      st.lean = 0;
+      st.leanBlend = 0;
+      st.riotActive = false;
+      st.heldThrowable = null;
+      st.fragEquipped = false;
+      if ((st.altitudeM || 0) > 0) st.altitudeM = 0;
+      deps.playTone?.("splash");
+      deps.enforceWaterWeapon?.(true);
+    } else {
+      deps.enforceWaterWeapon?.(false);
+    }
+
+    const maxDiveY = -Math.max(1.4, Math.min((waterInfo.depthM || 3.0) - 0.4, 9.5));
+    let vertSwim = 0;
+    if (descendHeld) vertSwim -= 2.6;
+    if (spaceHeld) vertSwim += 3.0;
+    if (!descendHeld && !spaceHeld && fwd > 0.2) {
+      if ((st.pitch || 0) < -22) vertSwim -= 1.6 * Math.min(1, Math.abs(st.pitch + 22) / 35);
+      else if ((st.pitch || 0) > 22 && (st.altitudeM || 0) < 0) vertSwim += 1.8 * Math.min(1, (st.pitch - 22) / 35);
+    }
+    st.altitudeM = clamp((Number(st.altitudeM) || 0) + vertSwim * safeDt, maxDiveY, 0);
+    st.underwater = st.altitudeM < -0.55;
+
+    // 游泳體力條（加速游耗體 22/s、開火自動退加速游、慢游 +9/s、踩水 +17/s）
+    const exhausted = now < (st.staminaExhaustedUntil || 0);
+    let fastSwim = false;
+    if (shiftHeld && mag > 0.01 && !st.firing && !exhausted && (st.stamina ?? 100) > 1) {
+      fastSwim = true;
+      if (!st.devTestMode) {
+        st.stamina = Math.max(0, Number(st.stamina ?? 100) - 22 * safeDt);
+        if (st.stamina <= 0) {
+          st.staminaExhaustedUntil = now + 2600;
+          fastSwim = false;
+        }
+      }
+    } else {
+      const swimRegen = mag > 0.01 ? 9 : 17;
+      st.stamina = Math.min(100, Number(st.stamina ?? 100) + swimRegen * safeDt);
+    }
+
+    // 肺活量 O2 系統（滿氧 40s => 2.5%/s；加速游 1.25x；歸零每秒扣 9 HP；水面每秒回 28%）
+    if (st.underwater) {
+      if (!st.devTestMode) {
+        const o2Drain = 2.5 * (fastSwim ? 1.25 : 1.0) * safeDt;
+        st.oxygen = Math.max(0, Number(st.oxygen ?? 100) - o2Drain);
+        if (st.oxygen <= 0) {
+          deps.applyEnvDamage?.(9 * safeDt, "水下缺氧窒息", true);
+        }
+      }
+    } else {
+      st.oxygen = Math.min(100, Number(st.oxygen ?? 100) + 28 * safeDt);
+    }
+
+    const swimSpeed = fastSwim ? 5.0 : 3.2;
+    if (mag > 0.01 && Number.isFinite(st.lat) && Number.isFinite(st.lng)) {
+      const nf = fwd / mag;
+      const nr = right / mag;
+      const hRad = ((st.heading || 0) * Math.PI) / 180;
+      const northM = (nf * Math.cos(hRad) - nr * Math.sin(hRad)) * swimSpeed * safeDt;
+      const eastM = (nf * Math.sin(hRad) + nr * Math.cos(hRad)) * swimSpeed * safeDt;
+      const cosLat = Math.max(0.2, Math.cos((st.lat * Math.PI) / 180));
+      const nextLat = st.lat + northM / METERS_PER_DEG_LAT;
+      const nextLng = st.lng + eastM / (METERS_PER_DEG_LAT * cosLat);
+      if (isBeyondOffshoreBoundary(nextLat, nextLng)) {
+        if (!st._offshoreWarnAt || now - st._offshoreWarnAt > 3000) {
+          st._offshoreWarnAt = now;
+          deps?.showToast?.("已達外海 100m 安全邊界，請游回岸邊！", 1800);
+        }
+      } else {
+        const col = resolvePcMovementCollision(st.lat, st.lng, nextLat, nextLng, st.altitudeM || 0, 0.72);
+        st.lat = col.lat;
+        st.lng = col.lng;
+      }
+      st.speedKmh = Number((swimSpeed * 3.6).toFixed(1));
+      st.moveState = fastSwim ? "run" : "walk";
+      st.movingUntil = now + 450;
+      if (now - lastPosSaveMs >= 3000) {
+        lastPosSaveMs = now;
+        savePcLastAlivePos(st.uid, st.lat, st.lng);
+      }
+    } else {
+      st.speedKmh = 0;
+      st.moveState = "idle";
+    }
+    st.vehicleShieldOn = false;
+    return;
+  }
+
+  // B) 離開深水：回復氧氣與地面狀態
+  if (st.swimming) {
+    st.swimming = false;
+    st.underwater = false;
+    if ((st.altitudeM || 0) < 0) st.altitudeM = 0;
+  }
+  st.oxygen = Math.min(100, Number(st.oxygen ?? 100) + 28 * safeDt);
+
+  // C) 橋梁高程與 PC-only 掉落傷害／腿部骨折 (§2.7)
+  {
+    const targetFootY = bridgeFoot.onBridge ? bridgeFoot.deckY : 0;
+    const curAlt = Number(st.altitudeM || 0);
+    if (curAlt > targetFootY + 0.35 && !bridgeFoot.onBridge) {
+      // 真正騰空墜落（例如從高架橋躍下）
+      if (!st.isFalling) {
+        st.isFalling = true;
+        st.fallPeakAltM = curAlt;
+        st.fallVelMps = 0;
+      }
+      st.fallPeakAltM = Math.max(Number(st.fallPeakAltM || curAlt), curAlt);
+      st.fallVelMps = Number(st.fallVelMps || 0) - 9.8 * safeDt;
+      const nextAlt = curAlt + st.fallVelMps * safeDt;
+      if (nextAlt <= targetFootY) {
+        const dropM = Math.max(0, Number(st.fallPeakAltM || targetFootY) - targetFootY);
+        st.altitudeM = targetFootY;
+        st.fallVelMps = 0;
+        st.isFalling = false;
+        st.fallPeakAltM = targetFootY;
+        st.jumpLandDip = 1.0;
+        if (dropM >= 1.8 && !st.devTestMode) {
+          if (dropM < 3.5) {
+            st.stamina = Math.max(0, Number(st.stamina ?? 100) - 12);
+          } else if (dropM < 7.5) {
+            const dmg = Math.round(25 + ((dropM - 3.5) / 4.0) * 20);
+            const fracChance = 0.60 + ((dropM - 3.5) / 4.0) * 0.40;
+            deps.applyFallDamage?.(dmg, Math.random() < fracChance, dropM);
+          } else if (dropM <= 12.0) {
+            const dmg = Math.round(60 + ((dropM - 7.5) / 4.5) * 25);
+            deps.applyFallDamage?.(dmg, true, dropM);
+          } else {
+            deps.applyFallDamage?.(999, true, dropM);
+          }
+        }
+      } else {
+        st.altitudeM = nextAlt;
+      }
+    } else {
+      st.isFalling = false;
+      st.fallVelMps = 0;
+      st.fallPeakAltM = targetFootY;
+      if (Math.abs(curAlt - targetFootY) > 0.02) {
+        const rate = bridgeFoot.onBridge ? 20 : 18;
+        st.altitudeM = curAlt + clamp(targetFootY - curAlt, -rate * safeDt, rate * safeDt);
+      } else {
+        st.altitudeM = targetFootY;
+      }
+    }
+  }
 
   // 1) 跳躍拋物線物理與落地緩衝下沉
   if (st.isJumping || (st.jumpOffsetM || 0) > 0 || (st.jumpVelMps || 0) !== 0) {
@@ -1450,8 +2292,8 @@ export function stepPcControls(now, dt) {
     st.jumpLandDip = 0;
   }
 
-  // 2) Ctrl 蹲姿平滑切換（空中跳躍時自動維持站姿收腿，落地再蹲）
-  const ctrlHeld = keysDown.has("ControlLeft") || keysDown.has("ControlRight");
+  // 2) Ctrl 蹲姿平滑切換 + 腿部骨折蹲下靜止加速康復 (45s -> 25s)
+  const ctrlHeld = keysDown.has("ControlLeft") || keysDown.has("ControlRight") || Boolean(st._gpDive);
   const wantCrouch = !st.isJumping && ctrlHeld;
   st.isCrouching = wantCrouch;
   const targetCrouch = wantCrouch ? 1 : 0;
@@ -1459,13 +2301,18 @@ export function stepPcControls(now, dt) {
   if (st.crouchBlend < 0.004) st.crouchBlend = 0;
   if (st.crouchBlend > 0.996) st.crouchBlend = 1;
 
-  const mag = Math.hypot(fwd, right);
+  const isFractured = now < Number(st.fractureUntil || 0);
+  if (isFractured && wantCrouch && mag <= 0.01) {
+    // 靜止蹲下休養：1.8 倍癒合速度（45秒縮短為約 25 秒）
+    st.fractureUntil = Math.max(now, Number(st.fractureUntil) - safeDt * 800);
+  }
 
-  // 3) 徒步衝刺與跳躍體力條控制（蹲姿無法奔跑；滯空時暫停回體防止連跳）
+  // 3) 徒步衝刺與跳躍體力條控制（骨折鎖定衝刺／跳躍；奔跑自動回正側身）
   let canFootSprint = false;
   const exhausted = now < (st.staminaExhaustedUntil || 0);
-  if (shiftHeld && !wantCrouch && !st.isJumping && mag > 0.01 && !exhausted && (st.stamina ?? 100) > 1 && !st.ironSightActive && (st.scopeIdx || 0) === 0) {
+  if (shiftHeld && !isFractured && !wantCrouch && !st.isJumping && mag > 0.01 && !exhausted && (st.stamina ?? 100) > 1 && !st.ironSightActive && (st.scopeIdx || 0) === 0) {
     canFootSprint = true;
+    if (st.lean !== 0) st.lean = 0;
     if (!st.devTestMode) {
       st.stamina = Math.max(0, Number(st.stamina ?? 100) - STAMINA_DRAIN_PER_SEC * safeDt);
       if (st.stamina <= 0) {
@@ -1478,9 +2325,12 @@ export function stepPcControls(now, dt) {
     st.stamina = Math.min(100, Number(st.stamina ?? 100) + regen * safeDt);
   }
 
-  const footSpeed = wantCrouch
+  let footSpeed = wantCrouch
     ? PC_FOOT_CROUCH_MPS
     : (canFootSprint ? PC_FOOT_SPRINT_MPS : PC_FOOT_WALK_MPS);
+  if (isFractured) footSpeed *= 0.55;
+  if (inShallowWade) footSpeed *= 0.78;
+  if (Math.abs(st.leanBlend || 0) > 0.2) footSpeed *= 0.78;
 
   if (mag > 0.01 && Number.isFinite(st.lat) && Number.isFinite(st.lng)) {
     const nf = fwd / mag;
@@ -1562,6 +2412,26 @@ export function callOrTogglePcVehicle(kind) {
     return false;
   }
 
+  if (st.swimming || st.underwater) {
+    deps.showToast?.("水中無法呼叫計程車或載具！請先游回岸邊", 2200);
+    return false;
+  }
+
+  // §2.9.1 戰鬥中封鎖呼叫載具（脫戰 12 秒後恢復）
+  const inActiveCombat = Boolean(
+    st.inDungeon || st.inExtraction || st.inRandomZombie || (now - Number(st.lastCombatAt || 0) < 12000)
+  );
+  if (!st.devTestMode && inActiveCombat) {
+    const remSec = Math.max(1, Math.ceil((12000 - (now - Number(st.lastCombatAt || 0))) / 1000));
+    deps.showToast?.(
+      (st.inDungeon || st.inExtraction || st.inRandomZombie)
+        ? "副本戰鬥進行中無法呼叫載具！"
+        : `交火戰鬥中無法呼叫載具（請脫戰 ${remSec} 秒後再試）`,
+      2200
+    );
+    return false;
+  }
+
   if (st.pcVehicleKind) {
     deps.showToast?.("請先按 [F] 下車或收起目前載具再呼叫其他載具！", 2000);
     return false;
@@ -1587,18 +2457,36 @@ export function callOrTogglePcVehicle(kind) {
     return false;
   }
 
+  const head = Number(st.heading || 0);
+  const isHeliCall = Boolean(meta.isHeli);
+  let targetPt = null;
+  let startPt = null;
+  let roadPath = null;
+  let arriveHead = head;
+
+  if (isHeliCall) {
+    // 嚴禁更動既有直升機高空盤旋降落邏輯
+    const rawTarget = offsetLatLng(st.lat, st.lng, 10.5, normDeg(head + 16));
+    const snappedTarget = snapToNearestRoadOutsideBuildings(rawTarget.lat, rawTarget.lng, 32);
+    targetPt = snappedTarget?.snapped ? snappedTarget : rawTarget;
+    startPt = offsetLatLng(targetPt.lat, targetPt.lng, 34, normDeg(head - 18));
+    arriveHead = bearingDeg(startPt.lat, startPt.lng, targetPt.lat, targetPt.lng);
+  } else {
+    // §2.3.5 地面載具嚴格沿真實連通路網生成並駛入（不穿牆、不穿建築）
+    const approach = buildRoadNetworkApproachPath(st.lat, st.lng, head);
+    if (!approach) {
+      deps.showToast?.("附近無連通道路可供車輛駛入，請移步至街道路邊再呼叫！", 2400);
+      return false;
+    }
+    targetPt = approach.targetPt;
+    startPt = approach.startPt;
+    roadPath = approach.waypoints;
+    arriveHead = approach.arriveHead;
+  }
+
   if (!st.devTestMode) {
     st.coins = Math.max(0, (st.coins || 0) - meta.callCoins);
   }
-
-  // 修正參數順序：offsetLatLng(lat, lng, distM, bearDeg) 召喚載具至前方路邊並自動貼齊道路；直升機自 38m 高空盤旋降落
-  const head = Number(st.heading || 0);
-  const isHeliCall = Boolean(meta.isHeli);
-  const rawTarget = offsetLatLng(st.lat, st.lng, isHeliCall ? 10.5 : 8.5, normDeg(head + 16));
-  const snappedTarget = snapToNearestRoadOutsideBuildings(rawTarget.lat, rawTarget.lng, 32);
-  const targetPt = snappedTarget?.snapped ? snappedTarget : rawTarget;
-  const startPt = offsetLatLng(targetPt.lat, targetPt.lng, isHeliCall ? 34 : 22, normDeg(head + (isHeliCall ? -18 : 24)));
-  const arriveHead = bearingDeg(startPt.lat, startPt.lng, targetPt.lat, targetPt.lng);
 
   st.pcParkedVehicle = {
     kind: meta.kind,
@@ -1609,15 +2497,18 @@ export function callOrTogglePcVehicle(kind) {
     startLng: startPt.lng,
     targetLat: targetPt.lat,
     targetLng: targetPt.lng,
+    roadPath,
     heading: arriveHead,
     startAltM: isHeliCall ? 38 : 0,
     altitudeM: isHeliCall ? 38 : 0,
+    rotorRpm: isHeliCall ? 0.92 : 0,
+    wheelSpinRad: 0,
     hp: meta.hp,
     maxHp: meta.hp,
     armor: meta.armor,
     maxArmor: meta.armor,
     calledAt: now,
-    arriveEndAt: now + (isHeliCall ? 2600 : 1350),
+    arriveEndAt: now + (isHeliCall ? 2600 : 1850),
   };
 
   deps.captureAcLedger?.();
@@ -1625,7 +2516,7 @@ export function callOrTogglePcVehicle(kind) {
   deps.showToast?.(
     isHeliCall
       ? `已呼叫「${meta.name}」自高空盤旋降落！請抬頭目視降落後走近按 [F] 登機`
-      : `已呼叫「${meta.name}」駛往路邊停靠！請走近按 [F] 上車（上車後按 [C] 切換第三人稱）`,
+      : `已呼叫「${meta.name}」沿真實路網駛往路邊停靠！請走近按 [F] 上車（[C] 切換視角）`,
     3200
   );
   deps.closeAllModals?.();
@@ -1634,7 +2525,7 @@ export function callOrTogglePcVehicle(kind) {
   return true;
 }
 
-export function onPcVehicleDestroyed() {
+export function onPcVehicleDestroyed(customMsg = "") {
   const st = deps?.getState?.();
   if (!st || !st.pcVehicleKind) return;
   const meta = getPcVehicleMeta(st.pcVehicleKind);
@@ -1650,10 +2541,22 @@ export function onPcVehicleDestroyed() {
   st.pcVehicleSteerAngle = 0;
   st.pcVehiclePitchTilt = 0;
   st.pcVehicleRollTilt = 0;
+  st.pcVehicleSeat = 1;
+  st.pcTurretDuck = false;
+  st.pcSeatSwap = null;
+  st.pcVehicleZoom = 1;
+  st.pcFreelookActive = false;
+  st.pcFreelookYawOffset = 0;
+  st.pcFreelookPitchOffset = 0;
+  st.pcCoaxFiring = false;
+  st.pcHeliEngineOn = false;
+  st.pcHeliRotorRpm = 0;
+  st.pcVehWaterFloodAt = 0;
   st.speedKmh = 0;
   st.altitudeM = 0;
   st.pcCamMode = "first";
-  deps?.showToast?.(`${meta?.name || "載具"} 已被擊毀！進入整修冷卻。`, 2400);
+  deps?.showToast?.(customMsg || `${meta?.name || "載具"} 已被擊毀！進入整修冷卻。`, 2400);
+  deps?.updateHudDom?.();
   deps?.syncSelf?.(true);
 }
 
@@ -1674,7 +2577,7 @@ export function renderPcVehicleModal() {
   const parked = st.pcParkedVehicle;
   let statusTxt = "徒步狀態";
   if (activeMeta) {
-    statusTxt = `駕駛中：${activeMeta.name}（${st.pcCamMode === "third" ? "第三人稱" : "車內座艙"}）`;
+    statusTxt = `駕駛中：${activeMeta.name}（${st.pcCamMode === "third" ? "第三人稱" : "車內座艙"} · 座位 ${st.pcVehicleSeat || 1}）`;
   } else if (parked) {
     const pd = distMeters(st.lat, st.lng, parked.lat, parked.lng);
     statusTxt = `路邊待命：${parked.name}（距離 ${pd.toFixed(1)}m · 走近按 F 上車）`;
@@ -1702,7 +2605,7 @@ export function renderPcVehicleModal() {
       ${topActions}
     </div>
     <div class="muted" style="font-size:11px;margin-bottom:8px;line-height:1.5;">
-      操作提示：呼叫載具將駛至路邊 → 走近按 <b>[F]</b> 登車 → <b>W/S</b> 油門煞車、<b>A/D</b> 轉向、<b>Space</b> 手煞車（直升機 <b>Space</b> 爬升 / <b>Ctrl</b> 下降）→ 按 <b>[C]</b> 切換座艙／第三人稱
+      操作提示：按 <b>[H]</b> 呼叫載具沿真實路網駛至路邊 → 走近按 <b>[F]</b> 上車 → <b>[Tab/滾輪]</b> 切換主武器、<b>[右鍵]</b> 獨立擊發同軸機槍、<b>[1~6]</b> 換位、<b>[Z]</b> 光學倍鏡、<b>[Alt]</b> 自由環顧、<b>[C]</b> 視角
     </div>
     <div class="shop-grid">
   `;
@@ -1730,9 +2633,9 @@ export function renderPcVehicleModal() {
       <div class="shop-card">
         <div class="shop-card-top">
           <span class="shop-card-name">${pxIconHtml(v.icon, 16)} ${escHtml(v.name)}</span>
-          <span class="muted" style="font-size:10px;">${Math.round(v.maxSpeedMps * 3.6)} km/h · ${escHtml(v.driveLabel || "")}</span>
+          <span class="muted" style="font-size:10px;">${Math.round(v.maxSpeedMps * 3.6)} km/h · ${escHtml(v.driveLabel || "")} · ${v.seats || 1}座</span>
         </div>
-        <div class="muted" style="font-size:11px;line-height:1.45;">HP ${v.hp} · 外甲 ${v.armor}<br/>${escHtml(v.desc)}</div>
+        <div class="muted" style="font-size:11px;line-height:1.45;">HP ${v.hp} · 外甲 ${v.armor}${v.occupantPenetrable ? " · 乘員可被穿透" : ""}<br/>${escHtml(v.desc)}</div>
         <div class="shop-card-foot">
           <span class="muted" style="font-size:10px;">${isOwned ? "已永久解鎖" : `${v.pointsCost} 榮譽積分`}</span>
           ${btnHtml}
