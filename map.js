@@ -95,8 +95,9 @@ let alertTimer = null;
 let unsubBuildings = null;
 let viewportPolyTimer = null;
 let lastMapInCustomRoom = false;
+let lastMapIndoorKey = "";
 
-// 圖層群組（由下到上：1.5km 隨機感染區底層 → 建築 → 視角錐 → 特效 → 國家據點 → 公園與據點 → 火箭 → 實體）
+// 圖層群組（由下到上：1.5km 隨機感染區底層 → 建築 → 室內平面圖 → 視角錐 → 特效 → 國家據點 → 公園與據點 → 火箭 → 實體）
 let selfMarker = null;
 let selfAccCircle = null;
 let radarCircle = null;
@@ -104,6 +105,7 @@ let radarOuterCircle = null;
 let randomZombieGroup = null;
 let fovCone = null;
 let buildingGroup = null;
+let indoorFloorplanGroup = null;
 let fxGroup = null;
 let rocketGroup = null;
 let dungeonGroup = null;
@@ -281,55 +283,146 @@ function resolveDungeonMarkerColor(item) {
   return "#a855f7";
 }
 
-// ── 繪製 OSM 建築物輪廓與樓層標記 ──
+// ── 繪製 OSM 建築物輪廓（§1.4 移除所有 ~2F 樓層標籤避免地圖擁擠卡頓） ──
 function renderBuildingOverlay() {
   if (!buildingGroup || !mapInst || !window.L) return;
   const L = window.L;
   buildingGroup.clearLayers();
 
+  const st = deps?.getState?.();
+  if (st && (st.aiMode === "indoor" || st.inIndoorRoom)) return;
+
   const buildings = getCachedBuildings();
   if (!Array.isArray(buildings) || buildings.length === 0) return;
 
   const isDark = tileMode === "dark";
-  const showLabels = mapInst.getZoom() >= FLOOR_LABEL_MIN_ZOOM;
 
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
     if (!b || !Array.isArray(b.polygon) || b.polygon.length < 3) continue;
 
-    const hasFloor = Boolean(b.floorLabel);
-    const strokeCol = hasFloor
-      ? (isDark ? "#38bdf8" : "#0284c7")
-      : (isDark ? "#64748b" : "#475569");
-    const fillCol = hasFloor
-      ? (isDark ? "#0ea5e9" : "#38bdf8")
-      : (isDark ? "#334155" : "#64748b");
+    const strokeCol = isDark ? "#64748b" : "#475569";
+    const fillCol = isDark ? "#334155" : "#64748b";
 
     L.polygon(b.polygon, {
       color: strokeCol,
-      weight: hasFloor ? 1.4 : 1,
-      opacity: hasFloor ? 0.78 : 0.45,
+      weight: 1,
+      opacity: 0.55,
       fillColor: fillCol,
-      fillOpacity: hasFloor ? (isDark ? 0.22 : 0.18) : (isDark ? 0.14 : 0.10),
+      fillOpacity: isDark ? 0.16 : 0.12,
       interactive: false,
     }).addTo(buildingGroup);
+  }
+}
 
-    if (showLabels && hasFloor) {
-      const bg = isDark ? "rgba(7,15,28,0.82)" : "rgba(15,23,42,0.78)";
-      const bd = b.levelsEstimated ? "rgba(250,204,21,0.7)" : "rgba(56,189,248,0.75)";
-      const fg = b.levelsEstimated ? "#fde68a" : "#bae6fd";
-      const icon = L.divIcon({
-        className: "map-bldg-floor-icon",
-        html: `<div style="display:inline-block;transform:translate(-50%,-50%);padding:1px 4px;border-radius:4px;background:${bg};border:1px solid ${bd};color:${fg};font-size:9px;font-weight:800;line-height:1.15;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;pointer-events:none;">${escHtml(b.floorLabel)}</div>`,
-        iconSize: [0, 0],
-        iconAnchor: [0, 0],
-      });
-      L.marker([b.centerLat, b.centerLng], {
-        icon,
-        interactive: false,
-        keyboard: false,
-      }).addTo(buildingGroup);
-    }
+// ── §1.4 室內 2D 向量建築平面圖模式（隱藏室外街道圖磚，顯示外牆／隔間／門洞／樓梯與樓層角標） ──
+function syncMapIndoorFloorplan(state) {
+  if (!mapInst || !window.L || !indoorFloorplanGroup) return;
+  const L = window.L;
+  const isIndoor = Boolean(state?.aiMode === "indoor" || state?.inIndoorRoom);
+  const floorNum = Math.round(Number(state?.floor ?? 1));
+  const floorText = floorNum < 0 ? `B${Math.abs(floorNum)}` : `${Math.max(1, floorNum)}F`;
+  const portalCount = Array.isArray(state?.aiEntryPortals) ? state.aiEntryPortals.length : 0;
+  const key = isIndoor ? `in_${floorNum}_${portalCount}_${Math.round((state.lat || 0) * 10000)}_${Math.round((state.lng || 0) * 10000)}` : "out";
+
+  const container = mapInst.getContainer?.();
+  if (container) container.classList.toggle("tac-map-indoor", isIndoor);
+  if (tileLayer && typeof tileLayer.setOpacity === "function") {
+    tileLayer.setOpacity(isIndoor ? 0 : 1);
+  }
+
+  if (key === lastMapIndoorKey) return;
+  lastMapIndoorKey = key;
+  indoorFloorplanGroup.clearLayers();
+
+  if (!isIndoor) {
+    renderBuildingOverlay();
+    return;
+  }
+
+  if (buildingGroup) buildingGroup.clearLayers();
+  if (!Number.isFinite(state?.lat) || !Number.isFinite(state?.lng)) return;
+
+  const cosLat = Math.max(0.25, Math.cos((state.lat * Math.PI) / 180));
+  const bldgs = getCachedBuildings();
+  let targetPoly = null;
+  let bestD = 38;
+  for (let i = 0; i < bldgs.length; i++) {
+    const b = bldgs[i];
+    if (!b || b.isElevatedPart || b.isOpenCanopy || !Array.isArray(b.polygon) || b.polygon.length < 3) continue;
+    const d = deps.distMeters(state.lat, state.lng, b.centerLat, b.centerLng);
+    if (d < bestD) { bestD = d; targetPoly = b.polygon; }
+  }
+
+  if (!targetPoly) {
+    const dLat = 9.5 / 111320;
+    const dLng = 11.5 / (111320 * cosLat);
+    targetPoly = [
+      [state.lat - dLat, state.lng - dLng],
+      [state.lat - dLat, state.lng + dLng],
+      [state.lat + dLat, state.lng + dLng],
+      [state.lat + dLat, state.lng - dLng],
+    ];
+  }
+
+  let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+  for (let i = 0; i < targetPoly.length; i++) {
+    const lt = targetPoly[i][0], lg = targetPoly[i][1];
+    if (lt < minLat) minLat = lt; if (lt > maxLat) maxLat = lt;
+    if (lg < minLng) minLng = lg; if (lg > maxLng) maxLng = lg;
+  }
+  const midLat = (minLat + maxLat) * 0.5;
+  const midLng = (minLng + maxLng) * 0.5;
+  const spanLat = Math.max(0.00009, maxLat - minLat);
+  const spanLng = Math.max(0.00009, maxLng - minLng);
+
+  // 1) 建築外牆與深色藍圖地板
+  L.polygon(targetPoly, {
+    color: "#7dd3fc",
+    weight: 2.6,
+    opacity: 0.96,
+    fillColor: "#0c1d31",
+    fillOpacity: 0.92,
+    interactive: false,
+  }).addTo(indoorFloorplanGroup);
+
+  // 2) 樓層內部隔間牆（預留門洞缺口）
+  const gapLng = Math.min(spanLng * 0.14, 2.2 / (111320 * cosLat));
+  const gapLat = Math.min(spanLat * 0.14, 2.2 / 111320);
+  const splitOff = ((floorNum % 2 === 0) ? 0.13 : -0.13) * spanLng;
+  const wallOpts = { color: "#38bdf8", weight: 1.8, opacity: 0.78, interactive: false };
+  L.polyline([[midLat, minLng + spanLng * 0.04], [midLat, midLng - gapLng]], wallOpts).addTo(indoorFloorplanGroup);
+  L.polyline([[midLat, midLng + gapLng], [midLat, maxLng - spanLng * 0.04]], wallOpts).addTo(indoorFloorplanGroup);
+  L.polyline([[minLat + spanLat * 0.04, midLng + splitOff], [midLat - gapLat, midLng + splitOff]], wallOpts).addTo(indoorFloorplanGroup);
+  L.polyline([[midLat + gapLat, midLng - splitOff], [maxLat - spanLat * 0.04, midLng - splitOff]], wallOpts).addTo(indoorFloorplanGroup);
+
+  // 3) 樓梯間位置標示
+  const stairLat = maxLat - spanLat * 0.18;
+  const stairLng = maxLng - spanLng * 0.18;
+  const stairIcon = L.divIcon({
+    className: "map-indoor-stair-icon",
+    html: `<div style="transform:translate(-50%,-50%);padding:1px 5px;border-radius:4px;background:rgba(15,23,42,0.92);border:1px solid #facc15;color:#fde047;font-size:10px;font-weight:800;white-space:nowrap;pointer-events:none;">樓梯 · ${escHtml(floorText)}</div>`,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+  });
+  L.marker([stairLat, stairLng], { icon: stairIcon, interactive: false, keyboard: false }).addTo(indoorFloorplanGroup);
+
+  // 4) 360° 掃描之門框與樓梯出入口標記
+  const portals = Array.isArray(state?.aiEntryPortals) ? state.aiEntryPortals : [];
+  for (let i = 0; i < portals.length; i++) {
+    const pt = portals[i];
+    if (!pt || !Number.isFinite(pt.bearing)) continue;
+    const dM = clamp(Number(pt.distM || 8), 3, 24);
+    const pos = deps.offsetLatLng(state.lat, state.lng, dM, pt.bearing);
+    const isStair = pt.type === "stairs" || pt.kind === "stairs";
+    L.circleMarker([pos.lat, pos.lng], {
+      radius: 5.5,
+      color: "#08121e",
+      weight: 1.8,
+      fillColor: isStair ? "#facc15" : "#38bdf8",
+      fillOpacity: 0.96,
+      interactive: false,
+    }).addTo(indoorFloorplanGroup);
   }
 }
 
@@ -350,6 +443,7 @@ function applyTileLayer() {
   if (btn) {
     btn.innerHTML = `${pxIconHtml("map", 13)} ${tileMode === "dark" ? "街道" : "暗黑"}`;
   }
+  lastMapIndoorKey = "";
   renderBuildingOverlay();
 }
 
@@ -460,6 +554,7 @@ function ensureMapInstance(state) {
   }).addTo(mapInst);
 
   buildingGroup = L.layerGroup().addTo(mapInst);
+  indoorFloorplanGroup = L.layerGroup().addTo(mapInst);
 
   fovCone = L.polygon(buildConeLatLngs(state.lat, state.lng, state.heading, 90, FOV_H_DEG), {
     color: COLORS.self,
@@ -820,9 +915,11 @@ export function updateTacMap(state, force = false) {
 
   const L = window.L;
   const pos = [state.lat, state.lng];
-  const isIndoor = state.aiMode === "indoor";
+  const isIndoor = Boolean(state.aiMode === "indoor" || state.inIndoorRoom);
   const myFloor = Math.round(Number(state.floor || 1));
   const inCustomRoom = Boolean(state?.customRoomId);
+
+  syncMapIndoorFloorplan(state);
 
   if (inCustomRoom !== lastMapInCustomRoom) {
     lastMapInCustomRoom = inCustomRoom;
