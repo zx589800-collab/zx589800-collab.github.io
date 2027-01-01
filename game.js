@@ -9,7 +9,10 @@ import {
   $, on, generateSessionId, clamp, normDeg, diffDeg, distMeters, bearingDeg,
   offsetLatLng, calcRocketDamage, fmtMMSS, escHtml, addPlatformRankStats,
 } from "./utils.js?v=12.0";
-import { unlockAudio, playGunshot, playTone, playReloadStage } from "./audio.js?v=12.0";
+import {
+  unlockAudio, playGunshot, playTone, playReloadStage,
+  setUnderwaterAudioMuffle, updateVehicleEngineAudio, stopVehicleEngineAudio,
+} from "./audio.js?v=12.0";
 import {
   readPartyInputs, buildPartyKey, validatePartyJoin, applyPartyInviteFromUrl,
   isAllyPlayer, initPartyUi, renderPartyModal,
@@ -54,6 +57,7 @@ import { drawRadar, renderArFrame } from "./renderer.js?v=12.0";
 import { setVrRenderOptions, setPcRenderQuality } from "./scene3d.js?v=12.0";
 import {
   initGamepad, stepGamepad, resetSplitAim, triggerGamepadRumble,
+  getGamepadControlMode, setGamepadControlMode,
 } from "./gamepad.js?v=12.0";
 import { APPEARANCE_OPTIONS, DEFAULT_APPEARANCE } from "./sprites.js?v=12.0";
 import {
@@ -117,7 +121,8 @@ import {
   triggerHaptic, startWeaponEquip, getCurrentZoom, syncDistanceWheelPanel, setActiveWheelDist,
   useGasFilterCanister, stepInfectionAndGasMask, applyPlayerDamage, triggerSupplyAction,
   finishReloadIfReady, startReload, equipThrowable, computeThrowSolution, computeLauncherSolution,
-  fireOneShot, stepProjectiles, stepLauncherLockOn, stepDungeonAi, stepPvpFloorDesyncCheck,
+  fireOneShot, firePcVehicleCoaxShot, isWeaponAllowedInWater, enforceWaterWeapon,
+  stepProjectiles, stepLauncherLockOn, stepDungeonAi, stepPvpFloorDesyncCheck,
   syncSelf, attachPlayersListener, detachPlayersListener,
   attachHitEventsListener, detachHitEventsListener,
 } from "./combat_pvp.js?v=12.0";
@@ -128,17 +133,19 @@ import {
   scheduleStrongholdChallenge, isGuildWarActive, getActiveGuildWar,
 } from "./guild_war.js?v=12.0";
 import {
-  detectDefaultPlatform, PLATFORM_MODE_KEY, VEHICLE_BOARD_RANGE_M,
+  detectDefaultPlatform, PLATFORM_MODE_KEY, VEHICLE_BOARD_RANGE_M, PC_LEAN_MODE_KEY,
   initPcControls, stepPcControls, openPcVehicleModal, releasePcPointerLock, requestPcPointerLock,
   startPcVehicleBoarding, dismountPcVehicle, savePcLastAlivePos, loadPcLastAlivePos,
   clearPcLastAlivePos, openPcSpawnMapModal, applyPcUiPreferences,
+  cyclePcVehicleWeapon, requestPcVehicleSeat, togglePcCameraMode, togglePcVehicleOptics,
+  triggerPcLean, triggerPcJump, onPcVehicleDestroyed,
 } from "./pc_controls.js?v=12.0";
 import {
   initTransitSystem, openTransitModal, openTaxiDestinationMapModal,
   getNearestTrainStation, getNearestAirport,
 } from "./transit.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
-import { clearPcVirtualWorld3D } from "./pc_world_3d.js?v=12.0";
+import { clearPcVirtualWorld3D, checkVehicleTreeCollision3D } from "./pc_world_3d.js?v=12.0";
 import {
   initHudUi, getSelectedDungeonSite, setScanQuickBattleMode, adjustScanFloorValues,
   getCachedBagSummary, requestHudUpdate, isHudDirty, getLastHudDomMs,
@@ -511,7 +518,7 @@ async function enterDungeon(useKey = false, isJoin = false) {
   state.preDungeonVitals = { hp: state.hp, armorHp: state.armorHp };
   state.testSnapshot = site.isTest ? createVitalsSnapshot() : null;
   state.dungeonDownOrigin = null;
-  state.shieldOn = false; state.preRaidLoadoutIds = state.loadoutIds.slice();
+  state.preRaidLoadoutIds = state.loadoutIds.slice();
   state.raidFoundWeapons = []; state.raidFoundMods = [];
 
   const modeInfo = DUNGEON_MODES[v.modeId] || DUNGEON_MODES.tower;
@@ -827,7 +834,19 @@ async function enterBattlefield(isGoogle = false) {
   state.gasMaskOn = false; state.infectionSeverity = null; state.combatFloorLockUntil = 0; state.onStairwell = false;
   state.stamina = 100; state.staminaExhaustedUntil = 0;
   state.pcCamMode = "first"; state.pcParkedVehicle = null; state.pcTaxi = null; state.pcBoarding = null;
+  state.pcCoaxFiring = false; state.pcVehicleZoom = 1; state.pcVehicleSeat = 1; state.pcSeatSwap = null;
+  state.swimming = false; state.underwater = false; state.waterDepthM = 0; state.oxygen = 100;
+  state.isFalling = false; state.fallPeakAltM = 0; state.fractureUntil = 0;
+  state.lean = 0; state.leanBlend = 0;
+  // V12 階段二 §2.9.3：每次登入一律預設開啟自動保護（僅隔離 PvP、允許 PvE，且僅可透過設定手動關閉）
+  state.shieldOn = true;
   state.forcedShieldUntil = state.loginTs + FORCE_PROTECT_MS;
+  try {
+    state.quickBattleCdUntil = Math.max(0, Number(localStorage.getItem("ar_quick_battle_cd_v12") || 0));
+    const savedLeanMode = localStorage.getItem(PC_LEAN_MODE_KEY);
+    if (savedLeanMode === "hold" || savedLeanMode === "toggle") state.leanMode = savedLeanMode;
+    state.gamepadMode = getGamepadControlMode(state);
+  } catch (_) {}
   resetCoverSampleState();
   resetWorldSession();
 
@@ -879,8 +898,8 @@ async function enterBattlefield(isGoogle = false) {
   }
   showToast(
     state.isDevChen
-      ? "歡迎 Chen！剛上線強制開啟 5 秒自動保護，可於「設定」啟用測試權限"
-      : "已部署至戰場！記得點「任務」領取每日簽到 +500 戰爭信用！",
+      ? "歡迎 Chen！自動保護已預設開啟（可至設定手動切換），可於「設定」啟用測試權限"
+      : "已部署至戰場！自動保護已預設開啟（PvP 免互傷，可至設定手動關閉）",
     2800
   );
 
@@ -939,6 +958,8 @@ async function enterBattlefield(isGoogle = false) {
 async function logoutToLobby(isKicked = false) {
   cancelActiveAd();
   releasePcPointerLock();
+  stopVehicleEngineAudio();
+  setUnderwaterAudioMuffle(false);
   await stopClothingScanPreview(false);
   if (state.platform === "pc" && state.uid) {
     const alive = state.hp > 0 && !state.manualRevivePending && nowMs() >= (state.deadUntil || 0);
@@ -953,7 +974,7 @@ async function logoutToLobby(isKicked = false) {
   if (state.devTestMode) exitDevTestMode(true);
   if (state.testVehicleSnapshot) restoreTestVehicleSnapshot("登出取消測試");
   if (state.testRoadSnapshot) restoreTestRoadSnapshot(false);
-  state.inGame = false; state.firing = false; state.riotActive = false; state.rocketEquipped = false;
+  state.inGame = false; state.firing = false; state.pcCoaxFiring = false; state.riotActive = false; state.rocketEquipped = false;
   state.heldThrowable = null; state.fragEquipped = false; state.actionFx = null; state.ironSightActive = false; state.splitAimSpreadDeg = 0;
   state.aiMode = "off"; state.aiEnabled = false; state.aiBoxes = []; state.aiEntryPortals = []; state.aiCrowdWarn = false;
   state.floor = 1; state.hpRegenActive = false; state.tauntPreviewUntil = 0; state.manualRevivePending = false;
@@ -962,6 +983,9 @@ async function logoutToLobby(isKicked = false) {
   state.rzPromptDismissedZoneId = "";
   state.pcVehicleKind = ""; state.pcVehicleHp = 0; state.pcVehicleArmor = 0; state.altitudeM = 0;
   state.pcParkedVehicle = null; state.pcTaxi = null; state.pcBoarding = null; state.pcCamMode = "first";
+  state.swimming = false; state.underwater = false; state.waterDepthM = 0; state.oxygen = 100;
+  state.isFalling = false; state.fallPeakAltM = 0; state.fractureUntil = 0;
+  state.lean = 0; state.leanBlend = 0; state.pcVehicleZoom = 1; state.pcSeatSwap = null;
   state.stamina = 100; state.staminaExhaustedUntil = 0;
   document.body.classList.remove("pc-mode");
   setBuildingsPcMode(false);
@@ -1072,6 +1096,17 @@ function mainLoop(ts) {
   stepLauncherLockOn(now, dt);
   stepGuildWar(now, dt);
 
+  // V12 階段二：載具程序化引擎音效 ＋ 水下低通悶音濾波 ＋ 快速戰鬥結束 30 秒冷卻追蹤
+  updateVehicleEngineAudio(state);
+  setUnderwaterAudioMuffle(Boolean(state.underwater));
+  const curQuickActive = isSkirmishActive() || isZombieHordeActive();
+  if (state._wasQuickBattleActive && !curQuickActive) {
+    state.quickBattleCdUntil = now + 30000;
+    try { localStorage.setItem("ar_quick_battle_cd_v12", String(state.quickBattleCdUntil)); } catch (_) {}
+    requestHudUpdate();
+  }
+  state._wasQuickBattleActive = curQuickActive;
+
   if (state.platform !== "pc") {
     if (!state.vehicleShieldOn && (state.speedKmh >= 7.5 || now < state.accelRunUntil)) state.moveState = "run";
     else if (!state.vehicleShieldOn && (state.speedKmh >= 1.8 || now < state.movingUntil || now < state.accelMoveUntil)) state.moveState = "walk";
@@ -1086,6 +1121,7 @@ function mainLoop(ts) {
   state.swayMult = Number(((state.hp < 35 ? 1.45 : 1) * (bagSum.pct >= 100 ? 1.6 : (bagSum.pct >= 75 ? 1.28 : 1)) * (now < (state.sedativeUntil || 0) ? 0.5 : 1) * (now < (state.crippledUntil || 0) ? 1.35 : 1)).toFixed(2));
 
   if (state.firing) fireOneShot();
+  if (state.pcCoaxFiring && state.platform === "pc" && state.pcVehicleKind) firePcVehicleCoaxShot(now);
   if (now - getLastSyncMs() >= 2600) syncSelf(false);
   if (now - lastGeoCheckMs >= 10000) {
     lastGeoCheckMs = now;
@@ -1153,21 +1189,25 @@ function mainLoop(ts) {
 }
 
 // ── 快捷操作與事件綁定 ──
-function cycleWeaponSlot() {
+function cycleWeaponSlot(dir = 1) {
   if (state.riotActive) { showToast("舉盾狀態下僅能使用副武器", 1300); return; }
   const baseOrder = isHeavyWeapon(getSlotWeapon(0)) ? [0, 2] : [0, 1, 2];
-  const order = isCustomRoomActive(state)
-    ? baseOrder.filter((idx) => {
-        const w = getSlotWeapon(idx);
-        return w && !isCustomRoomWeaponBanned(state, w);
-      })
-    : baseOrder;
+  const inWater = Boolean(state.swimming || state.underwater);
+  const order = baseOrder.filter((idx) => {
+    const sw = getSlotWeapon(idx);
+    if (!sw) return false;
+    if (isCustomRoomActive(state) && isCustomRoomWeaponBanned(state, sw)) return false;
+    if (inWater && !isWeaponAllowedInWater(sw)) return false;
+    return true;
+  });
   if (order.length === 0) {
-    enforceCustomRoomLegalLoadout();
+    if (inWater) showToast("水中僅能使用衝鋒槍與手槍", 1500);
+    else enforceCustomRoomLegalLoadout();
     return;
   }
+  const step = dir < 0 ? -1 : 1;
   const curPos = order.indexOf(state.weaponIdx);
-  const nextIdx = order[(curPos + 1) % order.length];
+  const nextIdx = curPos < 0 ? order[0] : order[(curPos + step + order.length) % order.length];
   const w = getSlotWeapon(nextIdx);
   if (!w) return;
   state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
@@ -1580,6 +1620,12 @@ function bindUiEvents() {
 
   on("btn-skirmish", "click", () => {
     unlockAudio();
+    const now = nowMs();
+    if (now < (state.quickBattleCdUntil || 0)) {
+      const rem = Math.ceil((state.quickBattleCdUntil - now) / 1000);
+      showToast(`快速戰鬥冷卻中（剩餘 ${rem} 秒）`, 1800);
+      return;
+    }
     openSpaceScanModal({ kind: "quick", title: "快速戰鬥（單人）" });
   });
   on("btn-bag-dock", "click", () => openBagModal("bag"));
@@ -1663,11 +1709,6 @@ function bindUiEvents() {
   fireBtn?.addEventListener("contextmenu", (e) => e.preventDefault());
   fireBtn?.addEventListener("pointerdown", (e) => {
     e.preventDefault(); unlockAudio();
-    if (isManualUnlockableShield(nowMs())) {
-      state.shieldOn = false; state.firing = false; playTone("hit");
-      showToast("已透過射擊鍵解除自動保護，恢復作戰", 1500);
-      updateHudDom(); syncSelf(true); return;
-    }
     firePointerId = e.pointerId;
     try { fireBtn.setPointerCapture(e.pointerId); } catch (_) {}
     state.firing = true; fireOneShot();
@@ -1887,6 +1928,32 @@ function bindUiEvents() {
       try { localStorage.setItem(COMPASS_OFFSET_KEY, String(state.compassOffset)); } catch (_) {}
     });
   }
+  const selLeanMode = $("sel-pc-lean-mode");
+  if (selLeanMode) {
+    try {
+      const savedLean = localStorage.getItem(PC_LEAN_MODE_KEY);
+      if (savedLean === "hold" || savedLean === "toggle") state.leanMode = savedLean;
+    } catch (_) {}
+    selLeanMode.value = state.leanMode || "toggle";
+    selLeanMode.addEventListener("change", (e) => {
+      state.leanMode = e.target.value === "hold" ? "hold" : "toggle";
+      state.lean = 0;
+      try { localStorage.setItem(PC_LEAN_MODE_KEY, state.leanMode); } catch (_) {}
+      showToast(state.leanMode === "hold" ? "側身模式：按住 (Hold)" : "側身模式：切換 (Toggle)", 1400);
+    });
+  }
+
+  const selGpMode = $("sel-gamepad-mode");
+  if (selGpMode) {
+    selGpMode.value = getGamepadControlMode(state);
+    selGpMode.addEventListener("change", (e) => {
+      const m = setGamepadControlMode(e.target.value, state);
+      state.gamepadMode = m;
+      const lbl = m === "pc" ? "PC 模式（左搖桿移動／右搖桿視角／載具油門）" : (m === "mobile" ? "手機 AR 模式（體感＋搖桿輔助）" : "自動跟隨登入平台");
+      showToast(`手把操作模式：${lbl}`, 1800);
+    });
+  }
+
   on("btn-logout", "click", () => logoutToLobby(false));
 
   initGamepad({
@@ -1898,16 +1965,24 @@ function bindUiEvents() {
     },
     onFirePress: () => {
       unlockAudio();
-      if (isManualUnlockableShield(nowMs())) {
-        state.shieldOn = false; state.firing = false; playTone("hit");
-        showToast("已透過手把板機解除自動保護，恢復作戰", 1500);
-        updateHudDom(); syncSelf(true); return;
-      }
       state.firing = true; fireOneShot();
     },
     onFireHold: () => { state.firing = true; },
     onFireRelease: () => { state.firing = false; },
-    onReload: startReload, onCycleWeapon: cycleWeaponSlot, onCycleScope: cycleScopeZoom,
+    onCoaxFirePress: () => { unlockAudio(); state.pcCoaxFiring = true; firePcVehicleCoaxShot(nowMs()); },
+    onCoaxFireHold: () => { state.pcCoaxFiring = true; },
+    onCoaxFireRelease: () => { state.pcCoaxFiring = false; },
+    onToggleLean: (dir) => { triggerPcLean(state, dir, false); },
+    onJumpPress: () => { triggerPcJump(state); },
+    onCycleVehicleWeapon: (dir) => { cyclePcVehicleWeapon(state, dir || 1); },
+    onVehicleSeatDelta: (delta) => {
+      const curS = Number(state.pcVehicleSeat || 1);
+      requestPcVehicleSeat(state, Math.max(1, curS + (delta || 1)), nowMs());
+    },
+    onToggleVehicleCam: () => { togglePcCameraMode(); },
+    onToggleVehicleOptics: () => { togglePcVehicleOptics(state); },
+    onExitVehicle: () => { if (state.pcVehicleKind) dismountPcVehicle(false); },
+    onReload: startReload, onCycleWeapon: () => cycleWeaponSlot(1), onCycleScope: cycleScopeZoom,
     onRiotHoldStart: () => startRiot(null), onRiotHoldEnd: endRiot,
     onQuickFrag: () => equipThrowable("frag"), onEquipThrowable: (type) => equipThrowable(type),
     onCancelThrowable: () => {
@@ -1935,7 +2010,15 @@ function bindUiEvents() {
     onOpenMissions: (tab) => openMissionsModal(tab || "daily"),
     onOpenRank: () => $("btn-rank")?.click(),
     onOpenCalib: openCalib,
-    onStartSkirmish: () => { unlockAudio(); openSpaceScanModal({ kind: "quick", title: "快速戰鬥（單人）" }); },
+    onStartSkirmish: () => {
+      unlockAudio();
+      const now = nowMs();
+      if (now < (state.quickBattleCdUntil || 0)) {
+        showToast(`快速戰鬥冷卻中（剩餘 ${Math.ceil((state.quickBattleCdUntil - now) / 1000)} 秒）`, 1800);
+        return;
+      }
+      openSpaceScanModal({ kind: "quick", title: "快速戰鬥（單人）" });
+    },
     onOpenSettings: () => { renderTauntSettingsUi(); syncAiModeUi(); updateHudDom(); openModal("modal-settings"); },
     onExitDungeon: handleGamepadExitDungeon,
     onExitVr: () => setVrMode(false, true),
@@ -2009,11 +2092,57 @@ async function boot() {
     syncSelf,
     captureAcLedger,
     fireShot: fireOneShot,
+    fireCoaxShot: () => firePcVehicleCoaxShot(nowMs()),
     triggerReload: startReload,
     cycleScopeOrIron: cycleScopeZoom,
+    cycleWeapon: (dir) => cycleWeaponSlot(dir || 1),
+    enforceWaterWeapon: (notify) => enforceWaterWeapon(Boolean(notify)),
+    applyFallDamage: (dmg, fractured, dropM) => {
+      const now = nowMs();
+      if (dmg > 0) {
+        applyPlayerDamage(dmg, "高處墜落", "limb", { ignoreArmor: true, isEnvFall: true });
+      }
+      if (fractured && state.hp > 0) {
+        state.fractureUntil = Math.max(state.fractureUntil || 0, now + 45000);
+        showToast(`高處墜落 (${dropM.toFixed(1)}m) 導致腿部骨折！45 秒內禁奔跑跳躍（蹲下加速痊癒／恢復針劑即治）`, 3200);
+        requestHudUpdate();
+      }
+    },
+    applyEnvDamage: (dmg, reason = "水下溺水", ignoreArmor = true) => {
+      if (dmg > 0) {
+        applyPlayerDamage(dmg, reason, "torso", { ignoreArmor: Boolean(ignoreArmor), isEnvFall: true });
+      }
+    },
+    onVehicleTreeCheck: (lat, lng, vehKind, speedMps, headingDeg) => {
+      const res = checkVehicleTreeCollision3D(lat, lng, vehKind, speedMps, headingDeg);
+      if (!res?.hit) return res;
+      if (res.treesFelled > 0) playTone("tree_fall");
+      if (res.vehDmg > 0 && state.pcVehicleKind) {
+        let rem = res.vehDmg;
+        if ((state.pcVehicleArmor || 0) > 0) {
+          const abs = Math.min(state.pcVehicleArmor, rem);
+          state.pcVehicleArmor -= abs;
+          rem -= abs;
+        }
+        if (rem > 0 && (state.pcVehicleHp || 0) > 0) {
+          state.pcVehicleHp = Math.max(0, state.pcVehicleHp - rem);
+          if (state.pcVehicleHp <= 0) onPcVehicleDestroyed("載具高速撞樹報廢！");
+        }
+        playTone("armor_hit");
+      }
+      if (res.riderDmg > 0) {
+        applyPlayerDamage(res.riderDmg, "撞擊樹木", "limb", { ignoreArmor: true, isEnvFall: true });
+      }
+      requestHudUpdate();
+      return res;
+    },
     selectWeaponSlot: (idx) => {
       const w = getSlotWeapon(idx);
       if (!w || state.riotActive) return;
+      if ((state.swimming || state.underwater) && !isWeaponAllowedInWater(w)) {
+        showToast("水中僅能使用衝鋒槍與手槍", 1500);
+        return;
+      }
       state.rocketEquipped = false; state.heldThrowable = null; state.fragEquipped = false;
       state.weaponIdx = idx; state.spreadDeg = w.spread;
       startWeaponEquip(w, false); playReloadStage("equip");
