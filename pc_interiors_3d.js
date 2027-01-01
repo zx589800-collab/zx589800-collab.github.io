@@ -5,11 +5,13 @@
 // 3. 嚴格 LRU 快取上限 2 棟建築；離開逾 85m 或遭淘汰時強制 geometry.dispose() / material.dispose() 守住 4GB VRAM
 // 4. 支援 T 鍵手電筒（THREE.SpotLight）、F 鍵進出建築與樓梯上下樓（含頂樓屋頂），以及靠窗／天台探頭（stance: "peek"）
 // ==========================================================
-import { THREE, getScene3D, isScene3DReady, geoToWorldPos } from "./scene3d.js?v=12.0";
+import { THREE, getScene3D, isScene3DReady, geoToWorldPos, resetScene3DVisualState } from "./scene3d.js?v=12.0";
 import {
   getCachedBuildings, resolveBuildingFloorBounds, stepFloorSkippingZero,
   formatBuildingFloorText, setArBuildingFloorOverride, getArBuildingFloorOverride,
+  isPointInsideAnyBuilding, snapToNearestRoadOutsideBuildings,
 } from "./buildings.js?v=12.0";
+import { isPointInsidePcBuilding3D, pushOutOfPcBuildings3D } from "./pc_world_3d.js?v=12.0";
 import { distMeters, clamp } from "./utils.js?v=12.0";
 
 const MAX_CACHED_INTERIORS = 2;
@@ -154,12 +156,13 @@ export function classifyBuildingArchetype(b) {
 }
 
 function getBuildingSpanMeters(b) {
-  if (!b) return { halfW: 6, halfD: 6, levels: 2, minFloor: 1, maxFloor: 2, boundsSource: "fallback" };
+  if (!b) return { halfW: 5.5, halfD: 5.5, levels: 2, minFloor: 1, maxFloor: 2, boundsSource: "fallback" };
   const cosLat = Math.max(0.25, Math.cos((b.centerLat * Math.PI) / 180));
   const rawW = Math.abs((b.maxLng - b.minLng) * 111320 * cosLat);
   const rawD = Math.abs((b.maxLat - b.minLat) * 111320);
-  const halfW = clamp((Number.isFinite(rawW) && rawW > 4 ? rawW : (b.radiusM || 8) * 1.6) * 0.44, 4.2, 18.0);
-  const halfD = clamp((Number.isFinite(rawD) && rawD > 4 ? rawD : (b.radiusM || 8) * 1.6) * 0.44, 4.2, 18.0);
+  const maxByRadius = Number.isFinite(b.radiusM) && b.radiusM > 3 ? (b.radiusM * 0.84) : 16.5;
+  const halfW = clamp(Math.min(maxByRadius, (Number.isFinite(rawW) && rawW > 4 ? rawW : (b.radiusM || 8) * 1.5) * 0.42), 3.8, 16.5);
+  const halfD = clamp(Math.min(maxByRadius, (Number.isFinite(rawD) && rawD > 4 ? rawD : (b.radiusM || 8) * 1.5) * 0.42), 3.8, 16.5);
   const bounds = resolveBuildingFloorBounds(b);
   return {
     halfW,
@@ -179,7 +182,8 @@ function floorToRelElevationM(floor) {
 
 function computeBuildingDoorLatLng(b) {
   const { halfD } = getBuildingSpanMeters(b);
-  const doorLat = b.centerLat - (halfD + 0.6) / 111320;
+  const southEdgeLat = Number.isFinite(b?.minLat) ? Math.min(b.minLat, b.centerLat - halfD / 111320) : (b.centerLat - halfD / 111320);
+  const doorLat = southEdgeLat - 0.9 / 111320;
   return { lat: doorLat, lng: b.centerLng };
 }
 
@@ -222,12 +226,13 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
   const pos = geoToWorldPos(playerLat, playerLng, building.centerLat, building.centerLng, 0, baseY);
   group.position.set(pos.x, pos.y, pos.z);
 
-  const floorMat = new THREE.MeshLambertMaterial({ color: isRooftop ? 0x52525b : pal.floor, side: THREE.DoubleSide });
-  const wallMat = new THREE.MeshLambertMaterial({ color: pal.wall, side: THREE.DoubleSide });
-  const trimMat = new THREE.MeshLambertMaterial({ color: pal.trim, side: THREE.DoubleSide });
-  const propMat = new THREE.MeshLambertMaterial({ color: pal.prop, side: THREE.DoubleSide });
-  const ceilMat = new THREE.MeshLambertMaterial({ color: pal.ceil, side: THREE.DoubleSide });
-  const stairMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, side: THREE.DoubleSide });
+  const solidOpts = { side: THREE.DoubleSide, transparent: false, opacity: 1, depthWrite: true, depthTest: true };
+  const floorMat = new THREE.MeshLambertMaterial({ color: isRooftop ? 0x52525b : pal.floor, ...solidOpts });
+  const wallMat = new THREE.MeshLambertMaterial({ color: pal.wall, ...solidOpts });
+  const trimMat = new THREE.MeshLambertMaterial({ color: pal.trim, ...solidOpts });
+  const propMat = new THREE.MeshLambertMaterial({ color: pal.prop, ...solidOpts });
+  const ceilMat = new THREE.MeshLambertMaterial({ color: pal.ceil, ...solidOpts });
+  const stairMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, ...solidOpts });
 
   // 地板（微外擴 0.16m 確保牆角 100% 密合不透光）
   const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.32, 0.22, halfD * 2 + 0.32), floorMat);
@@ -438,6 +443,43 @@ function getOrCreateInteriorRecord(building, floor, playerLat, playerLng, baseGr
   return rec;
 }
 
+function findSafeStreetExitFromBuilding(ib, fallbackLat, fallbackLng) {
+  const b = ib?.buildingRef || ib;
+  const cLat = Number(ib?.centerLat ?? b?.centerLat ?? fallbackLat);
+  const cLng = Number(ib?.centerLng ?? b?.centerLng ?? fallbackLng);
+  const door = computeBuildingDoorLatLng(b || ib);
+  const baseLat = Number.isFinite(door?.lat) ? door.lat : cLat;
+  const baseLng = Number.isFinite(door?.lng) ? door.lng : cLng;
+  const cosLat = Math.max(0.25, Math.cos((baseLat * Math.PI) / 180));
+  const isClear = (lt, lg) => (
+    Number.isFinite(lt) && Number.isFinite(lg)
+    && !isPointInsidePcBuilding3D(lt, lg, 1.05)
+    && !isPointInsideAnyBuilding(lt, lg)
+  );
+
+  // 1) 優先嘗試正門外 1.8m ~ 6.0m 與四方位安全街邊
+  const tryDirs = [[0, -1], [0.5, -1], [-0.5, -1], [1, 0], [-1, 0], [0, 1], [1, 1], [-1, 1]];
+  const tryDists = [1.8, 3.2, 5.2, 8.5, 13.0];
+  for (let d = 0; d < tryDists.length; d++) {
+    const dist = tryDists[d];
+    for (let k = 0; k < tryDirs.length; k++) {
+      const [dx, dy] = tryDirs[k];
+      const n = Math.hypot(dx, dy) || 1;
+      const candLat = baseLat + ((dy / n) * dist) / 111320;
+      const candLng = baseLng + ((dx / n) * dist) / (111320 * cosLat);
+      if (isClear(candLat, candLng)) return { lat: candLat, lng: candLng };
+    }
+  }
+  // 2) 外推碰撞體 + 吸附最近安全戶外道路
+  const pushed = pushOutOfPcBuildings3D(baseLat, baseLng, baseLat - 0.0002, baseLng);
+  if (pushed?.pushed && isClear(pushed.lat, pushed.lng)) return { lat: pushed.lat, lng: pushed.lng };
+  const roadSnap = snapToNearestRoadOutsideBuildings(cLat, cLng, 95);
+  if (roadSnap && Number.isFinite(roadSnap.lat) && isClear(roadSnap.lat, roadSnap.lng)) {
+    return { lat: roadSnap.lat, lng: roadSnap.lng };
+  }
+  return pushed?.pushed ? { lat: pushed.lat, lng: pushed.lng } : { lat: baseLat - 2.2 / 111320, lng: baseLng };
+}
+
 export function enterPcBuildingInterior(state, building, floor = 1) {
   if (!state || !building) return false;
   const { halfW, halfD, levels, minFloor, maxFloor } = getBuildingSpanMeters(building);
@@ -463,8 +505,11 @@ export function enterPcBuildingInterior(state, building, floor = 1) {
   state.floor = clampedFloor;
   state.altitudeM = Math.max(0, floorToRelElevationM(clampedFloor));
   state.outdoorState = clampedFloor > maxFloor ? "outdoor" : "indoor";
-  // 移動玩家至室內玄關（南門內側 1.4m）
-  state.lat = building.centerLat - Math.max(0.5, halfD - 1.5) / 111320;
+  state.flashBlindUntil = 0;
+  const flashEl = typeof document !== "undefined" ? document.getElementById("flash-overlay") : null;
+  if (flashEl) flashEl.style.opacity = "0";
+  // 移動玩家至室內玄關（南門內側 1.5m）
+  state.lat = building.centerLat - Math.max(0.5, halfD - 1.55) / 111320;
   state.lng = building.centerLng;
   onEnterOrApproachBuildingSync(building.id, state);
   return true;
@@ -474,15 +519,19 @@ export function exitPcBuildingInterior(state) {
   if (!state || !state.pcInsideBuilding) return false;
   const ib = state.pcInsideBuilding;
   const leavingId = ib.id;
-  const door = computeBuildingDoorLatLng(ib.buildingRef || ib);
-  state.lat = door.lat - 1.4 / 111320;
-  state.lng = door.lng;
+  const safeOut = findSafeStreetExitFromBuilding(ib, state.lat, state.lng);
+  state.lat = safeOut.lat;
+  state.lng = safeOut.lng;
   state.floor = 1;
   state.altitudeM = 0;
   state.stance = state.isCrouching ? "crouch" : "normal";
   state.pcPeekAnchor = null;
   state.pcInsideBuilding = null;
   state.outdoorState = "outdoor";
+  state.flashBlindUntil = 0;
+  const flashEl = typeof document !== "undefined" ? document.getElementById("flash-overlay") : null;
+  if (flashEl) flashEl.style.opacity = "0";
+  resetScene3DVisualState();
   onExitBuildingSync(leavingId, state);
   return true;
 }
@@ -555,12 +604,17 @@ export function getInteriorInteractHint(state) {
 export function resolvePcInteriorMovement(state, curLat, curLng, nextLat, nextLng) {
   const ib = state?.pcInsideBuilding;
   if (!ib) return { lat: nextLat, lng: nextLng, blocked: false };
+  if (!Number.isFinite(curLat) || !Number.isFinite(curLng) || !Number.isFinite(nextLat) || !Number.isFinite(nextLng)) {
+    return { lat: ib.centerLat, lng: ib.centerLng, blocked: true };
+  }
   const cosLat = Math.max(0.25, Math.cos((ib.centerLat * Math.PI) / 180));
+  const curX = (curLng - ib.centerLng) * 111320 * cosLat;
+  const curZ = -(curLat - ib.centerLat) * 111320;
   const lx = (nextLng - ib.centerLng) * 111320 * cosLat;
   const lz = -(nextLat - ib.centerLat) * 111320;
 
-  // 若於 1F 穿越正面門框，自動走出建築
-  if (ib.floor === 1 && lz > ib.halfD + 0.35 && Math.abs(lx) <= 1.25) {
+  // 若於 1F 主動走過南側正門門框，安全離開建築至戶外道路（絕不落入白牆內）
+  if (ib.floor === 1 && lz > ib.halfD + 0.35 && Math.abs(lx) <= 1.20) {
     exitPcBuildingInterior(state);
     return { lat: state.lat, lng: state.lng, blocked: false, exited: true };
   }
@@ -573,15 +627,15 @@ export function resolvePcInteriorMovement(state, curLat, curLng, nextLat, nextLn
   }
 
   const playerR = 0.42;
-  const maxX = Math.max(1.2, ib.halfW - 0.52);
-  const maxZ = Math.max(1.2, ib.halfD - 0.52);
+  const maxX = Math.max(1.2, ib.halfW - 0.56);
+  const maxZ = Math.max(1.2, ib.halfD - 0.56);
   let px = clamp(lx, -maxX, maxX);
   let pz = clamp(lz, -maxZ, maxZ);
   let blocked = px !== lx || pz !== lz;
 
   const rec = interiorCache.get(`${ib.id}_F${ib.floor}`);
   if (rec && !ib.isRooftop) {
-    // 1) 內隔間牆（>=0.28m 厚）實體碰撞推出，嚴禁穿牆
+    // 1) 內隔間牆（>=0.28m 厚）實體碰撞推出，嚴禁穿牆或單幀彈飛
     const walls = Array.isArray(rec.wallsLocal) ? rec.wallsLocal : [];
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
@@ -597,22 +651,18 @@ export function resolvePcInteriorMovement(state, curLat, curLng, nextLat, nextLn
       const d = Math.hypot(dx, dz);
       if (d < minDist) {
         if (d > 1e-4) {
-          const push = minDist - d;
+          const push = Math.min(0.6, minDist - d);
           px += (dx / d) * push;
           pz += (dz / d) * push;
         } else {
-          // 退回上一幀法線方向
-          const prevX = (curLng - ib.centerLng) * 111320 * cosLat;
-          const prevZ = -(curLat - ib.centerLat) * 111320;
-          const pd = Math.hypot(prevX - cx, prevZ - cz) || 1;
-          px = cx + ((prevX - cx) / pd) * minDist;
-          pz = cz + ((prevZ - cz) / pd) * minDist;
+          px = clamp(curX, -maxX, maxX);
+          pz = clamp(curZ, -maxZ, maxZ);
         }
         blocked = true;
       }
     }
 
-    // 2) 室內家具掩體與電梯井 AABB 實體碰撞推出，嚴禁穿透物件
+    // 2) 室內家具掩體與電梯井 AABB 實體碰撞推出，嚴禁穿透物件或彈出外牆
     const boxes = Array.isArray(rec.furnitureBoxes) ? rec.furnitureBoxes : [];
     for (let i = 0; i < boxes.length; i++) {
       const b = boxes[i];
@@ -621,8 +671,8 @@ export function resolvePcInteriorMovement(state, curLat, curLng, nextLat, nextLn
       const dx = px - b.x;
       const dz = pz - b.z;
       if (Math.abs(dx) < ex && Math.abs(dz) < ez) {
-        const penX = ex - Math.abs(dx);
-        const penZ = ez - Math.abs(dz);
+        const penX = Math.min(0.6, ex - Math.abs(dx));
+        const penZ = Math.min(0.6, ez - Math.abs(dz));
         if (penX < penZ) {
           px += dx >= 0 ? penX : -penX;
         } else {
@@ -632,9 +682,15 @@ export function resolvePcInteriorMovement(state, curLat, curLng, nextLat, nextLn
       }
     }
 
-    // 再次夾緊外牆邊界，防複合推擠穿透外牆
-    px = clamp(px, -maxX, maxX);
-    pz = clamp(pz, -maxZ, maxZ);
+    // 單幀位移安全護欄（防複合推擠瞬間彈飛），並再次夾緊外牆邊界
+    const corrDist = Math.hypot(px - curX, pz - curZ);
+    if (!Number.isFinite(corrDist) || corrDist > 1.45) {
+      px = clamp(curX, -maxX, maxX);
+      pz = clamp(curZ, -maxZ, maxZ);
+    } else {
+      px = clamp(px, -maxX, maxX);
+      pz = clamp(pz, -maxZ, maxZ);
+    }
   }
 
   return {
