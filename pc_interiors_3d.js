@@ -6,12 +6,18 @@
 // 4. 支援 T 鍵手電筒（THREE.SpotLight）、F 鍵進出建築與樓梯上下樓（含頂樓屋頂），以及靠窗／天台探頭（stance: "peek"）
 // ==========================================================
 import { THREE, getScene3D, isScene3DReady, geoToWorldPos } from "./scene3d.js?v=12.0";
-import { getCachedBuildings } from "./buildings.js?v=12.0";
+import {
+  getCachedBuildings, resolveBuildingFloorBounds, stepFloorSkippingZero,
+  formatBuildingFloorText, setArBuildingFloorOverride, getArBuildingFloorOverride,
+} from "./buildings.js?v=12.0";
 import { distMeters, clamp } from "./utils.js?v=12.0";
 
 const MAX_CACHED_INTERIORS = 2;
 const INTERIOR_EVICT_DIST_M = 85;
 const FLOOR_HEIGHT_M = 3.2;
+const BUILDING_STATE_TTL_MS = 10 * 60 * 1000;
+const BUILDING_SYNC_PROXIMITY_M = 100;
+const BUILDING_SYNC_FLUSH_MS = 4000;
 
 const ARCHETYPES = [
   "residential",
@@ -98,11 +104,12 @@ function disposeGroupResources(group) {
 
 function ensureInteriorRoot() {
   const ctx = getScene3D();
-  if (!ctx || !ctx.scene) return null;
+  const host = ctx?.worldRoot || ctx?.worldScene;
+  if (!host) return null;
   if (!interiorRootGroup) {
     interiorRootGroup = new THREE.Group();
     interiorRootGroup.name = "pc_interiors_root";
-    ctx.scene.add(interiorRootGroup);
+    host.add(interiorRootGroup);
   }
   return interiorRootGroup;
 }
@@ -147,14 +154,27 @@ export function classifyBuildingArchetype(b) {
 }
 
 function getBuildingSpanMeters(b) {
-  if (!b) return { halfW: 6, halfD: 6, levels: 2 };
+  if (!b) return { halfW: 6, halfD: 6, levels: 2, minFloor: 1, maxFloor: 2, boundsSource: "fallback" };
   const cosLat = Math.max(0.25, Math.cos((b.centerLat * Math.PI) / 180));
   const rawW = Math.abs((b.maxLng - b.minLng) * 111320 * cosLat);
   const rawD = Math.abs((b.maxLat - b.minLat) * 111320);
   const halfW = clamp((Number.isFinite(rawW) && rawW > 4 ? rawW : (b.radiusM || 8) * 1.6) * 0.44, 4.2, 18.0);
   const halfD = clamp((Number.isFinite(rawD) && rawD > 4 ? rawD : (b.radiusM || 8) * 1.6) * 0.44, 4.2, 18.0);
-  const levels = clamp(Math.round(b.levels || (b.heightM ? b.heightM / FLOOR_HEIGHT_M : 2) || 2), 1, 18);
-  return { halfW, halfD, levels };
+  const bounds = resolveBuildingFloorBounds(b);
+  return {
+    halfW,
+    halfD,
+    levels: bounds.maxFloor,
+    minFloor: bounds.minFloor,
+    maxFloor: bounds.maxFloor,
+    boundsSource: bounds.source,
+  };
+}
+
+function floorToRelElevationM(floor) {
+  const f = Math.round(Number(floor) || 1);
+  if (f < 0) return f * FLOOR_HEIGHT_M; // B1 = -3.2m, B2 = -6.4m
+  return Math.max(0, f - 1) * FLOOR_HEIGHT_M; // 1F = 0m, 2F = +3.2m
 }
 
 function computeBuildingDoorLatLng(b) {
@@ -187,7 +207,7 @@ export function findNearestBuildingDoor(lat, lng, maxDistM = 7.5) {
 }
 
 function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM) {
-  const { halfW, halfD, levels } = getBuildingSpanMeters(building);
+  const { halfW, halfD, levels, minFloor } = getBuildingSpanMeters(building);
   const archetype = classifyBuildingArchetype(building);
   const seed = hashStr(`${building.id || "b"}_F${floor}_${archetype}`);
   const archIdx = ARCHETYPES.indexOf(archetype) >= 0 ? ARCHETYPES.indexOf(archetype) : (seed % ARCHETYPES.length);
@@ -198,8 +218,8 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
   const isRooftop = floor > levels;
 
   const group = new THREE.Group();
-  const baseY = baseGroundAltM + (floor - 1) * FLOOR_HEIGHT_M;
-  const pos = geoToWorldPos(building.centerLat, building.centerLng, playerLat, playerLng, baseY);
+  const baseY = (Number(baseGroundAltM) || 0) + floorToRelElevationM(floor);
+  const pos = geoToWorldPos(playerLat, playerLng, building.centerLat, building.centerLng, 0, baseY);
   group.position.set(pos.x, pos.y, pos.z);
 
   const floorMat = new THREE.MeshLambertMaterial({ color: isRooftop ? 0x52525b : pal.floor });
@@ -333,13 +353,26 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
     });
   }
 
-  // 樓梯井標示區塊（東北角，供 F 鍵上/下樓或上頂樓）
+  // 樓梯井標示區塊（東北角，供 F 鍵上/下樓、下地下室或上頂樓）
   const stairX = halfW - 1.35;
   const stairZ = -halfD + 1.35;
   for (let s = 0; s < 5; s++) {
     const step = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.22, 0.34), stairMat);
     step.position.set(stairX, 0.11 + s * 0.26, stairZ + (s - 2) * 0.34);
     group.add(step);
+  }
+
+  // 電梯井靜態結構（3 層以上或含地下室時固定生成於西北角，0 讀寫確定性幾何）
+  if (!isRooftop && (levels >= 3 || minFloor < 1) && halfW >= 5.2 && halfD >= 5.2) {
+    const elevX = -halfW + 1.35;
+    const elevZ = -halfD + 1.35;
+    const shaftMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+    const doorMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1.9, FLOOR_HEIGHT_M - 0.18, 1.9), shaftMat);
+    box.position.set(elevX, (FLOOR_HEIGHT_M - 0.18) * 0.5, elevZ);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.15, 0.08), doorMat);
+    door.position.set(elevX, 1.08, elevZ + 0.96);
+    group.add(box, door);
   }
 
   return {
@@ -349,6 +382,7 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
     comboCode: `${archIdx}-${layoutIdx}-${paletteIdx}-${furnIdx}`,
     floor,
     levels,
+    minFloor,
     isRooftop,
     group,
     centerLat: building.centerLat,
@@ -382,9 +416,10 @@ function getOrCreateInteriorRecord(building, floor, playerLat, playerLng, baseGr
 
 export function enterPcBuildingInterior(state, building, floor = 1) {
   if (!state || !building) return false;
-  const { halfW, halfD, levels } = getBuildingSpanMeters(building);
-  const clampedFloor = clamp(Math.round(floor || 1), 1, levels + 1);
-  const groundAlt = Number.isFinite(state.groundElev) ? 0 : 0;
+  const { halfW, halfD, levels, minFloor, maxFloor } = getBuildingSpanMeters(building);
+  const rawF = Math.round(floor || 1);
+  const clampedFloor = rawF === 0 ? 1 : clamp(rawF, minFloor, maxFloor + 1);
+  const groundAlt = 0;
   state.pcInsideBuilding = {
     id: building.id,
     name: building.name || "",
@@ -393,24 +428,28 @@ export function enterPcBuildingInterior(state, building, floor = 1) {
     centerLng: building.centerLng,
     halfW,
     halfD,
-    levels,
+    levels: maxFloor,
+    minFloor,
+    maxFloor,
     floor: clampedFloor,
-    isRooftop: clampedFloor > levels,
+    isRooftop: clampedFloor > maxFloor,
     buildingRef: building,
     baseAltM: groundAlt,
   };
   state.floor = clampedFloor;
-  state.altitudeM = (clampedFloor - 1) * FLOOR_HEIGHT_M;
-  state.outdoorState = clampedFloor > levels ? "outdoor" : "indoor";
+  state.altitudeM = Math.max(0, floorToRelElevationM(clampedFloor));
+  state.outdoorState = clampedFloor > maxFloor ? "outdoor" : "indoor";
   // 移動玩家至室內玄關（南門內側 1.4m）
   state.lat = building.centerLat - Math.max(0.5, halfD - 1.5) / 111320;
   state.lng = building.centerLng;
+  onEnterOrApproachBuildingSync(building.id, state);
   return true;
 }
 
 export function exitPcBuildingInterior(state) {
   if (!state || !state.pcInsideBuilding) return false;
   const ib = state.pcInsideBuilding;
+  const leavingId = ib.id;
   const door = computeBuildingDoorLatLng(ib.buildingRef || ib);
   state.lat = door.lat - 1.4 / 111320;
   state.lng = door.lng;
@@ -420,21 +459,26 @@ export function exitPcBuildingInterior(state) {
   state.pcPeekAnchor = null;
   state.pcInsideBuilding = null;
   state.outdoorState = "outdoor";
+  onExitBuildingSync(leavingId, state);
   return true;
 }
 
 export function stepInteriorFloor(state, delta) {
   if (!state || !state.pcInsideBuilding) return null;
   const ib = state.pcInsideBuilding;
-  const maxFloor = (ib.levels || 1) + 1; // 頂樓屋頂 = levels + 1
-  const nextFloor = clamp((ib.floor || 1) + (delta >= 0 ? 1 : -1), 1, maxFloor);
+  const bounds = resolveBuildingFloorBounds(ib.buildingRef || ib);
+  ib.minFloor = bounds.minFloor;
+  ib.maxFloor = bounds.maxFloor;
+  ib.levels = bounds.maxFloor;
+  const roofFloor = bounds.maxFloor + 1; // 頂樓天台 = maxFloor + 1
+  const nextFloor = stepFloorSkippingZero(ib.floor || 1, delta >= 0 ? 1 : -1, bounds.minFloor, roofFloor);
   if (nextFloor === ib.floor) return null;
   ib.floor = nextFloor;
-  ib.isRooftop = nextFloor > (ib.levels || 1);
+  ib.isRooftop = nextFloor > bounds.maxFloor;
   state.floor = nextFloor;
-  state.altitudeM = (nextFloor - 1) * FLOOR_HEIGHT_M;
+  state.altitudeM = Math.max(0, floorToRelElevationM(nextFloor));
   state.outdoorState = ib.isRooftop ? "outdoor" : "indoor";
-  return { floor: nextFloor, isRooftop: ib.isRooftop, maxFloor };
+  return { floor: nextFloor, isRooftop: ib.isRooftop, maxFloor: roofFloor, minFloor: bounds.minFloor };
 }
 
 export function getInteriorInteractHint(state) {
@@ -442,13 +486,21 @@ export function getInteriorInteractHint(state) {
   if (!state.pcInsideBuilding) {
     const near = findNearestBuildingDoor(state.lat, state.lng, 6.8);
     if (!near) return null;
+    const bBounds = resolveBuildingFloorBounds(near.building);
+    const rangeTag = bBounds.minFloor < 1
+      ? `${formatBuildingFloorText(bBounds.minFloor)}~${formatBuildingFloorText(bBounds.maxFloor)}`
+      : `1F~${formatBuildingFloorText(bBounds.maxFloor)}`;
     return {
       action: "enter_building",
-      label: `[F] 進入建築（${near.building.name || classifyBuildingArchetype(near.building)}）`,
+      label: `[F] 進入建築（${near.building.name || classifyBuildingArchetype(near.building)} · ${rangeTag}）`,
       building: near.building,
     };
   }
   const ib = state.pcInsideBuilding;
+  const bounds = resolveBuildingFloorBounds(ib.buildingRef || ib);
+  ib.minFloor = bounds.minFloor;
+  ib.maxFloor = bounds.maxFloor;
+  ib.levels = bounds.maxFloor;
   const cosLat = Math.max(0.25, Math.cos((ib.centerLat * Math.PI) / 180));
   const lx = (state.lng - ib.centerLng) * 111320 * cosLat;
   const lz = -(state.lat - ib.centerLat) * 111320;
@@ -460,10 +512,13 @@ export function getInteriorInteractHint(state) {
   const stairZ = -ib.halfD + 1.35;
   const dStair = Math.hypot(lx - stairX, lz - stairZ);
   if (dStair < 3.0) {
-    const canUp = ib.floor <= ib.levels;
-    const canDown = ib.floor > 1;
-    const upText = ib.floor === ib.levels ? "上頂樓天台" : `上 ${ib.floor + 1}F`;
-    const downText = `下 ${ib.floor - 1}F`;
+    const roofFloor = bounds.maxFloor + 1;
+    const nextUp = stepFloorSkippingZero(ib.floor, 1, bounds.minFloor, roofFloor);
+    const nextDown = stepFloorSkippingZero(ib.floor, -1, bounds.minFloor, roofFloor);
+    const canUp = nextUp !== ib.floor;
+    const canDown = nextDown !== ib.floor;
+    const upText = nextUp > bounds.maxFloor ? "上頂樓天台" : `上 ${formatBuildingFloorText(nextUp)}`;
+    const downText = `下 ${formatBuildingFloorText(nextDown)}`;
     if (canUp && canDown) {
       return { action: "stairs_both", label: `[F] 樓梯（${upText} / Shift+F ${downText}）` };
     }
@@ -552,7 +607,9 @@ export function togglePcFlashlight(state) {
 
 function updateFlashlight3D(state) {
   const ctx = getScene3D();
-  if (!ctx || !ctx.scene || !ctx.camera) return;
+  const scene = ctx?.worldScene;
+  const cam = ctx?.worldCamera;
+  if (!scene || !cam) return;
   const wantOn = Boolean(state.platform === "pc" && state.pcFlashlightOn && !state.pcVehicleKind);
   if (!wantOn) {
     if (flashlightLight) flashlightLight.visible = false;
@@ -561,19 +618,20 @@ function updateFlashlight3D(state) {
   if (!flashlightLight) {
     flashlightLight = new THREE.SpotLight(0xfff6dc, 2.4, 34, Math.PI / 5.2, 0.45, 1.4);
     flashlightTarget = new THREE.Object3D();
-    ctx.scene.add(flashlightLight);
-    ctx.scene.add(flashlightTarget);
+    scene.add(flashlightLight);
+    scene.add(flashlightTarget);
     flashlightLight.target = flashlightTarget;
   }
   flashlightLight.visible = true;
-  flashlightLight.position.copy(ctx.camera.position);
-  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(ctx.camera.quaternion);
-  flashlightTarget.position.copy(ctx.camera.position).addScaledVector(fwd, 12);
+  flashlightLight.position.copy(cam.position);
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+  flashlightTarget.position.copy(cam.position).addScaledVector(fwd, 12);
 }
 
 export function syncPcInteriors3D(state) {
   if (!state || state.platform !== "pc" || !isScene3DReady()) return;
   updateFlashlight3D(state);
+  stepBuildingDynamicSync(state, Date.now());
 
   // 清除離開玩家 > 85m 的室內快取，嚴格釋放顯存
   interiorCache.forEach((rec, key) => {
@@ -600,7 +658,8 @@ export function syncPcInteriors3D(state) {
     if (entry.group) {
       entry.group.visible = active;
       if (active) {
-        const pos = geoToWorldPos(entry.centerLat, entry.centerLng, state.lat, state.lng, entry.baseY);
+        const elevDiff = (Number(entry.baseY) || 0) - (Number(state.altitudeM) || 0);
+        const pos = geoToWorldPos(state.lat, state.lng, entry.centerLat, entry.centerLng, 0, elevDiff);
         entry.group.position.set(pos.x, pos.y, pos.z);
       }
     }
@@ -610,6 +669,7 @@ export function syncPcInteriors3D(state) {
 }
 
 export function clearPcInteriors3D() {
+  detachBuildingSync(false);
   Array.from(interiorCache.keys()).forEach((k) => evictInteriorKey(k));
   if (flashlightLight && flashlightLight.parent) flashlightLight.parent.remove(flashlightLight);
   if (flashlightTarget && flashlightTarget.parent) flashlightTarget.parent.remove(flashlightTarget);
@@ -618,3 +678,325 @@ export function clearPcInteriors3D() {
 }
 
 export const INTERIOR_COMBO_COUNT = ARCHETYPES.length * ROOM_LAYOUTS.length * INTERIOR_PALETTES.length * FURNITURE_SETS.length;
+
+// ==========================================================
+// 【補充規格 6】建築室內動態狀態「方案二」條件式省讀寫同步引擎
+// 1. 單人（100m 內無其他玩家）：100% 本機記憶體 + localStorage（10 分鐘 TTL），0 Firestore 讀寫
+// 2. 多人（100m 內有敵我或隊友）：僅進屋或距入口 <10m 時訂閱單一 buildings/{buildingId}，離屋立即退訂
+// 3. 批次寫回：有髒資料時每 4 秒合併寫回 1 次，或離屋最後寫回 1 次（無變更 0 寫入）
+// ==========================================================
+let syncDeps = { db: null, fb: null, getState: null, onFloorBoundsChanged: null };
+const localBuildingStates = new Map(); // buildingId -> { breachedWalls, lootedBoxes, clearedFloors, minFloor, maxFloor, floorSetterUid, expiresAt, updatedAt, dirty }
+let activeSubBuildingId = "";
+let activeSubUnsub = null;
+let lastSyncStepMs = 0;
+let lastFlushMs = 0;
+
+function sanitizeBuildingDocId(buildingId) {
+  return String(buildingId || "").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 60);
+}
+
+function readLocalBuildingState(buildingId, now = Date.now()) {
+  const id = sanitizeBuildingDocId(buildingId);
+  if (!id) return null;
+  const mem = localBuildingStates.get(id);
+  if (mem) {
+    if (mem.expiresAt && now > mem.expiresAt) {
+      localBuildingStates.delete(id);
+    } else {
+      return mem;
+    }
+  }
+  try {
+    const raw = localStorage.getItem(`ar_bldg_dyn_v12_${id}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || (parsed.expiresAt && now > parsed.expiresAt)) {
+      localStorage.removeItem(`ar_bldg_dyn_v12_${id}`);
+      return null;
+    }
+    const rec = {
+      breachedWalls: Array.isArray(parsed.breachedWalls) ? parsed.breachedWalls.slice(0, 32) : [],
+      lootedBoxes: Array.isArray(parsed.lootedBoxes) ? parsed.lootedBoxes.slice(0, 32) : [],
+      clearedFloors: Array.isArray(parsed.clearedFloors) ? parsed.clearedFloors.slice(0, 36) : [],
+      minFloor: Number(parsed.minFloor) || 1,
+      maxFloor: Number(parsed.maxFloor) || 1,
+      floorSetterUid: String(parsed.floorSetterUid || ""),
+      expiresAt: Number(parsed.expiresAt) || (now + BUILDING_STATE_TTL_MS),
+      updatedAt: Number(parsed.updatedAt) || now,
+      dirty: false,
+    };
+    localBuildingStates.set(id, rec);
+    return rec;
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistLocalBuildingState(buildingId, rec) {
+  const id = sanitizeBuildingDocId(buildingId);
+  if (!id || !rec) return;
+  localBuildingStates.set(id, rec);
+  try {
+    localStorage.setItem(`ar_bldg_dyn_v12_${id}`, JSON.stringify({
+      breachedWalls: rec.breachedWalls,
+      lootedBoxes: rec.lootedBoxes,
+      clearedFloors: rec.clearedFloors,
+      minFloor: rec.minFloor,
+      maxFloor: rec.maxFloor,
+      floorSetterUid: rec.floorSetterUid,
+      expiresAt: rec.expiresAt,
+      updatedAt: rec.updatedAt,
+    }));
+  } catch (_) {}
+}
+
+function ensureBuildingStateRecord(buildingId, now = Date.now()) {
+  const existing = readLocalBuildingState(buildingId, now);
+  if (existing) return existing;
+  const rec = {
+    breachedWalls: [],
+    lootedBoxes: [],
+    clearedFloors: [],
+    minFloor: 1,
+    maxFloor: 1,
+    floorSetterUid: "",
+    expiresAt: now + BUILDING_STATE_TTL_MS,
+    updatedAt: now,
+    dirty: false,
+  };
+  persistLocalBuildingState(buildingId, rec);
+  return rec;
+}
+
+export function hasNearbyPlayersWithin100m(state) {
+  if (!state || !Number.isFinite(state.lat) || !Number.isFinite(state.lng)) return false;
+  const enemies = state.enemies;
+  if (!enemies || typeof enemies.forEach !== "function") return false;
+  let found = false;
+  enemies.forEach((p) => {
+    if (found || !p || p.uid === state.uid) return;
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng)) return;
+    if (distMeters(state.lat, state.lng, p.lat, p.lng) <= BUILDING_SYNC_PROXIMITY_M) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+export function initInteriorSync(depsObj = {}) {
+  syncDeps = { ...syncDeps, ...depsObj };
+}
+
+function applyRemoteBuildingDoc(buildingId, data) {
+  if (!data || typeof data !== "object") return;
+  const now = Date.now();
+  const id = sanitizeBuildingDocId(buildingId);
+  const exp = Number(data.expiresAt || 0);
+  if (exp > 0 && now > exp) return;
+  const local = ensureBuildingStateRecord(id, now);
+  const mergeUniq = (a, b, maxLen) => {
+    const s = new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]);
+    return Array.from(s).slice(0, maxLen);
+  };
+  local.breachedWalls = mergeUniq(local.breachedWalls, data.breachedWalls, 32);
+  local.lootedBoxes = mergeUniq(local.lootedBoxes, data.lootedBoxes, 32);
+  local.clearedFloors = mergeUniq(local.clearedFloors, data.clearedFloors, 36);
+  const rMin = Number(data.minFloor || 1);
+  const rMax = Number(data.maxFloor || 1);
+  const rSetter = String(data.floorSetterUid || "");
+  if (rSetter && Number.isFinite(rMax) && rMax >= 1) {
+    const prevOv = getArBuildingFloorOverride(buildingId, now);
+    const updatedOv = setArBuildingFloorOverride(buildingId, rMin === 0 ? 1 : rMin, rMax, rSetter, exp);
+    local.minFloor = updatedOv?.minFloor ?? local.minFloor;
+    local.maxFloor = updatedOv?.maxFloor ?? local.maxFloor;
+    local.floorSetterUid = updatedOv?.setterUid ?? rSetter;
+    if (!prevOv || prevOv.minFloor !== local.minFloor || prevOv.maxFloor !== local.maxFloor) {
+      try { syncDeps.onFloorBoundsChanged?.(buildingId, local.minFloor, local.maxFloor); } catch (_) {}
+    }
+  }
+  local.expiresAt = Math.max(local.expiresAt || 0, exp || (now + BUILDING_STATE_TTL_MS));
+  local.updatedAt = Math.max(local.updatedAt || 0, Number(data.updatedAt || now));
+  persistLocalBuildingState(id, local);
+}
+
+async function flushBuildingStateToCloud(buildingId, state, force = false) {
+  const id = sanitizeBuildingDocId(buildingId);
+  if (!id || !syncDeps.db || !syncDeps.fb || !state?.uid) return false;
+  if (!force && !hasNearbyPlayersWithin100m(state)) return false;
+  const rec = readLocalBuildingState(id);
+  if (!rec || !rec.dirty) return false;
+  const now = Date.now();
+  rec.expiresAt = now + BUILDING_STATE_TTL_MS;
+  rec.updatedAt = now;
+  rec.dirty = false;
+  persistLocalBuildingState(id, rec);
+  const payload = {
+    breachedWalls: rec.breachedWalls.slice(0, 32),
+    lootedBoxes: rec.lootedBoxes.slice(0, 32),
+    clearedFloors: rec.clearedFloors.slice(0, 36),
+    minFloor: rec.minFloor === 0 ? 1 : clamp(Math.round(rec.minFloor || 1), -5, 1),
+    maxFloor: clamp(Math.round(rec.maxFloor || 1), 1, 30),
+    floorSetterUid: String(rec.floorSetterUid || "").slice(0, 64),
+    expiresAt: rec.expiresAt,
+    updatedAt: rec.updatedAt,
+  };
+  try {
+    const ref = syncDeps.fb.doc(syncDeps.db, "buildings", id);
+    await syncDeps.fb.setDoc(ref, payload, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn("[InteriorSync] flush error:", err);
+    return false;
+  }
+}
+
+export function detachBuildingSync(flushFirst = false) {
+  const prevId = activeSubBuildingId;
+  const st = syncDeps.getState?.();
+  if (flushFirst && prevId && st) {
+    flushBuildingStateToCloud(prevId, st, false).catch(() => {});
+  }
+  if (activeSubUnsub) {
+    try { activeSubUnsub(); } catch (_) {}
+    activeSubUnsub = null;
+  }
+  activeSubBuildingId = "";
+}
+
+function attachBuildingSync(buildingId, state) {
+  const id = sanitizeBuildingDocId(buildingId);
+  if (!id || !syncDeps.db || !syncDeps.fb || !state?.uid) return;
+  if (activeSubBuildingId === id && activeSubUnsub) return;
+  detachBuildingSync(true);
+  activeSubBuildingId = id;
+  try {
+    const ref = syncDeps.fb.doc(syncDeps.db, "buildings", id);
+    activeSubUnsub = syncDeps.fb.onSnapshot(ref, (snap) => {
+      if (snap && snap.exists && snap.exists()) {
+        applyRemoteBuildingDoc(buildingId, snap.data());
+      }
+    }, () => {});
+  } catch (_) {
+    activeSubUnsub = null;
+    activeSubBuildingId = "";
+  }
+}
+
+function onEnterOrApproachBuildingSync(buildingId, state) {
+  if (!buildingId || !state) return;
+  readLocalBuildingState(buildingId);
+  if (hasNearbyPlayersWithin100m(state)) {
+    attachBuildingSync(buildingId, state);
+  } else {
+    // 單人模式嚴格 0 Firestore 讀寫
+    detachBuildingSync(false);
+  }
+}
+
+function onExitBuildingSync(buildingId, state) {
+  if (!buildingId) return;
+  if (state && hasNearbyPlayersWithin100m(state)) {
+    flushBuildingStateToCloud(buildingId, state, false).catch(() => {});
+  }
+  detachBuildingSync(false);
+}
+
+function stepBuildingDynamicSync(state, now = Date.now()) {
+  if (!state || !state.inGame || (now - lastSyncStepMs) < 1200) return;
+  lastSyncStepMs = now;
+  const ib = state.pcInsideBuilding;
+  let targetId = ib?.id || "";
+  if (!targetId && Number.isFinite(state.lat) && Number.isFinite(state.lng)) {
+    const near = findNearestBuildingDoor(state.lat, state.lng, 10.0);
+    if (near?.building?.id) targetId = near.building.id;
+  }
+  const hasPeers = hasNearbyPlayersWithin100m(state);
+  if (targetId && hasPeers) {
+    if (activeSubBuildingId !== sanitizeBuildingDocId(targetId)) {
+      attachBuildingSync(targetId, state);
+    }
+    if ((now - lastFlushMs) >= BUILDING_SYNC_FLUSH_MS) {
+      lastFlushMs = now;
+      flushBuildingStateToCloud(targetId, state, false).catch(() => {});
+    }
+  } else if (activeSubUnsub) {
+    // 無近距離玩家或離開建築 > 10m 立即退訂，保持 0 背景讀寫
+    detachBuildingSync(hasPeers);
+  }
+}
+
+export function getBuildingDynamicState(buildingId) {
+  return ensureBuildingStateRecord(buildingId, Date.now());
+}
+
+export function recordBuildingBreach(buildingId, wallId, state = null) {
+  if (!buildingId || !wallId) return false;
+  const now = Date.now();
+  const rec = ensureBuildingStateRecord(buildingId, now);
+  if (!rec.breachedWalls.includes(wallId)) {
+    rec.breachedWalls.push(String(wallId).slice(0, 32));
+    if (rec.breachedWalls.length > 32) rec.breachedWalls.shift();
+    rec.expiresAt = now + BUILDING_STATE_TTL_MS;
+    rec.updatedAt = now;
+    rec.dirty = true;
+    persistLocalBuildingState(buildingId, rec);
+  }
+  return true;
+}
+
+export function recordBuildingLootBox(buildingId, boxId, state = null) {
+  if (!buildingId || !boxId) return false;
+  const now = Date.now();
+  const rec = ensureBuildingStateRecord(buildingId, now);
+  if (!rec.lootedBoxes.includes(boxId)) {
+    rec.lootedBoxes.push(String(boxId).slice(0, 32));
+    if (rec.lootedBoxes.length > 32) rec.lootedBoxes.shift();
+    rec.expiresAt = now + BUILDING_STATE_TTL_MS;
+    rec.updatedAt = now;
+    rec.dirty = true;
+    persistLocalBuildingState(buildingId, rec);
+  }
+  return true;
+}
+
+export function recordBuildingClearedFloor(buildingId, floor, state = null) {
+  if (!buildingId) return false;
+  const f = Math.round(Number(floor) || 1);
+  if (f === 0) return false;
+  const now = Date.now();
+  const rec = ensureBuildingStateRecord(buildingId, now);
+  if (!rec.clearedFloors.includes(f)) {
+    rec.clearedFloors.push(f);
+    if (rec.clearedFloors.length > 36) rec.clearedFloors.shift();
+    rec.expiresAt = now + BUILDING_STATE_TTL_MS;
+    rec.updatedAt = now;
+    rec.dirty = true;
+    persistLocalBuildingState(buildingId, rec);
+  }
+  return true;
+}
+
+export function publishArFloorBoundsToBuilding(buildingId, minFloor, maxFloor, state = null) {
+  if (!buildingId) return null;
+  const now = Date.now();
+  const uid = String(state?.uid || "");
+  const cleanMin = clamp(Math.round(Number(minFloor) || 1), -5, 1) || 1;
+  const cleanMax = clamp(Math.round(Number(maxFloor) || 1), 1, 30);
+  const ov = setArBuildingFloorOverride(buildingId, cleanMin, cleanMax, uid, now + BUILDING_STATE_TTL_MS);
+  if (!ov) return null;
+  const rec = ensureBuildingStateRecord(buildingId, now);
+  rec.minFloor = ov.minFloor;
+  rec.maxFloor = ov.maxFloor;
+  rec.floorSetterUid = ov.setterUid;
+  rec.expiresAt = ov.expiresAt;
+  rec.updatedAt = now;
+  rec.dirty = true;
+  persistLocalBuildingState(buildingId, rec);
+  try { syncDeps.onFloorBoundsChanged?.(buildingId, ov.minFloor, ov.maxFloor); } catch (_) {}
+  if (state && hasNearbyPlayersWithin100m(state)) {
+    flushBuildingStateToCloud(buildingId, state, false).catch(() => {});
+  }
+  return ov;
+}
+
