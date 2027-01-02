@@ -1776,6 +1776,7 @@ export function stepAndDrawWeaponFx({
   swayMult = 1, leftHand = false, isSprinting = false,
   crouchBlend = 0, jumpOffsetM = 0, jumpVelMps = 0, jumpLandDip = 0,
   pcVehicleKind = "", pcVehicleWeaponId = "", pcVehicleRecoil = 0, pcVehicleFlashActive = false,
+  pcVehicleSteerAngle = 0, passengerGunLowered = false,
 }) {
   if (!ctx || !Number.isFinite(cw) || !Number.isFinite(ch) || cw <= 0 || ch <= 0) return;
   const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0.016;
@@ -1916,6 +1917,8 @@ export function stepAndDrawWeaponFx({
       pcVehicleWeaponId: String(pcVehicleWeaponId || ""),
       pcVehicleRecoil: Number(pcVehicleRecoil || 0),
       pcVehicleFlashActive: Boolean(pcVehicleFlashActive),
+      pcVehicleSteerAngle: Number(pcVehicleSteerAngle || 0),
+      passengerGunLowered: Boolean(passengerGunLowered),
     });
     if (res3d?.rendered) {
       rendered3D = true;
@@ -1947,9 +1950,11 @@ export function stepAndDrawWeaponFx({
       const swayX = Math.cos(tSec) * 2.5 * sw;
       const swayY = Math.sin(tSec * 2) * 2.8 * sw;
 
-      let extraDipY = actionHide * 220 + clamp01(crouchBlend) * 14 + clamp01(jumpLandDip) * 26 - clamp01((Number(jumpOffsetM || 0)) / 0.95) * 14;
-      let extraShiftX = -clamp01(crouchBlend) * 12;
-      let extraTilt = actionHide * -0.35 + clamp01(crouchBlend) * 0.12;
+      const in2dAds = Boolean(ironSight || zoom > 1.01);
+      const cr2d = in2dAds ? 0 : clamp01(crouchBlend);
+      let extraDipY = actionHide * 220 + cr2d * 14 + (in2dAds ? 0 : clamp01(jumpLandDip) * 26 - clamp01((Number(jumpOffsetM || 0)) / 0.95) * 14) + (passengerGunLowered ? 62 : 0);
+      let extraShiftX = -cr2d * 12;
+      let extraTilt = actionHide * -0.35 + cr2d * 0.12 - (passengerGunLowered ? 0.24 : 0);
 
       if (equipUntil > now && equipMs > 0) {
         const ep = clamp01(1 - (equipUntil - now) / equipMs);

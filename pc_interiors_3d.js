@@ -234,149 +234,251 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
   const ceilMat = new THREE.MeshLambertMaterial({ color: pal.ceil, ...solidOpts });
   const stairMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, ...solidOpts });
 
-  // 地板（微外擴 0.16m 確保牆角 100% 密合不透光）
-  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.32, 0.22, halfD * 2 + 0.32), floorMat);
+  const wallT = 0.30;
+  const EPS = 0.008;
+
+  // 地板：頂面精準置於 y = 0.000，外擴覆蓋至外牆中線外側（絕不透光，且與牆體無共面重疊）
+  const floorMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(halfW * 2 + wallT + 0.04, 0.22, halfD * 2 + wallT + 0.04),
+    floorMat
+  );
   floorMesh.position.set(0, -0.11, 0);
   group.add(floorMesh);
 
   const wallsLocal = [];
   const windowsLocal = [];
+  const openWindows = []; // 記錄 2F+ 開放窗洞供跳出判定
+  const doorOpenings = []; // 記錄所有室內門洞中心，嚴禁家具封堵
   const furnitureBoxes = [];
   const stairX = halfW - 1.35;
   const stairZ = -halfD + 1.35;
 
   if (isRooftop) {
-    // 屋頂女兒牆（高度 1.15m，雙面閉合可供探頭狙擊）
-    const parapetH = 1.15;
-    const t = 0.30;
+    // 屋頂女兒牆（高度 0.98m 可按 Space 翻越跳出；南北牆包覆轉角、東西牆內縮避免轉角 Z-Fighting）
+    const parapetH = 0.98;
+    const t = wallT;
+    const innerZSpan = Math.max(0.4, halfD * 2 - t - EPS);
     const edges = [
       [0, -halfD, halfW * 2 + t, parapetH, t],
-      [0, halfD, halfW * 2 + t, parapetH, t],
-      [-halfW, 0, t, parapetH, halfD * 2 + t],
-      [halfW, 0, t, parapetH, halfD * 2 + t],
+      [0,  halfD, halfW * 2 + t, parapetH, t],
+      [-halfW, 0, t, parapetH, innerZSpan],
+      [ halfW, 0, t, parapetH, innerZSpan],
     ];
     edges.forEach(([ex, ez, ew, eh, ed]) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(ew, eh, ed), wallMat);
-      m.position.set(ex, eh * 0.5, ez);
+      m.position.set(ex, eh * 0.5 + EPS, ez);
       group.add(m);
     });
     // 四邊天台探頭點
     windowsLocal.push(
       { x: 0, z: -halfD + 0.65, kind: "rooftop" },
-      { x: 0, z: halfD - 0.65, kind: "rooftop" },
+      { x: 0, z:  halfD - 0.65, kind: "rooftop" },
       { x: -halfW + 0.65, z: 0, kind: "rooftop" },
-      { x: halfW - 0.65, z: 0, kind: "rooftop" }
+      { x:  halfW - 0.65, z: 0, kind: "rooftop" }
     );
   } else {
-    // 天花板（雙面閉合＋外擴密合，100% 遮蔽外部天空）
-    const ceilMesh = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.32, 0.20, halfD * 2 + 0.32), ceilMat);
-    ceilMesh.position.set(0, FLOOR_HEIGHT_M - 0.10, 0);
+    // 天花板：底面精準置於 y = FLOOR_HEIGHT_M（完全不與內外牆共面交錯，0 閃爍）
+    const ceilMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(halfW * 2 + wallT + 0.04, 0.22, halfD * 2 + wallT + 0.04),
+      ceilMat
+    );
+    ceilMesh.position.set(0, FLOOR_HEIGHT_M + 0.11, 0);
     group.add(ceilMesh);
 
-    // 外牆（厚度 0.30m，南側 1F 留 2.0m 出入口門框，其餘三面留 1.05m 高腰窗框供探頭射擊）
-    const wallT = 0.30;
-    const sillH = 1.05;
-    const headerH = 0.72;
-    const doorW = floor === 1 ? Math.min(2.2, halfW * 0.45) : 0;
-    const sideW = Math.max(0.5, halfW - doorW * 0.5);
+    // 外牆轉角密合原則：
+    // - 南牆與北牆橫向延伸至 halfW * 2 + wallT（完全包覆四個牆角，杜絕垂直透光／透雨細縫）
+    // - 東牆與西牆縱向精準夾於南北牆內側（halfD * 2 - wallT），僅留 0.002m 咬合不露出共面，徹底消滅 Z-Fighting！
+    const outerXLen = halfW * 2 + wallT;
+    const innerZLen = Math.max(0.4, halfD * 2 - wallT + 0.004);
+    const sillH = 1.02;
+    const headerH = 0.68;
+    const wallFullH = FLOOR_HEIGHT_M - EPS * 2;
+    const wallMidY = FLOOR_HEIGHT_M * 0.5;
+    const doorW = floor === 1 ? clamp(halfW * 0.52, 1.6, 2.3) : 0;
 
     if (doorW > 0) {
-      const sLeft = new THREE.Mesh(new THREE.BoxGeometry(sideW + 0.16, FLOOR_HEIGHT_M, wallT), wallMat);
-      sLeft.position.set(-halfW + sideW * 0.5 - 0.08, FLOOR_HEIGHT_M * 0.5, halfD);
+      const sideW = Math.max(0.45, (outerXLen - doorW) * 0.5);
+      const sLeft = new THREE.Mesh(new THREE.BoxGeometry(sideW, wallFullH, wallT), wallMat);
+      sLeft.position.set(-outerXLen * 0.5 + sideW * 0.5, wallMidY, halfD);
       group.add(sLeft);
-      const sRight = new THREE.Mesh(new THREE.BoxGeometry(sideW + 0.16, FLOOR_HEIGHT_M, wallT), wallMat);
-      sRight.position.set(halfW - sideW * 0.5 + 0.08, FLOOR_HEIGHT_M * 0.5, halfD);
+
+      const sRight = new THREE.Mesh(new THREE.BoxGeometry(sideW, wallFullH, wallT), wallMat);
+      sRight.position.set(outerXLen * 0.5 - sideW * 0.5, wallMidY, halfD);
       group.add(sRight);
-      const sTop = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.1, 0.85, wallT), trimMat);
-      sTop.position.set(0, FLOOR_HEIGHT_M - 0.425, halfD);
+
+      // 門楣獨立置於門洞左右兩側之間（絕不與 sLeft / sRight 重疊共面）
+      const lintelH = 0.84;
+      const sTop = new THREE.Mesh(new THREE.BoxGeometry(doorW - EPS, lintelH, wallT - EPS), trimMat);
+      sTop.position.set(0, FLOOR_HEIGHT_M - lintelH * 0.5 - EPS, halfD);
       group.add(sTop);
+      doorOpenings.push({ x: 0, z: halfD - 0.6 });
     } else {
-      const sFull = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.32, FLOOR_HEIGHT_M, wallT), wallMat);
-      sFull.position.set(0, FLOOR_HEIGHT_M * 0.5, halfD);
+      const sFull = new THREE.Mesh(new THREE.BoxGeometry(outerXLen, wallFullH, wallT), wallMat);
+      sFull.position.set(0, wallMidY, halfD);
       group.add(sFull);
     }
 
-    // 北／西／東三面外牆（地下室封閉無開窗，地上樓層含窗台與頂部楣樑）
+    // 北／西／東三面外牆（地下室全封閉；地上層於兩柱之間獨立生成窗台與窗楣，0 共面重疊、0 Z-Fighting）
     const windowWalls = [
-      { cx: 0, cz: -halfD, len: halfW * 2 + 0.30, alongX: true, peekX: 0, peekZ: -halfD + 0.75 },
-      { cx: -halfW, cz: 0, len: halfD * 2 + 0.30, alongX: false, peekX: -halfW + 0.75, peekZ: 0 },
-      { cx: halfW, cz: 0, len: halfD * 2 + 0.30, alongX: false, peekX: halfW - 0.75, peekZ: 0 },
+      { side: "north", cx: 0, cz: -halfD, len: outerXLen, alongX: true, peekX: 0, peekZ: -halfD + 0.75 },
+      { side: "west",  cx: -halfW, cz: 0, len: innerZLen, alongX: false, peekX: -halfW + 0.75, peekZ: 0 },
+      { side: "east",  cx:  halfW, cz: 0, len: innerZLen, alongX: false, peekX:  halfW - 0.75, peekZ: 0 },
     ];
     windowWalls.forEach((ww) => {
       if (floor < 1) {
         const solidWall = new THREE.Mesh(
-          new THREE.BoxGeometry(ww.alongX ? ww.len : wallT, FLOOR_HEIGHT_M, ww.alongX ? wallT : ww.len),
+          new THREE.BoxGeometry(ww.alongX ? ww.len : wallT, wallFullH, ww.alongX ? wallT : ww.len),
           wallMat
         );
-        solidWall.position.set(ww.cx, FLOOR_HEIGHT_M * 0.5, ww.cz);
+        solidWall.position.set(ww.cx, wallMidY, ww.cz);
         group.add(solidWall);
         return;
       }
-      const sill = new THREE.Mesh(
-        new THREE.BoxGeometry(ww.alongX ? ww.len : wallT, sillH, ww.alongX ? wallT : ww.len),
-        wallMat
-      );
-      sill.position.set(ww.cx, sillH * 0.5, ww.cz);
-      group.add(sill);
 
-      const head = new THREE.Mesh(
-        new THREE.BoxGeometry(ww.alongX ? ww.len : wallT, headerH, ww.alongX ? wallT : ww.len),
-        wallMat
-      );
-      head.position.set(ww.cx, FLOOR_HEIGHT_M - headerH * 0.5, ww.cz);
-      group.add(head);
+      // 兩側窗柱寬度（中間至少保留 >= 1.6m 開放窗洞，2F+ 支援跳出）
+      const pSpan = clamp(ww.len * 0.24, 0.55, Math.max(0.55, (ww.len - 1.65) * 0.5));
+      const winSpan = Math.max(0.8, ww.len - pSpan * 2);
 
-      // 左右窗柱
-      const pSpan = ww.len * 0.24;
-      [-1, 1].forEach((side) => {
+      // 左右實心窗柱（完整樓高，僅佔兩端 pSpan）
+      [-1, 1].forEach((sideSign) => {
         const pillar = new THREE.Mesh(
-          new THREE.BoxGeometry(ww.alongX ? pSpan : wallT, FLOOR_HEIGHT_M, ww.alongX ? wallT : pSpan),
+          new THREE.BoxGeometry(ww.alongX ? pSpan : wallT, wallFullH, ww.alongX ? wallT : pSpan),
           trimMat
         );
         pillar.position.set(
-          ww.alongX ? side * (ww.len * 0.5 - pSpan * 0.5) : ww.cx,
-          FLOOR_HEIGHT_M * 0.5,
-          ww.alongX ? ww.cz : side * (ww.len * 0.5 - pSpan * 0.5)
+          ww.alongX ? sideSign * (ww.len * 0.5 - pSpan * 0.5) : ww.cx,
+          wallMidY,
+          ww.alongX ? ww.cz : sideSign * (ww.len * 0.5 - pSpan * 0.5)
         );
         group.add(pillar);
       });
+
+      // 中段窗台與窗楣：嚴格夾於兩柱內側（winSpan - EPS，與窗柱零重疊、零閃爍）
+      const innerSpan = Math.max(0.2, winSpan - EPS);
+      const sill = new THREE.Mesh(
+        new THREE.BoxGeometry(ww.alongX ? innerSpan : (wallT - EPS), sillH - EPS, ww.alongX ? (wallT - EPS) : innerSpan),
+        wallMat
+      );
+      sill.position.set(ww.cx, sillH * 0.5 + EPS * 0.5, ww.cz);
+      group.add(sill);
+
+      const head = new THREE.Mesh(
+        new THREE.BoxGeometry(ww.alongX ? innerSpan : (wallT - EPS), headerH - EPS, ww.alongX ? (wallT - EPS) : innerSpan),
+        wallMat
+      );
+      head.position.set(ww.cx, FLOOR_HEIGHT_M - headerH * 0.5 - EPS * 0.5, ww.cz);
+      group.add(head);
+
       windowsLocal.push({ x: ww.peekX, z: ww.peekZ, kind: "window" });
+      openWindows.push({
+        side: ww.side,
+        alongX: ww.alongX,
+        halfOpenSpan: winSpan * 0.5,
+      });
     });
 
-    // 室內隔間牆（厚度 0.28m >= 0.25m，完整綁定物理碰撞線段，避開玄關門與樓梯口）
+    // 室內隔間牆（厚度 0.26m，上下各內縮 EPS 杜絕地板／天花板 Z-Fighting，並強制開出 >= 1.55m 寬門洞杜絕死胡同）
     const layout = ROOM_LAYOUTS[layoutIdx];
-    const partWallT = 0.28;
-    layout.forEach(([nx1, nz1, nx2, nz2]) => {
-      const x1 = nx1 * halfW * 1.78;
-      const z1 = nz1 * halfD * 1.78;
-      const x2 = nx2 * halfW * 1.78;
-      const z2 = nz2 * halfD * 1.78;
-      const len = Math.hypot(x2 - x1, z2 - z1);
-      if (len < 0.8) return;
-      const mx = (x1 + x2) * 0.5;
-      const mz = (z1 + z2) * 0.5;
-      // 避免阻擋樓梯井出口與南門玄關
-      if (Math.hypot(mx - stairX, mz - stairZ) < 2.2) return;
-      if (Math.hypot(mx, mz - (halfD - 1.2)) < 2.0) return;
-      const rotY = Math.atan2(x2 - x1, z2 - z1);
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(partWallT, FLOOR_HEIGHT_M - 0.14, len), wallMat);
-      wall.position.set(mx, (FLOOR_HEIGHT_M - 0.14) * 0.5, mz);
+    const partWallT = 0.26;
+    const partWallH = FLOOR_HEIGHT_M - EPS * 3;
+    const partWallY = FLOOR_HEIGHT_M * 0.5;
+    const innerBoundX = Math.max(0.8, halfW - wallT * 0.5 - 0.04);
+    const innerBoundZ = Math.max(0.8, halfD - wallT * 0.5 - 0.04);
+    const MIN_DOOR_GAP_M = 1.58; // 遠大於 1.2m 最低淨寬要求與玩家直徑 0.84m
+
+    const addPartitionSeg = (ax, az, bx, bz, segIdx) => {
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.72) return;
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      // 避讓樓梯井口與南門玄關
+      if (Math.hypot(mx - stairX, mz - stairZ) < 2.15) return;
+      if (floor === 1 && Math.hypot(mx, mz - (halfD - 1.2)) < 2.05) return;
+      // 若單段長度過長而橫切整個房間，強制於中段切出 1.6m 寬門洞保證所有房間必可進入
+      if (len >= 3.6) {
+        const ux = (bx - ax) / len;
+        const uz = (bz - az) / len;
+        const halfGap = MIN_DOOR_GAP_M * 0.5;
+        const mid = len * 0.5;
+        const leftEnd = mid - halfGap;
+        const rightStart = mid + halfGap;
+        doorOpenings.push({ x: ax + ux * mid, z: az + uz * mid });
+        if (leftEnd >= 0.65) {
+          addPartitionSeg(ax, az, ax + ux * leftEnd, az + uz * leftEnd, segIdx * 2 + 1);
+        }
+        if (len - rightStart >= 0.65) {
+          addPartitionSeg(ax + ux * rightStart, az + uz * rightStart, bx, bz, segIdx * 2 + 2);
+        }
+        return;
+      }
+      const rotY = Math.atan2(bx - ax, bz - az);
+      // 依線段索引做 0.004m 高度微差，兩面隔間牆 T 字相交處絕不共面閃爍
+      const hJit = (segIdx % 2 === 0 ? 0 : -0.006);
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(partWallT, partWallH + hJit, len + 0.04),
+        wallMat
+      );
+      wall.position.set(mx, partWallY + hJit * 0.5, mz);
       wall.rotation.y = rotY;
       group.add(wall);
-      wallsLocal.push({ x1, z1, x2, z2, halfT: partWallT * 0.5 });
+      wallsLocal.push({ x1: ax, z1: az, x2: bx, z2: bz, halfT: partWallT * 0.5 });
+    };
+
+    layout.forEach(([nx1, nz1, nx2, nz2], idx) => {
+      const x1 = clamp(nx1 * halfW * 1.78, -innerBoundX, innerBoundX);
+      const z1 = clamp(nz1 * halfD * 1.78, -innerBoundZ, innerBoundZ);
+      const x2 = clamp(nx2 * halfW * 1.78, -innerBoundX, innerBoundX);
+      const z2 = clamp(nz2 * halfD * 1.78, -innerBoundZ, innerBoundZ);
+      // 若端點接近外牆但未貼合，留出 >= 1.55m 通道或直接貼緊外牆避免留出卡人窄縫
+      const snapOrClear = (val, limit) => {
+        const gap = limit - Math.abs(val);
+        if (gap < 0.35) return Math.sign(val || 1) * limit;
+        if (gap < MIN_DOOR_GAP_M) return Math.sign(val || 1) * Math.max(0, limit - MIN_DOOR_GAP_M);
+        return val;
+      };
+      const sx1 = snapOrClear(x1, innerBoundX);
+      const sz1 = snapOrClear(z1, innerBoundZ);
+      const sx2 = snapOrClear(x2, innerBoundX);
+      const sz2 = snapOrClear(z2, innerBoundZ);
+      addPartitionSeg(sx1, sz1, sx2, sz2, idx);
     });
 
-    // 室內家具與戰術掩體（完整記錄 AABB 物理碰撞盒，自動避讓樓梯／門框）
+    // 室內家具與戰術掩體（自動避開所有門洞前方 1.35m 淨空、玄關與樓梯口，且底面抬高 EPS 消除地板共面閃爍）
     const furn = FURNITURE_SETS[furnIdx];
     furn.forEach(([nx, nz, fw, fh, fd]) => {
-      const fx = nx * halfW * 1.45;
-      const fz = nz * halfD * 1.45;
-      const scaleW = clamp(fw, 0.7, halfW * 0.52);
-      const scaleD = clamp(fd, 0.6, halfD * 0.52);
-      if (Math.hypot(fx - stairX, fz - stairZ) < 2.4) return;
-      if (Math.hypot(fx, fz - (halfD - 1.4)) < 2.2) return;
+      const fx = clamp(nx * halfW * 1.42, -(innerBoundX - 0.9), innerBoundX - 0.9);
+      const fz = clamp(nz * halfD * 1.42, -(innerBoundZ - 0.9), innerBoundZ - 0.9);
+      const scaleW = clamp(fw, 0.7, Math.min(2.1, halfW * 0.45));
+      const scaleD = clamp(fd, 0.6, Math.min(1.9, halfD * 0.45));
+      if (Math.hypot(fx - stairX, fz - stairZ) < 2.45) return;
+      if (Math.hypot(fx, fz - (halfD - 1.4)) < 2.35) return;
+      // 檢查不可堵住任何隔間門洞（1.35m 淨空半徑）
+      let blocksDoor = false;
+      for (let dIdx = 0; dIdx < doorOpenings.length; dIdx++) {
+        const op = doorOpenings[dIdx];
+        if (Math.hypot(fx - op.x, fz - op.z) < 1.35 + Math.max(scaleW, scaleD) * 0.35) {
+          blocksDoor = true;
+          break;
+        }
+      }
+      if (blocksDoor) return;
+      // 檢查不可跨壓隔間牆（避免家具穿牆或堵死轉角）
+      let hitsPartition = false;
+      for (let wIdx = 0; wIdx < wallsLocal.length; wIdx++) {
+        const w = wallsLocal[wIdx];
+        const wx = w.x2 - w.x1, wz = w.z2 - w.z1;
+        const l2 = wx * wx + wz * wz;
+        if (l2 < 1e-5) continue;
+        const u = clamp(((fx - w.x1) * wx + (fz - w.z1) * wz) / l2, 0, 1);
+        const distW = Math.hypot(fx - (w.x1 + wx * u), fz - (w.z1 + wz * u));
+        if (distW < Math.max(scaleW, scaleD) * 0.55 + 0.35) {
+          hitsPartition = true;
+          break;
+        }
+      }
+      if (hitsPartition) return;
       const m = new THREE.Mesh(new THREE.BoxGeometry(scaleW, fh, scaleD), propMat);
-      m.position.set(fx, fh * 0.5, fz);
+      m.position.set(fx, fh * 0.5 + EPS, fz);
       group.add(m);
       furnitureBoxes.push({ x: fx, z: fz, halfW: scaleW * 0.5, halfD: scaleD * 0.5 });
     });
@@ -385,20 +487,20 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
   // 樓梯井標示區塊（東北角，供 F 鍵上/下樓、下地下室或上頂樓）
   for (let s = 0; s < 5; s++) {
     const step = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.22, 0.34), stairMat);
-    step.position.set(stairX, 0.11 + s * 0.26, stairZ + (s - 2) * 0.34);
+    step.position.set(stairX, 0.11 + EPS + s * 0.26, stairZ + (s - 2) * 0.34);
     group.add(step);
   }
 
-  // 電梯井靜態結構（3 層以上或含地下室時固定生成於西北角，0 讀寫確定性幾何＋碰撞盒）
+  // 電梯井靜態結構（3 層以上或含地下室時固定生成於西北角，門板微凸 0.012m 避免 Z-Fighting）
   if (!isRooftop && (levels >= 3 || minFloor < 1) && halfW >= 5.2 && halfD >= 5.2) {
     const elevX = -halfW + 1.35;
     const elevZ = -halfD + 1.35;
-    const shaftMat = new THREE.MeshLambertMaterial({ color: 0x334155, side: THREE.DoubleSide });
-    const doorMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, side: THREE.DoubleSide });
+    const shaftMat = new THREE.MeshLambertMaterial({ color: 0x334155, ...solidOpts });
+    const doorMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, ...solidOpts });
     const box = new THREE.Mesh(new THREE.BoxGeometry(1.9, FLOOR_HEIGHT_M - 0.18, 1.9), shaftMat);
-    box.position.set(elevX, (FLOOR_HEIGHT_M - 0.18) * 0.5, elevZ);
+    box.position.set(elevX, (FLOOR_HEIGHT_M - 0.18) * 0.5 + EPS, elevZ);
     const door = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.15, 0.08), doorMat);
-    door.position.set(elevX, 1.08, elevZ + 0.96);
+    door.position.set(elevX, 1.08 + EPS, elevZ + 0.99);
     group.add(box, door);
     furnitureBoxes.push({ x: elevX, z: elevZ, halfW: 0.96, halfD: 0.96 });
   }
@@ -421,6 +523,7 @@ function buildInteriorMesh(building, floor, playerLat, playerLng, baseGroundAltM
     doorLocal: { x: 0, z: halfD - 0.55 },
     stairLocal: { x: stairX, z: stairZ },
     windowsLocal,
+    openWindows,
     wallsLocal,
     furnitureBoxes,
     lastUsedAt: Date.now(),
@@ -687,16 +790,74 @@ export function resolvePcInteriorMovement(state, curLat, curLng, nextLat, nextLn
   const lz = -(nextLat - ib.centerLat) * 111320;
 
   // 若於 1F 主動走過南側正門門框，安全離開建築至戶外道路（絕不落入白牆內）
-  if (ib.floor === 1 && lz > ib.halfD + 0.35 && Math.abs(lx) <= 1.20) {
+  if (ib.floor === 1 && lz > ib.halfD + 0.35 && Math.abs(lx) <= 1.25) {
     exitPcBuildingInterior(state);
     return { lat: state.lat, lng: state.lng, blocked: false, exited: true };
   }
 
-  // 若於天台越過女兒牆則允許跌落觸發 PC 2.7 掉落傷害
-  if (ib.isRooftop && (Math.abs(lx) > ib.halfW + 0.65 || Math.abs(lz) > ib.halfD + 0.65)) {
+  const isJumpingOut = Boolean(state.isJumping || Number(state.jumpOffsetM || 0) >= 0.32);
+  const triggerOutdoorDrop = (outLat, outLng) => {
+    const leavingId = ib.id;
+    const dropAlt = Math.max(1.2, Number(state.altitudeM || 0) + Number(state.jumpOffsetM || 0));
     state.pcInsideBuilding = null;
     state.outdoorState = "outdoor";
-    return { lat: nextLat, lng: nextLng, blocked: false, leftRoof: true };
+    state.floor = 1;
+    state.stance = "normal";
+    state.pcPeekAnchor = null;
+    state.altitudeM = dropAlt;
+    state.jumpOffsetM = 0;
+    state.isJumping = false;
+    state.jumpVelMps = 0;
+    state.isFalling = true;
+    state.fallPeakAltM = dropAlt;
+    state.fallVelMps = 0;
+    resetScene3DVisualState();
+    onExitBuildingSync(leavingId, state);
+    return { lat: outLat, lng: outLng, blocked: false, leftRoof: true };
+  };
+
+  // 1) 頂樓天台：按 Space 跳躍即可翻越 0.98m 女兒牆跳出至街道（嚴禁頂樓無限高空氣牆鎖死）
+  if (ib.isRooftop) {
+    const overEdge = Math.abs(lx) > ib.halfW + 0.12 || Math.abs(lz) > ib.halfD + 0.12;
+    const nearEdge = Math.abs(lx) > ib.halfW - 0.62 || Math.abs(lz) > ib.halfD - 0.62;
+    if (overEdge) {
+      return triggerOutdoorDrop(nextLat, nextLng);
+    }
+    if (isJumpingOut && nearEdge) {
+      // 跳躍翻越女兒牆：放行水平位移並在越界瞬間無縫切換至室外自由落體
+      const pushScale = 1.0;
+      const outX = Math.abs(lx) > ib.halfW - 0.62 ? (lx + Math.sign(lx || (lx - curX) || 1) * 0.45 * pushScale) : lx;
+      const outZ = Math.abs(lz) > ib.halfD - 0.62 ? (lz + Math.sign(lz || (lz - curZ) || 1) * 0.45 * pushScale) : lz;
+      const outLat = ib.centerLat - outZ / 111320;
+      const outLng = ib.centerLng + outX / (111320 * cosLat);
+      if (Math.abs(outX) > ib.halfW + 0.12 || Math.abs(outZ) > ib.halfD + 0.12) {
+        return triggerOutdoorDrop(outLat, outLng);
+      }
+      return { lat: outLat, lng: outLng, blocked: false };
+    }
+  }
+
+  // 2) 2F 以上開放窗戶／陽台：靠近窗洞按 Space 跳躍可翻越窗台跳出至室外街道
+  const rec = interiorCache.get(`${ib.id}_F${ib.floor}`);
+  if (!ib.isRooftop && ib.floor >= 2 && isJumpingOut) {
+    const wins = Array.isArray(rec?.openWindows) ? rec.openWindows : [
+      { side: "north", alongX: true, halfOpenSpan: Math.max(1.0, ib.halfW * 0.5) },
+      { side: "west",  alongX: false, halfOpenSpan: Math.max(1.0, ib.halfD * 0.5) },
+      { side: "east",  alongX: false, halfOpenSpan: Math.max(1.0, ib.halfD * 0.5) },
+    ];
+    for (let wi = 0; wi < wins.length; wi++) {
+      const w = wins[wi];
+      const inNorth = w.side === "north" && lz < -(ib.halfD - 0.88) && Math.abs(lx) <= w.halfOpenSpan + 0.25;
+      const inWest  = w.side === "west"  && lx < -(ib.halfW - 0.88) && Math.abs(lz) <= w.halfOpenSpan + 0.25;
+      const inEast  = w.side === "east"  && lx >  (ib.halfW - 0.88) && Math.abs(lz) <= w.halfOpenSpan + 0.25;
+      if (inNorth || inWest || inEast) {
+        const pushOutX = inWest ? -(ib.halfW + 0.85) : (inEast ? (ib.halfW + 0.85) : lx);
+        const pushOutZ = inNorth ? -(ib.halfD + 0.85) : lz;
+        const outLat = ib.centerLat - pushOutZ / 111320;
+        const outLng = ib.centerLng + pushOutX / (111320 * cosLat);
+        return triggerOutdoorDrop(outLat, outLng);
+      }
+    }
   }
 
   const playerR = 0.42;
@@ -705,8 +866,6 @@ export function resolvePcInteriorMovement(state, curLat, curLng, nextLat, nextLn
   let px = clamp(lx, -maxX, maxX);
   let pz = clamp(lz, -maxZ, maxZ);
   let blocked = px !== lx || pz !== lz;
-
-  const rec = interiorCache.get(`${ib.id}_F${ib.floor}`);
   if (rec && !ib.isRooftop) {
     // 1) 內隔間牆（>=0.28m 厚）實體碰撞推出，嚴禁穿牆或單幀彈飛
     const walls = Array.isArray(rec.wallsLocal) ? rec.wallsLocal : [];

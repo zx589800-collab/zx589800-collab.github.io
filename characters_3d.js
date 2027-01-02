@@ -2014,7 +2014,9 @@ export function syncCharacters3D({ state, targets = [], npcs = [], now, dt, size
     const raw = t.raw;
     const category = t.isMob ? "mob" : (t.isTest ? "test" : "player");
     const id = raw.uid || raw.id || `${category}_${items.length}`;
-    const floorDiff = isIndoorMode ? ((raw.floor || state.floor || 1) - (state.floor || 1)) : 0;
+    const floorDiff = state.platform === "pc"
+      ? (raw.pcInsideBuilding ? Math.max(0, Number(raw.floor || 1) - 1) : 0)
+      : (isIndoorMode ? ((raw.floor || state.floor || 1) - (state.floor || 1)) : 0);
     let elevDiffM = 0;
     if (!isIndoorMode && state?.platform !== "pc") {
       if (typeof t.elevDiffM === "number" && Number.isFinite(t.elevDiffM)) {

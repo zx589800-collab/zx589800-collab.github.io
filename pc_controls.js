@@ -11,7 +11,7 @@ import { $, clamp, normDeg, diffDeg, distMeters, offsetLatLng, bearingDeg, escHt
 import { pxIconHtml } from "./pixel_icons.js?v=12.0";
 import {
   resolvePcMovementCollision, getBridgeDeckElevationAt, getWaterSurfaceInfoAt, isBeyondOffshoreBoundary,
-  isPointInsidePcBuilding3D, pushOutOfPcBuildings3D,
+  isPointInsidePcBuilding3D, pushOutOfPcBuildings3D, raycastBuilding3DHit,
 } from "./pc_world_3d.js?v=12.0";
 import {
   refreshNearbyBuildings, snapToNearestRoadOutsideBuildings, getCachedRoads, isPointInsideAnyBuilding,
@@ -227,8 +227,97 @@ export function getPcVehicleSeatCount(kind) {
   return Number(meta?.seats || 2);
 }
 
+// 無車載武裝之民間載具（汽車／機車／小黃計程車）
+export function isPcCivilianVehicle(kind) {
+  return kind === "car" || kind === "motorcycle" || kind === "taxi";
+}
+
+// 判定目前載具座位是否使用玩家真實個人武器（例如汽機車 2~4 號乘員位、皮卡／悍馬 3~4 號位、直升機 3~4 號艙門位）
+export function isPcSeatUsingHandWeapon(st) {
+  if (!st || !st.pcVehicleKind) return false;
+  const sMeta = getPcVehicleSeatMeta(st.pcVehicleKind, Number(st.pcVehicleSeat || 1));
+  return Boolean(sMeta?.allowHandWeapon);
+}
+
+// 嚴格判定能否上室外載具：屋內 (pcInsideBuilding) 一律禁止，且玩家與載具間不得有任何建築牆體或屋頂遮蔽
+export function canBoardOutdoorVehicle(st, targetLat, targetLng, maxRangeM = VEHICLE_BOARD_RANGE_M) {
+  if (!st || !Number.isFinite(st.lat) || !Number.isFinite(st.lng)) return false;
+  if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) return false;
+  if (st.pcInsideBuilding) return false;
+  const d = distMeters(st.lat, st.lng, targetLat, targetLng);
+  if (d > maxRangeM) return false;
+  const eyeAlt = Math.max(0.2, Number(st.altitudeM || 0)) + 1.35;
+  if (raycastBuilding3DHit(st.lat, st.lng, eyeAlt, targetLat, targetLng, 1.1)) return false;
+  return true;
+}
+
+// 載具輕／重裝甲分級受擊倍率表（供停放空車、計程車與敵對玩家載具共用）
+export function getVehicleDamageScale(kind, dmgClass = "bullet") {
+  const k = String(kind || "car");
+  const isLight = k === "car" || k === "taxi" || k === "motorcycle" || k === "pickup";
+  const isMed = k === "humvee" || k === "heli" || k === "ugv";
+  if (dmgClass === "rocket" || dmgClass === "tank_shell" || dmgClass === "explosive" || dmgClass === "fpv_drone") {
+    return isLight ? 1.45 : 1.25;
+  }
+  if (dmgClass === "autocannon") {
+    return isLight ? 1.30 : (isMed ? 0.95 : 0.78);
+  }
+  // 一般輕武器（步槍／衝鋒槍／手槍／狙擊槍）：輕型車全額有效傷，重型裝甲僅刮漆傷
+  if (isLight) return 1.0;
+  if (isMed) return 0.14;
+  return 0.06;
+}
+
+// 對停放路邊的玩家載具或計程車造成傷害（起火冒煙 <= 25%、殉爆轉殘骸並於 5.5 秒後銷毀釋放顯存）
+export function damagePcParkedVehicle(st, targetType, rawDmg, dmgClass = "bullet", now = Date.now()) {
+  if (!st || !Number.isFinite(rawDmg) || rawDmg <= 0) return { hit: false, dmg: 0, destroyed: false };
+  const target = targetType === "taxi" ? st.pcTaxi : st.pcParkedVehicle;
+  if (!target || target.wrecked) return { hit: false, dmg: 0, destroyed: false };
+  const kind = targetType === "taxi" ? "taxi" : String(target.kind || "car");
+  if (!Number.isFinite(target.maxHp) || target.maxHp <= 0) {
+    const meta = getPcVehicleMeta(kind);
+    target.maxHp = Number(meta?.hp || (targetType === "taxi" ? 320 : 400));
+  }
+  if (!Number.isFinite(target.hp)) target.hp = target.maxHp;
+  if (!Number.isFinite(target.armor)) target.armor = 0;
+
+  const mult = getVehicleDamageScale(kind, dmgClass);
+  const effDmg = Math.max(1, Math.round(rawDmg * mult));
+  let rem = effDmg;
+  if (target.armor > 0) {
+    const absA = Math.min(target.armor, rem);
+    target.armor -= absA;
+    rem -= absA;
+  }
+  if (rem > 0) {
+    target.hp = Math.max(0, target.hp - rem);
+  }
+  target.lastHitAt = now;
+
+  const hpRatio = target.hp / Math.max(1, target.maxHp);
+  if (target.hp > 0 && hpRatio <= 0.25 && !target.smokeWarned) {
+    target.smokeWarned = true;
+    deps?.showToast?.(`${target.name || (targetType === "taxi" ? "計程車" : "載具")} 起火冒黑煙，即將殉爆！`, 2000);
+  }
+
+  let destroyed = false;
+  if (target.hp <= 0) {
+    destroyed = true;
+    target.wrecked = true;
+    target.wreckRemoveAt = now + 5500;
+    target.rotorRpm = 0;
+    if (targetType !== "taxi" && target.kind) {
+      const meta = getPcVehicleMeta(target.kind);
+      if (!st.pcVehicleCdUntil || typeof st.pcVehicleCdUntil !== "object") st.pcVehicleCdUntil = {};
+      st.pcVehicleCdUntil[target.kind] = now + Number(meta?.cdMs || 10 * 60 * 1000);
+    }
+    deps?.showToast?.(`${target.name || (targetType === "taxi" ? "台灣小黃計程車" : "載具")} 已被擊毀殉爆！`, 2200);
+  }
+  return { hit: true, dmg: effDmg, destroyed, hp: target.hp, maxHp: target.maxHp, armor: target.armor, lat: target.lat, lng: target.lng };
+}
+
 export function findNearbyAllyVehicle(st, maxDistM = VEHICLE_BOARD_RANGE_M) {
-  if (!st || !st.partyKey || st.pcVehicleKind || st.pcPassengerDriverUid || !st.enemies) return null;
+  if (!st || !st.partyKey || st.pcVehicleKind || st.pcPassengerDriverUid || !st.enemies || st.pcInsideBuilding) return null;
   let best = null;
   let bestD = maxDistM;
   st.enemies.forEach((ally, uid) => {
@@ -237,6 +326,7 @@ export function findNearbyAllyVehicle(st, maxDistM = VEHICLE_BOARD_RANGE_M) {
     const lat = ally.dispLat ?? ally.lat;
     const lng = ally.dispLng ?? ally.lng;
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    if (!canBoardOutdoorVehicle(st, lat, lng, bestD)) return;
     const d = distMeters(st.lat, st.lng, lat, lng);
     if (d < bestD) {
       bestD = d;
@@ -1212,16 +1302,20 @@ export function togglePcCameraMode() {
   deps?.updateHudDom?.();
 }
 
-// ── 啟動上車平滑動畫（自有載具或路邊計程車）──
+// ── 啟動上車平滑動畫（自有載具或路邊計程車；嚴禁在屋內或隔牆上車）──
 export function startPcVehicleBoarding(type = "vehicle") {
   const st = deps?.getState?.();
   if (!st || !deps) return false;
   const now = deps.now ? deps.now() : Date.now();
   if (st.pcBoarding && now < st.pcBoarding.endAt) return false;
+  if (st.pcInsideBuilding) {
+    deps.showToast?.("請先離開建築物至戶外再上車！", 1600);
+    return false;
+  }
 
   if (type === "taxi") {
     const tx = st.pcTaxi;
-    if (!tx) return false;
+    if (!tx || tx.wrecked) return false;
     if (tx.arriveEndAt && now < tx.arriveEndAt) {
       deps.showToast?.("計程車正在停靠路邊，請稍候 1 秒...", 1400);
       return false;
@@ -1229,6 +1323,10 @@ export function startPcVehicleBoarding(type = "vehicle") {
     const d = distMeters(st.lat, st.lng, tx.lat, tx.lng);
     if (d > VEHICLE_BOARD_RANGE_M) {
       deps.showToast?.(`請走近路邊計程車 ${VEHICLE_BOARD_RANGE_M}m 內再按 [F] 上車（目前 ${d.toFixed(1)}m）`, 1800);
+      return false;
+    }
+    if (!canBoardOutdoorVehicle(st, tx.lat, tx.lng, VEHICLE_BOARD_RANGE_M)) {
+      deps.showToast?.("建築牆體阻擋視線，請繞到戶外再上車！", 1600);
       return false;
     }
     st.pcBoarding = {
@@ -1248,7 +1346,7 @@ export function startPcVehicleBoarding(type = "vehicle") {
   }
 
   const pv = st.pcParkedVehicle;
-  if (!pv || !pv.kind) return false;
+  if (!pv || !pv.kind || pv.wrecked) return false;
   if (pv.arriveEndAt && now < pv.arriveEndAt) {
     deps.showToast?.(`${pv.name || "載具"} 正駛向路邊停靠，請稍候...`, 1400);
     return false;
@@ -1256,6 +1354,10 @@ export function startPcVehicleBoarding(type = "vehicle") {
   const d = distMeters(st.lat, st.lng, pv.lat, pv.lng);
   if (d > VEHICLE_BOARD_RANGE_M) {
     deps.showToast?.(`請走近路邊「${pv.name || pv.kind}」${VEHICLE_BOARD_RANGE_M}m 內再按 [F] 上車（目前 ${d.toFixed(1)}m）`, 1800);
+    return false;
+  }
+  if (!canBoardOutdoorVehicle(st, pv.lat, pv.lng, VEHICLE_BOARD_RANGE_M)) {
+    deps.showToast?.("建築牆體阻擋視線，請繞到戶外再上車！", 1600);
     return false;
   }
   st.pcBoarding = {
@@ -1283,6 +1385,11 @@ export function dismountPcVehicle(stowCompletely = false) {
     deps?.showToast?.("請先按 Ctrl 或 X 降落至離地 6m 內再下機！", 2000);
     return false;
   }
+  // 確保下車後一律為純室外 1F 狀態，杜絕載具因殘留室內樓層狀態而沉入地下隱形
+  st.pcInsideBuilding = null;
+  st.outdoorState = "outdoor";
+  st.floor = 1;
+  st.pcPeekAnchor = null;
   const vLat = st.lat;
   const vLng = st.lng;
   const vHead = Number.isFinite(st.pcVehicleHullHeading) ? st.pcVehicleHullHeading : (st.heading || 0);
@@ -1439,14 +1546,26 @@ export function initPcControls(injectedDeps) {
       ev.preventDefault();
     }
 
-    // Tab：徒步循環切換隨身武器；車內循環切換載具主武器（防瀏覽器跳焦點）
+    // Tab：徒步或載具乘員手持隨身武器時循環切換個人槍枝；武裝座位切換載具主武器（防瀏覽器跳焦點）
     if (code === "Tab" && !ev.repeat) {
       ev.preventDefault();
-      if (st.pcVehicleKind) {
+      if (st.pcVehicleKind && !isPcSeatUsingHandWeapon(st)) {
         cyclePcVehicleWeapon(st, 1);
       } else {
         deps.cycleWeapon?.(1);
       }
+      return;
+    }
+
+    // F1~F6：全載具任一座位隨時直接換位（不與乘員 1/2/3 切個人武器衝突）
+    if (
+      st.pcVehicleKind && !ev.repeat && (
+        code === "F1" || code === "F2" || code === "F3"
+        || code === "F4" || code === "F5" || code === "F6"
+      )
+    ) {
+      ev.preventDefault();
+      requestPcVehicleSeat(st, Number(code.slice(1)), deps.now ? deps.now() : Date.now());
       return;
     }
 
@@ -1508,11 +1627,19 @@ export function initPcControls(injectedDeps) {
       return;
     }
 
-    // Z：車內切換載具光學瞄準鏡倍率（1x / 2x / 4x）
+    // Z：車內切換載具光學瞄準鏡倍率（1x / 2x / 4x）；乘員手持個人槍枝時切個人瞄具
     if (code === "KeyZ" && !ev.repeat) {
       ev.preventDefault();
       if (st.pcVehicleKind) {
-        togglePcVehicleOptics(st);
+        if (isPcSeatUsingHandWeapon(st)) {
+          if (isPcCivilianVehicle(st.pcVehicleKind) && Math.abs(st.speedKmh || 0) > 40) {
+            deps.showToast?.("車速超過 40 km/h，無法探身瞄準射擊", 1500);
+          } else {
+            deps.cycleScopeOrIron?.();
+          }
+        } else if (getActivePcVehicleWeapon(st)) {
+          togglePcVehicleOptics(st);
+        }
       }
       return;
     }
@@ -1526,9 +1653,13 @@ export function initPcControls(injectedDeps) {
     ) {
       const num = Number(code.slice(5));
       if (st.pcVehicleKind) {
-        // 載具內 1~6 專屬切換座位（觸發換位讀條；徹底移除車內數字鍵切武器）
         ev.preventDefault();
-        requestPcVehicleSeat(st, num, deps.now ? deps.now() : Date.now());
+        // 汽機車等乘員手持個人武器位：1/2/3 直接切換個人武器（按 Shift+1~6 或 F1~F6 隨時換位）
+        if (isPcSeatUsingHandWeapon(st) && !ev.shiftKey && num <= 3) {
+          deps.selectWeaponSlot?.(num - 1);
+        } else {
+          requestPcVehicleSeat(st, num, deps.now ? deps.now() : Date.now());
+        }
       } else if (num <= 3) {
         deps.selectWeaponSlot?.(num - 1);
       }
@@ -1649,7 +1780,7 @@ export function initPcControls(injectedDeps) {
     if (isInteractiveClickTarget(ev.target)) return;
     const dir = ev.deltaY > 0 ? 1 : (ev.deltaY < 0 ? -1 : 0);
     if (!dir) return;
-    if (st.pcVehicleKind) {
+    if (st.pcVehicleKind && !isPcSeatUsingHandWeapon(st)) {
       cyclePcVehicleWeapon(st, dir);
     } else {
       deps.cycleWeapon?.(dir);
@@ -1697,6 +1828,17 @@ export function initPcControls(injectedDeps) {
       } else if (ev.button === 2) {
         ev.preventDefault();
         if (st.pcVehicleKind) {
+          if (isPcSeatUsingHandWeapon(st)) {
+            // 汽機車等乘員手持個人武器位：右鍵支援真實開鏡／機瞄（車速 > 40 km/h 禁止探身開鏡）
+            if (isPcCivilianVehicle(st.pcVehicleKind) && Math.abs(st.speedKmh || 0) > 40) {
+              st.scopeIdx = 0;
+              st.ironSightActive = false;
+              deps.showToast?.("車速超過 40 km/h，無法探身瞄準射擊", 1500);
+            } else {
+              deps.cycleScopeOrIron?.();
+            }
+            return;
+          }
           if (st.shieldOn) {
             st.pcCoaxFiring = false;
             deps.showToast?.("自動保護啟動中（無法開火・左鍵快速解除）", 1400);
@@ -1875,10 +2017,12 @@ export function stepPcControls(now, dt) {
     if (Math.abs(st.pcFreelookPitchOffset) < 0.05) st.pcFreelookPitchOffset = 0;
   }
 
-  // 1) 更新路邊召喚載具駛入／直升機高空降落動畫（地面載具沿路網多段駛入＋底盤 0.15m 釋放重力防卡地；直升機保留原高空降落）
+  // 1) 更新路邊召喚載具駛入／直升機高空降落動畫與殘骸銷毀清理
   if (st.pcParkedVehicle) {
     const pv = st.pcParkedVehicle;
-    if (pv.arriveEndAt && now <= pv.arriveEndAt + 60) {
+    if (pv.wrecked && pv.wreckRemoveAt && now >= pv.wreckRemoveAt) {
+      st.pcParkedVehicle = null;
+    } else if (pv.arriveEndAt && now <= pv.arriveEndAt + 60) {
       const dur = Math.max(200, (pv.arriveEndAt - pv.calledAt) || 1300);
       const p = clamp((now - pv.calledAt) / dur, 0, 1);
       const ease = 1 - Math.pow(1 - p, 2.4);
@@ -1923,8 +2067,10 @@ export function stepPcControls(now, dt) {
     }
   }
 
-  // 2) 更新路邊小黃計程車駛入動畫（沿真實路網駛入）
-  if (st.pcTaxi && st.pcTaxi.arriveEndAt && now <= st.pcTaxi.arriveEndAt + 60) {
+  // 2) 更新路邊小黃計程車駛入動畫與殘骸銷毀清理
+  if (st.pcTaxi && st.pcTaxi.wrecked && st.pcTaxi.wreckRemoveAt && now >= st.pcTaxi.wreckRemoveAt) {
+    st.pcTaxi = null;
+  } else if (st.pcTaxi && st.pcTaxi.arriveEndAt && now <= st.pcTaxi.arriveEndAt + 60) {
     const tx = st.pcTaxi;
     const dur = Math.max(200, (tx.arriveEndAt - tx.calledAt) || 1450);
     const p = clamp((now - tx.calledAt) / dur, 0, 1);
@@ -1961,6 +2107,10 @@ export function stepPcControls(now, dt) {
     st.lng = b.fromLng + (b.toLng - b.fromLng) * ease;
     if (p >= 1) {
       st.pcBoarding = null;
+      st.pcInsideBuilding = null;
+      st.outdoorState = "outdoor";
+      st.floor = 1;
+      st.pcPeekAnchor = null;
       if (b.type === "vehicle" && st.pcParkedVehicle) {
         const pv = st.pcParkedVehicle;
         const meta = getPcVehicleMeta(pv.kind);
@@ -2453,6 +2603,11 @@ export function stepPcControls(now, dt) {
     }
 
     st.speedKmh = Number((actualSpeedMps * 3.6).toFixed(1));
+    if (isPcSeatUsingHandWeapon(st) && isPcCivilianVehicle(st.pcVehicleKind) && st.speedKmh > 40) {
+      st.scopeIdx = 0;
+      st.ironSightActive = false;
+      st.firing = false;
+    }
     st.moveState = actualSpeedMps > 0.6 ? "walk" : "idle";
     st.isCrouching = false;
     st.crouchBlend = 0;

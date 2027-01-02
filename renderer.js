@@ -34,7 +34,7 @@ import { syncProjectilesAndWar3D, getLauncherBallisticProfile } from "./projecti
 import { getActiveGuildWar, isGuildWarActive, getGuildWarBeacons } from "./guild_war.js?v=12.0";
 import { syncPcVirtualWorld3D, isLineOfSightBlockedByBuilding3D, isPointInsidePcBuilding3D } from "./pc_world_3d.js?v=12.0";
 import { syncPcInteriors3D, getInteriorInteractHint } from "./pc_interiors_3d.js?v=12.0";
-import { syncMilitaryZones3D } from "./military_zones.js?v=12.0";
+import { syncMilitaryZones3D, getMilitaryCombatTargets, getMilitaryLootDrops } from "./military_zones.js?v=12.0";
 import { getBuildingLoadMeta, getCachedLanduses, formatBuildingFloorText } from "./buildings.js?v=12.0";
 import { drawWeatherOverlay2D } from "./weather_sky.js?v=12.0";
 import { setFirstPersonHandTheme } from "./weapons_3d.js?v=12.0";
@@ -51,7 +51,10 @@ import {
   compareClothingSig, applyAiVisualMatching,
 } from "./ai_matcher.js?v=12.0";
 import { pxIconHtml, pxIconCanvas } from "./pixel_icons.js?v=12.0";
-import { getActivePcVehicleWeapon, getPcVehicleWeapons, getPcVehicleMeta, getPcVehicleSeatMeta, ensurePcVehicleMags } from "./pc_controls.js?v=12.0";
+import {
+  getActivePcVehicleWeapon, getPcVehicleWeapons, getPcVehicleMeta, getPcVehicleSeatMeta,
+  ensurePcVehicleMags, canBoardOutdoorVehicle, isPcSeatUsingHandWeapon, isPcCivilianVehicle,
+} from "./pc_controls.js?v=12.0";
 
 export {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
@@ -782,6 +785,59 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
     });
   }
 
+  // 2.5) PC 路邊停放玩家載具與計程車（實戰可射擊／可破壞殉爆）
+  if (state.platform === "pc") {
+    const pcMyEyeAlt = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55);
+    const pushParkedVeh = (pv, isTaxiFlag) => {
+      if (!pv || pv.wrecked || !Number.isFinite(pv.lat) || !Number.isFinite(pv.lng)) return;
+      if (Number(pv.hp ?? 300) <= 0) return;
+      const p = projectGeo(state, pv.lat, pv.lng, 0, viewW, ch, zoom, 0);
+      if (p.dist > AR_MAX_RANGE_M) return;
+      const isHeliP = pv.kind === "heli";
+      const altY = isHeliP ? Math.max(0, Number(pv.altitudeM || 0)) : 0;
+      const vehH = (pv.kind === "tank" ? 2.15 : (isHeliP ? 2.3 : (pv.kind === "motorcycle" ? 1.25 : 1.75))) * sizeBoost;
+      const wallBlocked = isLineOfSightBlockedByBuilding3D(state.lat, state.lng, pcMyEyeAlt, pv.lat, pv.lng, altY + 1.25);
+      const box3d = projectEntityBox3D(state, pv.lat, pv.lng, 0, vehH, isHeliP ? 1.75 : 1.48, viewW, ch, 28, 250, 22, 185, altY, 0);
+      if (box3d) {
+        if (!box3d.visible) return;
+        list.push({
+          raw: pv, isMob: false, isVehicle: true, isParkedPlayerVehicle: !isTaxiFlag, isParkedTaxi: isTaxiFlag,
+          isTest: false, isAlly: false, ...p, floorDiff: 0, elevDiffM: 0,
+          sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true,
+          aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked, dead: false,
+        });
+      }
+    };
+    if (state.pcParkedVehicle && !state.pcVehicleKind) pushParkedVeh(state.pcParkedVehicle, false);
+    if (state.pcTaxi && !state.pcVehicleKind) pushParkedVeh(state.pcTaxi, true);
+  }
+
+  // 2.6) 全球軍事營區實戰駐軍步兵與雙聯防空機砲陣地（可鎖定瞄準、受擊、擊殺與掉箱，0 Firestore 讀寫）
+  if (!inCustomRoom && state.platform === "pc") {
+    const milTargets = getMilitaryCombatTargets();
+    const pcMyEyeAlt = Math.max(0, Number(state.altitudeM || 0)) + (state.pcVehicleKind ? 1.85 : 1.55);
+    for (let mi = 0; mi < milTargets.length; mi++) {
+      const mt = milTargets[mi];
+      if (!mt || (mt.hp ?? 0) <= 0) continue;
+      const p = projectGeo(state, mt.lat, mt.lng, 0, viewW, ch, zoom, 0);
+      if (p.dist > AR_MAX_RANGE_M) continue;
+      const isAa = Boolean(mt.isAaTurret);
+      const entH = isAa ? 2.45 : 1.82;
+      const entW = isAa ? 1.25 : 0.56;
+      const wallBlocked = isLineOfSightBlockedByBuilding3D(state.lat, state.lng, pcMyEyeAlt, mt.lat, mt.lng, isAa ? 1.85 : 1.25);
+      const box3d = projectEntityBox3D(state, mt.lat, mt.lng, 0, entH * sizeBoost, entW, viewW, ch, isAa ? 26 : 18, 200, isAa ? 26 : 24, 230, 0, 0);
+      if (box3d) {
+        if (!box3d.visible) continue;
+        list.push({
+          raw: mt, isMob: true, isVehicle: false, isMilitaryGuard: Boolean(mt.isMilitaryGuard), isAaTurret: isAa,
+          isTest: false, isAlly: false, ...p, floorDiff: 0, elevDiffM: 0,
+          sx: box3d.sx, sy: box3d.sy, w: box3d.w, h: box3d.h, visible: true,
+          aiSnapped: false, crossFloorVisualLock: false, cqbCloseRange: false, wallBlocked, dead: false,
+        });
+      }
+    }
+  }
+
   // 3) 真人玩家與測試標靶（獨立位面隔離＋同層優先＋V11.5 樓道／近距 ≤18m ±1 層 AI 視覺鎖定候選）
   const aiActive = Boolean(state.aiEnabled && !state.inDungeon && (state.aiMode === "indoor" || state.aiMode === "outdoor"));
   const isIndoor = state.aiMode === "indoor";
@@ -1498,14 +1554,15 @@ export function renderArFrame({
           isHeli: pv.kind === "heli",
           isTank: pv.kind === "tank",
           isParked: true,
+          wrecked: Boolean(pv.wrecked),
           isDescending: Boolean(pv.arriveEndAt && now < pv.arriveEndAt),
           lat: pv.lat,
           lng: pv.lng,
           heading: Number(pv.heading || 0),
           altitudeM: Math.max(0, Number(pv.altitudeM || 0)),
-          rotorRpm: Number(pv.rotorRpm ?? (pv.arriveEndAt && now < pv.arriveEndAt ? 0.9 : 0)),
+          rotorRpm: pv.wrecked ? 0 : Number(pv.rotorRpm ?? (pv.arriveEndAt && now < pv.arriveEndAt ? 0.9 : 0)),
           wheelSpinRad: Number(pv.wheelSpinRad || 0),
-          hp: Math.max(1, Number(pv.hp || 300)),
+          hp: Math.max(0, Number(pv.hp ?? 300)),
           maxHp: Math.max(1, Number(pv.maxHp || 300)),
           armor: Number(pv.armor || 0),
           floor: 1,
@@ -1520,13 +1577,14 @@ export function renderArFrame({
           kind: "taxi",
           isTaxi: true,
           isParked: true,
+          wrecked: Boolean(tx.wrecked),
           lat: tx.lat,
           lng: tx.lng,
           heading: Number(tx.heading || 0),
           wheelSpinRad: Number(tx.wheelSpinRad || 0),
           altitudeM: 0,
-          hp: 500,
-          maxHp: 500,
+          hp: Math.max(0, Number(tx.hp ?? 320)),
+          maxHp: Math.max(1, Number(tx.maxHp || 320)),
           armor: 0,
           floor: 1,
         },
@@ -1574,8 +1632,24 @@ export function renderArFrame({
       });
     }
   }
-  // V12：5m 內軍規 3D 空投補給箱動態生成（>5m 嚴格隱藏，零額外 Firestore 讀寫）
+  // V12：5m 內軍規 3D 空投補給箱與營區戰利品箱動態生成（零額外 Firestore 讀寫）
   const cratesFor3D = visibleCrates.slice();
+  if (!inCustomRoom && state.platform === "pc" && Number.isFinite(state.lat) && Number.isFinite(state.lng)) {
+    const milDrops = getMilitaryLootDrops(state.lat, state.lng, 45);
+    for (let di = 0; di < milDrops.length; di++) {
+      const md = milDrops[di];
+      cratesFor3D.push({
+        raw: {
+          id: md.id,
+          lat: md.lat,
+          lng: md.lng,
+          tier: md.tier || 4,
+          isMilitaryLoot: true,
+          floor: 1,
+        },
+      });
+    }
+  }
   if (!inCustomRoom && state.hasGps && Number.isFinite(state.lat) && Number.isFinite(state.lng)) {
     const addedAirdropIds = new Set();
     const tryAddAirdropCrate = (siteObj, isHardFlag = false) => {
@@ -1636,7 +1710,7 @@ export function renderArFrame({
       }
     }
     try {
-      const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange && !t.raw?.isNest && !t.raw?.pcVehicleKind);
+      const targetsFor3D = projectedTargets.filter((t) => !t.cqbCloseRange && !t.raw?.isNest && !t.raw?.pcVehicleKind && !t.isMilitaryGuard && !t.isAaTurret);
       chars3DActive = Boolean(syncCharacters3D({ state, targets: targetsFor3D, npcs: visibleNpcs, now, dt: safeDt, sizeBoost }));
     } catch (_) {
       chars3DActive = false;
@@ -1876,6 +1950,12 @@ export function renderArFrame({
   const adsSpeedMult = Number(state.adsSpeedMult || (state.gasMaskOn ? 0.85 : 1.0));
 
   const activePcVehWeap = (state.platform === "pc" && state.pcVehicleKind) ? getActivePcVehicleWeapon(state) : null;
+  const inPcHandSeat = Boolean(state.platform === "pc" && state.pcVehicleKind && isPcSeatUsingHandWeapon(state));
+  const inPcUnarmedDriver = Boolean(state.platform === "pc" && state.pcVehicleKind && !inPcHandSeat && !activePcVehWeap);
+  const vmVehicleKind = state.platform === "pc"
+    ? (inPcHandSeat ? "" : (inPcUnarmedDriver && !isPcCivilianVehicle(state.pcVehicleKind) ? "unarmed_driver" : (state.pcVehicleKind || "")))
+    : "";
+  const passengerGunLowered = Boolean(inPcHandSeat && isPcCivilianVehicle(state.pcVehicleKind) && Math.abs(Number(state.speedKmh || 0)) > 40);
   try {
     stepAndDrawWeaponFx({
       ctx, cw: viewW, ch, dt, now,
@@ -1887,29 +1967,32 @@ export function renderArFrame({
       inspectUntil: state.inspectUntil || 0,
       inspectStartAt: state.inspectStartAt || 0,
       equippedMods: curMods, zoom,
-      ironSight: Boolean(state.ironSightActive && !heldThrow && !isLauncherMode && !state.pcVehicleKind),
+      ironSight: Boolean(state.ironSightActive && !heldThrow && !isLauncherMode && (!state.pcVehicleKind || inPcHandSeat)),
       adsSpeedMult,
       vrMode,
       reloadingUntil: state.reloadingUntil || 0, reloadMs: state.reloadTotalMs || weapon?.reloadMs || 1500, reloadStartAt: state.reloadStartAt || 0,
       pumpReloadActive: Boolean(state.pumpReloadActive), pumpNextShellAt: state.pumpNextShellAt || 0, pumpShellIntervalMs: state.pumpShellIntervalMs || 480,
       equipUntil: state.equipUntil || 0, equipMs: state.equipMs || 600,
-      actionFx: state.actionFx || null, riotActive: state.riotActive,
+      actionFx: state.actionFx || null, riotActive: inPcHandSeat ? false : state.riotActive,
       hidden: now < state.deadUntil || isSpectating
         || Boolean(state.platform === "pc" && ((state.pcVehicleKind && state.pcCamMode === "third") || (state.pcBoarding && now < state.pcBoarding.endAt))),
       swayMult: state.swayMult || 1,
       leftHand: Boolean(state.leftHand),
       isSprinting: Boolean(state.moveState === "run" && !state.pcVehicleKind && !state.isCrouching && !state.isJumping && !state.firing && !state.ironSightActive && zoom <= 1),
-      crouchBlend: Number(state.crouchBlend || 0),
+      crouchBlend: inPcHandSeat ? 0 : Number(state.crouchBlend || 0),
       jumpOffsetM: Number(state.jumpOffsetM || 0),
       jumpVelMps: Number(state.jumpVelMps || 0),
       jumpLandDip: Number(state.jumpLandDip || 0),
-      pcVehicleKind: state.platform === "pc" ? (state.pcVehicleKind || "") : "",
-      pcVehicleWeaponId: activePcVehWeap?.id || "",
-      pcVehicleRecoil: (state.pcVehicleFlashHardpoint === "wing_pod" || state.pcVehicleFlashHardpoint === "roof_mg" || state.pcVehicleFlashHardpoint === "bed_mg")
+      pcVehicleKind: vmVehicleKind,
+      pcVehicleWeaponId: inPcHandSeat ? "" : (activePcVehWeap?.id || ""),
+      pcVehicleSteerAngle: Number(state.pcVehicleSteerAngle || 0),
+      passengerGunLowered,
+      pcVehicleRecoil: (inPcHandSeat || state.pcVehicleFlashHardpoint === "wing_pod" || state.pcVehicleFlashHardpoint === "roof_mg" || state.pcVehicleFlashHardpoint === "bed_mg")
         ? 0
         : Number(state.pcVehicleRecoil || 0),
       pcVehicleFlashActive: Boolean(
-        state.pcVehicleKind
+        !inPcHandSeat && !inPcUnarmedDriver
+        && state.pcVehicleKind
         && now < (state.pcVehicleFlashUntil || 0)
         && state.pcVehicleFlashHardpoint !== "wing_pod"
         && state.pcVehicleFlashHardpoint !== "roof_mg"
@@ -2084,9 +2167,32 @@ export function renderArFrame({
       try {
         if (t.isVehicle) {
           const veh = t.raw;
+          const isParkedPlayerVeh = Boolean(t.isParkedPlayerVehicle || t.isParkedTaxi);
+          const vMaxHp = Math.max(1, Number(veh.maxHp || (t.isParkedTaxi ? 320 : 400)));
+          const vHp = Math.max(0, Number(veh.hp ?? vMaxHp));
           const isHeli = Boolean(veh.isHeli || veh.kind === "heli");
           const isHumvee = Boolean(veh.isHumvee || veh.kind === "humvee" || veh.kind === "pickup");
           const isCharging = Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
+          if (isParkedPlayerVeh) {
+            if (t.wallBlocked) return;
+            const aimD = Math.hypot(t.sx - eyeChX, (y + t.h * 0.45) - eyeChY);
+            const showParkedBar = vHp < vMaxHp || aimD <= Math.max(t.w * 0.75, 48);
+            if (!showParkedBar) return;
+            const bw = Math.max(46, t.w * 0.72), barY = y - 8;
+            ctx.fillStyle = "rgba(0,0,0,0.68)";
+            ctx.fillRect(t.sx - bw / 2, barY, bw, 4.8);
+            const ratio = clamp(vHp / vMaxHp, 0, 1);
+            ctx.fillStyle = ratio <= 0.25 ? "#ef4444" : (ratio <= 0.55 ? "#f59e0b" : "#38bdf8");
+            ctx.fillRect(t.sx - bw / 2, barY, bw * ratio, 4.8);
+            if ((veh.armor || 0) > 0 && (veh.maxArmor || 0) > 0) {
+              ctx.fillStyle = "#60a5fa";
+              ctx.fillRect(t.sx - bw / 2, barY - 4.5, bw * clamp(veh.armor / veh.maxArmor, 0, 1), 3.0);
+            }
+            ctx.font = "bold 10px sans-serif";
+            ctx.textAlign = "center";
+            drawOutlinedText(ctx, `HP ${Math.round(vHp)}/${Math.round(vMaxHp)}${ratio <= 0.25 ? " [起火]" : ""}`, t.sx, barY - 6, ratio <= 0.25 ? "#fca5a5" : "#bae6fd");
+            return;
+          }
           if (!vehCrates3DActive) {
             ctx.save();
             try { drawArmoredVehicle(ctx, veh, x, y, t.w, t.h, now, state.lat, state.lng); }
@@ -2098,7 +2204,7 @@ export function renderArFrame({
           ctx.fillStyle = "rgba(0,0,0,0.78)";
           ctx.fillRect(t.sx - bw / 2, barY, bw, 5.5);
           ctx.fillStyle = isCharging ? "#fde047" : (isHeli ? "#38bdf8" : (isHumvee ? "#eab308" : "#f97316"));
-          ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(veh.hp / Math.max(1, veh.maxHp || 1), 0, 1), 5.5);
+          ctx.fillRect(t.sx - bw / 2, barY, bw * clamp(vHp / vMaxHp, 0, 1), 5.5);
           if ((veh.maxArmor || 0) > 0) {
             ctx.fillStyle = "#38bdf8";
             ctx.fillRect(t.sx - bw / 2, barY - 5, bw * clamp((veh.armor || 0) / veh.maxArmor, 0, 1), 3.5);
@@ -2110,7 +2216,7 @@ export function renderArFrame({
           const tierTag = veh.tier ? `[T${veh.tier}] ` : "";
           const vKey = isHeli ? "heli" : (veh.kind === "ugv" ? "ugv" : (veh.isTank ? "tank" : (isHumvee ? "vehicle" : "apc")));
           drawOutlinedIconText(ctx, vKey, `${tierTag}${veh.name || "裝甲載具"}${isCharging ? " [蓄力!]" : ""}`, t.sx, barY - ((veh.maxArmor || 0) > 0 ? 8 : 4), vCol, 11);
-          drawOutlinedText(ctx, `${Math.round(t.dist)}m · HP ${Math.round(veh.hp)}`, t.sx, y + t.h + 12, "#e2e8f0");
+          drawOutlinedText(ctx, `${Math.round(t.dist)}m · HP ${Math.round(vHp)}`, t.sx, y + t.h + 12, "#e2e8f0");
           return;
         }
 
@@ -2891,6 +2997,8 @@ export function renderArFrame({
           drawOutlinedText(ctx, "跳彈", gunX, gunY - spreadR - 14, "#f8fafc", "rgba(0,0,0,0.85)", 3);
         }
         ctx.restore();
+      } else if (inPcUnarmedDriver) {
+        // 民間載具 1 號駕駛座或無車載武裝駕駛位：純淨駕駛視野，不繪製假準心與 30/∞ 彈藥
       } else {
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode ? "∞" : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
@@ -2898,11 +3006,11 @@ export function renderArFrame({
         const isEquipping = (state.equipUntil || 0) > now;
         const isActioning = (state.actionFx?.endAt || 0) > now;
         const isPumpReloading = Boolean(state.pumpReloadActive && isReloading);
-        const showAperture = Boolean(state.ironSightActive) && !isReloading && !isEquipping && !isActioning && !state.riotActive;
+        const showAperture = Boolean(state.ironSightActive) && !isReloading && !isEquipping && !isActioning && !state.riotActive && !passengerGunLowered;
 
         if (showAperture) {
           drawIronSightAperture(ctx, eyeChX, eyeChY, weapon, state, now, eyeClipW, ch, scene3dReady);
-        } else {
+        } else if (!passengerGunLowered) {
           const adrC = getActiveAdrenaline(state, now) === "adrC";
           const maskSpreadMult = state.gasMaskOn ? GAS_MASK_SPREAD_MULT : 1.0;
           const effSpread = calcEffectiveSpreadDeg(state, weapon, zoom, now) * maskSpreadMult;
@@ -2930,9 +3038,15 @@ export function renderArFrame({
           if (zoom >= 1.8 && !isReloading && !isEquipping && !isActioning) {
             drawScopeBdcTicks(ctx, eyeChX, eyeChY, weapon, zoom, eyeClipW, ch, vrMode, curMods);
           }
+        } else {
+          ctx.save();
+          ctx.font = "800 12px sans-serif";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, "車速超過 40 km/h，無法探身射擊（可換槍／按 R 換彈）", eyeChX, eyeChY + 28, "#fde047", "rgba(0,0,0,0.86)", 2.8);
+          ctx.restore();
         }
 
-        if (!activePcVehWeap) {
+        if (!activePcVehWeap || inPcHandSeat) {
           let ammoText = reserveAmmo !== null ? `${curAmmo}/${reserveAmmo}` : String(curAmmo);
           let ammoCol = curAmmo === 0 ? "#ff4d5e" : "#e8f5f2";
           let smallFont = false;
@@ -2953,7 +3067,7 @@ export function renderArFrame({
     if (state.platform === "pc") {
       drawWeatherOverlay2D(ctx, eyeClipW, ch, now, true);
 
-      // 路邊停放載具與小黃計程車 3D 浮動上車提示
+      // 路邊停放載具、小黃計程車與軍用戰利品箱 3D 浮動提示（屋內或隔牆嚴禁顯示 [F] 上車提示！）
       const drawRoadsideTag = (lat, lng, title, sub, col) => {
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
         const p = projectGeo(state, lat, lng, 0, viewW, ch, zoom, 2.2);
@@ -2968,31 +3082,35 @@ export function renderArFrame({
         }
         ctx.restore();
       };
-      if (state.pcParkedVehicle && !state.pcVehicleKind) {
+      if (state.pcParkedVehicle && !state.pcVehicleKind && !state.pcInsideBuilding) {
         const pv = state.pcParkedVehicle;
-        const pvDist = distMeters(state.lat, state.lng, pv.lat, pv.lng);
         const arriving = pv.arriveEndAt && now < pv.arriveEndAt;
-        drawRoadsideTag(
-          pv.lat, pv.lng,
-          pv.name || pv.kind.toUpperCase(),
-          arriving ? "正駛向路邊停靠..." : (pvDist <= 7.5 ? "按 [F] 上車駕駛" : "走近按 [F] 上車"),
-          "#38bdf8"
-        );
+        const canBoard = !pv.wrecked && !arriving && canBoardOutdoorVehicle(state, pv.lat, pv.lng);
+        const subTxt = pv.wrecked
+          ? "已擊毀殉爆"
+          : (arriving ? "正駛向路邊停靠..." : (canBoard ? "按 [F] 上車駕駛" : "走近並無牆遮擋時按 [F] 上車"));
+        drawRoadsideTag(pv.lat, pv.lng, pv.name || pv.kind.toUpperCase(), subTxt, pv.wrecked ? "#ff4d5e" : "#38bdf8");
       }
-      if (state.pcTaxi && !state.pcVehicleKind) {
+      if (state.pcTaxi && !state.pcVehicleKind && !state.pcInsideBuilding) {
         const tx = state.pcTaxi;
-        const txDist = distMeters(state.lat, state.lng, tx.lat, tx.lng);
         const arriving = tx.arriveEndAt && now < tx.arriveEndAt;
-        drawRoadsideTag(
-          tx.lat, tx.lng,
-          "台灣小黃計程車",
-          arriving ? "計程車正開往路邊..." : (txDist <= 7.5 ? "按 [F] 上車選目的地" : "走近按 [F] 搭車"),
-          "#facc15"
-        );
+        const canBoard = !tx.wrecked && !arriving && canBoardOutdoorVehicle(state, tx.lat, tx.lng);
+        const subTxt = tx.wrecked
+          ? "已擊毀殉爆"
+          : (arriving ? "計程車正開往路邊..." : (canBoard ? "按 [F] 上車選目的地" : "走近並無牆遮擋時按 [F] 搭車"));
+        drawRoadsideTag(tx.lat, tx.lng, "台灣小黃計程車", subTxt, tx.wrecked ? "#ff4d5e" : "#facc15");
+      }
+      if (!inCustomRoom && !state.pcInsideBuilding) {
+        const milDropsHud = getMilitaryLootDrops(state.lat, state.lng, 28);
+        for (let di = 0; di < milDropsHud.length; di++) {
+          const md = milDropsHud[di];
+          const dd = distMeters(state.lat, state.lng, md.lat, md.lng);
+          drawRoadsideTag(md.lat, md.lng, md.label || "軍用戰術補給箱", dd <= 5.5 ? "按 [F] 拾取軍用彈藥與金幣" : "走近 5m 內按 [F] 拾取", "#4ade80");
+        }
       }
 
-      // 載具砲手監視窗視野（第一人稱圓角暗黑觀測框＋頂部方向羅盤條＋車載武器／彈藥狀態列）
-      if (state.pcVehicleKind) {
+      // 載具砲手監視窗視野（僅軍用裝甲／武裝直升機座艙繪製圓角暗黑觀測框；民間汽機車與乘員持槍位維持乾淨開闊視野）
+      if (state.pcVehicleKind && !isPcCivilianVehicle(state.pcVehicleKind) && !inPcHandSeat) {
         const isHeli = state.pcVehicleKind === "heli";
         const isFirst = state.pcCamMode !== "third";
         const vWeaps = getPcVehicleWeapons(state.pcVehicleKind);
@@ -3200,8 +3318,26 @@ export function renderArFrame({
           statusY -= 24;
         }
 
-        // 6) §3.3 全球軍事基地／軍民合用機場三段警戒（純透明無框）
-        if (state.militaryZoneName && (state.militaryAlertStage > 0 || state.militaryZoneKind === "civil_terminal")) {
+        // 6) §3.3 全球軍事基地／軍民合用機場實戰入侵警示橫幅（頂部醒目紅底提示）
+        if (state.militaryAlertBanner) {
+          const pulse = 0.72 + 0.28 * Math.sin(now * 0.014);
+          const bTxt = String(state.militaryAlertBanner);
+          ctx.save();
+          ctx.font = "900 13.5px sans-serif";
+          const bw = Math.min(eyeClipW - 36, Math.max(280, ctx.measureText(bTxt).width + 36));
+          const bh = 30;
+          const bx = cxMid - bw * 0.5;
+          const by = 52;
+          ctx.fillStyle = `rgba(127, 29, 29, ${(0.82 * pulse).toFixed(2)})`;
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.strokeStyle = `rgba(251, 146, 60, ${pulse.toFixed(2)})`;
+          ctx.lineWidth = 1.8;
+          ctx.strokeRect(bx, by, bw, bh);
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          drawOutlinedText(ctx, bTxt, cxMid, by + bh * 0.5, "#fef08a", "rgba(0,0,0,0.92)", 3);
+          ctx.restore();
+        } else if (state.militaryZoneName && (state.militaryAlertStage > 0 || state.militaryZoneKind === "civil_terminal")) {
           const stg = Number(state.militaryAlertStage || 0);
           const mCol = state.militaryZoneKind === "civil_terminal"
             ? "#86efac"

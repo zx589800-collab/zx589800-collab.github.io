@@ -688,6 +688,72 @@ function createVehicleGunnerVmRig(kind) {
   let muzzleZ = -1.25;
   let flashPos = [0, 0.02, -1.32];
 
+  if (kind === "car" || kind === "taxi" || kind === "unarmed_driver") {
+    // 民用汽車／小黃計程車／無武裝駕駛座：乾淨前擋＋儀表板＋可轉動方向盤，嚴禁任何假砲管與綠彈箱
+    const dashMat = getVoxelMaterial(0x1b2028, { roughness: 0.88, metalness: 0.14 });
+    const wheelMat = getVoxelMaterial(0x11151c, { roughness: 0.78, metalness: 0.22 });
+    const pillarMat = getVoxelMaterial(0x272d36, { roughness: 0.84, metalness: 0.18 });
+    const gaugeMat = getVoxelMaterial(0x0f172a, { emissive: 0x38bdf8, emissiveIntensity: 0.42 });
+
+    // 儀表台＋雙側 A 柱
+    mkBox(root, 1.24, 0.18, 0.36, dashMat, [0, -0.38, -0.56], [0.10, 0, 0]);
+    mkBox(root, 0.32, 0.10, 0.05, gaugeMat, [-0.14, -0.28, -0.52], [-0.20, 0, 0]);
+    mkBox(root, 0.055, 0.82, 0.07, pillarMat, [-0.56, 0.02, -0.52], [0, 0, -0.24]);
+    mkBox(root, 0.055, 0.82, 0.07, pillarMat, [ 0.56, 0.02, -0.52], [0, 0,  0.24]);
+
+    // 可隨轉向微轉之方向盤（置於左側駕駛位，不遮擋中央視野）
+    const steerGroup = new THREE.Group();
+    steerGroup.position.set(-0.14, -0.24, -0.44);
+    steerGroup.rotation.set(0.32, 0, 0);
+    root.add(steerGroup);
+    const rimR = 0.145;
+    for (let s = 0; s < 12; s++) {
+      const a = (s / 12) * Math.PI * 2;
+      mkBox(steerGroup, 0.024, 0.078, 0.024, wheelMat, [Math.cos(a) * rimR, Math.sin(a) * rimR, 0], [0, 0, a]);
+    }
+    mkBox(steerGroup, 0.27, 0.026, 0.022, darkSteel, [0, -0.01, 0]);
+    mkBox(steerGroup, 0.028, 0.13, 0.022, darkSteel, [0, -0.075, 0]);
+    mkCyl(steerGroup, 0.044, 0.032, wheelMat, [0, 0, 0], [Math.PI * 0.5, 0, 0], 10);
+
+    const flashMesh = new THREE.Group();
+    flashMesh.visible = false;
+    barrelPivot.add(flashMesh);
+    const muzzleAnchor = new THREE.Object3D();
+    barrelPivot.add(muzzleAnchor);
+    return {
+      root, barrelPivot, barrelBaseZ: 0, flashMesh, muzzleAnchor,
+      steerGroup, isUnarmedCockpit: true,
+    };
+  }
+
+  if (kind === "motorcycle") {
+    // 機車 1 號駕駛位：乾淨龍頭把手、左右握把、儀表與前叉，嚴禁任何假砲管與綠彈箱
+    const barMat = getVoxelMaterial(0x1f242c, { roughness: 0.56, metalness: 0.48 });
+    const gripMat = getVoxelMaterial(0x111418, { roughness: 0.90, metalness: 0.08 });
+    const dialMat = getVoxelMaterial(0x0f172a, { emissive: 0x22c55e, emissiveIntensity: 0.48 });
+
+    const steerGroup = new THREE.Group();
+    steerGroup.position.set(0, -0.26, -0.46);
+    root.add(steerGroup);
+    mkCyl(steerGroup, 0.016, 0.64, barMat, [0, 0, 0], [0, 0, Math.PI * 0.5], 8);
+    mkCyl(steerGroup, 0.022, 0.14, gripMat, [-0.26, 0, 0.01], [0, 0, Math.PI * 0.5], 8);
+    mkCyl(steerGroup, 0.022, 0.14, gripMat, [ 0.26, 0, 0.01], [0, 0, Math.PI * 0.5], 8);
+    mkBox(steerGroup, 0.14, 0.085, 0.06, barMat, [0, 0.04, -0.05], [-0.36, 0, 0]);
+    mkBox(steerGroup, 0.10, 0.055, 0.02, dialMat, [0, 0.045, -0.02], [-0.36, 0, 0]);
+    mkCyl(steerGroup, 0.018, 0.24, darkSteel, [-0.09, -0.10, -0.04], [0.22, 0, 0], 8);
+    mkCyl(steerGroup, 0.018, 0.24, darkSteel, [ 0.09, -0.10, -0.04], [0.22, 0, 0], 8);
+
+    const flashMesh = new THREE.Group();
+    flashMesh.visible = false;
+    barrelPivot.add(flashMesh);
+    const muzzleAnchor = new THREE.Object3D();
+    barrelPivot.add(muzzleAnchor);
+    return {
+      root, barrelPivot, barrelBaseZ: 0, flashMesh, muzzleAnchor,
+      steerGroup, isUnarmedCockpit: true, isMotoCockpit: true,
+    };
+  }
+
   if (kind === "tank" || kind === "ifv" || kind === "apc" || kind === "ugv") {
     const isHeavy = kind === "tank";
     const rTube = isHeavy ? 0.072 : 0.044;
@@ -721,7 +787,7 @@ function createVehicleGunnerVmRig(kind) {
     muzzleZ = -0.94;
     flashPos = [0, 0, muzzleZ];
   } else {
-    // 悍馬／皮卡車頂防彈機槍座（機匣＋綠彈箱＋重槍管＋裝甲側防盾）
+    // 悍馬／皮卡車頂防彈機槍座（機匣＋綠彈箱＋重槍管＋裝甲側防盾，僅於 2 號機槍手位啟用）
     mkBox(root, 0.18, 0.34, 0.04, matteOlive, [0.42, -0.18, -0.46], [0, -0.42, 0]);
     mkBox(root, 0.16, 0.26, 0.04, matteOlive, [-0.42, -0.22, -0.48], [0, 0.42, 0]);
     barrelPivot.position.set(0.25, -0.22, -0.50);
@@ -781,6 +847,7 @@ export function updateAndRenderWeapon3D({
   isSprinting = false,
   crouchBlend = 0, jumpOffsetM = 0, jumpVelMps = 0, jumpLandDip = 0,
   pcVehicleKind = "", pcVehicleWeaponId = "", pcVehicleRecoil = 0, pcVehicleFlashActive = false,
+  pcVehicleSteerAngle = 0, passengerGunLowered = false,
 }) {
   void inspectUntil;
   void inspectStartAt;
@@ -792,7 +859,7 @@ export function updateAndRenderWeapon3D({
   const { vmRoot } = getScene3D();
   const safeDt = Math.min(0.08, Math.max(0.001, Number.isFinite(dt) ? dt : 0.016));
 
-  // V12：PC 第一人稱載具砲手／座艙視角 — 隱藏步兵手持槍械，改繪製車載砲管／機槍座／直升機座艙
+  // V12：PC 第一人稱載具砲手／無武裝駕駛座視角
   if (pcVehicleKind) {
     if (activeRig) activeRig.root.visible = false;
     if (hidden) {
@@ -809,8 +876,25 @@ export function updateAndRenderWeapon3D({
     activeVehicleVmRig = vRig;
     vRig.root.visible = true;
 
+    const vib = Math.sin(now * 0.018) * 0.002;
+    if (vRig.isUnarmedCockpit) {
+      vRig.root.position.set(0, vib, 0);
+      if (vRig.steerGroup) {
+        const steer = clamp01(Math.abs(pcVehicleSteerAngle)) * Math.sign(pcVehicleSteerAngle || 0);
+        if (vRig.isMotoCockpit) {
+          vRig.steerGroup.rotation.y = -steer * 0.28;
+        } else {
+          vRig.steerGroup.rotation.z = -steer * 0.55;
+        }
+      }
+      vRig.flashMesh.visible = false;
+      vRig.root.updateMatrixWorld(true);
+      stepShells3D(safeDt);
+      renderScene3D(cw, ch);
+      return { rendered: true, muzzleScreen: null, ejectScreen: null };
+    }
+
     const vRec = clamp01(pcVehicleRecoil);
-    const vib = Math.sin(now * 0.018) * 0.0025;
     vRig.barrelPivot.position.z = vRig.barrelBaseZ + vRec * 0.14;
     vRig.root.position.set(0, vib - vRec * 0.012, 0);
     vRig.flashMesh.visible = Boolean(pcVehicleFlashActive);
@@ -863,7 +947,7 @@ export function updateAndRenderWeapon3D({
   wasPumpReloading = Boolean(pumpReloadActive && isReloading);
 
   const canSight = !hidden && !isReloading && !isEquipping && actionHide < 0.2
-    && !THROWABLE_IDS.has(modelId) && !riotActive;
+    && !THROWABLE_IDS.has(modelId) && !riotActive && !passengerGunLowered;
   const isIronMode = Boolean(ironSight || (zoom > 1.01 && zoom < 1.5));
   const wantAds = canSight && zoom >= 1.5 && !isIronMode;
   const wantIron = canSight && isIronMode;
@@ -884,7 +968,7 @@ export function updateAndRenderWeapon3D({
   // V12：雙平台持槍奔跑姿勢平滑混合（PC Shift 衝刺＋手機跑步偵測同步啟用，開火或開鏡立即切回射擊姿態）
   const wantSprint = Boolean(
     isSprinting && !hidden && !isReloading && !isEquipping
-    && !wantAds && !wantIron && !riotActive
+    && !wantAds && !wantIron && !riotActive && !passengerGunLowered
     && actionHide < 0.2 && rec < 0.14 && !THROWABLE_IDS.has(modelId)
   );
   sprintBlend += ((wantSprint ? 1 : 0) - sprintBlend) * Math.min(1, safeDt * (wantSprint ? 10.0 : 14.0));
@@ -894,7 +978,7 @@ export function updateAndRenderWeapon3D({
 
   const scopeEl = document.getElementById("scope-overlay");
   if (scopeEl) {
-    if (zoom >= 1.5 && !isIronMode && !hidden) {
+    if (zoom >= 1.5 && !isIronMode && !hidden && !passengerGunLowered) {
       const scopeAlpha = clamp01((adsBlend - 0.56) / 0.36);
       scopeEl.style.opacity = String(scopeAlpha.toFixed(3));
       scopeEl.style.transform = `scale(${(1.07 - scopeAlpha * 0.07).toFixed(3)})`;
@@ -954,7 +1038,11 @@ export function updateAndRenderWeapon3D({
     : lerp(hipZ, ironTargetZ, ironEase);
 
   const cr = clamp01(crouchBlend);
-  const crHip = cr * (1 - combinedEase * 0.85);
+  // 關鍵修復：開鏡／機瞄（ADS）狀態嚴格歸零蹲姿 Viewmodel 位移與歪斜（蹲下僅降低世界相機高度，槍身絕對不跑位）
+  const adsStanceMask = (wantAds || wantIron)
+    ? Math.max(0, 1 - combinedEase * 2.2)
+    : Math.max(0, 1 - combinedEase * 1.6);
+  const crHip = cr * adsStanceMask;
   const airNorm = clamp01(Number(jumpOffsetM || 0) / 0.95);
   const velNorm = Math.max(-1, Math.min(1, Number(jumpVelMps || 0) / 5.6));
   const landDip = clamp01(jumpLandDip);
@@ -985,12 +1073,16 @@ export function updateAndRenderWeapon3D({
   const spRotY = (isPistolIron ? 0.38 : 0.62) * sprintEase + Math.cos(runPhase) * 0.06 * sprintEase;
   const spRotZ = (isPistolIron ? -0.22 : -0.34) * sprintEase + Math.sin(runPhase) * 0.05 * sprintEase;
 
-  // V12：Ctrl 蹲姿持槍內收斜托＋Space 跳躍滯空上浮與落地緩衝回彈動作
+  // V12：腰射蹲姿微收斜托（開鏡／機瞄完全歸零不偏移）＋車速 > 40 km/h 乘員自然壓低槍口
+  const lowerFactor = passengerGunLowered && !isReloading ? 1 : 0;
   const stanceOffX = -0.028 * crHip;
-  const stanceOffY = -0.032 * crHip + (airNorm * 0.024 - velNorm * 0.028) * (1 - combinedEase * 0.65) - landDip * 0.065 * (1 - combinedEase * 0.55);
-  const stanceOffZ = 0.026 * crHip + landDip * 0.018;
-  const stanceRotX = -0.03 * crHip + (velNorm * 0.065) * (1 - combinedEase * 0.65) - landDip * 0.12 * (1 - combinedEase * 0.5);
-  const stanceRotZ = 0.15 * crHip + landDip * 0.055 * (1 - combinedEase * 0.6);
+  const stanceOffY = -0.032 * crHip
+    + (airNorm * 0.024 - velNorm * 0.028) * adsStanceMask
+    - landDip * 0.065 * adsStanceMask
+    - lowerFactor * 0.11;
+  const stanceOffZ = 0.026 * crHip + landDip * 0.018 * adsStanceMask;
+  const stanceRotX = -0.03 * crHip + (velNorm * 0.065) * adsStanceMask - landDip * 0.12 * adsStanceMask - lowerFactor * 0.38;
+  const stanceRotZ = 0.15 * crHip + landDip * 0.055 * adsStanceMask;
 
   let equipDipY = 0;
   let equipRotX = 0;

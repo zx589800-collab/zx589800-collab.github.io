@@ -81,8 +81,9 @@ import {
   onPcVehicleDestroyed, getActivePcVehicleWeapon, getPcVehicleWeapons,
   getPcVehiclePrimaryWeapons, getPcVehicleCoaxWeapon, isPcOccupantPenetrable,
   getPcVehicleSeatMeta, computePcVehicleDynamicSpread, ensurePcVehicleMags,
+  isPcCivilianVehicle, isPcSeatUsingHandWeapon, damagePcParkedVehicle, getVehicleDamageScale,
 } from "./pc_controls.js?v=12.0";
-import { damageMilitaryStructuresInRadius } from "./military_zones.js?v=12.0";
+import { damageMilitaryStructuresInRadius, damageMilitaryEntity } from "./military_zones.js?v=12.0";
 
 function raycastAnySolidWallCCD(lat1, lng1, alt1, lat2, lng2, alt2) {
   const extHit = raycastBuilding3DHit(lat1, lng1, alt1, lat2, lng2, alt2);
@@ -711,9 +712,19 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
       const occShare = Math.max(1, dmg - vehShare);
       if ((state.pcVehicleHp || 0) > 0) {
         state.pcVehicleHp = Math.max(0, state.pcVehicleHp - vehShare);
-        if (state.pcVehicleHp <= 0) onPcVehicleDestroyed();
+        const vMax = Math.max(1, Number(state.pcVehicleMaxHp || 400));
+        if (state.pcVehicleHp > 0 && state.pcVehicleHp / vMax <= 0.25 && !state._pcVehSmokeWarned) {
+          state._pcVehSmokeWarned = true;
+          deps.showToast?.("載具起火冒黑煙！HP 低於 25%，請儘快棄車！", 2200);
+        }
+        if (state.pcVehicleHp <= 0) {
+          spawnExplosion3D(state, state.lat, state.lng, Math.max(0.6, state.altitudeM || 0) + 1.0, 1.35);
+          playTone("explosion");
+          onPcVehicleDestroyed();
+          dmg = Math.max(dmg, 55);
+        }
       }
-      dmg = occShare;
+      if (state.pcVehicleHp > 0) dmg = occShare;
     } else {
       let rem = Math.max(1, Math.round(dmg * Number(opts.vehDmgMult || 1)));
       if ((state.pcVehicleArmor || 0) > 0) {
@@ -726,9 +737,16 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
         state.pcVehicleHp -= absH;
         rem -= absH;
       }
+      const vMax = Math.max(1, Number(state.pcVehicleMaxHp || 400));
+      if (state.pcVehicleHp > 0 && state.pcVehicleHp / vMax <= 0.25 && !state._pcVehSmokeWarned) {
+        state._pcVehSmokeWarned = true;
+        deps.showToast?.("載具起火冒黑煙！HP 低於 25%，即將殉爆！", 2200);
+      }
       if (state.pcVehicleHp <= 0) {
+        spawnExplosion3D(state, state.lat, state.lng, Math.max(0.6, state.altitudeM || 0) + 1.0, 1.45);
+        playTone("explosion");
         onPcVehicleDestroyed();
-        dmg = Math.max(1, Math.round(rem * 0.6));
+        dmg = Math.max(55, Math.round(rem * 0.85));
       } else {
         playTone("armor_hit");
         state.lastDamagedAt = now;
@@ -1035,8 +1053,8 @@ export function finishReloadIfReady(now = nowMs()) {
 
 export function startReload() {
   const now = nowMs();
-  // PC 全載具武裝計時裝填（機砲／重機槍／主砲／火箭彈與同軸機槍皆須走完整裝填時間，不瞬補）
-  if (state.platform === "pc" && state.pcVehicleKind) {
+  // PC 武裝載具武裝計時裝填；乘員持槍座位 (allowHandWeapon) 直接走真實個人武器換彈（任意車速皆可按 R 換彈）
+  if (state.platform === "pc" && state.pcVehicleKind && !isPcSeatUsingHandWeapon(state)) {
     finishReloadIfReady(now);
     const mags = ensurePcVehicleMags(state, state.pcVehicleKind);
     // 若有同軸機槍且未滿彈匣，按 R 時一併觸發同軸機槍獨立裝填
@@ -1638,7 +1656,27 @@ function executePcVehicleShot(vw, isCoax, now) {
     state.lastFireToLng = Number.isFinite(tLng) ? Number(tLng.toFixed(6)) : null;
     state.lastFireToFloor = myFloor;
 
-    if (bestHit.isVehicle) {
+    if (bestHit.isParkedPlayerVehicle || bestHit.isParkedTaxi) {
+      const pType = bestHit.isParkedTaxi ? "taxi" : "vehicle";
+      const res = damagePcParkedVehicle(state, pType, dmg, isAutocannon ? "autocannon" : "bullet", now);
+      if (res?.hit) {
+        if (Number.isFinite(res.lat) && Number.isFinite(res.lng)) {
+          spawnSurfaceImpactFx3D(state, res.lat, res.lng, 1.35, "concrete");
+        }
+        playTone(res.destroyed ? "explosion" : "armor_hit");
+        state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: res.destroyed ? "#ff4d5e" : "#fb923c", label: res.destroyed ? "載具殉爆!" : `載具 -${res.dmg}`, skipLine: true, endMs: now + 260 });
+        if (res.destroyed && Number.isFinite(res.lat) && Number.isFinite(res.lng)) {
+          spawnExplosion3D(state, res.lat, res.lng, 1.2, 1.45);
+          state.explosions.push({ lat: res.lat, lng: res.lng, altM: 1.2, scale: 1.45, startMs: now, endMs: now + 700 });
+        }
+      }
+    } else if (bestHit.isMilitaryGuard || bestHit.isAaTurret) {
+      const mRes = damageMilitaryEntity(bestHit.raw.id, dmg, isAutocannon ? "autocannon" : "bullet", state, now, grantMilitarySabotageReward);
+      if (mRes?.hit) {
+        playTone(mRes.killed ? "kill" : (mRes.isAaTurret ? "armor_hit" : "hit_enemy"));
+        state.tracers.push({ x1: mzX, y1: mzY, x2: hitX, y2: hitY, dropPx: 0, color: mRes.killed ? "#facc15" : "#fb923c", label: mRes.killed ? "擊毀!" : `-${mRes.dmg}`, skipLine: true, endMs: now + 240 });
+      }
+    } else if (bestHit.isVehicle) {
       const veh = bestHit.raw;
       const rico = computeArmorRicochet(fireYawDeg, veh.heading ?? veh.yawDeg ?? 0, veh.kind || "", isAutocannon ? "autocannon" : "bullet");
       if (rico.ricochet) {
@@ -1848,14 +1886,45 @@ export function fireOneShot() {
     }
   }
 
-  // V12：PC 駕駛載具時直接由載具武裝系統開火（民用車乘客位允許低速 <=40 km/h 使用隨身武器）
+  // V12：PC 載具開火分流（乘員持槍座位使用真實個人武器、<=40 km/h 才可探窗射擊、車內禁重型發射器；其餘走車載武裝系統）
   if (state.platform === "pc" && state.pcVehicleKind) {
-    const sMeta = getPcVehicleSeatMeta(state.pcVehicleKind, state.pcVehicleSeat || 1);
+    const seatNum = Math.max(1, Math.round(Number(state.pcVehicleSeat || 1)));
+    const sMeta = getPcVehicleSeatMeta(state.pcVehicleKind, seatNum);
     if (sMeta?.allowHandWeapon) {
-      if ((state.pcVehicleKind === "car" || state.pcVehicleKind === "motorcycle") && Number(state.speedKmh || 0) > 40) {
-        deps.showToast("民用載具時速超過 40 km/h 無法穩定探窗射擊！", 1600);
+      if (isPcCivilianVehicle(state.pcVehicleKind) && Math.abs(Number(state.speedKmh || 0)) > 40) {
+        deps.showToast("車速超過 40 km/h，無法探身射擊", 1500);
         state.firing = false;
         return;
+      }
+      const curVehW = getCurrentWeapon();
+      if (state.rocketEquipped || isLauncherWeapon(curVehW)) {
+        state.rocketEquipped = false;
+        state.firing = false;
+        const fallbackIdx = [2, 1, 0].find((idx) => {
+          const sw = getSlotWeapon(idx);
+          return sw && !isLauncherWeapon(sw);
+        });
+        if (fallbackIdx != null && fallbackIdx !== state.weaponIdx) {
+          state.weaponIdx = fallbackIdx;
+          const sw = getSlotWeapon(fallbackIdx);
+          if (sw) startWeaponEquip(sw, false);
+          deps.renderWeaponStrip?.();
+          deps.requestHudUpdate?.();
+        }
+        deps.showToast("車內無法使用重型火箭筒，已自動切換個人輕武器", 1700);
+        return;
+      }
+      // 轎車 2~4 號乘員位限制向車窗外側射界（避免穿透自家車內空間盲射）
+      if (state.pcVehicleKind === "car" && Number.isFinite(state.pcVehicleHullHeading)) {
+        const relYaw = diffDeg(Number(state.heading || 0), Number(state.pcVehicleHullHeading || 0));
+        const blockedArc = (seatNum === 2 || seatNum === 4)
+          ? (relYaw < -65 || relYaw > 155)
+          : (seatNum === 3 ? (relYaw > 65 || relYaw < -155) : false);
+        if (blockedArc) {
+          deps.showToast("射界受車體遮擋，請朝車窗外側瞄準", 1300);
+          state.firing = false;
+          return;
+        }
       }
     } else {
       firePcVehicleWeapon(now);
@@ -2131,7 +2200,36 @@ export function fireOneShot() {
     const dmg = Math.max(1, Math.round(basePelletDmg * (zone === "head" ? (w.headMult || 2.0) : (zone === "limb" ? (w.limbMult || 0.75) : 1.0))));
     const zoneTag = zone === "head" ? "爆頭" : (zone === "limb" ? "四肢" : "命中");
 
-    if (bestHit.isVehicle) {
+    if (bestHit.isParkedPlayerVehicle || bestHit.isParkedTaxi) {
+      const pType = bestHit.isParkedTaxi ? "taxi" : "vehicle";
+      const res = damagePcParkedVehicle(state, pType, Math.max(1, Math.round(dmg * apBoost)), "bullet", now);
+      if (res?.hit) {
+        if (state.platform === "pc" && Number.isFinite(res.lat) && Number.isFinite(res.lng)) {
+          spawnSurfaceImpactFx3D(state, res.lat, res.lng, 1.25, "concrete");
+        }
+        state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: res.destroyed ? "#ff4d5e" : "#fb923c", label: (!isShotgun || pIdx === 0) ? (res.destroyed ? "載具殉爆!" : `載具 -${res.dmg}`) : "", endMs: now + 260 });
+        if (!playedHitSound) { playTone(res.destroyed ? "explosion" : "armor_hit"); playedHitSound = true; }
+        if (res.destroyed && Number.isFinite(res.lat) && Number.isFinite(res.lng)) {
+          spawnExplosion3D(state, res.lat, res.lng, 1.15, 1.45);
+          state.explosions.push({ lat: res.lat, lng: res.lng, altM: 1.15, scale: 1.45, startMs: now, endMs: now + 700 });
+          const selfD = distMeters(res.lat, res.lng, state.lat, state.lng);
+          const splashD = calcShapedBlastDamage(selfD, 9.5, 65, 15);
+          if (splashD > 0) applyPlayerDamage(splashD, "載具殉爆波及", "torso", { isExplosive: true });
+        }
+      }
+    } else if (bestHit.isMilitaryGuard || bestHit.isAaTurret) {
+      const mRes = damageMilitaryEntity(bestHit.raw.id, Math.max(1, Math.round(dmg * apBoost)), "bullet", state, now, grantMilitarySabotageReward);
+      if (mRes?.hit) {
+        state.tracers.push({ x1: mz.x, y1: mz.y, x2: hitX, y2: hitY, dropPx: bestDropPx, color: mRes.killed ? "#facc15" : (mRes.isAaTurret ? "#38bdf8" : "#2ef2b8"), label: (!isShotgun || pIdx === 0) ? (mRes.killed ? `${zoneTag} 擊殺!` : `${zoneTag} -${mRes.dmg}`) : "", endMs: now + 240 });
+        if (!playedHitSound) {
+          if (mRes.killed) playTone(zone === "head" ? "headshot_kill" : "kill");
+          else if (mRes.isAaTurret) playTone("armor_hit");
+          else if (zone === "head") playTone("headshot");
+          else playTone("hit_enemy");
+          playedHitSound = true;
+        }
+      }
+    } else if (bestHit.isVehicle) {
       if (!bestHit.raw.isTestEntity) state.shieldLockUntil = Math.max(state.shieldLockUntil, now + SHIELD_HIT_LOCK_MS);
       const res = damageArmoredVehicle(bestHit.raw, Math.max(1, Math.round(dmg * (ammoInfo.vehicleDmgMult || 0.35) * apBoost)), apBoost > 1, now);
       if (res.hit) {
@@ -2244,7 +2342,11 @@ export function fireOneShot() {
       } else if (state.platform !== "pc" && bestHit.raw.platform === "pc" && bestHit.raw.pcVehicleKind) {
         if (apBoost > 1 || isHeavyWeapon(w) || isLauncherWeapon(w)) platMult *= 1.30; // 手機反裝甲對 PC 載具 +30%
       }
-      const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT * platMult));
+      // 敵對玩家載具輕／重裝甲分級縮放（重甲載具受輕武器僅刮漆傷，輕型民用車受全額有效傷害）
+      const vehArmScale = bestHit.raw.pcVehicleKind
+        ? getVehicleDamageScale(bestHit.raw.pcVehicleKind, apBoost > 1 ? "autocannon" : "bullet")
+        : 1.0;
+      const pvpDmg = Math.max(1, Math.round(dmg * PVP_GUN_DMG_MULT * platMult * vehArmScale));
       if (!playedHitSound) {
         const tgtHasRiot = Boolean(bestHit.raw.riotActive && (bestHit.raw.riotHp || 0) > 0);
         const tgtHasHelmet = zone === "head" && (bestHit.raw.helmetHp || 0) > 0;
@@ -2462,6 +2564,25 @@ export function stepProjectiles(now) {
         spawnExplosion3D(state, g.lat, g.lng, gBlastAlt, 0.85);
         const fDest = damageDestructiblesInRadius3D(g.lat, g.lng, FRAG_BLAST_M * 0.8, 95, "frag", bearingDeg(g.fromLat, g.fromLng, g.lat, g.lng));
         if (fDest?.treesFelled > 0) playTone("tree_fall");
+        if (!inCustomRoom) {
+          damageMilitaryStructuresInRadius(g.lat, g.lng, FRAG_BLAST_M * 0.9, 95, "explosive", grantMilitarySabotageReward, state);
+        }
+        // 破片手榴彈波及路邊停放玩家載具與計程車
+        [
+          { type: "vehicle", obj: state.pcParkedVehicle },
+          { type: "taxi", obj: state.pcTaxi },
+        ].forEach(({ type, obj }) => {
+          if (!obj || obj.wrecked || !Number.isFinite(obj.lat) || !Number.isFinite(obj.lng)) return;
+          if (isBlastBlockedBySolidWall(g.lat, g.lng, gBlastAlt, obj.lat, obj.lng, 1.25, gIndoor, false, gFloor, 1)) return;
+          const pDmg = calcShapedBlastDamage(distMeters(g.lat, g.lng, obj.lat, obj.lng), FRAG_BLAST_M, 120, 30);
+          if (pDmg > 0) {
+            const r = damagePcParkedVehicle(state, type, pDmg, "explosive", now);
+            if (r?.destroyed && Number.isFinite(r.lat) && Number.isFinite(r.lng)) {
+              spawnExplosion3D(state, r.lat, r.lng, 1.2, 1.4);
+              state.explosions.push({ lat: r.lat, lng: r.lng, altM: 1.2, scale: 1.4, startMs: now, endMs: now + 700 });
+            }
+          }
+        });
       }
       if (!inCustomRoom) {
         const v9 = getV9SceneEntities();
@@ -2581,28 +2702,49 @@ export function stepProjectiles(now) {
     rk.prevLng = curLng;
     rk.prevAltM = curAltM;
 
-    // 飛行途中真實載具 3D 實物命中檢測（未鎖定火箭／坦克砲彈直射命中裝甲車／坦克／直升機立即引爆！）
+    // 飛行途中真實載具 3D 實物命中檢測（未鎖定火箭／坦克砲彈直射命中裝甲車／坦克／直升機／玩家停放載具立即引爆！）
     let directHitVehicle = null;
-    if (!wallDetonated && !inCustomRoom && prog >= 0.08 && prog < 0.98 && !rk.lockedVehicleId && v9Live?.vehicles?.length) {
-      for (const veh of v9Live.vehicles) {
-        if (!veh || veh.hp <= 0 || veh.crashing || veh.wrecked) continue;
-        if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) continue;
-        const vLat = veh.dispLat ?? veh.lat, vLng = veh.dispLng ?? veh.lng;
-        const vAlt = (veh.isHeli || veh.kind === "heli") ? (Number(veh.altitudeM) || 14) : 1.4;
-        const horizD = distMeters(curLat, curLng, vLat, vLng);
-        const vertD = Math.abs(curAltM - vAlt);
-        const hitR = (veh.isTank || veh.isHeli) ? 4.8 : 3.6;
-        if (horizD <= hitR && vertD <= 4.2) {
-          directHitVehicle = veh;
-          rk.lat = vLat;
-          rk.lng = vLng;
-          rk.targetAltM = vAlt;
-          break;
+    let directHitParkedType = "";
+    if (!wallDetonated && prog >= 0.08 && prog < 0.98 && !rk.lockedVehicleId) {
+      if (!inCustomRoom && v9Live?.vehicles?.length) {
+        for (const veh of v9Live.vehicles) {
+          if (!veh || veh.hp <= 0 || veh.crashing || veh.wrecked) continue;
+          if (rkIndoor && Math.round(Number(veh.floor ?? 1)) !== rkFloor) continue;
+          const vLat = veh.dispLat ?? veh.lat, vLng = veh.dispLng ?? veh.lng;
+          const vAlt = (veh.isHeli || veh.kind === "heli") ? (Number(veh.altitudeM) || 14) : 1.4;
+          const horizD = distMeters(curLat, curLng, vLat, vLng);
+          const vertD = Math.abs(curAltM - vAlt);
+          const hitR = (veh.isTank || veh.isHeli) ? 4.8 : 3.6;
+          if (horizD <= hitR && vertD <= 4.2) {
+            directHitVehicle = veh;
+            rk.lat = vLat;
+            rk.lng = vLng;
+            rk.targetAltM = vAlt;
+            break;
+          }
+        }
+      }
+      if (!directHitVehicle && state.platform === "pc") {
+        const parkedCands = [
+          { type: "vehicle", obj: state.pcParkedVehicle },
+          { type: "taxi", obj: state.pcTaxi },
+        ];
+        for (const cand of parkedCands) {
+          const pv = cand.obj;
+          if (!pv || pv.wrecked || !Number.isFinite(pv.lat) || !Number.isFinite(pv.lng)) continue;
+          const vAlt = pv.kind === "heli" ? Math.max(1.5, Number(pv.altitudeM || 0) + 1.4) : 1.35;
+          if (distMeters(curLat, curLng, pv.lat, pv.lng) <= 3.8 && Math.abs(curAltM - vAlt) <= 3.5) {
+            directHitParkedType = cand.type;
+            rk.lat = pv.lat;
+            rk.lng = pv.lng;
+            rk.targetAltM = vAlt;
+            break;
+          }
         }
       }
     }
 
-    if (!wallDetonated && !directHitVehicle && now < rk.detonateAt) continue;
+    if (!wallDetonated && !directHitVehicle && !directHitParkedType && now < rk.detonateAt) continue;
     state.flyingRockets.splice(i, 1);
 
     const isTankShell = rk.mode === "tank_shell" || rk.projectileType === "tank_shell";
@@ -2637,8 +2779,26 @@ export function stepProjectiles(now) {
       const rDest = damageDestructiblesInRadius3D(rk.lat, rk.lng, Math.max(5.5, blastR * 0.75), baseRkDmg, destType, shotHeading);
       if (rDest?.treesFelled > 0) playTone("tree_fall");
       if (!inCustomRoom) {
-        damageMilitaryStructuresInRadius(rk.lat, rk.lng, Math.max(5.5, blastR * 0.8), baseRkDmg, destType, grantMilitarySabotageReward);
+        damageMilitaryStructuresInRadius(rk.lat, rk.lng, Math.max(5.5, blastR * 0.8), baseRkDmg, destType, grantMilitarySabotageReward, state);
       }
+      // 火箭／砲彈／榴彈直射與爆風傷害路邊停放玩家載具與計程車
+      [
+        { type: "vehicle", obj: state.pcParkedVehicle },
+        { type: "taxi", obj: state.pcTaxi },
+      ].forEach(({ type, obj }) => {
+        if (!obj || obj.wrecked || !Number.isFinite(obj.lat) || !Number.isFinite(obj.lng)) return;
+        const isDirP = directHitParkedType === type;
+        if (!isDirP && isBlastBlockedBySolidWall(rk.lat, rk.lng, expAlt, obj.lat, obj.lng, 1.3, rkIndoor, false, rkFloor, 1)) return;
+        const dP = isDirP ? 0 : distMeters(rk.lat, rk.lng, obj.lat, obj.lng);
+        const dmgP = isDirP ? vehMax : calcShapedBlastDamage(dP, blastR, vehMax, 45);
+        if (dmgP > 0) {
+          const rP = damagePcParkedVehicle(state, type, dmgP, isTankShell ? "tank_shell" : (rk.isGl ? "explosive" : "rocket"), now);
+          if (rP?.destroyed && Number.isFinite(rP.lat) && Number.isFinite(rP.lng)) {
+            spawnExplosion3D(state, rP.lat, rP.lng, 1.3, 1.55);
+            state.explosions.push({ lat: rP.lat, lng: rP.lng, altM: 1.3, scale: 1.55, startMs: now, endMs: now + 760 });
+          }
+        }
+      });
     }
 
     if (!inCustomRoom) {

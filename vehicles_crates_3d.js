@@ -1051,8 +1051,22 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     }
     rig.root.visible = true;
     rig.hiddenAt = 0;
+    // 防護：強制維持所有載具車體與砲塔實體不透明（僅排除火光與旋翼殘影盤），杜絕進出建築後變透明隱形
+    if (rig.hull) {
+      rig.hull.visible = true;
+      rig.hull.traverse((obj) => {
+        if (!obj || !obj.isMesh || !obj.material) return;
+        if (obj === rig.rotorBlurDisc || obj.parent === rig.chargeGlow || obj.parent === rig.pintleFlash || obj.parent === rig.wingPodFlashL || obj.parent === rig.wingPodFlashR) return;
+        if (obj.material.transparent && obj.material.opacity < 0.99) {
+          obj.material.transparent = false;
+          obj.material.opacity = 1.0;
+          obj.material.depthWrite = true;
+        }
+      });
+    }
 
-    const floorDiff = (veh.floor || selfFloor) - selfFloor;
+    // PC 模式相機已套用 state.altitudeM 樓層高程，戶外載具嚴禁再扣減 selfFloor 否則 2F 看窗外會被埋入地底 -3.2m！
+    const floorDiff = state.platform === "pc" ? 0 : ((veh.floor || selfFloor) - selfFloor);
     const elevDiffM = hasSelfElev && Number.isFinite(veh.groundElev)
       ? (veh.groundElev - state.groundElev)
       : 0;

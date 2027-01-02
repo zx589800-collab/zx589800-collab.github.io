@@ -142,20 +142,24 @@ import {
   clearPcLastAlivePos, ensurePcOutdoorSafePos, openPcSpawnMapModal, applyPcUiPreferences,
   cyclePcVehicleWeapon, requestPcVehicleSeat, togglePcCameraMode, togglePcVehicleOptics,
   triggerPcLean, triggerPcJump, onPcVehicleDestroyed,
-  findNearbyAllyVehicle, boardAllyVehicle, leaveAllyVehicle,
+  findNearbyAllyVehicle, boardAllyVehicle, leaveAllyVehicle, canBoardOutdoorVehicle,
 } from "./pc_controls.js?v=12.0";
 import {
   enterPcBuildingInterior, exitPcBuildingInterior, stepInteriorFloor,
   getInteriorInteractHint, togglePcFlashlight, clearPcInteriors3D,
   initInteriorSync, detachBuildingSync, publishArFloorBoundsToBuilding,
 } from "./pc_interiors_3d.js?v=12.0";
-import { stepMilitaryZoneLogic, clearMilitaryZones3D } from "./military_zones.js?v=12.0";
+import {
+  stepMilitaryZoneLogic, clearMilitaryZones3D, getMilitaryLootDrops, collectMilitaryLootDrop,
+} from "./military_zones.js?v=12.0";
 import {
   initTransitSystem, openTransitModal, openTaxiDestinationMapModal,
   getNearestTrainStation, getNearestAirport,
 } from "./transit.js?v=12.0";
 import { refreshLocalWeather, resetWeatherSkyVisuals } from "./weather_sky.js?v=12.0";
-import { clearPcVirtualWorld3D, checkVehicleTreeCollision3D, forceRebuildPcWorld3D } from "./pc_world_3d.js?v=12.0";
+import {
+  clearPcVirtualWorld3D, checkVehicleTreeCollision3D, forceRebuildPcWorld3D, isLineOfSightBlockedByBuilding3D,
+} from "./pc_world_3d.js?v=12.0";
 import {
   initHudUi, getSelectedDungeonSite, setScanQuickBattleMode, adjustScanFloorValues,
   getCachedBagSummary, requestHudUpdate, isHudDirty, getLastHudDomMs,
@@ -1454,13 +1458,21 @@ function mainLoop(ts) {
     stepMilitaryZoneLogic(state, now, dt, {
       onAlertStageChange: (stage, zoneLabel) => {
         playTone("hit");
-        if (stage === 2) showToast(`已闖入【${zoneLabel}】第 2 段警戒！6 秒內未撤離將遭全面開火`, 2600);
-        else if (stage >= 3) showToast(`【${zoneLabel}】進入第 3 段全面敵對！駐軍與防空雷達已啟動`, 2800);
+        if (stage >= 3) showToast(`【軍營警戒：基地入侵中！${zoneLabel} 防空與守軍已交戰】`, 3000);
+        else if (stage === 2) showToast(`已闖入【${zoneLabel}】軍事管制區！駐軍即將開火`, 2600);
       },
-      onMilitaryAaStrike: (dmg, zoneLabel) => {
-        playTone("explosion");
-        applyPlayerDamage(dmg, `${zoneLabel} 防空飛彈`, "torso", { isExplosive: true, isPve: true, vehDmgMult: 1.8 });
+      onMilitaryGuardShot: (dmg, guardName) => {
+        applyPlayerDamage(dmg, guardName || "營區駐軍步兵", "torso", { isPve: true, isExplosive: false });
       },
+      onMilitaryAaStrike: (dmg, zoneLabel, isMissile = true) => {
+        if (isMissile) playTone("explosion");
+        applyPlayerDamage(dmg, isMissile ? `${zoneLabel} 防空飛彈` : (zoneLabel || "營區雙聯防空砲"), "torso", {
+          isExplosive: Boolean(isMissile),
+          isPve: true,
+          vehDmgMult: isMissile ? 1.8 : 1.35,
+        });
+      },
+      isLineOfSightBlocked: (aLat, aLng, aAlt, bLat, bLng, bAlt) => isLineOfSightBlockedByBuilding3D(aLat, aLng, aAlt, bLat, bLng, bAlt),
       onMilitaryReinforce: (zone) => {
         if (!state.inDungeon && Array.isArray(state.dungeonEnemies) && state.dungeonEnemies.length < 10) {
           const fresh = buildMilitaryReinforceMobs(zone.centerLat, zone.centerLng, getSelfFloor(), now);
@@ -1562,7 +1574,7 @@ function triggerPrimaryContextInteract() {
     }
   };
 
-  // V12 PC 專屬實體互動（下車、搭乘隊友載具、進出建築物與樓梯、上路邊載具、搭路邊計程車、進車站／進機場）
+  // V12 PC 專屬實體互動（下車、搭乘隊友載具、進出建築物與樓梯、拾取營區軍用補給箱、上路邊載具、搭路邊計程車、進車站／進機場）
   if (state.platform === "pc" && now >= (state.deadUntil || 0)) {
     if (state.pcPassengerDriverUid) {
       actions.push({ label: "離開隊友載具", run: () => leaveAllyVehicle(state) });
@@ -1620,6 +1632,24 @@ function triggerPrimaryContextInteract() {
           });
         }
       }
+      if (!state.pcInsideBuilding) {
+        const nearMilDrops = getMilitaryLootDrops(state.lat, state.lng, 5.5);
+        for (let di = 0; di < nearMilDrops.length; di++) {
+          const drop = nearMilDrops[di];
+          const dd = distMeters(state.lat, state.lng, drop.lat, drop.lng);
+          actions.push({
+            label: `拾取「${drop.label || "軍用彈藥箱"}」(${dd.toFixed(1)}m)`,
+            run: () => {
+              const res = collectMilitaryLootDrop(drop.id, state);
+              if (res) {
+                captureAcLedger();
+                showToast(`拾取 ${res.label}！+${res.coins} 幣、+5.56/${res.ammo556}、+7.62/${res.ammo762}${res.ammoAutocannon ? `、+機砲/${res.ammoAutocannon}` : ""}${res.rockets ? `、+火箭/${res.rockets}` : ""}`, 2600);
+                updateHudDom();
+              }
+            },
+          });
+        }
+      }
       const nearAllyVeh = findNearbyAllyVehicle(state, VEHICLE_BOARD_RANGE_M);
       if (nearAllyVeh) {
         actions.push({
@@ -1627,17 +1657,17 @@ function triggerPrimaryContextInteract() {
           run: () => boardAllyVehicle(state, nearAllyVeh.uid, 2),
         });
       }
-      if (state.pcParkedVehicle) {
+      if (state.pcParkedVehicle && !state.pcParkedVehicle.wrecked) {
         const pv = state.pcParkedVehicle;
-        const d = distMeters(state.lat, state.lng, pv.lat, pv.lng);
-        if (d <= VEHICLE_BOARD_RANGE_M) {
+        if (canBoardOutdoorVehicle(state, pv.lat, pv.lng, VEHICLE_BOARD_RANGE_M)) {
+          const d = distMeters(state.lat, state.lng, pv.lat, pv.lng);
           actions.push({ label: `上車駕駛「${pv.name || pv.kind}」(${d.toFixed(1)}m)`, run: () => startPcVehicleBoarding("vehicle") });
         }
       }
-      if (state.pcTaxi) {
+      if (state.pcTaxi && !state.pcTaxi.wrecked) {
         const tx = state.pcTaxi;
-        const d = distMeters(state.lat, state.lng, tx.lat, tx.lng);
-        if (d <= VEHICLE_BOARD_RANGE_M) {
+        if (canBoardOutdoorVehicle(state, tx.lat, tx.lng, VEHICLE_BOARD_RANGE_M)) {
+          const d = distMeters(state.lat, state.lng, tx.lat, tx.lng);
           actions.push({ label: `搭上台灣小黃計程車 (${d.toFixed(1)}m · 開啟目的地地圖)`, run: () => startPcVehicleBoarding("taxi") });
         }
       }

@@ -4,7 +4,7 @@
 // 2. install 階段採容錯非阻塞預快取（Promise.allSettled），納入全部 V12 拆分模組（含 guild.js）與 pixel_icons.js、小寫 icon-512.png
 // 3. 網路優先策略涵蓋 .js / .css / .html / .json / .png，離線回退具備導航頁備援與防呆回應避免 SW 拋錯
 // ==========================================================
-const CACHE_NAME = "ar-hunt-v12-r24";
+const CACHE_NAME = "ar-hunt-v12-r25";
 
 const CORE_PRECACHE_URLS = [
   "./",

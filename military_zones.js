@@ -9,14 +9,18 @@
 import { THREE, getScene3D, isScene3DReady, geoToWorldPos } from "./scene3d.js?v=12.0";
 import { getCachedLanduses, getCachedBuildings, getCachedRoads, getCachedBarriers, getBuildingLoadMeta } from "./buildings.js?v=12.0";
 import { distMeters, clamp } from "./utils.js?v=12.0";
+import { spawnVehicleTracer3D, spawnExplosion3D, spawnSurfaceImpactFx3D } from "./projectiles_3d.js?v=12.0";
+import { playTone, playGunshot } from "./audio.js?v=12.0";
 
 export const MILITARY_MIN_AREA_SQM = 1500;
 const ZONE_EVICT_DIST_M = 500;
+const MILITARY_AIR_TRIGGER_ALT_M = 150;
 const METERS_PER_DEG_LAT = 111320;
 const DEG2RAD = Math.PI / 180;
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 
-const zoneMeshCache = new Map(); // zoneId -> { zone, group, walls[], colliders[], guards[], commsTower, aaRadar, ... }
+const zoneMeshCache = new Map(); // zoneId -> { zone, group, walls[], colliders[], guards[], aaTurrets[], commsTower, aaRadar, ... }
+const militaryLootDrops = [];    // [{ id, lat, lng, tier, isMilitaryLoot, label, coins, ammo556, ammo762, ammoAutocannon, rockets, createdAt }]
 let militaryRootGroup = null;
 let barrierRootGroup = null;
 let barrierBuildSig = "";
@@ -331,7 +335,7 @@ function findGateOnPerimeter(zone, roads) {
   return best;
 }
 
-// 本地低面數巡邏士兵 3D 模型（物件群組輕量複用、離場統一 .dispose()）
+// 本地實戰駐軍步兵 3D 模型（含槍口火光與倒地動畫樞軸，物件群組輕量複用、離場統一 .dispose()）
 function createPatrolGuardMesh() {
   const g = new THREE.Group();
   const camoMat = new THREE.MeshLambertMaterial({ color: 0x3f4f32, side: THREE.DoubleSide });
@@ -339,6 +343,7 @@ function createPatrolGuardMesh() {
   const skinMat = new THREE.MeshLambertMaterial({ color: 0xd9a780, side: THREE.DoubleSide });
   const helmMat = new THREE.MeshLambertMaterial({ color: 0x2f3b28, side: THREE.DoubleSide });
   const gunMat = new THREE.MeshLambertMaterial({ color: 0x1e293b, side: THREE.DoubleSide });
+  const flashMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide });
 
   const leftLeg = new THREE.Mesh(UNIT_BOX, camoMat);
   leftLeg.scale.set(0.18, 0.72, 0.20);
@@ -356,12 +361,64 @@ function createPatrolGuardMesh() {
   helm.scale.set(0.30, 0.16, 0.30);
   helm.position.set(0, 1.62, 0);
   const rifle = new THREE.Mesh(UNIT_BOX, gunMat);
-  rifle.scale.set(0.08, 0.10, 0.85);
-  rifle.position.set(0.24, 1.05, 0.32);
+  rifle.scale.set(0.08, 0.10, 0.88);
+  rifle.position.set(0.24, 1.08, 0.34);
+  const muzzleFlash = new THREE.Mesh(UNIT_BOX, flashMat);
+  muzzleFlash.scale.set(0.26, 0.26, 0.42);
+  muzzleFlash.position.set(0.24, 1.08, 0.86);
+  muzzleFlash.visible = false;
 
-  g.add(leftLeg, rightLeg, torso, head, helm, rifle);
-  g.userData = { leftLeg, rightLeg };
+  g.add(leftLeg, rightLeg, torso, head, helm, rifle, muzzleFlash);
+  g.userData = { leftLeg, rightLeg, torso, rifle, muzzleFlash };
   return g;
+}
+
+// 營區可摧毀雙聯防空機砲陣地（可追蹤低空直升機與地面入侵者、射出真實 3D 曳光彈並可被重火力摧毀）
+function createAaTurretMesh() {
+  const root = new THREE.Group();
+  const baseMat = new THREE.MeshLambertMaterial({ color: 0x3b4437, side: THREE.DoubleSide });
+  const gunMetalMat = new THREE.MeshLambertMaterial({ color: 0x1e293b, side: THREE.DoubleSide });
+  const sandbagMat = new THREE.MeshLambertMaterial({ color: 0x8c7b5c, side: THREE.DoubleSide });
+  const flashMat = new THREE.MeshBasicMaterial({ color: 0xfb923c, side: THREE.DoubleSide });
+
+  // 沙包陣地基座
+  const ring = new THREE.Mesh(UNIT_BOX, sandbagMat);
+  ring.scale.set(3.2, 0.72, 3.2);
+  ring.position.set(0, 0.32, 0);
+  root.add(ring);
+
+  const pedestal = new THREE.Mesh(UNIT_BOX, baseMat);
+  pedestal.scale.set(1.45, 0.95, 1.45);
+  pedestal.position.set(0, 0.95, 0);
+  root.add(pedestal);
+
+  const turretYawGroup = new THREE.Group();
+  turretYawGroup.position.set(0, 1.55, 0);
+  root.add(turretYawGroup);
+
+  const housing = new THREE.Mesh(UNIT_BOX, baseMat);
+  housing.scale.set(1.35, 0.82, 1.55);
+  housing.position.set(0, 0.25, 0);
+  turretYawGroup.add(housing);
+
+  const barrelGroup = new THREE.Group();
+  barrelGroup.position.set(0, 0.38, 0.35);
+  turretYawGroup.add(barrelGroup);
+
+  const barrelL = new THREE.Mesh(UNIT_BOX, gunMetalMat);
+  barrelL.scale.set(0.14, 0.14, 2.65);
+  barrelL.position.set(-0.24, 0, 1.25);
+  const barrelR = new THREE.Mesh(UNIT_BOX, gunMetalMat);
+  barrelR.scale.set(0.14, 0.14, 2.65);
+  barrelR.position.set(0.24, 0, 1.25);
+  const flashMesh = new THREE.Mesh(UNIT_BOX, flashMat);
+  flashMesh.scale.set(0.78, 0.42, 0.82);
+  flashMesh.position.set(0, 0, 2.75);
+  flashMesh.visible = false;
+
+  barrelGroup.add(barrelL, barrelR, flashMesh);
+  root.userData = { turretYawGroup, barrelGroup, flashMesh, housing, barrelL, barrelR };
+  return root;
 }
 
 function findSafeInteriorPoint(zone, candLat, candLng, buildings) {
@@ -619,7 +676,7 @@ function buildMilitaryZone3D(zone, playerLat, playerLng) {
   radarGroup.add(radarBase, radarDishMesh);
   group.add(radarGroup);
 
-  // 5) 本地巡邏士兵 NPC（1 名大門衛哨 ＋ 3~4 名營區內巡邏兵，避開建築內部，0 Firestore 讀寫）
+  // 5) 本地實戰駐軍步兵（1 名大門衛哨 ＋ 3~4 名營區內巡邏／交戰士兵，具獨立血量、護甲、掩體位、開火與死亡掉箱，0 Firestore 讀寫）
   const guards = [];
   const cosLat = Math.max(0.2, Math.cos(zone.centerLat * DEG2RAD));
   const localToLatLng = (lx, lz) => ({
@@ -627,7 +684,7 @@ function buildMilitaryZone3D(zone, playerLat, playerLng) {
     lng: zone.centerLng + lx / (METERS_PER_DEG_LAT * cosLat),
   });
 
-  // 5a) 大門衛哨兵（駐守衛哨亭前）
+  // 5a) 大門衛哨兵（駐守衛哨亭前，遇襲退至衛哨亭側掩蔽反擊）
   const sentryLocX = gPos.x + perpX * inSign * 2.4;
   const sentryLocZ = gPos.z + perpZ * inSign * 2.4;
   const sentryGeo = findSafeInteriorPoint(zone, localToLatLng(sentryLocX, sentryLocZ).lat, localToLatLng(sentryLocX, sentryLocZ).lng, buildings);
@@ -637,16 +694,38 @@ function buildMilitaryZone3D(zone, playerLat, playerLng) {
   sentryMesh.rotation.y = Math.atan2(-perpX * inSign, -perpZ * inSign);
   group.add(sentryMesh);
   guards.push({
+    id: `${zone.id}_guard_0`,
+    zoneId: zone.id,
+    name: "營區大門衛哨",
+    kind: "mil_guard",
+    isMilitaryGuard: true,
+    isAaTurret: false,
     mesh: sentryMesh,
     isSentry: true,
     waypoints: [sentryXZ],
     wpIdx: 0,
     x: sentryXZ.x,
     z: sentryXZ.z,
+    coverX: ghOffsetX - perpX * inSign * 1.4,
+    coverZ: ghOffsetZ - perpZ * inSign * 1.4,
+    lat: sentryGeo.lat,
+    lng: sentryGeo.lng,
+    altitudeM: 0,
+    hp: 130,
+    maxHp: 130,
+    armor: 45,
+    maxArmor: 45,
+    state: "patrol",
     phase: 0,
+    nextShotAt: 0,
+    flashUntil: 0,
+    lastAttackAt: 0,
+    deadAt: 0,
+    deadFallT: 0,
+    removed: false,
   });
 
-  // 5b) 營區內動線巡邏兵（從多邊形頂點向營區中心內縮 32% 建立巡邏迴圈，每個路徑點避開建築內部）
+  // 5b) 營區內動線巡邏／實戰步兵（從多邊形頂點向營區中心內縮 32% 建立巡邏迴圈，每個路徑點避開建築內部）
   const patrolRing = [];
   const pStep = Math.max(1, Math.floor(zone.polygon.length / 8));
   for (let i = 0; i < zone.polygon.length; i += pStep) {
@@ -662,20 +741,79 @@ function buildMilitaryZone3D(zone, playerLat, playerLng) {
     for (let gIdx = 0; gIdx < numPatrols; gIdx++) {
       const startIdx = Math.floor((gIdx / numPatrols) * patrolRing.length);
       const startPt = patrolRing[startIdx];
+      const coverPt = patrolRing[(startIdx + 1) % patrolRing.length] || startPt;
+      const startGeo = localToLatLng(startPt.x, startPt.z);
       const m = createPatrolGuardMesh();
       m.position.set(startPt.x, 0, startPt.z);
       group.add(m);
       guards.push({
+        id: `${zone.id}_guard_${gIdx + 1}`,
+        zoneId: zone.id,
+        name: `營區駐軍步兵 #${gIdx + 1}`,
+        kind: "mil_guard",
+        isMilitaryGuard: true,
+        isAaTurret: false,
         mesh: m,
         isSentry: false,
         waypoints: patrolRing,
         wpIdx: (startIdx + 1) % patrolRing.length,
         x: startPt.x,
         z: startPt.z,
+        coverX: coverPt.x,
+        coverZ: coverPt.z,
+        lat: startGeo.lat,
+        lng: startGeo.lng,
+        altitudeM: 0,
+        hp: 130,
+        maxHp: 130,
+        armor: 45,
+        maxArmor: 45,
+        state: "patrol",
         phase: gIdx * 1.7,
+        nextShotAt: 0,
+        flashUntil: 0,
+        lastAttackAt: 0,
+        deadAt: 0,
+        deadFallT: 0,
+        removed: false,
       });
     }
   }
+
+  // 6) 可摧毀雙聯防空機砲陣地（1~2 座，負責追蹤低空直升機 <= 150m 與地面入侵者並射擊實體 3D 曳光彈）
+  const aaTurrets = [];
+  const aaCandOffsets = zone.areaSqM >= 4500
+    ? [[0.00010, 0.00014], [-0.00012, -0.00012]]
+    : [[0.00009, 0.00011]];
+  aaCandOffsets.forEach(([dLat, dLng], aIdx) => {
+    const pt = findSafeInteriorPoint(zone, zone.centerLat + dLat, zone.centerLng + dLng, buildings);
+    const axz = toLocalXZ(pt.lat, pt.lng);
+    const tMesh = createAaTurretMesh();
+    tMesh.position.set(axz.x, 0, axz.z);
+    group.add(tMesh);
+    aaTurrets.push({
+      id: `${zone.id}_aagun_${aIdx}`,
+      zoneId: zone.id,
+      name: `營區雙聯防空砲 #${aIdx + 1}`,
+      kind: "mil_aa_turret",
+      isMilitaryGuard: false,
+      isAaTurret: true,
+      mesh: tMesh,
+      x: axz.x,
+      z: axz.z,
+      lat: pt.lat,
+      lng: pt.lng,
+      altitudeM: 0.6,
+      hp: 360,
+      maxHp: 360,
+      armor: 140,
+      maxArmor: 140,
+      destroyed: false,
+      nextBurstAt: 0,
+      flashUntil: 0,
+      lastAttackAt: 0,
+    });
+  });
 
   const rootPos = geoToWorldPos(playerLat, playerLng, zone.centerLat, zone.centerLng, 0, 0);
   group.position.set(rootPos.x, rootPos.y, rootPos.z);
@@ -686,6 +824,8 @@ function buildMilitaryZone3D(zone, playerLat, playerLng) {
     walls,
     colliders,
     guards,
+    aaTurrets,
+    localToLatLng,
     gatePt: { lat: gateInfo.lat, lng: gateInfo.lng },
     gatePivot,
     gateOpenT: 0,
@@ -709,6 +849,8 @@ function buildMilitaryZone3D(zone, playerLat, playerLng) {
       dishMesh: radarDishMesh,
     },
     alertStage: 0,
+    alertActive: false,
+    alertUntil: 0,
     enteredAt: 0,
     lastAaAttackAt: 0,
     lastReinforceAt: 0,
@@ -965,11 +1107,63 @@ export function syncMilitaryZones3D(state, now = Date.now(), dt = 0.016) {
       rec.gatePivot.rotation.x = rec.gateOpenT * (Math.PI * 0.44);
     }
 
-    // 驅動本地巡邏士兵沿安全動線循環巡邏（0 Firestore 讀寫）
+    // 驅動本地實戰駐軍步兵（巡邏／掩體交戰／倒地動畫，0 Firestore 讀寫）
+    const pLocal = geoToWorldPos(z.centerLat, z.centerLng, state.lat, state.lng, 0, 0);
+    const pAltM = Math.max(0, Number(state.altitudeM || 0));
+    const zoneHostile = Boolean(rec.alertActive || rec.alertStage >= 3 || now < (rec.alertUntil || 0));
+
     if (Array.isArray(rec.guards)) {
       for (let gi = 0; gi < rec.guards.length; gi++) {
         const gd = rec.guards[gi];
-        if (!gd || !gd.mesh) continue;
+        if (!gd || !gd.mesh || gd.removed) continue;
+
+        if (gd.mesh.userData?.muzzleFlash) {
+          gd.mesh.userData.muzzleFlash.visible = Boolean(gd.hp > 0 && now < (gd.flashUntil || 0));
+        }
+
+        if (gd.hp <= 0 || gd.state === "dead") {
+          gd.state = "dead";
+          gd.deadFallT = Math.min(1, (gd.deadFallT || 0) + safeDt * 3.8);
+          gd.mesh.rotation.x = -gd.deadFallT * (Math.PI * 0.48);
+          gd.mesh.position.set(gd.x, 0.22 * gd.deadFallT, gd.z);
+          if (gd.deadAt && (now - gd.deadAt) > 8000) {
+            gd.mesh.visible = false;
+            gd.removed = true;
+          }
+          continue;
+        }
+
+        if (zoneHostile && !state.shieldOn && now >= (state.deadUntil || 0)) {
+          gd.state = "combat";
+          // 移往掩體點並面向入侵玩家
+          const cdx = (gd.coverX ?? gd.x) - gd.x;
+          const cdz = (gd.coverZ ?? gd.z) - gd.z;
+          const cDist = Math.hypot(cdx, cdz);
+          if (cDist > 0.65) {
+            const cStep = Math.min(cDist, 2.85 * safeDt);
+            gd.x += (cdx / cDist) * cStep;
+            gd.z += (cdz / cDist) * cStep;
+            gd.phase += safeDt * 8.2;
+            const swing = Math.sin(gd.phase) * 0.48;
+            if (gd.mesh.userData?.leftLeg) gd.mesh.userData.leftLeg.rotation.x = swing;
+            if (gd.mesh.userData?.rightLeg) gd.mesh.userData.rightLeg.rotation.x = -swing;
+          } else {
+            if (gd.mesh.userData?.leftLeg) gd.mesh.userData.leftLeg.rotation.x = 0.25;
+            if (gd.mesh.userData?.rightLeg) gd.mesh.userData.rightLeg.rotation.x = -0.25;
+          }
+          const toPx = pLocal.x - gd.x;
+          const toPz = pLocal.z - gd.z;
+          gd.mesh.position.set(gd.x, cDist <= 0.65 ? -0.14 : 0, gd.z);
+          gd.mesh.rotation.y = Math.atan2(toPx, toPz);
+          if (typeof rec.localToLatLng === "function") {
+            const ll = rec.localToLatLng(gd.x, gd.z);
+            gd.lat = ll.lat;
+            gd.lng = ll.lng;
+          }
+          continue;
+        }
+
+        gd.state = "patrol";
         if (gd.isSentry || !Array.isArray(gd.waypoints) || gd.waypoints.length < 2) {
           gd.phase += safeDt * 0.8;
           gd.mesh.rotation.y += Math.sin(gd.phase) * safeDt * 0.12;
@@ -992,15 +1186,64 @@ export function syncMilitaryZones3D(state, now = Date.now(), dt = 0.016) {
           const swing = Math.sin(gd.phase) * 0.42;
           if (gd.mesh.userData?.leftLeg) gd.mesh.userData.leftLeg.rotation.x = swing;
           if (gd.mesh.userData?.rightLeg) gd.mesh.userData.rightLeg.rotation.x = -swing;
+          if (typeof rec.localToLatLng === "function") {
+            const ll = rec.localToLatLng(gd.x, gd.z);
+            gd.lat = ll.lat;
+            gd.lng = ll.lng;
+          }
+        }
+      }
+    }
+
+    // 驅動雙聯防空機砲陣地追蹤入侵直升機與地面目標
+    if (Array.isArray(rec.aaTurrets)) {
+      for (let ai = 0; ai < rec.aaTurrets.length; ai++) {
+        const aa = rec.aaTurrets[ai];
+        if (!aa || !aa.mesh) continue;
+        const ud = aa.mesh.userData || {};
+        if (ud.flashMesh) ud.flashMesh.visible = Boolean(!aa.destroyed && now < (aa.flashUntil || 0));
+        if (aa.destroyed || aa.hp <= 0) {
+          if (ud.barrelGroup) ud.barrelGroup.rotation.x = -0.35;
+          continue;
+        }
+        if (zoneHostile && !state.shieldOn && now >= (state.deadUntil || 0)) {
+          const toPx = pLocal.x - aa.x;
+          const toPz = pLocal.z - aa.z;
+          const horiz = Math.max(1, Math.hypot(toPx, toPz));
+          const targetYaw = Math.atan2(toPx, toPz);
+          const targetPitch = -clamp(Math.atan2((pAltM + 1.4) - 1.9, horiz), -0.18, 1.15);
+          if (ud.turretYawGroup) {
+            const curY = ud.turretYawGroup.rotation.y || 0;
+            const diffY = ((targetYaw - curY + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+            ud.turretYawGroup.rotation.y = curY + diffY * clamp(safeDt * 4.5, 0, 1);
+          }
+          if (ud.barrelGroup) {
+            const curP = ud.barrelGroup.rotation.x || 0;
+            ud.barrelGroup.rotation.x = curP + (targetPitch - curP) * clamp(safeDt * 5.0, 0, 1);
+          }
+        } else if (ud.turretYawGroup) {
+          ud.turretYawGroup.rotation.y += safeDt * 0.45;
+          if (ud.barrelGroup) ud.barrelGroup.rotation.x = -0.32;
         }
       }
     }
   });
+
+  // 清除過期軍用戰利品箱（逾 180 秒自動釋放）
+  for (let i = militaryLootDrops.length - 1; i >= 0; i--) {
+    if ((now - (militaryLootDrops[i]?.createdAt || 0)) > 180000) {
+      militaryLootDrops.splice(i, 1);
+    }
+  }
 }
 
 export function getActiveMilitaryZoneInfo(state) {
   if (!state || !Number.isFinite(state.lat) || !Number.isFinite(state.lng)) return null;
   const zones = collectActiveMilitaryZones(state.lat, state.lng);
+  const altM = Math.max(0, Number(state.altitudeM || 0));
+  const isAirborne = Boolean(state.pcVehicleKind === "heli" || altM >= 6);
+  const cosLat = Math.max(0.2, Math.cos(state.lat * DEG2RAD));
+
   for (let i = 0; i < zones.length; i++) {
     const z = zones[i];
     const inCivilTerminal = Array.isArray(z.nearTerminals) && z.nearTerminals.some(
@@ -1012,17 +1255,21 @@ export function getActiveMilitaryZoneInfo(state) {
         subZone: "civil_terminal",
         label: "民航航廈安全區",
         inside: true,
+        airIntrusion: false,
         hostileAllowed: false,
       };
     }
     const inside = pointInPolygon(state.lat, state.lng, z.polygon);
-    const edgeDist = distMeters(state.lat, state.lng, z.centerLat, z.centerLng);
-    if (inside || edgeDist < 36) {
+    const ringDist = distPointToRingMeters(state.lat, state.lng, z.polygon, cosLat);
+    const airIntrusion = Boolean(isAirborne && altM <= MILITARY_AIR_TRIGGER_ALT_M && (inside || ringDist <= 42));
+    const groundIntrusion = Boolean(!isAirborne && (inside || ringDist <= 4));
+    if (inside || airIntrusion || ringDist < 36) {
       return {
         zone: z,
         subZone: z.subZone,
         label: z.subZone === "shared_runway" ? "共用跑道管制區" : (z.name || "軍事禁區"),
-        inside,
+        inside: inside || groundIntrusion || airIntrusion,
+        airIntrusion,
         hostileAllowed: true,
       };
     }
@@ -1036,88 +1283,339 @@ export function stepMilitaryZoneLogic(state, now = Date.now(), dt = 0.016, callb
       state.militaryAlertStage = 0;
       state.militaryZoneName = "";
       state.militaryZoneKind = "";
+      state.militaryAlertBanner = "";
     }
     return;
   }
 
   const info = getActiveMilitaryZoneInfo(state);
-  if (!info || !info.hostileAllowed) {
-    state.militaryAlertStage = 0;
-    state.militaryZoneName = info ? info.label : "";
-    state.militaryZoneKind = info ? info.subZone : "";
-    return;
-  }
+  let activeAlertZoneRec = null;
 
-  state.militaryZoneName = info.label;
-  state.militaryZoneKind = info.subZone;
+  // 若先前遭開火激怒且尚未超過警戒時間，即使退到圍牆外 160m 內仍持續交戰
+  zoneMeshCache.forEach((rec) => {
+    if (!rec) return;
+    const dCenter = distMeters(state.lat, state.lng, rec.zone.centerLat, rec.zone.centerLng);
+    const altM = Math.max(0, Number(state.altitudeM || 0));
+    if (rec.alertActive && (dCenter > 260 || altM > MILITARY_AIR_TRIGGER_ALT_M + 15) && now > (rec.alertUntil || 0)) {
+      rec.alertActive = false;
+      rec.alertStage = 0;
+    }
+    if (rec.alertActive && dCenter <= 240 && altM <= MILITARY_AIR_TRIGGER_ALT_M + 10) {
+      activeAlertZoneRec = rec;
+    }
+  });
+
+  if (!info || !info.hostileAllowed) {
+    if (!activeAlertZoneRec) {
+      state.militaryAlertStage = 0;
+      state.militaryZoneName = info ? info.label : "";
+      state.militaryZoneKind = info ? info.subZone : "";
+      state.militaryAlertBanner = "";
+      return;
+    }
+  } else {
+    state.militaryZoneName = info.label;
+    state.militaryZoneKind = info.subZone;
+  }
 
   if (state.shieldOn) {
-    state.militaryAlertStage = 1;
+    state.militaryAlertStage = info ? 1 : 0;
+    state.militaryAlertBanner = "";
     return;
   }
 
-  let rec = zoneMeshCache.get(info.zone.id);
+  const targetZone = info?.zone || activeAlertZoneRec?.zone;
+  if (!targetZone) return;
+
+  let rec = zoneMeshCache.get(targetZone.id);
   if (!rec) {
     rec = {
-      zone: info.zone,
+      zone: targetZone,
       group: null,
       walls: [],
       colliders: [],
       guards: [],
-      commsTower: { hp: 420, maxHp: 420, destroyed: false, lat: info.zone.centerLat, lng: info.zone.centerLng },
-      aaRadar: { hp: 380, maxHp: 380, destroyed: false, lat: info.zone.centerLat, lng: info.zone.centerLng },
+      aaTurrets: [],
+      commsTower: { hp: 420, maxHp: 420, destroyed: false, lat: targetZone.centerLat, lng: targetZone.centerLng },
+      aaRadar: { hp: 380, maxHp: 380, destroyed: false, lat: targetZone.centerLat, lng: targetZone.centerLng },
       alertStage: 0,
+      alertActive: false,
+      alertUntil: 0,
       enteredAt: 0,
       lastAaAttackAt: 0,
       lastReinforceAt: 0,
       lastSeenAt: now,
     };
-    zoneMeshCache.set(info.zone.id, rec);
+    zoneMeshCache.set(targetZone.id, rec);
   }
 
-  if (!info.inside) {
+  const insideNow = Boolean(info?.inside || info?.airIntrusion);
+  if (!insideNow && !rec.alertActive && now >= (rec.alertUntil || 0)) {
     rec.alertStage = 1;
     rec.enteredAt = 0;
     state.militaryAlertStage = 1;
+    state.militaryAlertBanner = "";
     return;
   }
 
+  // 一旦陸地闖入營區、低空(<=150m)入侵領空、或對營區開火，立即進入實戰交火警戒並顯示醒目橫幅！
   if (!rec.enteredAt) rec.enteredAt = now;
-  const elapsedMs = now - rec.enteredAt;
-  const firedRecently = (now - (state.lastFireAt || 0)) < 15000;
-  const stage = (firedRecently || elapsedMs >= 6000) ? 3 : 2;
+  rec.alertActive = true;
+  rec.alertUntil = Math.max(rec.alertUntil || 0, now + 12000);
+  const stage = 3;
   if (stage > rec.alertStage && typeof callbacks.onAlertStageChange === "function") {
-    callbacks.onAlertStageChange(stage, info.label);
+    callbacks.onAlertStageChange(stage, info?.label || targetZone.name || "軍事禁區");
   }
   rec.alertStage = stage;
   state.militaryAlertStage = stage;
+  state.militaryAlertBanner = "【軍營警戒：基地入侵中！敵方防空與守軍已交戰】";
 
-  if (stage >= 3 && rec.aaRadar && !rec.aaRadar.destroyed && state.pcVehicleKind === "heli" && (state.altitudeM || 0) >= 6) {
-    state.militaryAaLockUntil = now + 2200;
-    state.aaLockWarnUntil = now + 2200;
-    state.aaLockSource = "營區防空雷達";
-    if (now - (rec.lastAaAttackAt || 0) >= 4200) {
-      rec.lastAaAttackAt = now;
-      if (typeof callbacks.onMilitaryAaStrike === "function") {
-        callbacks.onMilitaryAaStrike(32, info.label);
+  if (state.manualRevivePending || now < (state.deadUntil || 0)) return;
+
+  const playerAltM = Math.max(0, Number(state.altitudeM || 0));
+  const playerTargetAlt = playerAltM + (state.pcVehicleKind ? 1.85 : (state.isCrouching ? 0.95 : 1.35));
+  const checkLosBlocked = (fromLat, fromLng, fromAlt) => {
+    if (typeof callbacks.isLineOfSightBlocked === "function") {
+      if (callbacks.isLineOfSightBlocked(fromLat, fromLng, fromAlt, state.lat, state.lng, playerTargetAlt)) return true;
+    }
+    if (raycastWallHit(fromLat, fromLng, fromAlt, state.lat, state.lng, playerTargetAlt)) return true;
+    return false;
+  };
+
+  // 1) 駐軍步兵實戰射擊（具真實 3D 彈道曳光、槍口火光、槍聲與傷害）
+  if (Array.isArray(rec.guards)) {
+    for (let gi = 0; gi < rec.guards.length; gi++) {
+      const gd = rec.guards[gi];
+      if (!gd || gd.hp <= 0 || gd.state === "dead") continue;
+      if (!Number.isFinite(gd.lat) || !Number.isFinite(gd.lng)) continue;
+      const dist = distMeters(gd.lat, gd.lng, state.lat, state.lng);
+      if (dist > 115 || playerAltM > 42) continue;
+      if (now < (gd.nextShotAt || 0)) continue;
+      if (checkLosBlocked(gd.lat, gd.lng, 1.45)) {
+        gd.nextShotAt = now + 450;
+        continue;
+      }
+      gd.nextShotAt = now + 950 + Math.round(Math.random() * 550);
+      gd.flashUntil = now + 110;
+      gd.lastAttackAt = now;
+      if (state.platform === "pc") {
+        spawnVehicleTracer3D(state, gd.lat, gd.lng, 1.42, state.lat, state.lng, playerTargetAlt, 0xfef08a, 240);
+      }
+      playGunshot("rifle", { silenced: false });
+      const hitChance = clamp(0.62 - Math.max(0, dist - 20) * 0.0045 - (state.moveState === "run" ? 0.14 : 0), 0.24, 0.72);
+      if (Math.random() <= hitChance && typeof callbacks.onMilitaryGuardShot === "function") {
+        callbacks.onMilitaryGuardShot(11 + Math.round(Math.random() * 4), gd.name || "營區駐軍步兵");
       }
     }
   }
 
-  if (stage >= 3 && rec.commsTower && !rec.commsTower.destroyed && (now - (rec.lastReinforceAt || 0) >= 28000)) {
+  // 2) 可摧毀雙聯防空機砲陣地實戰開火（優先壓制 <= 150m 空中直升機，並對地面入侵載具／步兵掃射）
+  let anyAaActive = false;
+  if (Array.isArray(rec.aaTurrets)) {
+    for (let ai = 0; ai < rec.aaTurrets.length; ai++) {
+      const aa = rec.aaTurrets[ai];
+      if (!aa || aa.destroyed || aa.hp <= 0) continue;
+      anyAaActive = true;
+      const dist = distMeters(aa.lat, aa.lng, state.lat, state.lng);
+      const isHeliTarget = state.pcVehicleKind === "heli" && playerAltM >= 4 && playerAltM <= MILITARY_AIR_TRIGGER_ALT_M + 5;
+      const maxRange = isHeliTarget ? 250 : 145;
+      if (dist > maxRange) continue;
+      if (isHeliTarget) {
+        state.militaryAaLockUntil = now + 1800;
+        state.aaLockWarnUntil = now + 1800;
+        state.aaLockSource = aa.name || "營區雙聯防空砲";
+      }
+      if (now < (aa.nextBurstAt || 0)) continue;
+      if (!isHeliTarget && checkLosBlocked(aa.lat, aa.lng, 2.1)) {
+        aa.nextBurstAt = now + 500;
+        continue;
+      }
+      aa.nextBurstAt = now + (isHeliTarget ? 680 : 1150);
+      aa.flashUntil = now + 120;
+      aa.lastAttackAt = now;
+      if (state.platform === "pc") {
+        spawnVehicleTracer3D(state, aa.lat, aa.lng, 2.15, state.lat, state.lng, playerTargetAlt, 0xfb923c, 340);
+      }
+      playGunshot("dmr", { silenced: false });
+      const aaHitChance = isHeliTarget ? clamp(0.68 - dist * 0.0014, 0.34, 0.72) : clamp(0.55 - dist * 0.002, 0.25, 0.60);
+      if (Math.random() <= aaHitChance && typeof callbacks.onMilitaryAaStrike === "function") {
+        callbacks.onMilitaryAaStrike(isHeliTarget ? 22 : 16, aa.name || "營區防空機砲", false);
+      }
+    }
+  }
+
+  // 3) 防空雷達飛彈鎖定（當雷達尚未摧毀且直升機入侵領空）
+  if (rec.aaRadar && !rec.aaRadar.destroyed && state.pcVehicleKind === "heli" && playerAltM >= 6 && playerAltM <= MILITARY_AIR_TRIGGER_ALT_M + 5) {
+    state.militaryAaLockUntil = now + 2200;
+    state.aaLockWarnUntil = now + 2200;
+    state.aaLockSource = anyAaActive ? "營區防空砲與雷達" : "營區防空雷達";
+    if (now - (rec.lastAaAttackAt || 0) >= 4200) {
+      rec.lastAaAttackAt = now;
+      if (typeof callbacks.onMilitaryAaStrike === "function") {
+        callbacks.onMilitaryAaStrike(32, info?.label || targetZone.name || "軍事禁區", true);
+      }
+    }
+  }
+
+  if (rec.commsTower && !rec.commsTower.destroyed && (now - (rec.lastReinforceAt || 0) >= 28000)) {
     rec.lastReinforceAt = now;
     if (typeof callbacks.onMilitaryReinforce === "function") {
-      callbacks.onMilitaryReinforce(info.zone);
+      callbacks.onMilitaryReinforce(targetZone);
     }
   }
 }
 
-// 爆破／重火力破壞軍事區圍牆、通訊塔、防空雷達（發放非積分戰術獎勵：金幣、零件、機砲/火箭彈藥）
-export function damageMilitaryStructuresInRadius(lat, lng, radiusM, dmg, weaponType = "bullet", onReward = null) {
+function spawnMilitaryLootDrop(lat, lng, isHeavy = false, now = Date.now()) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  militaryLootDrops.push({
+    id: `mil_drop_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    lat,
+    lng,
+    tier: isHeavy ? 5 : 4,
+    isMilitaryLoot: true,
+    label: isHeavy ? "軍用重裝防空物資箱" : "駐軍戰術彈藥箱",
+    coins: isHeavy ? 160 : 65,
+    ammo556: isHeavy ? 60 : 45,
+    ammo762: isHeavy ? 45 : 30,
+    ammoAutocannon: isHeavy ? 24 : 10,
+    rockets: isHeavy ? 2 : 0,
+    createdAt: now,
+  });
+  if (militaryLootDrops.length > 18) militaryLootDrops.shift();
+}
+
+// 取得所有可瞄準／可擊殺之營區活體駐軍與未摧毀防空機砲陣地（供 renderer.js 投影與射擊判定）
+export function getMilitaryCombatTargets() {
+  const out = [];
+  zoneMeshCache.forEach((rec) => {
+    if (!rec) return;
+    if (Array.isArray(rec.guards)) {
+      for (let i = 0; i < rec.guards.length; i++) {
+        const gd = rec.guards[i];
+        if (!gd || gd.hp <= 0 || gd.state === "dead") continue;
+        if (!Number.isFinite(gd.lat) || !Number.isFinite(gd.lng)) continue;
+        out.push(gd);
+      }
+    }
+    if (Array.isArray(rec.aaTurrets)) {
+      for (let i = 0; i < rec.aaTurrets.length; i++) {
+        const aa = rec.aaTurrets[i];
+        if (!aa || aa.destroyed || aa.hp <= 0) continue;
+        if (!Number.isFinite(aa.lat) || !Number.isFinite(aa.lng)) continue;
+        out.push(aa);
+      }
+    }
+  });
+  return out;
+}
+
+// 對單一營區駐軍或防空機砲造成傷害（自動喚醒全營警戒反擊，擊殺／摧毀即掉落軍用補給箱，0 Firestore 讀寫）
+export function damageMilitaryEntity(entityId, rawDmg, dmgClass = "bullet", state = null, now = Date.now(), onReward = null) {
+  if (!entityId || !Number.isFinite(rawDmg) || rawDmg <= 0) return { hit: false, dmg: 0, killed: false };
+  const isHeavy = dmgClass === "rocket" || dmgClass === "tank_shell" || dmgClass === "explosive" || dmgClass === "fpv_drone" || dmgClass === "autocannon";
+
+  for (const [, rec] of zoneMeshCache.entries()) {
+    // 1) 檢查駐軍步兵
+    if (Array.isArray(rec.guards)) {
+      const gd = rec.guards.find((g) => g && g.id === entityId && g.hp > 0 && g.state !== "dead");
+      if (gd) {
+        rec.alertActive = true;
+        rec.alertStage = 3;
+        rec.alertUntil = Math.max(rec.alertUntil || 0, now + 45000);
+        if (state) state.militaryAlertBanner = "【軍營警戒：基地入侵中！敵方防空與守軍已交戰】";
+
+        let rem = Math.max(1, Math.round(rawDmg));
+        if ((gd.armor || 0) > 0) {
+          const absA = Math.min(gd.armor, Math.round(rem * 0.65));
+          gd.armor -= absA;
+          rem = Math.max(1, rem - absA);
+        }
+        gd.hp = Math.max(0, gd.hp - rem);
+        if (state?.platform === "pc") {
+          spawnSurfaceImpactFx3D(state, gd.lat, gd.lng, 1.2, "concrete");
+        }
+        let killed = false;
+        if (gd.hp <= 0) {
+          killed = true;
+          gd.state = "dead";
+          gd.deadAt = now;
+          spawnMilitaryLootDrop(gd.lat, gd.lng, false, now);
+          if (typeof onReward === "function") {
+            onReward({ kind: "mil_guard", label: `擊斃 ${gd.name}（已掉落軍用彈藥箱）`, coins: 55, partsT3: 0, ammoAutocannon: 0, rockets: 0 });
+          }
+        }
+        return { hit: true, dmg: rem, killed, isAaTurret: false, name: gd.name, hp: gd.hp, maxHp: gd.maxHp };
+      }
+    }
+
+    // 2) 檢查雙聯防空機砲陣地
+    if (Array.isArray(rec.aaTurrets)) {
+      const aa = rec.aaTurrets.find((a) => a && a.id === entityId && !a.destroyed && a.hp > 0);
+      if (aa) {
+        rec.alertActive = true;
+        rec.alertStage = 3;
+        rec.alertUntil = Math.max(rec.alertUntil || 0, now + 45000);
+        if (state) state.militaryAlertBanner = "【軍營警戒：基地入侵中！敵方防空與守軍已交戰】";
+
+        const scale = isHeavy ? 1.25 : 0.22;
+        let rem = Math.max(1, Math.round(rawDmg * scale));
+        if ((aa.armor || 0) > 0) {
+          const absA = Math.min(aa.armor, Math.round(rem * 0.72));
+          aa.armor -= absA;
+          rem = Math.max(1, rem - absA);
+        }
+        aa.hp = Math.max(0, aa.hp - rem);
+        if (state?.platform === "pc") {
+          spawnSurfaceImpactFx3D(state, aa.lat, aa.lng, 1.65, "concrete");
+        }
+        let killed = false;
+        if (aa.hp <= 0) {
+          killed = true;
+          aa.destroyed = true;
+          if (state?.platform === "pc") {
+            spawnExplosion3D(state, aa.lat, aa.lng, 1.5, 1.25);
+          }
+          playTone("explosion");
+          spawnMilitaryLootDrop(aa.lat, aa.lng, true, now);
+          if (typeof onReward === "function") {
+            onReward({ kind: "aa_turret", label: `摧毀 ${aa.name}（已掉落重裝物資箱）`, coins: 180, partsT3: 1, ammoAutocannon: 18, rockets: 1 });
+          }
+        }
+        return { hit: true, dmg: rem, killed, isAaTurret: true, name: aa.name, hp: aa.hp, maxHp: aa.maxHp };
+      }
+    }
+  }
+  return { hit: false, dmg: 0, killed: false };
+}
+
+export function getMilitaryLootDrops(refLat, refLng, maxDistM = 45) {
+  if (!Number.isFinite(refLat) || !Number.isFinite(refLng)) return [];
+  return militaryLootDrops.filter((d) => d && distMeters(refLat, refLng, d.lat, d.lng) <= maxDistM);
+}
+
+export function collectMilitaryLootDrop(dropId, state) {
+  const idx = militaryLootDrops.findIndex((d) => d && d.id === dropId);
+  if (idx < 0 || !state) return null;
+  const drop = militaryLootDrops.splice(idx, 1)[0];
+  if (!state.devTestMode) {
+    state.coins = (state.coins || 0) + Number(drop.coins || 0);
+    if (!state.ammoReserve) state.ammoReserve = {};
+    if (drop.ammo556 > 0) state.ammoReserve["556"] = (state.ammoReserve["556"] || 0) + drop.ammo556;
+    if (drop.ammo762 > 0) state.ammoReserve["762"] = (state.ammoReserve["762"] || 0) + drop.ammo762;
+    if (drop.ammoAutocannon > 0) state.ammoReserve.autocannon = (state.ammoReserve.autocannon || 0) + drop.ammoAutocannon;
+    if (drop.rockets > 0) state.rockets = (state.rockets || 0) + drop.rockets;
+  }
+  playTone("loot");
+  return drop;
+}
+
+// 爆破／重火力破壞軍事區圍牆、通訊塔、防空雷達、防空砲與駐軍（發放非積分戰術獎勵：金幣、零件、機砲/火箭彈藥）
+export function damageMilitaryStructuresInRadius(lat, lng, radiusM, dmg, weaponType = "bullet", onReward = null, state = null) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || dmg <= 0) return 0;
   const isHeavy = weaponType === "explosive" || weaponType === "rocket" || weaponType === "tank_shell" || weaponType === "autocannon";
   let hits = 0;
   const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+  const now = Date.now();
 
   zoneMeshCache.forEach((rec) => {
     if (isHeavy && Array.isArray(rec.walls)) {
@@ -1137,6 +1635,28 @@ export function damageMilitaryStructuresInRadius(lat, lng, radiusM, dmg, weaponT
               onReward({ kind: "wall_breach", label: "營區圍牆爆破缺口", coins: 40, partsT3: 1, ammoAutocannon: 0, rockets: 0 });
             }
           }
+        }
+      });
+    }
+
+    if (Array.isArray(rec.guards)) {
+      rec.guards.forEach((gd) => {
+        if (!gd || gd.hp <= 0 || gd.state === "dead") return;
+        const d = distMeters(lat, lng, gd.lat, gd.lng);
+        if (d <= radiusM + 1.8) {
+          const r = damageMilitaryEntity(gd.id, dmg * clamp(1 - (d / Math.max(2, radiusM + 2)) * 0.55, 0.35, 1), weaponType, state, now, onReward);
+          if (r.hit) hits++;
+        }
+      });
+    }
+
+    if (Array.isArray(rec.aaTurrets)) {
+      rec.aaTurrets.forEach((aa) => {
+        if (!aa || aa.destroyed || aa.hp <= 0) return;
+        const d = distMeters(lat, lng, aa.lat, aa.lng);
+        if (d <= radiusM + 3.2) {
+          const r = damageMilitaryEntity(aa.id, dmg * clamp(1 - (d / Math.max(2, radiusM + 3.2)) * 0.5, 0.4, 1), weaponType, state, now, onReward);
+          if (r.hit) hits++;
         }
       });
     }
@@ -1177,6 +1697,7 @@ export function clearMilitaryZones3D() {
     disposeGroup(rec.group);
   });
   zoneMeshCache.clear();
+  militaryLootDrops.length = 0;
   if (barrierRootGroup) {
     while (barrierRootGroup.children.length > 0) {
       const ch = barrierRootGroup.children[0];
