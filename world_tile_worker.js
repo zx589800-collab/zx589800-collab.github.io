@@ -271,6 +271,8 @@ const ROAD_DEFAULT_LANES = {
   living_street: 1,
   service: 1,
   road: 2,
+  pedestrian: 1,
+  track: 1,
   rail: 2,
   transit: 2,
 };
@@ -295,11 +297,19 @@ const ROAD_WIDTH_MAP = {
   living_street: 4.8,
   service: 4.6,
   road: 6.4,
+  pedestrian: 4.2,
+  track: 4.2,
   rail: 6.0,
   transit: 6.0,
 };
 
-const FOOTWAY_CLASSES = new Set(["path", "footway", "pedestrian", "steps", "cycleway", "track"]);
+const FOOTWAY_CLASSES = new Set(["path", "footway", "steps", "cycleway"]);
+
+function parseOsmWidthMeters(raw, fallback) {
+  if (raw == null || raw === "") return fallback;
+  const n = parseFloat(String(raw).replace(/[^\d.]/g, ""));
+  return Number.isFinite(n) && n >= 1.5 && n <= 120 ? n : fallback;
+}
 
 function resolveRoadMetrics(cls, props, isRail) {
   if (isRail) {
@@ -370,6 +380,7 @@ async function handleDecodeMvt(msg) {
   const footways = [];
   const waterways = [];
   const landuses = [];
+  const barriers = [];
   const pois = [];
 
   // 1) building & building:part 圖層（完整保留 Multipolygon 內洞、區分開放棚架與運動場）
@@ -491,18 +502,20 @@ async function handleDecodeMvt(msg) {
       const feat = readMvtFeature(pbf, e, tLayer.keys, tLayer.values);
       if (feat.type !== 2 || !feat.rings.length) continue;
       const props = feat.props || {};
-      const cls = String(props.class || "");
-      const subCls = String(props.subclass || "");
-      const brunnel = String(props.brunnel || "");
+      const cls = String(props.class || "").toLowerCase();
+      const subCls = String(props.subclass || "").toLowerCase();
+      const brunnel = String(props.brunnel || "").toLowerCase();
       const layerNum = Number(props.layer || 0) || 0;
       if (brunnel === "tunnel" || layerNum < 0) continue;
 
-      const isBridge = brunnel === "bridge" || props.bridge === "yes" || layerNum > 0;
-      const elevM = isBridge ? Math.max(4.0, Math.min(8.5, (layerNum > 0 ? layerNum : 1) * 4.5)) : 0;
+      const explicitBridge = brunnel === "bridge" || props.bridge === "yes" || props.bridge === 1;
+      const isFootway = FOOTWAY_CLASSES.has(cls) || FOOTWAY_CLASSES.has(subCls);
 
-      // 公園/廣場內行人步道單獨輸出至 footways（不混入機動車道）
-      if (FOOTWAY_CLASSES.has(cls) || FOOTWAY_CLASSES.has(subCls)) {
-        const fwWidth = cls === "pedestrian" ? 3.8 : (cls === "cycleway" ? 2.6 : 2.2);
+      // 公園/廣場內行人步道單獨輸出至 footways：僅明確標記 bridge=yes 才抬升，一般步道嚴禁浮空
+      if (isFootway) {
+        const fwIsBridge = explicitBridge;
+        const fwElevM = fwIsBridge ? Math.max(3.6, Math.min(7.5, (layerNum > 0 ? layerNum : 1) * 4.0)) : 0;
+        const fwWidth = cls === "cycleway" ? 2.6 : 2.2;
         for (let ri = 0; ri < feat.rings.length; ri++) {
           const line = feat.rings[ri];
           if (!line || line.length < 2) continue;
@@ -511,17 +524,21 @@ async function handleDecodeMvt(msg) {
             id: `fw_${z}_${x}_${y}_${feat.id || i}_${ri}`,
             kind: subCls || cls,
             widthM: fwWidth,
-            isBridge,
-            elevM,
+            isBridge: fwIsBridge,
+            elevM: fwElevM,
             points: pts,
           });
         }
         continue;
       }
 
-      const effectiveCls = ROAD_WIDTH_MAP[cls] ? cls : (ROAD_WIDTH_MAP[subCls] ? subCls : (cls.endsWith("_link") || subCls.endsWith("_link") ? "link" : ""));
+      const effectiveCls = ROAD_WIDTH_MAP[cls] ? cls
+        : (ROAD_WIDTH_MAP[subCls] ? subCls
+          : (cls.endsWith("_link") || subCls.endsWith("_link") ? "link" : ""));
       if (!effectiveCls) continue;
       const isRail = effectiveCls === "rail" || effectiveCls === "transit";
+      const isBridge = explicitBridge || layerNum >= 1;
+      const elevM = isBridge ? Math.max(4.0, Math.min(8.5, (layerNum > 0 ? layerNum : 1) * 4.4)) : 0;
       const metrics = resolveRoadMetrics(effectiveCls, props, isRail);
 
       for (let ri = 0; ri < feat.rings.length; ri++) {
@@ -558,22 +575,51 @@ async function handleDecodeMvt(msg) {
     }
   }
 
-  // 2b) waterway 圖層（河川、運河、溪流中心線）
+  // 2b) waterway 圖層（完整涵蓋 river/canal/stream/drain/ditch 線段與 riverbank 面狀水體）
   const wwLayer = layers.waterway;
   if (wwLayer) {
     for (let i = 0; i < wwLayer.rawFeatures.length; i++) {
       const [s, e] = wwLayer.rawFeatures[i];
       pbf.pos = s;
       const feat = readMvtFeature(pbf, e, wwLayer.keys, wwLayer.values);
-      if (feat.type !== 2 || !feat.rings.length) continue;
+      if (!feat.rings.length) continue;
       const props = feat.props || {};
       const cls = String(props.class || props.subclass || "stream").toLowerCase();
-      if (props.tunnel === "yes" || props.intermittent === 1) continue;
-      const widthM = cls === "river" ? 16.0 : (cls === "canal" ? 9.5 : (cls === "drain" ? 4.2 : 5.5));
+      if (props.tunnel === "yes" || props.brunnel === "tunnel") continue;
+      if (feat.type === 3) {
+        const grouped = groupMvtPolygonRings(feat.rings);
+        for (let ri = 0; ri < grouped.length; ri++) {
+          const pts = convertRingToLatLng(grouped[ri].outer, z, x, y, wwLayer.extent, 42);
+          if (pts.length < 3) continue;
+          let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, sumLat = 0, sumLng = 0;
+          for (let k = 0; k < pts.length; k++) {
+            const lt = pts[k][0], lg = pts[k][1];
+            if (lt < minLat) minLat = lt; if (lt > maxLat) maxLat = lt;
+            if (lg < minLng) minLng = lg; if (lg > maxLng) maxLng = lg;
+            sumLat += lt; sumLng += lg;
+          }
+          landuses.push({
+            id: `wwp_${z}_${x}_${y}_${i}_${ri}`,
+            kind: "water",
+            subKind: cls || "river",
+            name: String(props["name:zh"] || props.name || "").trim().slice(0, 20),
+            centerLat: sumLat / pts.length,
+            centerLng: sumLng / pts.length,
+            minLat, maxLat, minLng, maxLng,
+            polygon: pts,
+            holes: grouped[ri].holes.map((hr) => convertRingToLatLng(hr, z, x, y, wwLayer.extent, 28)).filter((h) => h.length >= 3),
+          });
+        }
+        continue;
+      }
+      if (feat.type !== 2) continue;
+      const defW = cls === "river" ? 16.0 : (cls === "canal" ? 8.5 : (cls === "drain" || cls === "ditch" ? 3.8 : 4.6));
+      const widthM = parseOsmWidthMeters(props.width, defW);
       for (let ri = 0; ri < feat.rings.length; ri++) {
         const line = feat.rings[ri];
         if (!line || line.length < 2) continue;
         const pts = convertRingToLatLng(line, z, x, y, wwLayer.extent, 0);
+        if (pts.length < 2) continue;
         waterways.push({
           id: `ww_${z}_${x}_${y}_${feat.id || i}_${ri}`,
           kind: cls,
@@ -585,7 +631,27 @@ async function handleDecodeMvt(msg) {
     }
   }
 
-  // 3) landuse / landcover / water / park 圖層（1:1 還原硬鋪面廣場、草地、森林、水域、運動場）
+  // 2c) barrier 圖層（若圖磚提供圍牆／圍籬線段則一併匯出）
+  const barLayer = layers.barrier || layers.boundaries;
+  if (barLayer && barLayer.name === "barrier") {
+    for (let i = 0; i < barLayer.rawFeatures.length; i++) {
+      const [s, e] = barLayer.rawFeatures[i];
+      pbf.pos = s;
+      const feat = readMvtFeature(pbf, e, barLayer.keys, barLayer.values);
+      if ((feat.type !== 2 && feat.type !== 3) || !feat.rings.length) continue;
+      const props = feat.props || {};
+      const bCls = String(props.class || props.subclass || props.barrier || "wall").toLowerCase();
+      if (!/wall|fence|hedge|retaining/.test(bCls)) continue;
+      for (let ri = 0; ri < feat.rings.length; ri++) {
+        const pts = convertRingToLatLng(feat.rings[ri], z, x, y, barLayer.extent, 0);
+        if (pts.length >= 2) {
+          barriers.push({ id: `bar_${z}_${x}_${y}_${i}_${ri}`, kind: bCls, closed: feat.type === 3, points: pts });
+        }
+      }
+    }
+  }
+
+  // 3) landuse / landcover / water / park 圖層（1:1 還原硬鋪面廣場、草地、森林、全類別水域、運動場）
   const pushLanduseLayer = (layer, defaultKind) => {
     if (!layer) return;
     for (let i = 0; i < layer.rawFeatures.length; i++) {
@@ -603,10 +669,16 @@ async function handleDecodeMvt(msg) {
       } else if (cls === "military" || cls === "barracks" || cls === "airfield" || cls === "naval_base" || cls === "range" || cls === "training_area" || cls === "danger_area") {
         kind = "military";
         subKind = cls || "military";
-      } else if (layer.name === "water" || cls === "lake" || cls === "river" || cls === "pond" || cls === "ocean" || cls === "sea" || cls === "bay" || cls === "reservoir" || cls === "basin") {
+      } else if (
+        layer.name === "water"
+        || cls === "water" || cls === "lake" || cls === "river" || cls === "riverbank"
+        || cls === "pond" || cls === "ocean" || cls === "sea" || cls === "bay" || cls === "coastline"
+        || cls === "reservoir" || cls === "basin" || cls === "wetland" || cls === "canal"
+        || cls === "dock" || cls === "swimming_pool" || cls === "stream"
+      ) {
         kind = "water";
-        subKind = (cls === "ocean" || cls === "sea" || cls === "bay") ? "ocean"
-          : (cls === "river" ? "river" : "lake");
+        subKind = (cls === "ocean" || cls === "sea" || cls === "bay" || cls === "coastline") ? "ocean"
+          : (cls === "river" || cls === "riverbank" || cls === "canal" ? "river" : "lake");
       } else if (cls === "wood" || cls === "forest" || cls === "scrub") {
         kind = "forest";
       } else if (cls === "farmland" || cls === "orchard" || cls === "vineyard" || cls === "agriculture") {
@@ -628,7 +700,7 @@ async function handleDecodeMvt(msg) {
       const grouped = groupMvtPolygonRings(feat.rings);
       for (let ri = 0; ri < grouped.length; ri++) {
         const poly = grouped[ri];
-        const pts = convertRingToLatLng(poly.outer, z, x, y, layer.extent, 36);
+        const pts = convertRingToLatLng(poly.outer, z, x, y, layer.extent, 48);
         if (pts.length < 3) continue;
         let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
         let sumLat = 0, sumLng = 0;
@@ -695,7 +767,7 @@ async function handleDecodeMvt(msg) {
   };
   pushTransitPoiOnly(layers.poi);
 
-  return { z, x, y, buildings, elevatedParts, roads, footways, waterways, landuses, pois };
+  return { z, x, y, buildings, elevatedParts, roads, footways, waterways, landuses, barriers, pois };
 }
 
 // ==========================================================
