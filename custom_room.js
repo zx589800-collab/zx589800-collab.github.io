@@ -489,6 +489,9 @@ export async function createCustomRoom(customOpts = null) {
       },
       createdAt: now,
       updatedAt: now,
+      expireAt: typeof fb?.makeExpireAt === "function"
+        ? fb.makeExpireAt(24 * 60 * 60 * 1000)
+        : (fb?.Timestamp?.fromMillis ? fb.Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000) : new Date(Date.now() + 24 * 60 * 60 * 1000)),
     };
 
     await fb.setDoc(fb.doc(db, "custom_rooms", code), roomDoc);
@@ -680,8 +683,11 @@ export async function startCustomRoomMatch() {
     resetPlayers[uid] = { ...p, kills: 0, deaths: 0 };
   });
 
+  const expStart = typeof fb?.makeExpireAt === "function"
+    ? fb.makeExpireAt(24 * 60 * 60 * 1000)
+    : (fb?.Timestamp?.fromMillis ? fb.Timestamp.fromMillis(now + 24 * 60 * 60 * 1000) : null);
   try {
-    await fb.setDoc(fb.doc(db, "custom_rooms", state.customRoomId), {
+    const startPayload = {
       status: "playing",
       startedAt: now,
       endsAt: now + durMs,
@@ -689,7 +695,9 @@ export async function startCustomRoomMatch() {
       teamScores: { red: 0, blue: 0 },
       players: resetPlayers,
       updatedAt: now,
-    }, { merge: true });
+    };
+    if (expStart) startPayload.expireAt = expStart;
+    await fb.setDoc(fb.doc(db, "custom_rooms", state.customRoomId), startPayload, { merge: true });
   } catch (err) {
     setInlineMsg(`開始對戰失敗（${err?.code || "連線異常"}）`, true);
   } finally {
@@ -712,15 +720,21 @@ export async function restartCustomRoomLobby() {
     if (!p) return;
     resetPlayers[uid] = { ...p, ready: uid === rm.hostUid };
   });
+  const nowRestart = nowMs();
+  const expRestart = typeof fb?.makeExpireAt === "function"
+    ? fb.makeExpireAt(24 * 60 * 60 * 1000)
+    : (fb?.Timestamp?.fromMillis ? fb.Timestamp.fromMillis(nowRestart + 24 * 60 * 60 * 1000) : null);
   try {
-    await fb.setDoc(fb.doc(db, "custom_rooms", state.customRoomId), {
+    const restartPayload = {
       status: "lobby",
       startedAt: 0,
       endsAt: 0,
       winnerLabel: "",
       players: resetPlayers,
-      updatedAt: nowMs(),
-    }, { merge: true });
+      updatedAt: nowRestart,
+    };
+    if (expRestart) restartPayload.expireAt = expRestart;
+    await fb.setDoc(fb.doc(db, "custom_rooms", state.customRoomId), restartPayload, { merge: true });
   } catch (_) {
   } finally {
     busyRequest = false;
