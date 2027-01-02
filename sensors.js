@@ -202,10 +202,12 @@ export function runGpsMockCheck() {
   navigator.geolocation.getCurrentPosition(
     (pos) => {
       if (settled) return; settled = true; clearTimeout(fallbackTimer);
-      state.lat = pos.coords.latitude; state.lng = pos.coords.longitude;
-      state.accuracy = Math.max(3, pos.coords.accuracy || 15); state.hasGps = true;
-      refreshGroundElevation(state.lat, state.lng, true);
-      unlockLogin("反假造定位檢測：通過", `已鎖定真實定位（誤差 ±${Math.round(state.accuracy)}m）`);
+      if (!(state.platform === "pc" && state.inGame)) {
+        state.lat = pos.coords.latitude; state.lng = pos.coords.longitude;
+        state.accuracy = Math.max(3, pos.coords.accuracy || 15); state.hasGps = true;
+        refreshGroundElevation(state.lat, state.lng, true);
+      }
+      unlockLogin("反假造定位檢測：通過", `已鎖定真實定位（誤差 ±${Math.round(state.accuracy || 15)}m）`);
     },
     () => {
       if (settled) return; settled = true; clearTimeout(fallbackTimer);
@@ -909,10 +911,12 @@ export function startOrientationSensors() {
   let dragX = null, dragY = null;
   const endDrag = () => { dragX = null; dragY = null; };
   $("game-screen")?.addEventListener("pointerdown", (e) => {
+    if (state.platform === "pc") { dragX = null; dragY = null; return; }
     if (e.target.closest("button, input, select, .modal, .map-overlay, .hud-top, .hud-bottom, .mission-tracker")) return;
     dragX = e.clientX; dragY = e.clientY;
   });
   window.addEventListener("pointermove", (e) => {
+    if (state.platform === "pc") { dragX = null; dragY = null; return; }
     if (dragX == null) return;
     state.heading = normDeg(state.heading - (e.clientX - dragX) * 0.25);
     state.smoothHeading = state.heading;

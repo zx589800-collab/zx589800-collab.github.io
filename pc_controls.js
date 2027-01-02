@@ -955,8 +955,13 @@ export function detectDefaultPlatform() {
   if (typeof window !== "undefined") {
     const ua = String(navigator.userAgent || "");
     const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-    const wideScreen = (window.innerWidth || 0) >= 920;
-    const finePointer = Boolean(window.matchMedia?.("(pointer: fine)")?.matches);
+    const wideScreen = (window.innerWidth || 0) >= 720;
+    const finePointer = Boolean(
+      window.matchMedia?.("(any-pointer: fine)")?.matches
+      || window.matchMedia?.("(pointer: fine)")?.matches
+      || window.matchMedia?.("(hover: hover)")?.matches
+      || (navigator.maxTouchPoints || 0) === 0
+    );
     if (!isMobileUa && wideScreen && finePointer) return "pc";
   }
   return "mobile";
@@ -989,7 +994,7 @@ export function ensurePcOutdoorSafePos(st, forceRoadSnap = false) {
     }
   }
 
-  const snapped = snapToNearestRoadOutsideBuildings(st.lat, st.lng, 130);
+  const snapped = snapToNearestRoadOutsideBuildings(st.lat, st.lng, 160);
   if (snapped && Number.isFinite(snapped.lat) && isClear(snapped.lat, snapped.lng)) {
     st.lat = snapped.lat;
     st.lng = snapped.lng;
@@ -997,11 +1002,11 @@ export function ensurePcOutdoorSafePos(st, forceRoadSnap = false) {
     return true;
   }
 
-  // 環狀探測最近戶外空地
+  // 環狀探測最近戶外空地（涵蓋大型火車站、百貨與體育館半徑）
   const cosLat = Math.max(0.25, Math.cos((st.lat * Math.PI) / 180));
-  for (const distM of [5, 10, 18, 28, 42]) {
-    for (let k = 0; k < 8; k++) {
-      const ang = (k * Math.PI) / 4;
+  for (const distM of [5, 10, 18, 28, 42, 58, 76, 98, 125]) {
+    for (let k = 0; k < 12; k++) {
+      const ang = (k * Math.PI) / 6;
       const candLat = st.lat + (Math.cos(ang) * distM) / METERS_PER_DEG_LAT;
       const candLng = st.lng + (Math.sin(ang) * distM) / (METERS_PER_DEG_LAT * cosLat);
       if (isClear(candLat, candLng)) {
@@ -1027,7 +1032,7 @@ export function savePcLastAlivePos(uid, lat, lng) {
         safeLat = pushed.lat;
         safeLng = pushed.lng;
       } else {
-        const snapped = snapToNearestRoadOutsideBuildings(safeLat, safeLng, 120);
+        const snapped = snapToNearestRoadOutsideBuildings(safeLat, safeLng, 160);
         if (snapped && Number.isFinite(snapped.lat)) {
           safeLat = snapped.lat;
           safeLng = snapped.lng;
@@ -1083,7 +1088,7 @@ let spawnPickerCallback = null;
 
 function isPointerLockedNow() {
   if (typeof document === "undefined") return pointerLocked;
-  return Boolean(document.pointerLockElement) || pointerLocked;
+  return Boolean(document.pointerLockElement);
 }
 
 function isTypingTarget(el) {
@@ -1108,6 +1113,12 @@ export function resetPcInputState() {
     try {
       const ae = document.activeElement;
       if (ae && ae !== document.body && typeof ae.blur === "function") ae.blur();
+      const gs = $("game-screen");
+      if (gs && gs.classList.contains("active")) {
+        if (!gs.hasAttribute("tabindex")) gs.setAttribute("tabindex", "-1");
+        gs.focus?.({ preventScroll: true });
+      }
+      window.focus?.();
     } catch (_) {}
   } else {
     pointerLocked = false;
@@ -1174,6 +1185,8 @@ export function requestPcPointerLock() {
   const gs = $("game-screen");
   if (!gs || !gs.requestPointerLock) return;
   try {
+    if (!gs.hasAttribute("tabindex")) gs.setAttribute("tabindex", "-1");
+    gs.focus?.({ preventScroll: true });
     const p = gs.requestPointerLock();
     if (p && typeof p.catch === "function") p.catch(() => {});
   } catch (_) {}
@@ -1800,6 +1813,11 @@ export function initPcControls(injectedDeps) {
     syncLockHint();
   });
 
+  document.addEventListener("pointerlockerror", () => {
+    pointerLocked = Boolean(document.pointerLockElement);
+    syncLockHint();
+  });
+
   // 全域滑鼠中鍵切換游標＋滑鼠側鍵 (Mouse4/Mouse5) 同步左右側身
   window.addEventListener("mousedown", (ev) => {
     const st = deps?.getState?.();
@@ -1949,12 +1967,15 @@ export function initPcControls(injectedDeps) {
     if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
 
     const lockedNow = isPointerLockedNow();
-    if (lockedNow && !pointerLocked) pointerLocked = true;
+    if (lockedNow !== pointerLocked) pointerLocked = lockedNow;
+
+    const rawMoveX = ev.movementX ?? ev.mozMovementX ?? ev.webkitMovementX ?? 0;
+    const rawMoveY = ev.movementY ?? ev.mozMovementY ?? ev.webkitMovementY ?? 0;
 
     // 輪盤開啟時滑鼠移動直接控制輪盤選向（模擬手把蘑菇頭，不轉動鏡頭）
     if (st.pcWheelMode) {
-      const dx = lockedNow ? (ev.movementX || 0) : (ev.clientX - lastMouseX);
-      const dy = lockedNow ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
+      const dx = lockedNow ? clamp(rawMoveX, -220, 220) : (ev.clientX - lastMouseX);
+      const dy = lockedNow ? clamp(rawMoveY, -220, 220) : (ev.clientY - lastMouseY);
       lastMouseX = ev.clientX;
       lastMouseY = ev.clientY;
       updatePcWheelFromDelta(st, dx, dy);
@@ -1962,10 +1983,11 @@ export function initPcControls(injectedDeps) {
     }
 
     if (!lockedNow && !mouseDragging) return;
-    const dx = lockedNow ? (ev.movementX || 0) : (ev.clientX - lastMouseX);
-    const dy = lockedNow ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
+    const dx = lockedNow ? clamp(rawMoveX, -220, 220) : (ev.clientX - lastMouseX);
+    const dy = lockedNow ? clamp(rawMoveY, -220, 220) : (ev.clientY - lastMouseY);
     lastMouseX = ev.clientX;
     lastMouseY = ev.clientY;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     const zoomDiv = st.pcVehicleKind
       ? Math.sqrt(Math.max(1, Number(st.pcVehicleZoom || 1)))
       : (st.scopeIdx > 0 || st.ironSightActive ? 1.65 : 1.0);
@@ -3290,12 +3312,12 @@ export function renderPcVehicleModal() {
 }
 
 // ── PC 首次部署／死亡復活：Leaflet 自由選擇降落地點地圖彈窗 ──
-export function openPcSpawnMapModal({ title = "選擇 PC 部署降落地點", subtitle = "點擊地圖上任意位置選擇降落點（未死亡前登出將保留於原處）", initialLat = 25.0478, initialLng = 121.5170, onConfirm = null } = {}) {
+export function openPcSpawnMapModal({ title = "選擇 PC 部署降落地點", subtitle = "點擊地圖上任意位置選擇降落點（未死亡前登出將保留於原處）", initialLat = 25.0468, initialLng = 121.5171, onConfirm = null } = {}) {
   releasePcPointerLock();
   spawnPickerCallback = onConfirm;
   spawnPickerPos = {
-    lat: Number.isFinite(initialLat) ? initialLat : 25.0478,
-    lng: Number.isFinite(initialLng) ? initialLng : 121.5170,
+    lat: Number.isFinite(initialLat) ? initialLat : 25.0468,
+    lng: Number.isFinite(initialLng) ? initialLng : 121.5171,
   };
 
   const titleEl = $("pc-spawn-map-title");

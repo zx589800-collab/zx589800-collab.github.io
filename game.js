@@ -935,7 +935,18 @@ function syncDungeonMapPins() {
 }
 
 // ── 戰場部署、登出與主迴圈 ──
+let enteringBattlefield = false;
 async function enterBattlefield(isGoogle = false) {
+  if (enteringBattlefield || state.inGame) return;
+  enteringBattlefield = true;
+  try {
+    await enterBattlefieldInner(isGoogle);
+  } finally {
+    enteringBattlefield = false;
+  }
+}
+
+async function enterBattlefieldInner(isGoogle = false) {
   unlockAudio();
   const partyCheck = readPartyInputs();
   if (!partyCheck.ok) { showLobbyError(partyCheck.error); return; }
@@ -1011,17 +1022,18 @@ async function enterBattlefield(isGoogle = false) {
   ensureCraftPartsObj(); ensureQuickSupplies(state); ensureApparelState(state); clampAllSlotAmmo(); captureAcLedger();
   renderTauntSettingsUi();
 
-  // PC 登入座標決定：優先還原未死亡登出時保留的原座標；若為首次部署或無存活紀錄則請玩家於地圖自由選點
+  // PC 登入座標決定：優先還原未死亡登出時保留的原座標；若為首次部署、無存活紀錄或舊版誤存於台北車站建物正中央 (25.0478, 121.5170)，自動對齊站前安全路面
   let needPcSpawnPick = false;
   if (state.platform === "pc") {
     const savedPc = state._cloudPcLastPos || loadPcLastAlivePos(state.uid);
     if (savedPc && Number.isFinite(savedPc.lat) && Number.isFinite(savedPc.lng)) {
-      state.lat = savedPc.lat;
-      state.lng = savedPc.lng;
+      const stuckOldStationCenter = Math.hypot(savedPc.lat - 25.0478, savedPc.lng - 121.5170) < 0.00018;
+      state.lat = stuckOldStationCenter ? 25.0468 : savedPc.lat;
+      state.lng = stuckOldStationCenter ? 121.5171 : savedPc.lng;
       state.pcSavedPosValid = true;
     } else {
-      state.lat = 25.0478;
-      state.lng = 121.5170;
+      state.lat = 25.0468;
+      state.lng = 121.5171;
       state.pcSavedPosValid = false;
       needPcSpawnPick = true;
     }
@@ -1047,9 +1059,9 @@ async function enterBattlefield(isGoogle = false) {
   if (isPcSession) applyPcUiPreferences();
   trackFunnelStep("battle_enter", { isGoogle: Boolean(isGoogle) });
   $("login-screen")?.classList.remove("active"); $("game-screen")?.classList.add("active");
-  // 強制清除登入彈窗殘留焦點與遮罩旗標，確保 Google 彈窗登入後 WASD 與滑鼠視角立即可控
+  // 強制清除登入彈窗殘留焦點與遮罩旗標，確保遊客與 Google 彈窗登入後 WASD 與滑鼠視角立即可控
   try {
-    closeAllModals();
+    closeAllModals({ keepCursor: true });
     closeTacMap();
     $("npc-dialog-box")?.classList.add("hidden");
     $("death-overlay")?.classList.add("hidden");
@@ -1058,6 +1070,12 @@ async function enterBattlefield(isGoogle = false) {
     if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === "function") {
       document.activeElement.blur();
     }
+    const gsEl = $("game-screen");
+    if (gsEl) {
+      if (!gsEl.hasAttribute("tabindex")) gsEl.setAttribute("tabindex", "-1");
+      gsEl.focus?.({ preventScroll: true });
+    }
+    window.focus?.();
   } catch (_) {}
   if (isPcSession) {
     resetPcInputState();
@@ -1065,9 +1083,9 @@ async function enterBattlefield(isGoogle = false) {
       if (state.inGame && state.platform === "pc") {
         try {
           const ae = document.activeElement;
-          if (ae && ae !== document.body && typeof ae.blur === "function") ae.blur();
+          if (ae && ae.closest?.("#login-screen") && typeof ae.blur === "function") ae.blur();
+          window.focus?.();
         } catch (_) {}
-        resetPcInputState();
       }
     }, 150);
   }

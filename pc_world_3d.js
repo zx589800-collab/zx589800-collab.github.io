@@ -3895,12 +3895,25 @@ export function pushOutOfPcBuildings3D(lat, lng, preferLat = null, preferLng = n
   const cDlng = (lng - hit.cLng) * cosLat;
   const cNorm = Math.hypot(cDlat, cDlng);
   if (cNorm > 1e-7) dirs.push([cDlat / cNorm, cDlng / cNorm]);
-  for (let a = 0; a < 8; a++) {
-    const rad = (a * Math.PI) / 4;
+  // 優先嘗試正南／正北／正東／正西直線脫出（大車站與大型場館最短邊出口）
+  dirs.push([-1, 0], [1, 0], [0, 1], [0, -1]);
+  for (let a = 0; a < 12; a++) {
+    const rad = (a * Math.PI) / 6;
     dirs.push([Math.cos(rad), Math.sin(rad)]);
   }
 
-  for (const distM of [3.5, 7, 12, 18, 26, 36]) {
+  const halfLatM = Math.max(4, ((hit.maxLat - hit.minLat) * 0.5) * METERS_PER_DEG_LAT);
+  const halfLngM = Math.max(4, ((hit.maxLng - hit.minLng) * 0.5) * METERS_PER_DEG_LAT * cosLat);
+  const maxHalfM = Math.min(180, Math.max(halfLatM, halfLngM));
+  const probeDists = [
+    3.5, 7, 12, 18, 26, 36,
+    Math.ceil(Math.min(halfLatM, halfLngM) + 4),
+    Math.ceil(maxHalfM + 5),
+    55, 75, 98, 125,
+  ];
+
+  for (let di = 0; di < probeDists.length; di++) {
+    const distM = probeDists[di];
     for (let i = 0; i < dirs.length; i++) {
       const nLat = lat + (dirs[i][0] * distM) / METERS_PER_DEG_LAT;
       const nLng = lng + (dirs[i][1] * distM) / (METERS_PER_DEG_LAT * cosLat);
@@ -3946,9 +3959,20 @@ export function resolvePcMovementCollision(curLat, curLng, nextLat, nextLng, alt
         outLng = nextLng;
       } else {
         const cosLat = Math.max(0.25, Math.cos((curLat * Math.PI) / 180));
-        const dLat = curLat - curTrap.cLat;
-        const dLng = (curLng - curTrap.cLng) * cosLat;
-        const norm = Math.hypot(dLat, dLng) || 1e-6;
+        let dLat = curLat - curTrap.cLat;
+        let dLng = (curLng - curTrap.cLng) * cosLat;
+        let norm = Math.hypot(dLat, dLng);
+        // 避免玩家正好落在建築幾何中心 (dLat=0, dLng=0) 時產生零向量導致原地鎖死
+        if (norm < 1e-7) {
+          dLat = nextLat - curLat;
+          dLng = (nextLng - curLng) * cosLat;
+          norm = Math.hypot(dLat, dLng);
+        }
+        if (norm < 1e-7) {
+          dLat = -1;
+          dLng = 0;
+          norm = 1;
+        }
         const ux = dLat / norm;
         const uy = dLng / norm;
         let escaped = false;
@@ -3964,8 +3988,14 @@ export function resolvePcMovementCollision(curLat, curLng, nextLat, nextLng, alt
           }
         }
         if (!escaped) {
-          outLat = curLat + (ux * 0.9) / METERS_PER_DEG_LAT;
-          outLng = curLng + (uy * 0.9) / (METERS_PER_DEG_LAT * cosLat);
+          const fullEject = pushOutOfPcBuildings3D(curLat, curLng, nextLat, nextLng);
+          if (fullEject?.pushed) {
+            outLat = fullEject.lat;
+            outLng = fullEject.lng;
+          } else {
+            outLat = curLat + (ux * 1.4) / METERS_PER_DEG_LAT;
+            outLng = curLng + (uy * 1.4) / (METERS_PER_DEG_LAT * cosLat);
+          }
           bldgCollided = true;
         }
       }

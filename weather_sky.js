@@ -187,7 +187,7 @@ const fogColorObj = new THREE.Color();
 
 export function resetWeatherSkyVisuals() {
   lastSkyKey = "";
-  weatherState.lightningFlash = 0;
+  currentWeather.lightningFlash = 0;
   if (!isScene3DReady()) return;
   const { worldScene, renderer } = getScene3D();
   if (worldScene) {
@@ -209,7 +209,7 @@ export function applyWeatherToScene3D(pcModeActive, dt = 0.016) {
     if (worldScene.background) worldScene.background = null;
     if (worldScene.fog) worldScene.fog = null;
     lastSkyKey = "";
-    weatherState.lightningFlash = 0;
+    currentWeather.lightningFlash = 0;
     renderer?.setClearColor?.(0x000000, 0);
     return;
   }
