@@ -221,7 +221,23 @@ export async function scheduleStrongholdChallenge(siteId, slotId) {
     deps.showToast?.("請選擇守方開放的週末時段", 1800);
     return false;
   }
-  const warId = `gw_${siteId}_${Date.now().toString(36)}`;
+  const computeNextWeekendSlotMs = (slot, baseMs) => {
+    const tzOffsetMs = 8 * 60 * 60 * 1000;
+    const minLeadMs = 11 * 60 * 1000;
+    const maxLeadMs = 7 * 24 * 60 * 60 * 1000 - 60 * 1000;
+    const localNow = new Date(baseMs + tzOffsetMs);
+    const targetDay = Number(slot.day ?? 6);
+    const targetHour = Number(slot.hour ?? 21);
+    const d = new Date(localNow.getTime());
+    const deltaDays = (targetDay - d.getUTCDay() + 7) % 7;
+    d.setUTCDate(d.getUTCDate() + deltaDays);
+    d.setUTCHours(targetHour, 0, 0, 0);
+    let ts = d.getTime() - tzOffsetMs;
+    if (ts < baseMs + minLeadMs) ts += 7 * 24 * 60 * 60 * 1000;
+    return Math.min(baseMs + maxLeadMs, Math.max(baseMs + minLeadMs, ts));
+  };
+  const now = nowMs();
+  const warId = `gw_${siteId}_${now.toString(36)}`;
   const scheduledWar = {
     warId,
     challengerGuildId: state.guildId,
@@ -229,7 +245,7 @@ export async function scheduleStrongholdChallenge(siteId, slotId) {
     challengerGuildIcon: state.guildIcon || "guild",
     slotId: slotMeta.id,
     slotLabel: slotMeta.label,
-    scheduledAt: nowMs(),
+    scheduledAt: computeNextWeekendSlotMs(slotMeta, now),
   };
   await persistStrongholdRecord(siteId, { ...rec, scheduledWar });
   deps.playTone?.("loot");
