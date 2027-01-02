@@ -17,7 +17,7 @@ import {
   refreshNearbyBuildings, snapToNearestRoadOutsideBuildings, getCachedRoads, isPointInsideAnyBuilding,
 } from "./buildings.js?v=12.0";
 import { refreshNearbyParkSites, canSpawnVehicleInDungeon } from "./dungeon.js?v=12.0";
-import { resolvePcInteriorMovement } from "./pc_interiors_3d.js?v=12.0";
+import { resolvePcInteriorMovement, floorToRelElevationM } from "./pc_interiors_3d.js?v=12.0";
 import { refreshLocalWeather } from "./weather_sky.js?v=12.0";
 import { ensureQuickSupplies } from "./bag_ui.js?v=12.0";
 
@@ -130,12 +130,14 @@ export function getPcVehicleWeapons(kind) {
 export function getPcVehiclePrimaryWeapons(kind, seat = 1) {
   const list = PC_VEHICLE_WEAPONS[kind] || [];
   if (!list.length) return [];
-  if (seat === 2) {
-    const s2 = list.filter((w) => w.seat === 2);
-    if (s2.length > 0) return s2;
+  const s = Math.max(1, Math.round(Number(seat || 1)));
+  if (kind === "heli") {
+    if (s === 1) return list.filter((w) => !w.coax);
+    if (s === 2) return list.filter((w) => w.id === "heli_chaingun");
+    return [];
   }
-  const primary = list.filter((w) => !w.coax && (w.seat !== 2 || kind === "humvee" || kind === "pickup"));
-  return primary.length > 0 ? primary : list.filter((w) => !w.coax);
+  const exact = list.filter((w) => !w.coax && Number(w.seat || 1) === s);
+  return exact;
 }
 
 export function getPcVehicleCoaxWeapon(kind, seat = 1) {
@@ -570,16 +572,20 @@ export function requestPcVehicleSeat(st, seatNum, now = Date.now()) {
   const isMoto = st.pcVehicleKind === "motorcycle";
   const isRoofHatch = targetSeat === 2 || curSeat === 2;
   const durMs = isMoto ? 1000 : (isRoofHatch && st.pcVehicleKind !== "car" && st.pcVehicleKind !== "heli" ? 1500 : 1200);
+  const sMeta = getPcVehicleSeatMeta(st.pcVehicleKind, targetSeat);
+  const targetLabel = `${targetSeat} 號位（${sMeta?.label || "乘員"}）`;
   st.pcSeatSwap = {
     fromSeat: curSeat,
     targetSeat,
+    toSeat: targetSeat,
+    targetLabel,
     startAt: now,
     endAt: now + durMs,
   };
   st.firing = false;
   st.pcCoaxFiring = false;
   deps?.playTone?.("ok");
-  deps?.showToast?.(`正在移動至 ${targetSeat} 號座位（${(durMs / 1000).toFixed(1)}s）...`, 1200);
+  deps?.showToast?.(`正在移動至 ${targetLabel}（${(durMs / 1000).toFixed(1)}s）...`, 1200);
   return true;
 }
 
@@ -1819,12 +1825,20 @@ export function stepPcControls(now, dt) {
     if (!st.pcVehicleKind) {
       st.pcSeatSwap = null;
     } else if (now >= Number(st.pcSeatSwap.endAt || 0)) {
-      const nextSeat = st.pcSeatSwap.targetSeat;
+      const nextSeat = Number(st.pcSeatSwap.targetSeat || st.pcSeatSwap.toSeat || 1);
+      const sMeta = getPcVehicleSeatMeta(st.pcVehicleKind, nextSeat);
       st.pcVehicleSeat = nextSeat;
       st.pcVehicleWeaponIdx = 0;
+      st.pcTurretDuck = false;
+      st.firing = false;
+      st.pcCoaxFiring = false;
       st.pcSeatSwap = null;
+      if (nextSeat === 2 && Number.isFinite(st.pcPintleYaw)) {
+        st.heading = normDeg(st.pcPintleYaw);
+        st.pitch = clamp(Number(st.pcPintlePitch || 0), -15, 60);
+      }
       deps.playTone?.("ok");
-      deps.showToast?.(`已切換至 ${nextSeat} 號座位`, 1500);
+      deps.showToast?.(`已切換至 ${nextSeat} 號位（${sMeta?.label || "乘員"}）`, 1600);
       deps.updateHudDom?.();
     }
   }
@@ -1993,6 +2007,13 @@ export function stepPcControls(now, dt) {
         st.pcTurretPitch = 0;
         st.pcTurretYawVel = 0;
         st.pcTurretPitchVel = 0;
+        st.pcPintleYaw = st.pcVehicleHullHeading;
+        st.pcPintlePitch = 0;
+        st.pcPintleYawVel = 0;
+        st.pcPintlePitchVel = 0;
+        st.pcPintleFlashUntil = 0;
+        st.pcWingPodFlashUntil = 0;
+        st.pcVehicleFlashHardpoint = "";
         st.pcHeliEngineOn = Boolean(meta?.isHeli);
         st.pcHeliRotorRpm = meta?.isHeli ? Math.max(0.15, Number(pv.rotorRpm || 0)) : 0;
         st.pcVehicleVelMps = 0;
@@ -2087,12 +2108,31 @@ export function stepPcControls(now, dt) {
     }
   }
 
-  // ── 載具真實物理駕駛系統（旋翼升轉／輪式慣性轉向／機車過彎內傾／履帶原地轉向／砲塔轉速慣性）──
+  // ── 載具真實物理駕駛系統（旋翼升轉／輪式慣性轉向／機車過彎內傾／履帶原地轉向／砲塔與車頂機槍嚴格解耦／僅 1 號駕駛位可控車）──
   if (veh && Number.isFinite(st.lat) && Number.isFinite(st.lng)) {
     st.stamina = Math.min(100, Number(st.stamina ?? 100) + STAMINA_REGEN_IDLE_PER_SEC * safeDt);
     st.oxygen = Math.min(100, Number(st.oxygen ?? 100) + 28 * safeDt);
     st.vehicleShieldOn = false;
     st.isFalling = false;
+
+    const seatNum = Math.max(1, Math.round(Number(st.pcVehicleSeat || 1)));
+    const isDriver = seatNum === 1;
+    const seatMetaNow = getPcVehicleSeatMeta(st.pcVehicleKind, seatNum);
+    const driveFwd = isDriver ? fwd : 0;
+    const driveRight = isDriver ? right : 0;
+    const driveShift = isDriver ? shiftHeld : false;
+    const driveSpace = isDriver ? spaceHeld : false;
+    const driveDescend = isDriver ? descendHeld : false;
+    // 2 號暴露機槍手按 Ctrl 縮回裝甲艙保命（縮艙時無法開火）
+    st.pcTurretDuck = Boolean(!isDriver && seatNum === 2 && seatMetaNow?.exposed && seatMetaNow?.role === "gunner" && descendHeld);
+
+    const isPintleGunner = seatNum === 2 && (
+      st.pcVehicleKind === "tank" || st.pcVehicleKind === "ifv" || st.pcVehicleKind === "apc"
+      || st.pcVehicleKind === "humvee" || st.pcVehicleKind === "pickup"
+    );
+    const isMainTurretSeat = isDriver && (
+      st.pcVehicleKind === "tank" || st.pcVehicleKind === "ifv" || st.pcVehicleKind === "apc" || st.pcVehicleKind === "ugv"
+    );
 
     let northM = 0;
     let eastM = 0;
@@ -2100,13 +2140,15 @@ export function stepPcControls(now, dt) {
     let hullTurnRateDeg = 0;
 
     if (isHeli) {
-      // 1) 武裝直升機：旋翼 1.5~2s 升轉、達標方可升空、受限機頭偏航角速度、物理前後俯仰與側傾
+      // 1) 武裝直升機：僅 1 號主駕駛可操縱油門／偏航／爬升下降；切至 2~4 號位時自動切斷飛行控制並慣性減速停穩
       st.pcHeliEngineOn = true;
-      const spoolRate = spaceHeld ? (1 / 1.55) : (1 / 1.9);
+      const spoolRate = driveSpace ? (1 / 1.55) : (1 / 1.9);
       st.pcHeliRotorRpm = clamp(Number(st.pcHeliRotorRpm || 0) + spoolRate * safeDt, 0, 1);
       const liftReady = st.pcHeliRotorRpm >= 0.72;
 
-      const climbInput = (spaceHeld && liftReady ? 1 : 0) - (descendHeld ? 1 : 0);
+      const climbInput = isDriver
+        ? ((driveSpace && liftReady ? 1 : 0) - (driveDescend ? 1 : 0))
+        : 0;
       const targetVert = climbInput * (veh.climbMps || HELI_CLIMB_MPS);
       const vLerp = Math.min(1, safeDt * (climbInput !== 0 ? 4.4 : 3.2));
       st.pcVehicleVertVelMps = (Number(st.pcVehicleVertVelMps) || 0) + (targetVert - (Number(st.pcVehicleVertVelMps) || 0)) * vLerp;
@@ -2117,10 +2159,10 @@ export function stepPcControls(now, dt) {
       }
       st.altitudeM = nextAlt;
 
-      // 機頭偏航角速度限制（Alt 自由環顧時鎖定機頭方向）
+      // 機頭偏航角速度限制（僅 1 號駕駛位且非 Alt 自由環顧時才轉動機身）
       const curHull = Number.isFinite(st.pcVehicleHullHeading) ? st.pcVehicleHullHeading : (st.heading || 0);
       let yawErr = 0;
-      if (!st.pcFreelookActive) {
+      if (isDriver && !st.pcFreelookActive) {
         yawErr = diffDeg(st.heading || 0, curHull);
         const maxYawRate = (st.altitudeM || 0) < 0.8 ? 22 : 52;
         const yawStep = clamp(yawErr, -maxYawRate * safeDt, maxYawRate * safeDt);
@@ -2128,9 +2170,10 @@ export function stepPcControls(now, dt) {
         hullTurnRateDeg = Math.abs(yawStep / safeDt);
       }
 
-      // 機鼻機砲受限於機頭 ±60° 偏航、-45°~+15° 俯仰
+      // 機鼻 30mm 機砲：1 號主駕或 2 號武器官可瞄準（3~4 號艙門乘員鎖定不動）
       const tSpec = getPcVehicleTurretSpec("heli");
-      if (!st.pcFreelookActive) {
+      const canAimNoseGun = (seatNum === 1 || seatNum === 2) && !st.pcFreelookActive;
+      if (canAimNoseGun) {
         const relAimYaw = clamp(diffDeg(st.heading || 0, st.pcVehicleHullHeading), -60, 60);
         const targetTurretYaw = normDeg(st.pcVehicleHullHeading + relAimYaw);
         const tyErr = diffDeg(targetTurretYaw, Number.isFinite(st.pcTurretYaw) ? st.pcTurretYaw : st.pcVehicleHullHeading);
@@ -2148,7 +2191,7 @@ export function stepPcControls(now, dt) {
         st.pcTurretPitchVel = 0;
       }
 
-      const topFwd = Math.min(PC_MAX_SPEED_CLAMP_MPS, veh.maxSpeedMps * (shiftHeld ? 1.0 : 0.86));
+      const topFwd = Math.min(PC_MAX_SPEED_CLAMP_MPS, veh.maxSpeedMps * (driveShift ? 1.0 : 0.86));
       const topRev = topFwd * 0.42;
       const topStrafe = veh.strafeMps || 21.0;
       const accel = veh.accelMps2 || 16.5;
@@ -2162,17 +2205,17 @@ export function stepPcControls(now, dt) {
         vF *= Math.max(0, 1 - safeDt * 6.5);
         vR *= Math.max(0, 1 - safeDt * 6.5);
       } else {
-        if (fwd > 0) {
+        if (driveFwd > 0) {
           vF = Math.min(topFwd, vF + accel * safeDt);
-        } else if (fwd < 0) {
+        } else if (driveFwd < 0) {
           vF = Math.max(-topRev, vF - (vF > 0 ? (veh.brakeMps2 || 18) : accel * 0.8) * safeDt);
         } else {
           const dec = drag * safeDt;
           vF = Math.abs(vF) <= dec ? 0 : (vF - Math.sign(vF) * dec);
         }
 
-        if (right !== 0) {
-          vR = clamp(vR + right * accel * 0.85 * safeDt, -topStrafe, topStrafe);
+        if (driveRight !== 0) {
+          vR = clamp(vR + driveRight * accel * 0.85 * safeDt, -topStrafe, topStrafe);
         } else {
           const decR = (drag * 1.35) * safeDt;
           vR = Math.abs(vR) <= decR ? 0 : (vR - Math.sign(vR) * decR);
@@ -2193,7 +2236,7 @@ export function stepPcControls(now, dt) {
       eastM = (vF * Math.sin(hRad) + vR * Math.cos(hRad)) * safeDt;
       actualSpeedMps = Math.hypot(vF, vR);
     } else {
-      // 2) 地面載具：橋梁高程平滑跟隨、油門煞車慣性、輪式車速轉向、機車過彎內傾、履帶原地迴轉、砲塔獨立慣性
+      // 2) 地面載具：橋梁高程平滑跟隨；僅 1 號駕駛位可控油門與轉向，切至 2~6 號位後載具依自然阻力滑行停下
       const bridgeRes = getBridgeDeckElevationAt(st.lat, st.lng, st.altitudeM || 0);
       const targetGroundY = bridgeRes.onBridge ? bridgeRes.deckY : 0;
       const curAlt = Number(st.altitudeM || 0);
@@ -2206,7 +2249,7 @@ export function stepPcControls(now, dt) {
 
       const isTracked = veh.driveType === "tracked";
       const isMoto = veh.driveType === "motorcycle";
-      const topFwd = Math.min(PC_MAX_SPEED_CLAMP_MPS, veh.maxSpeedMps * (shiftHeld ? 1.08 : 1.0));
+      const topFwd = Math.min(PC_MAX_SPEED_CLAMP_MPS, veh.maxSpeedMps * (driveShift ? 1.08 : 1.0));
       const topRev = veh.reverseMps || 7.5;
       const accel = veh.accelMps2 || 10.0;
       const brake = veh.brakeMps2 || 20.0;
@@ -2237,11 +2280,11 @@ export function stepPcControls(now, dt) {
         st.pcVehWaterFloodAt = 0;
       }
 
-      if (spaceHeld) {
+      if (driveSpace) {
         const hbDec = brake * 1.45 * safeDt;
         vF = Math.abs(vF) <= hbDec ? 0 : (vF - Math.sign(vF) * hbDec);
         accelFeel = vF !== 0 ? -Math.sign(vF) * 0.85 : 0;
-      } else if (fwd > 0) {
+      } else if (driveFwd > 0) {
         if (vF < -0.2) {
           vF = Math.min(0, vF + brake * safeDt);
           accelFeel = 0.65;
@@ -2251,7 +2294,7 @@ export function stepPcControls(now, dt) {
           vF = Math.min(topFwd, vF + effAccel * safeDt);
           accelFeel = (1 - speedRatio * 0.6) * 0.75;
         }
-      } else if (fwd < 0) {
+      } else if (driveFwd < 0) {
         if (vF > 0.2) {
           vF = Math.max(0, vF - brake * safeDt);
           accelFeel = -0.9;
@@ -2268,8 +2311,8 @@ export function stepPcControls(now, dt) {
       st.pcVehicleVelRightMps = 0;
       st.pcVehWheelSpinRad = ((Number(st.pcVehWheelSpinRad) || 0) + vF * safeDt * (isMoto ? 3.1 : 2.2)) % (Math.PI * 200);
 
-      // 方向盤／履帶轉向
-      const targetSteer = right;
+      // 方向盤／履帶轉向（僅 1 號駕駛可轉向；無人駕駛時方向盤自然回正）
+      const targetSteer = driveRight;
       st.pcVehicleSteerAngle = (Number(st.pcVehicleSteerAngle) || 0) + (targetSteer - (Number(st.pcVehicleSteerAngle) || 0)) * Math.min(1, safeDt * 11);
       const steer = st.pcVehicleSteerAngle;
       const curHull = Number.isFinite(st.pcVehicleHullHeading) ? st.pcVehicleHullHeading : (st.heading || 0);
@@ -2294,17 +2337,20 @@ export function stepPcControls(now, dt) {
 
       st.pcVehicleHullHeading = normDeg(curHull + hullTurnDelta);
       hullTurnRateDeg = Math.abs(hullTurnDelta / safeDt);
-      if (!isTracked && Math.abs(hullTurnDelta) > 0.001 && !st.pcFreelookActive) {
+      if (isDriver && !isTracked && Math.abs(hullTurnDelta) > 0.001 && !st.pcFreelookActive) {
         st.heading = normDeg((st.heading || 0) + hullTurnDelta * 0.52);
       }
 
-      // 砲塔真實角速度慣性追蹤（§2.3.2）＋雙軸穩定器
+      // 主砲塔 vs 車頂／貨斗機槍架嚴格解耦：
+      // - 1 號位（戰車/IFV/APC/UGV）：僅驅動主砲塔 pcTurretYaw / pcTurretPitch
+      // - 2 號機槍手（戰車/IFV/APC/悍馬/皮卡）：僅驅動獨立機槍架 pcPintleYaw / pcPintlePitch，主砲塔嚴格鎖死不動！
+      // - 其餘座位（悍馬/皮卡 1 號純駕駛、3~6 號乘客）：主砲與機槍架皆鎖定不動
       const tSpec = getPcVehicleTurretSpec(st.pcVehicleKind);
       let curTurretYaw = Number.isFinite(st.pcTurretYaw) ? st.pcTurretYaw : st.pcVehicleHullHeading;
       if (!tSpec.stabilizer && Math.abs(hullTurnDelta) > 0.0005) {
         curTurretYaw = normDeg(curTurretYaw + hullTurnDelta * 0.8);
       }
-      if (!st.pcFreelookActive) {
+      if (isMainTurretSeat && !st.pcFreelookActive) {
         const tyErr = diffDeg(st.heading || 0, curTurretYaw);
         const tyStep = clamp(tyErr, -tSpec.yawRate * safeDt, tSpec.yawRate * safeDt);
         st.pcTurretYaw = normDeg(curTurretYaw + tyStep);
@@ -2319,6 +2365,27 @@ export function stepPcControls(now, dt) {
         st.pcTurretYaw = curTurretYaw;
         st.pcTurretYawVel = 0;
         st.pcTurretPitchVel = 0;
+      }
+
+      let curPintleYaw = Number.isFinite(st.pcPintleYaw) ? st.pcPintleYaw : st.pcVehicleHullHeading;
+      if (Math.abs(hullTurnDelta) > 0.0005 && !isPintleGunner) {
+        curPintleYaw = normDeg(curPintleYaw + hullTurnDelta);
+      }
+      if (isPintleGunner && !st.pcFreelookActive && !st.pcTurretDuck) {
+        const pyErr = diffDeg(st.heading || 0, curPintleYaw);
+        const pyStep = clamp(pyErr, -118 * safeDt, 118 * safeDt);
+        st.pcPintleYaw = normDeg(curPintleYaw + pyStep);
+        st.pcPintleYawVel = pyStep / safeDt;
+
+        const targetPP = clamp(Number(st.pitch || 0), -15, 60);
+        const ppErr = targetPP - Number(st.pcPintlePitch || 0);
+        const ppStep = clamp(ppErr, -72 * safeDt, 72 * safeDt);
+        st.pcPintlePitch = Number(st.pcPintlePitch || 0) + ppStep;
+        st.pcPintlePitchVel = ppStep / safeDt;
+      } else {
+        st.pcPintleYaw = curPintleYaw;
+        st.pcPintleYawVel = 0;
+        st.pcPintlePitchVel = 0;
       }
 
       // 車身避震俯仰（加速仰頭、煞車點頭）與過彎側傾（機車內傾、四輪外傾，零正弦彈跳）
@@ -2337,7 +2404,8 @@ export function stepPcControls(now, dt) {
     }
 
     // 更新動態武器散佈角
-    st.pcVehCurrentSpreadDeg = computePcVehicleDynamicSpread(st, hullTurnRateDeg, Math.abs(st.pcTurretYawVel || 0));
+    const activeAimSlew = isPintleGunner ? Math.abs(st.pcPintleYawVel || 0) : Math.abs(st.pcTurretYawVel || 0);
+    st.pcVehCurrentSpreadDeg = computePcVehicleDynamicSpread(st, hullTurnRateDeg, activeAimSlew);
 
     if (Math.hypot(northM, eastM) > 0.0005) {
       const cosLat = Math.max(0.2, Math.cos((st.lat * Math.PI) / 180));
@@ -2519,8 +2587,14 @@ export function stepPcControls(now, dt) {
   }
   st.oxygen = Math.min(100, Number(st.oxygen ?? 100) + 28 * safeDt);
 
-  // C) 橋梁高程與 PC-only 掉落傷害／腿部骨折 (§2.7)
-  {
+  // C) 橋梁高程與 PC-only 掉落傷害／腿部骨折 (§2.7) — 建築室內嚴格鎖定當前樓層高程（防 2F+ 被拉回 1F 摔傷）
+  if (st.pcInsideBuilding) {
+    const floorY = floorToRelElevationM(st.pcInsideBuilding.floor || 1);
+    st.isFalling = false;
+    st.fallVelMps = 0;
+    st.fallPeakAltM = floorY;
+    st.altitudeM = floorY;
+  } else {
     const targetFootY = bridgeFoot.onBridge ? bridgeFoot.deckY : 0;
     const curAlt = Number(st.altitudeM || 0);
     if (curAlt > targetFootY + 0.35 && !bridgeFoot.onBridge) {
