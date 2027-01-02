@@ -136,6 +136,92 @@ function buildCrossMuzzleFlash(parent, pos, scale = 1.0) {
   return g;
 }
 
+// 低面數軍事乘員 3D 人物模型（暴露機槍位／貨斗機槍／機車騎士顯示，封閉艙位自動隱藏）
+function createCrewOperator3D({ pose = "gunner", uniformHex = 0x4b553b } = {}) {
+  const g = new THREE.Group();
+  const uniMat = { roughness: 0.84, metalness: 0.08 };
+  const vestMat = { roughness: 0.78, metalness: 0.14 };
+  const skinMat = { roughness: 0.72, metalness: 0.04 };
+  const gearMat = { roughness: 0.56, metalness: 0.34 };
+
+  // 軀幹＋戰術背心＋護肩
+  addPart(g, 0.38, 0.46, 0.22, uniformHex, [0, 0.42, 0], uniMat);
+  addPart(g, 0.40, 0.36, 0.26, 0x2f3529, [0, 0.44, -0.01], vestMat);
+  addPart(g, 0.26, 0.14, 0.07, 0x3b4232, [0, 0.38, -0.15], vestMat);
+
+  // 頭部＋戰術頭盔＋護目鏡
+  addPart(g, 0.22, 0.22, 0.22, 0xd9b38c, [0, 0.78, -0.01], skinMat);
+  addPart(g, 0.27, 0.15, 0.28, 0x343b2c, [0, 0.87, 0.01], gearMat);
+  addPart(g, 0.21, 0.065, 0.05, 0x0f172a, [0, 0.80, -0.12], { roughness: 0.2, metalness: 0.65 });
+
+  // 雙臂（機槍握持姿勢或機車扶把姿勢）
+  const armPitch = pose === "rider" ? 0.62 : 0.86;
+  for (const side of [-1, 1]) {
+    addPart(g, 0.11, 0.34, 0.11, uniformHex, [side * 0.22, 0.50, -0.16], uniMat, [armPitch, 0, side * 0.14]);
+    addPart(g, 0.09, 0.09, 0.09, 0x1e2228, [side * 0.16, 0.54, -0.34], gearMat);
+  }
+
+  // 下半身（機車騎士或貨斗站立姿勢）
+  if (pose === "rider") {
+    for (const side of [-1, 1]) {
+      addPart(g, 0.14, 0.38, 0.15, 0x343b30, [side * 0.14, 0.10, -0.08], uniMat, [-0.45, 0, 0]);
+      addPart(g, 0.12, 0.34, 0.13, 0x1c2026, [side * 0.15, -0.16, -0.02], gearMat, [0.35, 0, 0]);
+    }
+  } else {
+    for (const side of [-1, 1]) {
+      addPart(g, 0.15, 0.36, 0.16, 0x343b30, [side * 0.10, 0.05, 0.02], uniMat);
+    }
+  }
+
+  g.visible = false;
+  return g;
+}
+
+// 裝甲載具車頂獨立 2 號機槍架（完全獨立於主砲塔旋轉與仰俯，附帶可縮艙 3D 機槍手與獨立槍口火光）
+function buildRoofPintleMount(parent, mountPos) {
+  const darkMetal = { roughness: 0.52, metalness: 0.58 };
+  const matteOlive = { roughness: 0.80, metalness: 0.22 };
+
+  const pintleGroup = new THREE.Group();
+  pintleGroup.position.set(mountPos[0], mountPos[1], mountPos[2]);
+  parent.add(pintleGroup);
+
+  // 獨立旋轉機槍環與護盾支架
+  addCyl(pintleGroup, 0.30, 0.12, 0x2a2f28, [0, 0.04, 0], darkMetal, null, 10);
+  addPart(pintleGroup, 0.44, 0.30, 0.05, 0x3f4636, [0, 0.24, -0.26], matteOlive);
+
+  const pintleBarrel = new THREE.Group();
+  pintleBarrel.position.set(0, 0.30, -0.22);
+  pintleGroup.add(pintleBarrel);
+  addPart(pintleBarrel, 0.12, 0.14, 0.44, 0x1a1e24, [0, 0, -0.06], darkMetal);
+  addPart(pintleBarrel, 0.14, 0.18, 0.20, 0x3f5422, [-0.14, -0.03, -0.04], matteOlive);
+  addCyl(pintleBarrel, 0.032, 0.96, 0x3f4650, [0, 0.02, -0.68], { roughness: 0.42, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
+  const pintleFlash = buildCrossMuzzleFlash(pintleBarrel, [0, 0.02, -1.18], 0.88);
+
+  const crewMesh = createCrewOperator3D({ pose: "gunner" });
+  crewMesh.position.set(0, -0.18, 0.18);
+  crewMesh.userData.baseY = -0.18;
+  pintleGroup.add(crewMesh);
+
+  return { pintleGroup, pintleBarrel, pintleFlash, crewMesh };
+}
+
+function disposeRigIfOwned(root) {
+  if (!root) return;
+  root.traverse((obj) => {
+    if (!obj || !obj.isMesh) return;
+    if (obj.geometry && obj.geometry !== UNIT_BOX && obj.userData?.ownedGeom) {
+      try { obj.geometry.dispose(); } catch (_) {}
+    }
+    if (obj.material && obj.userData?.ownedMat) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        try { m.map?.dispose?.(); m.dispose?.(); } catch (_) {}
+      }
+    }
+  });
+}
+
 // ── 1) 建立 3D M1151 裝甲悍馬突擊車（Humvee） ──
 function createHumveeRig() {
   const root = new THREE.Group();
@@ -217,9 +303,14 @@ function createHumveeRig() {
   addPart(barrelGroup, 0.18, 0.22, 0.24, 0x3f5422, [-0.18, -0.04, -0.02], matteOlive);
   addCyl(barrelGroup, 0.042, 1.12, 0x3f4650, [0, 0.02, -0.78], { roughness: 0.44, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
   const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.02, -1.36], 1.05);
+  const crewMesh = createCrewOperator3D({ pose: "gunner" });
+  crewMesh.position.set(0, -0.10, 0.08);
+  crewMesh.userData.baseY = -0.10;
+  turret.add(crewMesh);
 
   return {
-    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels,
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels, crewMesh,
+    turretIsPintle: true,
     curHullYaw: null, curTurretYaw: null, kind: "humvee", barrelBaseZ: -0.36,
   };
 }
@@ -303,9 +394,14 @@ function createPickupRig() {
   addPart(barrelGroup, 0.14, 0.16, 0.48, 0x181c22, [0, 0, -0.04], darkMetal);
   addCyl(barrelGroup, 0.036, 1.02, 0x475569, [0, 0.02, -0.72], { roughness: 0.44, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
   const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0.02, -1.26], 0.95);
+  const crewMesh = createCrewOperator3D({ pose: "gunner", uniformHex: 0x3b4450 });
+  crewMesh.position.set(0, -0.22, 0.24);
+  crewMesh.userData.baseY = -0.22;
+  turret.add(crewMesh);
 
   return {
-    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels,
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels, crewMesh,
+    turretIsPintle: true,
     curHullYaw: null, curTurretYaw: null, kind: "pickup", barrelBaseZ: -0.22,
   };
 }
@@ -428,9 +524,11 @@ function createApcRig() {
   // 同軸 7.62mm 機槍管
   addCyl(barrelGroup, 0.022, 0.95, 0x262d36, [0.18, 0.02, -0.68], darkMetal, [Math.PI * 0.5, 0, 0], 6);
   const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -2.12], 1.15);
+  const { pintleGroup, pintleBarrel, pintleFlash, crewMesh } = buildRoofPintleMount(turret, [0.32, 0.62, 0.18]);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels,
+    pintleGroup, pintleBarrel, pintleFlash, crewMesh,
     curHullYaw: null, curTurretYaw: null, kind: "apc", barrelBaseZ: -0.84,
   };
 }
@@ -492,9 +590,11 @@ function createIfvRig() {
   // 同軸 7.62mm 機槍管
   addCyl(barrelGroup, 0.022, 1.05, 0x262d36, [0.22, 0.02, -0.72], darkMetal, [Math.PI * 0.5, 0, 0], 6);
   const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -2.52], 1.25);
+  const { pintleGroup, pintleBarrel, pintleFlash, crewMesh } = buildRoofPintleMount(turret, [0.46, 0.56, 0.24]);
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
+    pintleGroup, pintleBarrel, pintleFlash, crewMesh,
     curHullYaw: null, curTurretYaw: null, kind: "ifv", barrelBaseZ: -0.98,
   };
 }
@@ -595,9 +695,11 @@ function createHeliRig() {
   turret.add(barrelGroup);
   addCyl(barrelGroup, 0.048, 1.42, 0x454d58, [0, 0, -0.70], { roughness: 0.42, metalness: 0.74 }, [Math.PI * 0.5, 0, 0], 8);
   const chargeGlow = buildCrossMuzzleFlash(barrelGroup, [0, 0, -1.46], 1.15);
+  const wingPodFlashL = buildCrossMuzzleFlash(hull, [-1.24, 0.58, -0.98], 1.32);
+  const wingPodFlashR = buildCrossMuzzleFlash(hull, [1.24, 0.58, -0.98], 1.32);
 
   return {
-    root, hull, turret, barrelGroup, armorGroup, chargeGlow, mainRotor, tailRotor, rotorBlurDisc,
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wingPodFlashL, wingPodFlashR, mainRotor, tailRotor, rotorBlurDisc,
     rotorAngle: 0, tailRotorAngle: 0,
     curHullYaw: null, curTurretYaw: null, kind: "heli", barrelBaseZ: -0.22,
   };
@@ -653,8 +755,7 @@ function createTankRig() {
       addCyl(turret, 0.045, 0.28, 0x22262b, [side * 1.24, 0.42 - s * 0.06, -0.78 + s * 0.12], darkMetal, [-0.55, side * 0.38, 0], 6);
     }
   }
-  addCyl(turret, 0.32, 0.22, 0x353732, [0.50, 0.74, 0.22], darkMetal, null, 10);
-  addCyl(turret, 0.032, 0.92, 0x1f242b, [0.50, 0.92, -0.22], darkMetal, [Math.PI * 0.5, 0, 0], 6);
+  const { pintleGroup, pintleBarrel, pintleFlash, crewMesh } = buildRoofPintleMount(turret, [0.50, 0.68, 0.22]);
   addPart(turret, 0.34, 0.28, 0.34, 0x262a2e, [-0.54, 0.74, -0.82], darkMetal);
   addPart(turret, 0.22, 0.14, 0.06, 0x38bdf8, [-0.54, 0.74, -1.00], { emissive: 0x38bdf8, emissiveIntensity: 0.9 });
 
@@ -672,6 +773,7 @@ function createTankRig() {
 
   return {
     root, hull, turret, barrelGroup, armorGroup, chargeGlow,
+    pintleGroup, pintleBarrel, pintleFlash, crewMesh,
     curHullYaw: null, curTurretYaw: null, kind: "tank", barrelBaseZ: -1.52,
   };
 }
@@ -799,8 +901,18 @@ function createMotorcycleRig() {
   chargeGlow.visible = false;
   barrelGroup.add(chargeGlow);
 
+  const crewMesh = createCrewOperator3D({ pose: "rider", uniformHex: 0x334155 });
+  crewMesh.position.set(0, 0.80, 0.16);
+  crewMesh.userData.baseY = 0.80;
+  hull.add(crewMesh);
+
+  const passengerMesh = createCrewOperator3D({ pose: "rider", uniformHex: 0x475569 });
+  passengerMesh.position.set(0, 0.84, 0.54);
+  passengerMesh.userData.baseY = 0.84;
+  hull.add(passengerMesh);
+
   return {
-    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels,
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels, crewMesh, passengerMesh,
     curHullYaw: null, curTurretYaw: null, kind: "motorcycle", barrelBaseZ: 0,
   };
 }
@@ -852,6 +964,45 @@ function createCrateRig(tier = 1, isQuest = false) {
   }
 
   return { root, glowStripF, glowStripB, beacon, sig: `${tier}_${isQuest ? 1 : 0}` };
+}
+
+// ── 建立 3D 軍規空投補給箱（底面貼齊 y=0，低面數加固框架＋降落傘吊環＋微弱閃爍 LED 燈，僅於 5m 內動態生成） ──
+function createAirdropCrateRig(isHard = false) {
+  const root = new THREE.Group();
+  const bodyHex = isHard ? 0x7f1d1d : 0x3f4a32;
+  const lidHex  = isHard ? 0x991b1b : 0x4d5a3d;
+  const frameHex = 0x1e242b;
+  const strapHex = 0x111827;
+  const ledHex = isHard ? 0xef4444 : 0xf59e0b;
+
+  // 底部滑橇防沉地＋主箱體＋頂蓋
+  addPart(root, 1.18, 0.08, 0.16, frameHex, [0, 0.04, -0.34], { roughness: 0.72, metalness: 0.45 });
+  addPart(root, 1.18, 0.08, 0.16, frameHex, [0, 0.04,  0.34], { roughness: 0.72, metalness: 0.45 });
+  addPart(root, 1.12, 0.72, 0.84, bodyHex, [0, 0.44, 0], { roughness: 0.76, metalness: 0.24 });
+  addPart(root, 1.18, 0.14, 0.90, lidHex, [0, 0.84, 0], { roughness: 0.68, metalness: 0.30 });
+
+  // 四角軍規鋼製防撞護框
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      addPart(root, 0.10, 0.84, 0.10, frameHex, [sx * 0.55, 0.48, sz * 0.41], { roughness: 0.52, metalness: 0.58 });
+    }
+  }
+  // 十字空投綁帶與前側金屬扣鎖
+  addPart(root, 0.11, 0.86, 0.92, strapHex, [-0.28, 0.48, 0], { roughness: 0.86, metalness: 0.14 });
+  addPart(root, 0.11, 0.86, 0.92, strapHex, [ 0.28, 0.48, 0], { roughness: 0.86, metalness: 0.14 });
+  addPart(root, 1.20, 0.10, 0.12, strapHex, [0, 0.46, -0.43], { roughness: 0.86, metalness: 0.14 });
+  addPart(root, 1.20, 0.10, 0.12, strapHex, [0, 0.46,  0.43], { roughness: 0.86, metalness: 0.14 });
+  addPart(root, 0.10, 0.18, 0.06, 0xcbd5e1, [-0.28, 0.66, -0.45], { roughness: 0.3, metalness: 0.82 });
+  addPart(root, 0.10, 0.18, 0.06, 0xcbd5e1, [ 0.28, 0.66, -0.45], { roughness: 0.3, metalness: 0.82 });
+
+  // 頂部降落傘掛鉤環＋微弱閃爍戰術信標 LED
+  addPart(root, 0.26, 0.06, 0.26, frameHex, [0, 0.94, 0], { roughness: 0.5, metalness: 0.65 });
+  addCyl(root, 0.04, 0.14, 0x94a3b8, [0, 1.02, 0], { roughness: 0.38, metalness: 0.78 }, [0, 0, Math.PI * 0.5], 8);
+  const beacon = addPart(root, 0.12, 0.09, 0.12, ledHex, [0.36, 0.95, -0.24], {
+    emissive: ledHex, emissiveIntensity: 1.9, roughness: 0.22,
+  });
+
+  return { root, beacon, isAirdropRig: true, sig: `airdrop_${isHard ? 1 : 0}` };
 }
 
 // ── 每幀同步所有 3D 載具與戰利品箱（回傳 true 代表 3D 已接管繪製） ──
@@ -1006,29 +1157,129 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       }
     }
 
-    if (veh.isSelfVehicle && typeof veh.turretHeading === "number" && Number.isFinite(veh.turretHeading)) {
-      const targetTurretWorldYaw = -veh.turretHeading * DEG2RAD;
-      rig.turret.rotation.y = targetTurretWorldYaw - rig.curHullYaw;
-    } else if (isParkedOrSelf) {
-      rig.turret.rotation.y = 0;
+    if (rig.turretIsPintle) {
+      // 悍馬車／武裝皮卡：車頂／貨斗獨立機槍架直接使用 pintleHeading／pintlePitch，與車頭方向完全解耦
+      const pHead = typeof veh.pintleHeading === "number" && Number.isFinite(veh.pintleHeading)
+        ? veh.pintleHeading
+        : (typeof veh.turretHeading === "number" && Number.isFinite(veh.turretHeading) ? veh.turretHeading : null);
+      if (veh.isSelfVehicle && pHead != null) {
+        rig.turret.rotation.y = (-pHead * DEG2RAD) - rig.curHullYaw;
+      } else if (isParkedOrSelf) {
+        rig.turret.rotation.y = 0;
+      } else {
+        const relTurretTarget = toPlayerYaw - rig.curHullYaw;
+        rig.curTurretYaw = rig.curTurretYaw === null ? relTurretTarget : lerpAngle(rig.curTurretYaw, relTurretTarget, Math.min(1, safeDt * 5.5));
+        rig.turret.rotation.y = rig.curTurretYaw;
+      }
+      if (veh.isSelfVehicle && typeof veh.pintlePitch === "number" && Number.isFinite(veh.pintlePitch)) {
+        rig.barrelGroup.rotation.x = veh.pintlePitch * DEG2RAD;
+      } else {
+        rig.barrelGroup.rotation.x = 0;
+      }
     } else {
-      const relTurretTarget = toPlayerYaw - rig.curHullYaw;
-      rig.curTurretYaw = rig.curTurretYaw === null ? relTurretTarget : lerpAngle(rig.curTurretYaw, relTurretTarget, Math.min(1, safeDt * 5.5));
-      rig.turret.rotation.y = rig.curTurretYaw;
+      if (veh.isSelfVehicle && typeof veh.turretHeading === "number" && Number.isFinite(veh.turretHeading)) {
+        const targetTurretWorldYaw = -veh.turretHeading * DEG2RAD;
+        rig.turret.rotation.y = targetTurretWorldYaw - rig.curHullYaw;
+      } else if (isParkedOrSelf) {
+        rig.turret.rotation.y = 0;
+      } else {
+        const relTurretTarget = toPlayerYaw - rig.curHullYaw;
+        rig.curTurretYaw = rig.curTurretYaw === null ? relTurretTarget : lerpAngle(rig.curTurretYaw, relTurretTarget, Math.min(1, safeDt * 5.5));
+        rig.turret.rotation.y = rig.curTurretYaw;
+      }
+
+      // 主砲管仰俯角同步
+      if (veh.isSelfVehicle && typeof veh.turretPitch === "number" && Number.isFinite(veh.turretPitch)) {
+        rig.barrelGroup.rotation.x = veh.turretPitch * DEG2RAD;
+      } else {
+        rig.barrelGroup.rotation.x = 0;
+      }
     }
 
-    // 砲管仰俯角同步
-    if (veh.isSelfVehicle && typeof veh.turretPitch === "number" && Number.isFinite(veh.turretPitch)) {
-      rig.barrelGroup.rotation.x = veh.turretPitch * DEG2RAD;
-    } else {
-      rig.barrelGroup.rotation.x = 0;
+    // 裝甲車／步戰車／坦克之 2 號車頂獨立機槍架（完全獨立於主砲塔旋轉，且可縮艙隱藏）
+    if (rig.pintleGroup) {
+      if (veh.isSelfVehicle && typeof veh.pintleHeading === "number" && Number.isFinite(veh.pintleHeading)) {
+        const targetPintleWorldYaw = -veh.pintleHeading * DEG2RAD;
+        rig.pintleGroup.rotation.y = targetPintleWorldYaw - (rig.curHullYaw + rig.turret.rotation.y);
+      } else {
+        rig.pintleGroup.rotation.y = 0;
+      }
+      if (rig.pintleBarrel) {
+        rig.pintleBarrel.rotation.x = (veh.isSelfVehicle && typeof veh.pintlePitch === "number" && Number.isFinite(veh.pintlePitch))
+          ? veh.pintlePitch * DEG2RAD
+          : 0;
+      }
+      if (rig.pintleFlash) {
+        const pFlash = isAlive && Boolean(veh.pintleFlashUntil && now < veh.pintleFlashUntil);
+        rig.pintleFlash.visible = pFlash;
+        if (pFlash) rig.pintleFlash.rotation.z = tSec * 44;
+      }
+    }
+
+    // 3D 暴露座位乘員人物顯示／隱藏（暴露機槍手與機車騎士可視，封閉座艙與停放空車隱藏，Ctrl 縮艙下降掩蔽）
+    if (rig.crewMesh) {
+      const showCrew = isAlive && !veh.isParked && (
+        kind === "motorcycle"
+          ? (Number(veh.seat || 1) === 1 || !veh.isSelfVehicle)
+          : (Number(veh.exposedSeat || 0) === 2)
+      );
+      rig.crewMesh.visible = showCrew;
+      if (showCrew) {
+        const baseY = Number(rig.crewMesh.userData?.baseY ?? -0.18);
+        const duckDrop = veh.turretDuck ? -0.34 : 0;
+        rig.crewMesh.position.y = baseY + duckDrop;
+      }
+    }
+    if (rig.passengerMesh) {
+      rig.passengerMesh.visible = isAlive && !veh.isParked && kind === "motorcycle" && Number(veh.seat || 1) === 2;
     }
 
     rig.armorGroup.visible = isAlive && (veh.armor ?? 0) > 0;
 
-    const isCharging = isAlive && Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
-    const isMgFiring = isAlive && RAPID_FIRE_KINDS.has(kind) && Boolean(veh.recoilUntil && now < veh.recoilUntil);
-    const recoilNorm = Math.max(0, Math.min(1, Number(veh.recoil || 0)));
+    // 武器槍口火光與後座嚴格分離：
+    // - 直升機發射翼掛火箭彈 (wing_pod) 時，僅閃爍左／右火箭巢火光並生成翼下尾煙，絕不觸發機鼻 30mm 機砲火光或砲管後座！
+    // - 悍馬／皮卡車頂機槍由 pintleFlashUntil 獨立驅動火光
+    const isWingPodFlash = isHeli && isAlive && Boolean(veh.wingPodFlashUntil && now < veh.wingPodFlashUntil);
+    if (rig.wingPodFlashL) {
+      rig.wingPodFlashL.visible = isWingPodFlash && Number(veh.wingPodSide || 1) < 0;
+      if (rig.wingPodFlashL.visible) rig.wingPodFlashL.rotation.z = tSec * 48;
+    }
+    if (rig.wingPodFlashR) {
+      rig.wingPodFlashR.visible = isWingPodFlash && Number(veh.wingPodSide || 1) >= 0;
+      if (rig.wingPodFlashR.visible) rig.wingPodFlashR.rotation.z = tSec * 48;
+    }
+    if (isWingPodFlash && now - (rig.lastPodSmokeAt || 0) > 130) {
+      rig.lastPodSmokeAt = now;
+      const sideSign = Number(veh.wingPodSide || 1) < 0 ? -1 : 1;
+      const cosY = Math.cos(rig.curHullYaw || 0);
+      const sinY = Math.sin(rig.curHullYaw || 0);
+      const localX = sideSign * 1.24;
+      const localZ = -1.05;
+      const wx = wp.x + localX * cosY + localZ * sinY;
+      const wz = wp.z - localX * sinY + localZ * cosY;
+      spawnSmokeOrFirePuff3D(wx, wp.y + yOffset + 0.58, wz, {
+        lat: vLat,
+        lng: vLng,
+        altM: yOffset + 0.58,
+        isFire: false,
+        color: 0xe2e8f0,
+        radius: 0.32,
+        riseSpeed: 0.65,
+        spread: 0.35,
+        growRate: 1.9,
+        life: 0.55,
+        opacity: 0.55,
+      });
+    }
+
+    const suppressMainForWingPod = isHeli && veh.flashHardpoint === "wing_pod";
+    const isCharging = isAlive && !suppressMainForWingPod && Boolean(veh.chargeEndAt && now < veh.chargeEndAt);
+    const isMgFiring = isAlive && !suppressMainForWingPod && (
+      rig.turretIsPintle
+        ? Boolean((veh.pintleFlashUntil && now < veh.pintleFlashUntil) || (veh.recoilUntil && now < veh.recoilUntil))
+        : (RAPID_FIRE_KINDS.has(kind) && Boolean(veh.recoilUntil && now < veh.recoilUntil))
+    );
+    const recoilNorm = suppressMainForWingPod ? 0 : Math.max(0, Math.min(1, Number(veh.recoil || 0)));
     rig.chargeGlow.visible = isCharging || isMgFiring || recoilNorm > 0.65;
 
     if (recoilNorm > 0.01) {
@@ -1078,28 +1329,33 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       if (!rig.hiddenAt) rig.hiddenAt = now;
       if (now - rig.hiddenAt > 8500 || vehiclePool.size > 24) {
         if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+        disposeRigIfOwned(rig.root);
         vehiclePool.delete(key);
       }
     }
   }
 
-  // 2) 同步 3D 軍規戰利品箱
+  // 2) 同步 3D 軍規戰利品箱與 5m 內軍規空投補給箱（超過 5m 自動隱藏並回收）
   const activeCrateKeys = new Set();
   for (let i = 0; i < crates.length; i++) {
     const c = crates[i]?.raw;
     if (!c || c.opened) continue;
     if (!Number.isFinite(c.lat) || !Number.isFinite(c.lng)) continue;
 
-    const key = `crate_${c.id || i}`;
+    const isAirdrop = Boolean(c.isAirdrop);
+    const key = isAirdrop ? `airdrop_${c.id || i}` : `crate_${c.id || i}`;
     const tier = Math.max(1, Math.min(5, Number(c.tier || 1)));
     const isQuest = Boolean(c.isRoadQuestItem);
-    const sig = `${tier}_${isQuest ? 1 : 0}`;
+    const sig = isAirdrop ? `airdrop_${c.isHard ? 1 : 0}` : `${tier}_${isQuest ? 1 : 0}`;
     activeCrateKeys.add(key);
 
     let rig = cratePool.get(key);
     if (!rig || rig.sig !== sig) {
-      if (rig && rig.root.parent === worldRoot) worldRoot.remove(rig.root);
-      rig = createCrateRig(tier, isQuest);
+      if (rig) {
+        if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+        disposeRigIfOwned(rig.root);
+      }
+      rig = isAirdrop ? createAirdropCrateRig(Boolean(c.isHard)) : createCrateRig(tier, isQuest);
       rig.hiddenAt = 0;
       worldRoot.add(rig.root);
       cratePool.set(key, rig);
@@ -1113,11 +1369,17 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       : 0;
     const wp = geoToWorldPos(state.lat, state.lng, c.lat, c.lng, crateFloorDiff, crateElevDiffM);
     rig.root.position.set(wp.x, wp.y + pcGroundLiftM, wp.z);
-    rig.root.rotation.y = -Math.atan2(-wp.x, wp.z) + 0.38;
+    rig.root.rotation.y = isAirdrop ? 0.32 : (-Math.atan2(-wp.x, wp.z) + 0.38);
 
     if (rig.beacon) {
-      rig.beacon.position.y = 0.96 + Math.sin(tSec * 3.4 + i) * 0.10;
-      rig.beacon.rotation.y = tSec * 2.2;
+      if (rig.isAirdropRig) {
+        // 軍規空投箱微弱閃爍 LED 燈（箱體穩固貼地不懸空）
+        const blink = 0.55 + 0.45 * Math.sin(tSec * 5.2);
+        rig.beacon.scale.set(0.9 + blink * 0.22, 0.9 + blink * 0.22, 0.9 + blink * 0.22);
+      } else {
+        rig.beacon.position.y = 0.96 + Math.sin(tSec * 3.4 + i) * 0.10;
+        rig.beacon.rotation.y = tSec * 2.2;
+      }
     }
   }
 
@@ -1125,8 +1387,10 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
     if (!activeCrateKeys.has(key)) {
       rig.root.visible = false;
       if (!rig.hiddenAt) rig.hiddenAt = now;
-      if (now - rig.hiddenAt > 8500 || cratePool.size > 28) {
+      const ttl = rig.isAirdropRig ? 2500 : 8500;
+      if (now - rig.hiddenAt > ttl || cratePool.size > 28) {
         if (rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+        disposeRigIfOwned(rig.root);
         cratePool.delete(key);
       }
     }
@@ -1139,9 +1403,11 @@ export function clearVehiclesAndCrates3D() {
   const { worldRoot } = getScene3D();
   for (const rig of vehiclePool.values()) {
     if (worldRoot && rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+    disposeRigIfOwned(rig.root);
   }
   for (const rig of cratePool.values()) {
     if (worldRoot && rig.root.parent === worldRoot) worldRoot.remove(rig.root);
+    disposeRigIfOwned(rig.root);
   }
   vehiclePool.clear();
   cratePool.clear();
