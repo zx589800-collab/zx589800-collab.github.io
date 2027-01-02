@@ -640,62 +640,91 @@ async function claimSoldExchangePayouts(db, fb, soldList) {
   }
 }
 
-export function attachExchangeListeners(db, fb) {
-  detachExchangeListeners();
-  loadLocalExchangeState();
-  if (!db || !fb?.collection || !fb?.onSnapshot) return;
+let lastSellerPayoutCheckMs = 0;
+let lastLotteryFetchMs = 0;
+
+async function fetchLotteryPoolOnce(db, fb, force = false) {
+  if (!db || !fb?.doc || !fb?.getDoc) return;
+  const now = nowMs();
+  if (!force && now - lastLotteryFetchMs < 20000) return;
+  lastLotteryFetchMs = now;
+  const mKey = getMonthKey(now);
   try {
-    unsubExchange = fb.onSnapshot(fb.collection(db, "exchange_listings"), (snap) => {
+    const snap = await fb.getDoc(fb.doc(db, "lottery_pool", mKey));
+    if (snap?.exists?.()) {
+      const d = snap.data() || {};
+      lotteryPoolState = {
+        month: mKey,
+        coinsPool: Number(d.coinsPool || 0),
+        ticketHolders: Array.isArray(d.ticketHolders) ? d.ticketHolders : [],
+        winners: Array.isArray(d.winners) ? d.winners : [],
+      };
+      if (!isShopModalVisible()) return;
+      if (currentTab === "exchange") {
+        if (isShopInputFocused()) {
+          const pc = $("ex-pool-coins");
+          const ph = $("ex-pool-holders");
+          if (pc) pc.textContent = String(lotteryPoolState.coinsPool || 0);
+          if (ph) ph.textContent = `(${lotteryPoolState.ticketHolders.length} 人參與)`;
+        } else {
+          renderExchangePanel();
+        }
+      } else if (currentTab === "coins") {
+        renderShopModal();
+      }
+    }
+  } catch (_) {}
+}
+
+async function checkSellerPayoutsOnce(db, fb, force = false) {
+  const myUid = deps?.getState?.()?.uid || "";
+  if (!db || !fb?.collection || !fb?.getDocs || !fb?.query || !fb?.where || !myUid) return;
+  const now = nowMs();
+  if (!force && now - lastSellerPayoutCheckMs < 30000) return;
+  lastSellerPayoutCheckMs = now;
+  try {
+    const qMine = fb.query(fb.collection(db, "exchange_listings"), fb.where("sellerUid", "==", myUid));
+    const snap = await fb.getDocs(qMine);
+    const unpaidSoldMine = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      if (d && d.status === "sold" && d.sellerUid === myUid && d.sellerPaid !== true) {
+        unpaidSoldMine.push({ id: docSnap.id, ...d });
+      }
+    });
+    if (unpaidSoldMine.length > 0) {
+      await claimSoldExchangePayouts(db, fb, unpaidSoldMine);
+    }
+  } catch (_) {}
+}
+
+export function attachExchangeListeners(db, fb) {
+  loadLocalExchangeState();
+  if (!db || !fb?.collection) return;
+  fetchLotteryPoolOnce(db, fb, false);
+  checkSellerPayoutsOnce(db, fb, false);
+
+  if (unsubExchange || !fb?.onSnapshot) return;
+  try {
+    const openRef = (fb.query && fb.where)
+      ? fb.query(fb.collection(db, "exchange_listings"), fb.where("status", "==", "open"))
+      : fb.collection(db, "exchange_listings");
+    unsubExchange = fb.onSnapshot(openRef, (snap) => {
       const list = [];
-      const unpaidSoldMine = [];
-      const myUid = deps?.getState?.()?.uid || "";
       snap.forEach((docSnap) => {
         const d = docSnap.data();
-        if (!d) return;
-        if (d.status === "open") {
+        if (d && d.status === "open") {
           list.push({ id: docSnap.id, ...d });
-        } else if (d.status === "sold" && myUid && d.sellerUid === myUid && d.sellerPaid !== true) {
-          unpaidSoldMine.push({ id: docSnap.id, ...d });
         }
       });
       list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       exchangeListings = list;
-
-      if (unpaidSoldMine.length > 0) {
-        claimSoldExchangePayouts(db, fb, unpaidSoldMine);
-      }
 
       if (isShopModalVisible() && currentTab === "exchange") {
         if (isShopInputFocused()) {
           renderExchangeListOnly();
         } else {
           renderExchangePanel();
-        }
-      }
-    }, () => {});
-
-    const mKey = getMonthKey();
-    unsubLottery = fb.onSnapshot(fb.doc(db, "lottery_pool", mKey), (snap) => {
-      if (snap.exists()) {
-        const d = snap.data() || {};
-        lotteryPoolState = {
-          month: mKey,
-          coinsPool: Number(d.coinsPool || 0),
-          ticketHolders: Array.isArray(d.ticketHolders) ? d.ticketHolders : [],
-          winners: Array.isArray(d.winners) ? d.winners : [],
-        };
-        if (!isShopModalVisible()) return;
-        if (currentTab === "exchange") {
-          if (isShopInputFocused()) {
-            const pc = $("ex-pool-coins");
-            const ph = $("ex-pool-holders");
-            if (pc) pc.textContent = String(lotteryPoolState.coinsPool || 0);
-            if (ph) ph.textContent = `(${lotteryPoolState.ticketHolders.length} 人參與)`;
-          } else {
-            renderExchangePanel();
-          }
-        } else if (currentTab === "coins") {
-          renderShopModal();
         }
       }
     }, () => {});
@@ -1159,6 +1188,13 @@ export function switchShopTab(tab) {
   $("shop-panel-coins")?.classList.toggle("hidden", currentTab !== "coins");
   $("shop-panel-skins")?.classList.toggle("hidden", currentTab !== "skins");
   $("shop-panel-exchange")?.classList.toggle("hidden", currentTab !== "exchange");
+  const db = deps?.getDb?.();
+  const fb = deps?.getFb?.();
+  if (currentTab === "exchange") {
+    if (db && fb) attachExchangeListeners(db, fb);
+  } else {
+    detachExchangeListeners();
+  }
   renderShopModal();
 }
 
@@ -1166,8 +1202,14 @@ export function openShopModal(defaultTab) {
   const st = deps?.getState?.();
   if (isTradeBlockedInDungeon(st)) return;
   if (defaultTab) currentTab = defaultTab;
-  switchShopTab(currentTab);
   deps?.openModal?.("modal-shop");
+  const db = deps?.getDb?.();
+  const fb = deps?.getFb?.();
+  if (db && fb) {
+    fetchLotteryPoolOnce(db, fb, false);
+    checkSellerPayoutsOnce(db, fb, false);
+  }
+  switchShopTab(currentTab);
 }
 
 function makeSectionHeader(pxKey, title) {
