@@ -81,6 +81,7 @@ let activeParksMeta = [];
 let activeBridgeDecks = []; // [{ x1, z1, x2, z2, halfW, elevM, rampLenM, refLat, refLng, cosLat }]
 let activeWaterBodies = []; // [{ kind, subKind, minLat, maxLat, minLng, maxLng, ring, holes }]
 let activeWaterwaySegs = []; // [{ lat1, lng1, lat2, lng2, halfW, kind }]
+let activeCoastlineSegs = []; // [{ lat1, lng1, lat2, lng2 }] (OSM coastline: left=land, right=ocean)
 
 // §2.6 戰術破壞與樹木摧毀狀態池（防 ReferenceError 中斷首幀 3D 建置管線）
 let destructibleTrees = [];
@@ -1151,6 +1152,7 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
   clearGroupChildren(landuseLayerGroup);
   activeWaterBodies = [];
   activeWaterwaySegs = [];
+  activeCoastlineSegs = [];
   activeParksMeta = [];
 
   const landuses = getCachedLanduses?.() || [];
@@ -1199,11 +1201,21 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
       activeWaterBodies.push({
         kind: "water",
         subKind: lu.subKind || "lake",
+        isCoastline: Boolean(lu.isCoastline),
         minLat: lu.minLat, maxLat: lu.maxLat,
         minLng: lu.minLng, maxLng: lu.maxLng,
         ring: lu.polygon,
         holes: lu.holes || [],
       });
+      if (lu.isCoastline || lu.subKind === "ocean") {
+        const rp = lu.polygon;
+        for (let ci = 0; ci < rp.length - 1; ci++) {
+          const a = rp[ci], b = rp[ci + 1];
+          if (a && b && Number.isFinite(a[0]) && Number.isFinite(a[1]) && Number.isFinite(b[0]) && Number.isFinite(b[1])) {
+            activeCoastlineSegs.push({ lat1: a[0], lng1: a[1], lat2: b[0], lng2: b[1] });
+          }
+        }
+      }
     } else if (lu.kind === "forest" || lu.kind === "grass" || lu.kind === "hardscape" || lu.kind === "pitch" || lu.kind === "athletic_track") {
       activeParksMeta.push({
         lat: lu.centerLat, lng: lu.centerLng,
@@ -1359,13 +1371,8 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
         if (!bd || bd.isElevatedPart || lt < bd.minLat || lt > bd.maxLat || lg < bd.minLng || lg > bd.maxLng) continue;
         if (pointInRingLatLng(lt, lg, bd.polygon)) return true;
       }
-      // 避開水域
-      for (let w = 0; w < activeWaterBodies.length; w++) {
-        const wb = activeWaterBodies[w];
-        if (lt >= wb.minLat && lt <= wb.maxLat && lg >= wb.minLng && lg <= wb.maxLng && pointInRingLatLng(lt, lg, wb.ring)) {
-          return true;
-        }
-      }
+      // 嚴格全域水域排除（湖／池／河／運河／水庫／海岸海側＋2.0m 岸線安全緩衝，零容忍水面長樹）
+      if (isPointInOrNearWater(lt, lg, 2.0)) return true;
       return false;
     };
 
@@ -3152,6 +3159,9 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
       const sx = Math.cos(ang) * r;
       const sz = Math.sin(ang) * r;
       if (isNearAnyRoadXZ(sx, sz, 10)) continue;
+      const sLat = refLat - sz / METERS_PER_DEG_LAT;
+      const sLng = refLng + sx / (METERS_PER_DEG_LAT * cosLat);
+      if (isPointInOrNearWater(sLat, sLng, 2.0)) continue;
       skylineSlots.push({
         x: sx, z: sz,
         w: 14 + seed * 16,
@@ -3180,6 +3190,8 @@ function rebuildBuildingsAndProps(refLat, refLng, isNight, preset = null) {
     if (d0 < 6 || d0 > 155) return false;
     const pLat = refLat - z / METERS_PER_DEG_LAT;
     const pLng = refLng + x / (METERS_PER_DEG_LAT * cosLat);
+    // 嚴格全域水域排除遮罩（水體多邊形、河流運河線段、海岸線海側＋2.0m 岸線緩衝），徹底杜絕水面長樹與街景浮水
+    if (isPointInOrNearWater(pLat, pLng, 2.0)) return false;
     const bldgMarginDeg = 1.55 / METERS_PER_DEG_LAT;
     for (let k = 0; k < buildingColliders.length; k++) {
       if (isPointInsideCollider(pLat, pLng, buildingColliders[k], bldgMarginDeg)) return false;
@@ -4149,7 +4161,52 @@ export function getBridgeDeckElevationAt(lat, lng, curAltM = 0) {
   return { onBridge: found, deckY: found ? Number(bestY.toFixed(2)) : 0 };
 }
 
-// ── §1.2 + §2.10 真實水域判定（湖／河／海＋水深估算）與外海 100m 空氣牆邊界保護 ──
+// ── §1.2 + §2.10 真實水域判定（湖／河／海＋水深估算）、全域水面長樹排除遮罩 (2.0m 緩衝) 與外海邊界保護 ──
+function isPointNearRingEdgeM(lat, lng, ring, bufferM) {
+  if (!Array.isArray(ring) || ring.length < 2 || bufferM <= 0) return false;
+  const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+  const bufSq = bufferM * bufferM;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    if (!a || !b) continue;
+    const ax = (a[1] - lng) * METERS_PER_DEG_LAT * cosLat;
+    const az = -(a[0] - lat) * METERS_PER_DEG_LAT;
+    const bx = (b[1] - lng) * METERS_PER_DEG_LAT * cosLat;
+    const bz = -(b[0] - lat) * METERS_PER_DEG_LAT;
+    if (distPointToSegSq(0, 0, ax, az, bx, bz) <= bufSq) return true;
+  }
+  return false;
+}
+
+function isOnCoastlineOceanSideOrNear(lat, lng, bufferM = 0) {
+  if (!activeCoastlineSegs.length) return false;
+  const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+  let bestDistSq = Infinity;
+  let bestSideCross = 0;
+  const maxCheckSq = 380 * 380;
+  for (let i = 0; i < activeCoastlineSegs.length; i++) {
+    const s = activeCoastlineSegs[i];
+    const ax = (s.lng1 - lng) * METERS_PER_DEG_LAT * cosLat;
+    const ay = (s.lat1 - lat) * METERS_PER_DEG_LAT;
+    const bx = (s.lng2 - lng) * METERS_PER_DEG_LAT * cosLat;
+    const by = (s.lat2 - lat) * METERS_PER_DEG_LAT;
+    const dSq = distPointToSegSq(0, 0, ax, ay, bx, by);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      // OSM natural=coastline 規約：沿節點方向左側為陸地、右側為海域；East-North 座標中 AB x AP < 0 為右側（海域）
+      const abx = bx - ax;
+      const aby = by - ay;
+      const apx = -ax;
+      const apy = -ay;
+      bestSideCross = abx * apy - aby * apx;
+    }
+  }
+  if (bestDistSq > maxCheckSq) return false;
+  if (bufferM > 0 && bestDistSq <= bufferM * bufferM) return true;
+  return bestSideCross < 0;
+}
+
 function isRawPointInWater(lat, lng) {
   for (let i = 0; i < activeWaterBodies.length; i++) {
     const wb = activeWaterBodies[i];
@@ -4169,7 +4226,52 @@ function isRawPointInWater(lat, lng) {
       return { inWater: true, subKind: "river" };
     }
   }
+  if (isOnCoastlineOceanSideOrNear(lat, lng, 0)) {
+    return { inWater: true, subKind: "ocean" };
+  }
   return { inWater: false, subKind: "" };
+}
+
+export function isPointInOrNearWater(lat, lng, bufferM = 2.0, elevY = null) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (typeof elevY === "number" && Number.isFinite(elevY) && elevY <= WATER_SURFACE_Y) return true;
+  const buf = Math.max(0, Number(bufferM || 0));
+  const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+  const padLat = (buf + 1.0) / METERS_PER_DEG_LAT;
+  const padLng = (buf + 1.0) / (METERS_PER_DEG_LAT * cosLat);
+
+  // 1) 所有 OSM 水域多邊形（湖泊、水庫、池塘、河岸、海灣）＋ 2.0m 岸線安全緩衝
+  for (let i = 0; i < activeWaterBodies.length; i++) {
+    const wb = activeWaterBodies[i];
+    if (lat < wb.minLat - padLat || lat > wb.maxLat + padLat || lng < wb.minLng - padLng || lng > wb.maxLng + padLng) {
+      continue;
+    }
+    if (isPointInsideRingWithHoles(lat, lng, wb.ring, wb.holes)) return true;
+    if (buf > 0) {
+      if (isPointNearRingEdgeM(lat, lng, wb.ring, buf)) return true;
+      if (Array.isArray(wb.holes)) {
+        for (let h = 0; h < wb.holes.length; h++) {
+          if (isPointNearRingEdgeM(lat, lng, wb.holes[h], buf)) return true;
+        }
+      }
+    }
+  }
+
+  // 2) 所有 OSM 線段水道（river / canal / stream / drain / ditch）＋ (半寬 + 2.0m) 緩衝
+  for (let i = 0; i < activeWaterwaySegs.length; i++) {
+    const s = activeWaterwaySegs[i];
+    const ax = (s.lng1 - lng) * METERS_PER_DEG_LAT * cosLat;
+    const az = -(s.lat1 - lat) * METERS_PER_DEG_LAT;
+    const bx = (s.lng2 - lng) * METERS_PER_DEG_LAT * cosLat;
+    const bz = -(s.lat2 - lat) * METERS_PER_DEG_LAT;
+    const effHalfW = Number(s.halfW || 3.0) + buf;
+    if (distPointToSegSq(0, 0, ax, az, bx, bz) <= effHalfW * effHalfW) return true;
+  }
+
+  // 3) 海岸線 (natural=coastline) 海側與 2.0m 岸線安全緩衝
+  if (isOnCoastlineOceanSideOrNear(lat, lng, buf)) return true;
+
+  return false;
 }
 
 export function getWaterSurfaceInfoAt(lat, lng) {
@@ -4454,6 +4556,7 @@ export function clearPcVirtualWorld3D() {
   activeBridgeDecks = [];
   activeWaterBodies = [];
   activeWaterwaySegs = [];
+  activeCoastlineSegs = [];
   lastRoadSegments = [];
   originLat = null;
   originLng = null;

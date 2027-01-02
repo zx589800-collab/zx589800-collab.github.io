@@ -57,7 +57,7 @@ import { formatWeatherHudTag } from "./weather_sky.js?v=12.0";
 import { forceRebuildPcWorld3D } from "./pc_world_3d.js?v=12.0";
 import {
   getPcVehicleWeapons, getPcVehiclePrimaryWeapons, getPcVehicleCoaxWeapon,
-  getActivePcVehicleWeapon, getPcVehicleMeta, ensurePcVehicleMags,
+  getActivePcVehicleWeapon, getPcVehicleMeta, getPcVehicleSeatMeta, ensurePcVehicleMags,
   isPcSeatUsingHandWeapon, isPcCivilianVehicle,
   PC_UI_SCALE_KEY, PC_SHOW_TOUCH_KEY, applyPcUiPreferences,
 } from "./pc_controls.js?v=12.0";
@@ -1155,8 +1155,8 @@ export function renderWeaponStrip() {
       emptyChip.disabled = true;
       const isCiv = isPcCivilianVehicle(state.pcVehicleKind);
       emptyChip.innerHTML = isCiv
-        ? `<span class="wp-name">純駕駛座（無武裝）</span><span class="wp-range">[2~4] 換乘員位持槍 · [C] 視角 · [F] 下車</span>`
-        : `<span class="wp-name">載具駕駛座（無車載武裝）</span><span class="wp-range">[2~4] 換位 · [C] 視角 · [F] 下車</span>`;
+        ? `<span class="wp-name">[1 號位 · 駕駛座]</span><span class="wp-range">[WASD] 控制行駛 · [2~4] 換乘員位持槍 · [C] 視角 · [F] 下車</span>`
+        : `<span class="wp-name">[1 號位 · 駕駛座]</span><span class="wp-range">[WASD] 控制行駛 · [2] 主砲／機槍手 · [3~4] 射擊位 · [C] 視角 · [F] 下車</span>`;
       strip.appendChild(emptyChip);
       return;
     }
@@ -1748,7 +1748,10 @@ export function updateHudDom() {
       const curVel = Number(state.pcVehicleVelMps || 0);
       const gearTag = isHeli ? `ALT ${Math.round(state.altitudeM || 0)}m` : (curVel > 0.4 ? "D" : (curVel < -0.4 ? "R" : "N"));
 
-      if ($("pc-veh-name")) $("pc-veh-name").textContent = `${String(vMeta?.name || state.pcVehicleKind).toUpperCase()} · ${state.pcVehicleSeat || 1}號位`;
+      const curSeatNum = Math.max(1, Math.round(Number(state.pcVehicleSeat || 1)));
+      const curSeatMeta = getPcVehicleSeatMeta(state.pcVehicleKind, curSeatNum);
+      const curSeatLabel = curSeatMeta?.label || "乘員";
+      if ($("pc-veh-name")) $("pc-veh-name").textContent = `${String(vMeta?.name || state.pcVehicleKind).toUpperCase()} · ${curSeatNum}號位（${curSeatLabel}）`;
       if ($("pc-veh-speed")) $("pc-veh-speed").textContent = `${gearTag} · ${Math.round(state.speedKmh || 0)}/${maxKmh} km/h`;
       if ($("pc-veh-hp-fill")) $("pc-veh-hp-fill").style.width = `${clamp((curHp / maxHp) * 100, 0, 100)}%`;
       if ($("pc-veh-hp-num")) $("pc-veh-hp-num").textContent = `${curHp}/${maxHp}`;
@@ -1758,13 +1761,20 @@ export function updateHudDom() {
         const camTag = state.pcCamMode === "first" ? "座艙" : "第三人稱";
         const useHandW = isPcSeatUsingHandWeapon(state);
         const isCiv = isPcCivilianVehicle(state.pcVehicleKind);
+        const roleNow = curSeatMeta?.role || "";
         $("pc-veh-hint").textContent = useHandW
-          ? `[1~3/滾輪]切槍 · [R]換彈 · [右鍵]瞄準 · [F1~F4]換位 · [F]下車`
-          : (isCiv
-            ? `[Space煞車] · [C]${camTag} · [2~4]換乘員位持槍 · [F]下車`
+          ? `[1~3/滾輪]切槍 · [R]換彈 · [右鍵]瞄準 · [F1~F6]換位 · [F]下車`
+          : (roleNow === "driver" && !isHeli && state.pcVehicleKind !== "ugv"
+            ? (isCiv
+              ? `[WASD]控制行駛 · [Space煞車] · [C]${camTag} · [2~4]換乘員位 · [F]下車`
+              : `[1號位·駕駛座] [WASD]控制行駛 · [2]砲手/機槍 · [3~4]射擊孔 · [C]${camTag} · [F]下車`)
             : (isHeli
-              ? `[Space升/Ctrl降] · [C]${camTag} · [Tab]切武 · [Alt]環顧 · [F]下車`
-              : `[Space煞車] · [C]${camTag} · [Tab]切武 · [1-6]換位 · [F]下車`));
+              ? (curSeatNum === 1
+                ? `[Space升/Ctrl降] · [左鍵]4連火箭 · [2]30mm機鼻砲 · [3~4]側門射手 · [F]下車`
+                : `[左鍵]30mm機鼻砲 · [右鍵]砲手瞄準窗 · [R]裝填 · [1/3/4]換位 · [F]下車`)
+              : (roleNow === "pintle_gunner"
+                ? `[左鍵]車頂機槍 · [Ctrl]縮艙掩蔽 · [R]裝填 · [1~6]換位 · [F]下車`
+                : `[左鍵]主砲 · [右鍵]同軸 · [Z]倍鏡 · [R]裝填 · [1~6]換位 · [F]下車`)));
       }
     }
   }
@@ -1890,8 +1900,9 @@ export function updateHudDom() {
       const reloadingV = Boolean(state.pcVehicleReloadUntil && now < state.pcVehicleReloadUntil);
       const coaxTag = coax ? ` · [右鍵]同軸 ${vMags[coax.id] ?? coax.mag}` : "";
       if (wTag) {
+        const curSeatMetaHud = getPcVehicleSeatMeta(state.pcVehicleKind, Number(state.pcVehicleSeat || 1));
         wTag.textContent = !vw
-          ? (isPcCivilianVehicle(state.pcVehicleKind) ? "純駕駛座（無武裝）" : "駕駛座（無武裝）")
+          ? `[1 號位 · ${curSeatMetaHud?.label || "駕駛座"}]`
           : (reloadingV ? `${vw.name} · 裝填中` : `${vw.name}${coaxTag}`);
       }
       if (aCur) {
@@ -1901,9 +1912,15 @@ export function updateHudDom() {
       if (aRes) aRes.textContent = vw ? resCount : "-";
       if (rTag) rTag.classList.add("hidden");
       if (kRow) {
+        const isHeliSeat = state.pcVehicleKind === "heli";
+        const sNumHud = Number(state.pcVehicleSeat || 1);
         kRow.innerHTML = !vw
-          ? "WASD駕駛 · Space煞車 · C視角 · V補給<br />2~4換乘員位持槍 · F下車"
-          : "左鍵主武 · 右鍵同軸 · Tab/滾輪切武 · Z倍鏡<br />C視角 · V補給 · Alt環顧 · 1~6換位 · F下車";
+          ? "[WASD] 控制行駛 · Space煞車 · C視角 · V補給<br />2主砲/機槍 · 3~4射擊位 · F下車"
+          : (isHeliSeat && sNumHud === 1
+            ? "WASD/Space/Ctrl飛行 · 左鍵4連火箭 · R裝填<br />2切30mm機鼻砲 · 3~4側門射手 · C視角 · F下車"
+            : (isHeliSeat && sNumHud === 2
+              ? "左鍵30mm機鼻砲(360°) · 右鍵光學瞄準窗 · R裝填<br />1回駕駛座 · 3~4側門射手 · C視角 · F下車"
+              : "左鍵主武 · 右鍵同軸 · Tab/滾輪切武 · Z倍鏡<br />C視角 · V補給 · Alt環顧 · 1~6換位 · F下車"));
       }
     } else {
       const isRel = Boolean(state.reloadingUntil && now < state.reloadingUntil);

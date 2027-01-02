@@ -76,20 +76,20 @@ export const PC_VEHICLE_WEAPONS = {
   motorcycle: [],
   car: [],
   tank: [
-    { id: "tank_cannon", name: "120mm 主砲", type: "tank_shell", ammoKey: "rockets", ammoLabel: "火箭彈", hardpoint: "main_barrel", seat: 1, mag: 1, reloadMs: 3200, dmg: 245, blastM: 9.5, rpm: 24, range: 650, spread: 0.40, recoil: 1.0, auto: false },
-    { id: "tank_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 1, coax: true, mag: 60, reloadMs: 2500, dmg: 24, rpm: 620, range: 400, spread: 1.15, recoil: 0.20, auto: true },
-    { id: "tank_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 2, mag: 60, reloadMs: 2700, dmg: 26, rpm: 520, range: 380, spread: 1.35, recoil: 0.25, auto: true },
+    { id: "tank_cannon", name: "120mm 主砲", type: "tank_shell", ammoKey: "rockets", ammoLabel: "火箭彈", hardpoint: "main_barrel", seat: 2, mag: 1, reloadMs: 3200, dmg: 245, blastM: 9.5, rpm: 24, range: 650, spread: 0.40, recoil: 1.0, auto: false },
+    { id: "tank_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 2, coax: true, mag: 60, reloadMs: 2500, dmg: 24, rpm: 620, range: 400, spread: 1.15, recoil: 0.20, auto: true },
+    { id: "tank_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 5, mag: 60, reloadMs: 2700, dmg: 26, rpm: 520, range: 380, spread: 1.35, recoil: 0.25, auto: true },
   ],
   ifv: [
-    { id: "ifv_autocannon", name: "30mm 主機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "main_barrel", seat: 1, mag: 30, reloadMs: 2500, dmg: 42, rpm: 320, range: 480, spread: 1.02, recoil: 0.42, auto: true },
-    { id: "ifv_missile", name: "反甲火箭彈", type: "rocket_missile", ammoKey: "rockets", ammoLabel: "火箭彈", hardpoint: "side_pod", seat: 1, mag: 2, reloadMs: 3400, dmg: 215, blastM: 8.5, rpm: 40, range: 600, spread: 0.50, recoil: 0.85, auto: false },
-    { id: "ifv_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 1, coax: true, mag: 60, reloadMs: 2400, dmg: 23, rpm: 620, range: 380, spread: 1.15, recoil: 0.18, auto: true },
-    { id: "ifv_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 2, mag: 60, reloadMs: 2600, dmg: 25, rpm: 520, range: 360, spread: 1.35, recoil: 0.24, auto: true },
+    { id: "ifv_autocannon", name: "30mm 主機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "main_barrel", seat: 2, mag: 30, reloadMs: 2500, dmg: 42, rpm: 320, range: 480, spread: 1.02, recoil: 0.42, auto: true },
+    { id: "ifv_missile", name: "反甲火箭彈", type: "rocket_missile", ammoKey: "rockets", ammoLabel: "火箭彈", hardpoint: "side_pod", seat: 2, mag: 2, reloadMs: 3400, dmg: 215, blastM: 8.5, rpm: 40, range: 600, spread: 0.50, recoil: 0.85, auto: false },
+    { id: "ifv_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 2, coax: true, mag: 60, reloadMs: 2400, dmg: 23, rpm: 620, range: 380, spread: 1.15, recoil: 0.18, auto: true },
+    { id: "ifv_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 5, mag: 60, reloadMs: 2600, dmg: 25, rpm: 520, range: 360, spread: 1.35, recoil: 0.24, auto: true },
   ],
   apc: [
-    { id: "apc_autocannon", name: "20mm 主機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "main_barrel", seat: 1, mag: 45, reloadMs: 2600, dmg: 34, rpm: 420, range: 440, spread: 1.15, recoil: 0.34, auto: true },
-    { id: "apc_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 1, coax: true, mag: 60, reloadMs: 2400, dmg: 23, rpm: 600, range: 380, spread: 1.18, recoil: 0.18, auto: true },
-    { id: "apc_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 2, mag: 60, reloadMs: 2600, dmg: 25, rpm: 520, range: 360, spread: 1.35, recoil: 0.24, auto: true },
+    { id: "apc_autocannon", name: "20mm 主機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "main_barrel", seat: 2, mag: 45, reloadMs: 2600, dmg: 34, rpm: 420, range: 440, spread: 1.15, recoil: 0.34, auto: true },
+    { id: "apc_coax", name: "同軸機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "coax_port", seat: 2, coax: true, mag: 60, reloadMs: 2400, dmg: 23, rpm: 600, range: 380, spread: 1.18, recoil: 0.18, auto: true },
+    { id: "apc_roof_mg", name: "車頂機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "roof_mg", seat: 5, mag: 60, reloadMs: 2600, dmg: 25, rpm: 520, range: 360, spread: 1.35, recoil: 0.24, auto: true },
   ],
   ugv: [
     { id: "ugv_autocannon", name: "遙控機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "main_barrel", seat: 1, mag: 50, reloadMs: 2400, dmg: 30, rpm: 440, range: 400, spread: 1.22, recoil: 0.30, auto: true },
@@ -101,8 +101,8 @@ export const PC_VEHICLE_WEAPONS = {
     { id: "pickup_hmg", name: "貨斗重機槍", type: "bullet", ammoKey: "762", ammoLabel: "機槍彈藥", hardpoint: "bed_mg", seat: 2, mag: 50, reloadMs: 2600, dmg: 24, rpm: 500, range: 350, spread: 1.45, recoil: 0.26, auto: true },
   ],
   heli: [
-    { id: "heli_chaingun", name: "30mm 機鼻機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "nose_gun", seat: 1, mag: 50, reloadMs: 2800, dmg: 36, rpm: 450, range: 540, spread: 1.10, recoil: 0.34, auto: true },
     { id: "heli_rockets", name: "4連裝外掛火箭彈", type: "rocket_missile", ammoKey: "rockets", ammoLabel: "火箭彈", hardpoint: "wing_pod", seat: 1, mag: 4, reloadMs: 3600, dmg: 205, blastM: 8.8, rpm: 100, range: 620, spread: 0.65, recoil: 0.78, auto: false },
+    { id: "heli_chaingun", name: "30mm 機鼻機砲", type: "autocannon", ammoKey: "autocannon", ammoLabel: "機砲彈藥", hardpoint: "nose_gun", seat: 2, mag: 50, reloadMs: 2800, dmg: 36, rpm: 450, range: 540, spread: 1.10, recoil: 0.34, auto: true },
   ],
 };
 
@@ -114,7 +114,7 @@ const PC_TURRET_SPECS = {
   ugv:    { yawRate: 68, pitchRate: 30, minPitch: -12, maxPitch: 45, stabilizer: "light",   hasTurret: true },
   humvee: { yawRate: 84, pitchRate: 45, minPitch: -15, maxPitch: 55, stabilizer: "none",    hasTurret: true },
   pickup: { yawRate: 82, pitchRate: 45, minPitch: -15, maxPitch: 55, stabilizer: "none",    hasTurret: true },
-  heli:   { yawRate: 95, pitchRate: 55, minPitch: -45, maxPitch: 15, stabilizer: "heli",    hasTurret: true, maxRelYaw: 60 },
+  heli:   { yawRate: 120, pitchRate: 68, minPitch: -65, maxPitch: 20, stabilizer: "heli",   hasTurret: true, maxRelYaw: 180 },
   car:    { yawRate: 140, pitchRate: 80, minPitch: -25, maxPitch: 45, stabilizer: "none",   hasTurret: false },
   motorcycle: { yawRate: 140, pitchRate: 80, minPitch: -25, maxPitch: 45, stabilizer: "none", hasTurret: false },
 };
@@ -132,18 +132,17 @@ export function getPcVehiclePrimaryWeapons(kind, seat = 1) {
   if (!list.length) return [];
   const s = Math.max(1, Math.round(Number(seat || 1)));
   if (kind === "heli") {
-    if (s === 1) return list.filter((w) => !w.coax);
+    if (s === 1) return list.filter((w) => w.id === "heli_rockets");
     if (s === 2) return list.filter((w) => w.id === "heli_chaingun");
     return [];
   }
-  const exact = list.filter((w) => !w.coax && Number(w.seat || 1) === s);
-  return exact;
+  return list.filter((w) => !w.coax && Number(w.seat || 1) === s);
 }
 
 export function getPcVehicleCoaxWeapon(kind, seat = 1) {
-  if (seat !== 1) return null;
+  const s = Math.max(1, Math.round(Number(seat || 1)));
   const list = PC_VEHICLE_WEAPONS[kind] || [];
-  return list.find((w) => w.coax) || null;
+  return list.find((w) => w.coax && Number(w.seat || 2) === s) || null;
 }
 
 export function getActivePcVehicleWeapon(st) {
@@ -157,56 +156,58 @@ export function getActivePcVehicleWeapon(st) {
 
 export const PC_VEHICLE_SEATS = {
   motorcycle: [
-    { seat: 1, role: "driver",    label: "駕駛",       exposed: true,  allowHandWeapon: false },
-    { seat: 2, role: "passenger", label: "後座乘客",   exposed: true,  allowHandWeapon: true  },
+    { seat: 1, role: "driver",        label: "駕駛座",           exposed: true,  allowHandWeapon: false, side: 0 },
+    { seat: 2, role: "passenger",     label: "後座乘客",         exposed: true,  allowHandWeapon: true,  side: 0 },
   ],
   car: [
-    { seat: 1, role: "driver",    label: "駕駛",       exposed: false, allowHandWeapon: false },
-    { seat: 2, role: "passenger", label: "副駕駛",     exposed: false, allowHandWeapon: true  },
-    { seat: 3, role: "passenger", label: "左後乘客",   exposed: false, allowHandWeapon: true  },
-    { seat: 4, role: "passenger", label: "右後乘客",   exposed: false, allowHandWeapon: true  },
+    { seat: 1, role: "driver",        label: "駕駛座",           exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 2, role: "passenger",     label: "副駕駛乘員",       exposed: false, allowHandWeapon: true,  side: 1 },
+    { seat: 3, role: "passenger",     label: "左後座乘員",       exposed: false, allowHandWeapon: true,  side: -1 },
+    { seat: 4, role: "passenger",     label: "右後座乘員",       exposed: false, allowHandWeapon: true,  side: 1 },
   ],
   pickup: [
-    { seat: 1, role: "driver",    label: "駕駛",       exposed: false, allowHandWeapon: false },
-    { seat: 2, role: "gunner",    label: "貨斗重機槍", exposed: true,  allowHandWeapon: false },
-    { seat: 3, role: "passenger", label: "副駕駛",     exposed: false, allowHandWeapon: true  },
-    { seat: 4, role: "passenger", label: "貨斗乘客",   exposed: true,  allowHandWeapon: true  },
+    { seat: 1, role: "driver",        label: "駕駛座",           exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 2, role: "pintle_gunner", label: "貨斗機槍手",       exposed: true,  allowHandWeapon: false, side: 0 },
+    { seat: 3, role: "passenger",     label: "副駕駛乘員",       exposed: false, allowHandWeapon: true,  side: 1 },
+    { seat: 4, role: "passenger",     label: "貨斗乘員",         exposed: true,  allowHandWeapon: true,  side: -1 },
   ],
   humvee: [
-    { seat: 1, role: "driver",    label: "駕駛",       exposed: false, allowHandWeapon: false },
-    { seat: 2, role: "gunner",    label: "車頂重機槍", exposed: true,  allowHandWeapon: false },
-    { seat: 3, role: "passenger", label: "左後座",     exposed: false, allowHandWeapon: true  },
-    { seat: 4, role: "passenger", label: "右後座",     exposed: false, allowHandWeapon: true  },
+    { seat: 1, role: "driver",        label: "駕駛座",           exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 2, role: "pintle_gunner", label: "車頂機槍手",       exposed: true,  allowHandWeapon: false, side: 0 },
+    { seat: 3, role: "passenger",     label: "左後座乘員",       exposed: false, allowHandWeapon: true,  side: -1 },
+    { seat: 4, role: "passenger",     label: "右後座乘員",       exposed: false, allowHandWeapon: true,  side: 1 },
   ],
   ugv: [
-    { seat: 1, role: "driver",    label: "遠端遙控操作", exposed: false, allowHandWeapon: false },
+    { seat: 1, role: "driver",        label: "遠端遙控操作",     exposed: false, allowHandWeapon: false, side: 0 },
   ],
   apc: [
-    { seat: 1, role: "driver",    label: "駕駛／20mm機砲", exposed: false, allowHandWeapon: false },
-    { seat: 2, role: "gunner",    label: "車頂機槍手",     exposed: true,  allowHandWeapon: false },
-    { seat: 3, role: "passenger", label: "載員 1",         exposed: false, allowHandWeapon: false },
-    { seat: 4, role: "passenger", label: "載員 2",         exposed: false, allowHandWeapon: false },
-    { seat: 5, role: "passenger", label: "載員 3",         exposed: false, allowHandWeapon: false },
-    { seat: 6, role: "passenger", label: "載員 4",         exposed: false, allowHandWeapon: false },
+    { seat: 1, role: "driver",        label: "駕駛座",           exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 2, role: "turret_gunner", label: "主砲手（20mm）",   exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 3, role: "passenger",     label: "左後艙射擊孔",     exposed: false, allowHandWeapon: true,  side: -1 },
+    { seat: 4, role: "passenger",     label: "右後艙射擊孔",     exposed: false, allowHandWeapon: true,  side: 1 },
+    { seat: 5, role: "pintle_gunner", label: "車頂機槍手",       exposed: true,  allowHandWeapon: false, side: 0 },
+    { seat: 6, role: "passenger",     label: "後艙乘員",         exposed: false, allowHandWeapon: true,  side: 0 },
   ],
   ifv: [
-    { seat: 1, role: "driver",    label: "駕駛／30mm機砲", exposed: false, allowHandWeapon: false },
-    { seat: 2, role: "gunner",    label: "車頂機槍手",     exposed: true,  allowHandWeapon: false },
-    { seat: 3, role: "passenger", label: "載員 1",         exposed: false, allowHandWeapon: false },
-    { seat: 4, role: "passenger", label: "載員 2",         exposed: false, allowHandWeapon: false },
-    { seat: 5, role: "passenger", label: "載員 3",         exposed: false, allowHandWeapon: false },
-    { seat: 6, role: "passenger", label: "載員 4",         exposed: false, allowHandWeapon: false },
+    { seat: 1, role: "driver",        label: "駕駛座",           exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 2, role: "turret_gunner", label: "主砲手（30mm）",   exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 3, role: "passenger",     label: "左後艙射擊孔",     exposed: false, allowHandWeapon: true,  side: -1 },
+    { seat: 4, role: "passenger",     label: "右後艙射擊孔",     exposed: false, allowHandWeapon: true,  side: 1 },
+    { seat: 5, role: "pintle_gunner", label: "車頂機槍手",       exposed: true,  allowHandWeapon: false, side: 0 },
+    { seat: 6, role: "passenger",     label: "後艙乘員",         exposed: false, allowHandWeapon: true,  side: 0 },
   ],
   tank: [
-    { seat: 1, role: "driver",    label: "駕駛／120mm主砲", exposed: false, allowHandWeapon: false },
-    { seat: 2, role: "gunner",    label: "車頂機槍手",      exposed: true,  allowHandWeapon: false },
-    { seat: 3, role: "passenger", label: "裝填／觀察員",    exposed: false, allowHandWeapon: false },
+    { seat: 1, role: "driver",        label: "駕駛座",           exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 2, role: "turret_gunner", label: "主砲手（120mm）",  exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 3, role: "passenger",     label: "左艙射擊位",       exposed: false, allowHandWeapon: true,  side: -1 },
+    { seat: 4, role: "passenger",     label: "右艙射擊位",       exposed: false, allowHandWeapon: true,  side: 1 },
+    { seat: 5, role: "pintle_gunner", label: "車頂機槍手",       exposed: true,  allowHandWeapon: false, side: 0 },
   ],
   heli: [
-    { seat: 1, role: "driver",    label: "主駕駛／30mm機砲", exposed: false, allowHandWeapon: false },
-    { seat: 2, role: "gunner",    label: "副駕駛武器官",     exposed: false, allowHandWeapon: false },
-    { seat: 3, role: "passenger", label: "左艙門乘員",       exposed: false, allowHandWeapon: true  },
-    { seat: 4, role: "passenger", label: "右艙門乘員",       exposed: false, allowHandWeapon: true  },
+    { seat: 1, role: "driver",        label: "駕駛／外掛火箭",   exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 2, role: "chin_gunner",   label: "副駕駛／30mm機砲", exposed: false, allowHandWeapon: false, side: 0 },
+    { seat: 3, role: "door_gunner",   label: "左側門射手",       exposed: true,  allowHandWeapon: true,  side: -1 },
+    { seat: 4, role: "door_gunner",   label: "右側門射手",       exposed: true,  allowHandWeapon: true,  side: 1 },
   ],
 };
 
@@ -232,7 +233,7 @@ export function isPcCivilianVehicle(kind) {
   return kind === "car" || kind === "motorcycle" || kind === "taxi";
 }
 
-// 判定目前載具座位是否使用玩家真實個人武器（例如汽機車 2~4 號乘員位、皮卡／悍馬 3~4 號位、直升機 3~4 號艙門位）
+// 判定目前載具座位是否使用玩家真實個人武器（例如汽機車 2~4、裝甲／皮卡／悍馬 3~4 射擊孔、直升機 3~4 側門射手）
 export function isPcSeatUsingHandWeapon(st) {
   if (!st || !st.pcVehicleKind) return false;
   const sMeta = getPcVehicleSeatMeta(st.pcVehicleKind, Number(st.pcVehicleSeat || 1));
@@ -571,7 +572,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 480,
     cdMs: 15 * 60 * 1000,
     isHeli: false,
-    desc: "最高 80 km/h 六人座八輪裝甲車，左鍵 20mm 主機砲（機砲彈藥）＋右鍵同軸機槍（7.62）。",
+    desc: "最高 80 km/h 六人座八輪裝甲車：1號駕駛、2號 20mm 主砲＋同軸、3~4號後艙射擊孔、5號車頂機槍。",
   },
   {
     kind: "ifv",
@@ -593,7 +594,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 640,
     cdMs: 16 * 60 * 1000,
     isHeli: false,
-    desc: "最高 68 km/h 六人座履帶步戰車，30mm 主機砲＋反甲火箭彈＋右鍵同軸機槍。",
+    desc: "最高 68 km/h 六人座履帶步戰車：1號駕駛、2號 30mm 主砲＋飛彈＋同軸、3~4號射擊孔、5號車頂機槍。",
   },
   {
     kind: "tank",
@@ -601,7 +602,7 @@ export const PC_VEHICLE_CATALOG = [
     icon: "tank",
     pointsCost: 2400,
     callCoins: 650,
-    seats: 2,
+    seats: 5,
     penetrable: false,
     maxSpeedMps: 16.1, // 58 km/h
     reverseMps: 6.2,
@@ -615,7 +616,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 950,
     cdMs: 20 * 60 * 1000,
     isHeli: false,
-    desc: "最高 58 km/h 重甲主戰坦克（正面傾甲具跳彈），120mm 主砲＋右鍵同軸機槍＋2 號車頂機槍。",
+    desc: "最高 58 km/h 五人座重甲主戰坦克：1號駕駛、2號 120mm 主砲＋同軸、3~4號艙口射擊位、5號車頂機槍。",
   },
   {
     kind: "heli",
@@ -637,7 +638,7 @@ export const PC_VEHICLE_CATALOG = [
     armor: 420,
     cdMs: 20 * 60 * 1000,
     isHeli: true,
-    desc: "最高 145 km/h 四人座武裝直升機，30mm 雲台機砲（機砲彈藥）＋4連裝火箭彈。",
+    desc: "最高 145 km/h 四人座武裝直升機：1號飛行＋4連裝外掛火箭、2號 360° 機鼻 30mm 機砲、3~4號側門射手。",
   },
 ];
 
@@ -660,10 +661,12 @@ export function requestPcVehicleSeat(st, seatNum, now = Date.now()) {
   }
   if (targetSeat === curSeat) return false;
   const isMoto = st.pcVehicleKind === "motorcycle";
-  const isRoofHatch = targetSeat === 2 || curSeat === 2;
-  const durMs = isMoto ? 1000 : (isRoofHatch && st.pcVehicleKind !== "car" && st.pcVehicleKind !== "heli" ? 1500 : 1200);
+  const curMeta = getPcVehicleSeatMeta(st.pcVehicleKind, curSeat);
   const sMeta = getPcVehicleSeatMeta(st.pcVehicleKind, targetSeat);
-  const targetLabel = `${targetSeat} 號位（${sMeta?.label || "乘員"}）`;
+  const isRoofHatch = sMeta?.role === "pintle_gunner" || curMeta?.role === "pintle_gunner";
+  const durMs = isMoto ? 1000 : (isRoofHatch ? 1500 : 1200);
+  const seatRoleName = sMeta?.label || "乘員";
+  const targetLabel = `${targetSeat} 號位（${seatRoleName}）`;
   st.pcSeatSwap = {
     fromSeat: curSeat,
     targetSeat,
@@ -1078,10 +1081,48 @@ let spawnPickerMarker = null;
 let spawnPickerPos = null;
 let spawnPickerCallback = null;
 
+function isPointerLockedNow() {
+  if (typeof document === "undefined") return pointerLocked;
+  return Boolean(document.pointerLockElement) || pointerLocked;
+}
+
 function isTypingTarget(el) {
-  if (!el) return false;
+  if (!el || el === document.body || el === document.documentElement) return false;
   const tag = String(el.tagName || "").toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+  const isField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+  if (!isField) return false;
+  if (typeof el.closest === "function") {
+    if (el.closest("#login-screen:not(.active)") || el.closest(".hidden")) return false;
+  }
+  if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) return false;
+  return true;
+}
+
+export function resetPcInputState() {
+  keysDown.clear();
+  mouseLeanLeftDown = false;
+  mouseLeanRightDown = false;
+  mouseDragging = false;
+  if (typeof document !== "undefined") {
+    pointerLocked = Boolean(document.pointerLockElement);
+    try {
+      const ae = document.activeElement;
+      if (ae && ae !== document.body && typeof ae.blur === "function") ae.blur();
+    } catch (_) {}
+  } else {
+    pointerLocked = false;
+  }
+  const st = deps?.getState?.();
+  if (st) {
+    st.firing = false;
+    st.pcCoaxFiring = false;
+    st.pcFreelookActive = false;
+    st.pcFreelookYawOffset = 0;
+    st.pcFreelookPitchOffset = 0;
+    st.pcSeatSwap = null;
+    st.pcWheelMode = "";
+    st.lean = 0;
+  }
 }
 
 function isUiOverlayBlocked() {
@@ -1118,6 +1159,7 @@ export function releasePcPointerLock() {
   const st = deps?.getState?.();
   if (st) {
     st.firing = false;
+    st.pcCoaxFiring = false;
     closePcWheel(st);
   }
 }
@@ -1125,6 +1167,10 @@ export function releasePcPointerLock() {
 export function requestPcPointerLock() {
   const st = deps?.getState?.();
   if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
+  try {
+    const ae = document.activeElement;
+    if (ae && ae !== document.body && typeof ae.blur === "function") ae.blur();
+  } catch (_) {}
   const gs = $("game-screen");
   if (!gs || !gs.requestPointerLock) return;
   try {
@@ -1136,7 +1182,7 @@ export function requestPcPointerLock() {
 export function togglePcPointerLock() {
   const st = deps?.getState?.();
   if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
-  if (pointerLocked || document.pointerLockElement) {
+  if (isPointerLockedNow()) {
     releasePcPointerLock();
     deps?.showToast?.("已呼出滑鼠游標（再按滑鼠中鍵或點擊戰場收回游標）", 1500);
   } else {
@@ -1469,7 +1515,7 @@ export function initPcControls(injectedDeps) {
     const hint = $("pc-pointer-hint");
     const st = deps?.getState?.();
     if (!hint) return;
-    const show = Boolean(st?.platform === "pc" && st?.inGame && !pointerLocked && !isUiOverlayBlocked());
+    const show = Boolean(st?.platform === "pc" && st?.inGame && !isPointerLockedNow() && !isUiOverlayBlocked());
     hint.classList.toggle("hidden", !show);
   };
 
@@ -1737,8 +1783,14 @@ export function initPcControls(injectedDeps) {
 
   document.addEventListener("pointerlockchange", () => {
     const gs = $("game-screen");
-    pointerLocked = Boolean(gs && document.pointerLockElement === gs);
-    if (!pointerLocked) {
+    const ple = document.pointerLockElement;
+    pointerLocked = Boolean(ple && (!gs || ple === gs || gs.contains(ple) || ple === document.body));
+    if (pointerLocked) {
+      try {
+        const ae = document.activeElement;
+        if (ae && ae !== document.body && typeof ae.blur === "function") ae.blur();
+      } catch (_) {}
+    } else {
       const st = deps?.getState?.();
       if (st) {
         st.firing = false;
@@ -1796,6 +1848,12 @@ export function initPcControls(injectedDeps) {
       if (ev.button === 1 || ev.button === 3 || ev.button === 4) return;
       if (isInteractiveClickTarget(ev.target)) return;
 
+      // 確保點擊戰場瞬間強制釋放任何殘留登入按鈕或輸入框焦點，防止鍵盤被攔截
+      try {
+        const ae = document.activeElement;
+        if (ae && ae !== document.body && typeof ae.blur === "function") ae.blur();
+      } catch (_) {}
+
       // 若正在按住 C/V 輪盤，左鍵即確認使用／裝備（不開火）
       if (st.pcWheelMode) {
         if (ev.button === 0) {
@@ -1810,7 +1868,7 @@ export function initPcControls(injectedDeps) {
 
       if (ev.button === 0) {
         ev.preventDefault();
-        if (!pointerLocked) {
+        if (!isPointerLockedNow()) {
           requestPcPointerLock();
           mouseDragging = true;
           lastMouseX = ev.clientX;
@@ -1829,7 +1887,7 @@ export function initPcControls(injectedDeps) {
         ev.preventDefault();
         if (st.pcVehicleKind) {
           if (isPcSeatUsingHandWeapon(st)) {
-            // 汽機車等乘員手持個人武器位：右鍵支援真實開鏡／機瞄（車速 > 40 km/h 禁止探身開鏡）
+            // 乘員手持個人武器位（汽機車 2~4、武裝載具 3~4、直升機 3~4 艙門）：右鍵真實開鏡／機瞄（民車 > 40 km/h 禁止探身開鏡）
             if (isPcCivilianVehicle(st.pcVehicleKind) && Math.abs(st.speedKmh || 0) > 40) {
               st.scopeIdx = 0;
               st.ironSightActive = false;
@@ -1839,12 +1897,17 @@ export function initPcControls(injectedDeps) {
             }
             return;
           }
+          // 直升機 2 號副駕駛／機鼻機砲手：右鍵開啟 30mm 機鼻砲手專屬光學瞄準窗（2x / 4x / 1x）
+          if (st.pcVehicleKind === "heli" && Number(st.pcVehicleSeat || 1) === 2) {
+            togglePcVehicleOptics(st);
+            return;
+          }
           if (st.shieldOn) {
             st.pcCoaxFiring = false;
             deps.showToast?.("自動保護啟動中（無法開火・左鍵快速解除）", 1400);
             return;
           }
-          // §2.3.1 雙火控：有同軸機槍之載具（坦克／步戰車／裝甲車）右鍵獨立擊發同軸機槍（可與左鍵齊射）；無同軸機槍者右鍵不開火
+          // §2.3.1 雙火控：主砲手座位有同軸機槍之載具（坦克／步戰車／裝甲車 2 號位）右鍵獨立擊發同軸機槍
           const coax = getPcVehicleCoaxWeapon(st.pcVehicleKind, Number(st.pcVehicleSeat || 1));
           if (coax && !st.pcSeatSwap) {
             st.pcCoaxFiring = true;
@@ -1885,19 +1948,22 @@ export function initPcControls(injectedDeps) {
     const st = deps?.getState?.();
     if (!st || st.platform !== "pc" || !st.inGame || isUiOverlayBlocked()) return;
 
+    const lockedNow = isPointerLockedNow();
+    if (lockedNow && !pointerLocked) pointerLocked = true;
+
     // 輪盤開啟時滑鼠移動直接控制輪盤選向（模擬手把蘑菇頭，不轉動鏡頭）
     if (st.pcWheelMode) {
-      const dx = pointerLocked ? (ev.movementX || 0) : (ev.clientX - lastMouseX);
-      const dy = pointerLocked ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
+      const dx = lockedNow ? (ev.movementX || 0) : (ev.clientX - lastMouseX);
+      const dy = lockedNow ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
       lastMouseX = ev.clientX;
       lastMouseY = ev.clientY;
       updatePcWheelFromDelta(st, dx, dy);
       return;
     }
 
-    if (!pointerLocked && !mouseDragging) return;
-    const dx = pointerLocked ? (ev.movementX || 0) : (ev.clientX - lastMouseX);
-    const dy = pointerLocked ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
+    if (!lockedNow && !mouseDragging) return;
+    const dx = lockedNow ? (ev.movementX || 0) : (ev.clientX - lastMouseX);
+    const dy = lockedNow ? (ev.movementY || 0) : (ev.clientY - lastMouseY);
     lastMouseX = ev.clientX;
     lastMouseY = ev.clientY;
     const zoomDiv = st.pcVehicleKind
@@ -1956,10 +2022,14 @@ export function stepPcControls(now, dt) {
   if (!st || st.platform !== "pc" || !st.inGame) return;
   const safeDt = clamp(Number(dt) || 0.016, 0.004, 0.08);
 
-  // 更新滑鼠鎖定提示顯示狀態
+  // 更新滑鼠鎖定提示顯示狀態（即時與 document.pointerLockElement 同步）
+  const lockedHintNow = isPointerLockedNow();
+  if (lockedHintNow !== pointerLocked && typeof document !== "undefined") {
+    pointerLocked = Boolean(document.pointerLockElement);
+  }
   const hint = $("pc-pointer-hint");
   if (hint) {
-    hint.classList.toggle("hidden", pointerLocked || isUiOverlayBlocked());
+    hint.classList.toggle("hidden", lockedHintNow || isUiOverlayBlocked());
   }
 
   // 0) 載具換位讀條完成判定 + 側身與自由環顧平滑插值
@@ -1975,10 +2045,23 @@ export function stepPcControls(now, dt) {
       st.firing = false;
       st.pcCoaxFiring = false;
       st.pcSeatSwap = null;
-      if (nextSeat === 2 && Number.isFinite(st.pcPintleYaw)) {
+      if (sMeta?.role === "pintle_gunner" && Number.isFinite(st.pcPintleYaw)) {
         st.heading = normDeg(st.pcPintleYaw);
         st.pitch = clamp(Number(st.pcPintlePitch || 0), -15, 60);
+      } else if ((sMeta?.role === "turret_gunner" || sMeta?.role === "chin_gunner") && Number.isFinite(st.pcTurretYaw)) {
+        st.heading = normDeg(st.pcTurretYaw);
+        st.pitch = clamp(Number(st.pcTurretPitch || 0), -60, 45);
+      } else if (sMeta?.side === -1 && Number.isFinite(st.pcVehicleHullHeading)) {
+        st.heading = normDeg(st.pcVehicleHullHeading - 90);
+        st.pitch = 0;
+      } else if (sMeta?.side === 1 && Number.isFinite(st.pcVehicleHullHeading)) {
+        st.heading = normDeg(st.pcVehicleHullHeading + 90);
+        st.pitch = 0;
+      } else if (nextSeat === 1 && Number.isFinite(st.pcVehicleHullHeading)) {
+        st.heading = normDeg(st.pcVehicleHullHeading);
+        st.pitch = 0;
       }
+      st.pcVehicleZoom = 1;
       deps.playTone?.("ok");
       deps.showToast?.(`已切換至 ${nextSeat} 號位（${sMeta?.label || "乘員"}）`, 1600);
       deps.updateHudDom?.();
@@ -2273,16 +2356,10 @@ export function stepPcControls(now, dt) {
     const driveShift = isDriver ? shiftHeld : false;
     const driveSpace = isDriver ? spaceHeld : false;
     const driveDescend = isDriver ? descendHeld : false;
-    // 2 號暴露機槍手按 Ctrl 縮回裝甲艙保命（縮艙時無法開火）
-    st.pcTurretDuck = Boolean(!isDriver && seatNum === 2 && seatMetaNow?.exposed && seatMetaNow?.role === "gunner" && descendHeld);
-
-    const isPintleGunner = seatNum === 2 && (
-      st.pcVehicleKind === "tank" || st.pcVehicleKind === "ifv" || st.pcVehicleKind === "apc"
-      || st.pcVehicleKind === "humvee" || st.pcVehicleKind === "pickup"
-    );
-    const isMainTurretSeat = isDriver && (
-      st.pcVehicleKind === "tank" || st.pcVehicleKind === "ifv" || st.pcVehicleKind === "apc" || st.pcVehicleKind === "ugv"
-    );
+    // 暴露機槍手（pintle_gunner）按 Ctrl 縮回裝甲艙保命（縮艙時無法開火）
+    const isPintleGunner = seatMetaNow?.role === "pintle_gunner";
+    const isMainTurretSeat = seatMetaNow?.role === "turret_gunner" || (isDriver && st.pcVehicleKind === "ugv");
+    st.pcTurretDuck = Boolean(isPintleGunner && seatMetaNow?.exposed && descendHeld);
 
     let northM = 0;
     let eastM = 0;
@@ -2320,15 +2397,15 @@ export function stepPcControls(now, dt) {
         hullTurnRateDeg = Math.abs(yawStep / safeDt);
       }
 
-      // 機鼻 30mm 機砲：1 號主駕或 2 號武器官可瞄準（3~4 號艙門乘員鎖定不動）
+      // 機鼻 30mm 機砲：嚴格專屬 2 號副駕駛／機鼻機砲手操作，支援 360° 獨立水平旋轉與 -65°~+20° 俯仰（1 號主駕與 3~4 號側門射手鎖定不動）
       const tSpec = getPcVehicleTurretSpec("heli");
-      const canAimNoseGun = (seatNum === 1 || seatNum === 2) && !st.pcFreelookActive;
+      const canAimNoseGun = (seatNum === 2) && !st.pcFreelookActive;
       if (canAimNoseGun) {
-        const relAimYaw = clamp(diffDeg(st.heading || 0, st.pcVehicleHullHeading), -60, 60);
-        const targetTurretYaw = normDeg(st.pcVehicleHullHeading + relAimYaw);
-        const tyErr = diffDeg(targetTurretYaw, Number.isFinite(st.pcTurretYaw) ? st.pcTurretYaw : st.pcVehicleHullHeading);
+        const targetTurretYaw = normDeg(st.heading || 0);
+        const curTY = Number.isFinite(st.pcTurretYaw) ? st.pcTurretYaw : st.pcVehicleHullHeading;
+        const tyErr = diffDeg(targetTurretYaw, curTY);
         const tyStep = clamp(tyErr, -tSpec.yawRate * safeDt, tSpec.yawRate * safeDt);
-        st.pcTurretYaw = normDeg((Number.isFinite(st.pcTurretYaw) ? st.pcTurretYaw : st.pcVehicleHullHeading) + tyStep);
+        st.pcTurretYaw = normDeg(curTY + tyStep);
         st.pcTurretYawVel = tyStep / safeDt;
 
         const targetPitch = clamp(Number(st.pitch || 0), tSpec.minPitch, tSpec.maxPitch);

@@ -399,8 +399,13 @@ function createPickupRig() {
   crewMesh.userData.baseY = -0.22;
   turret.add(crewMesh);
 
+  const passengerMesh = createCrewOperator3D({ pose: "gunner", uniformHex: 0x3b4450 });
+  passengerMesh.position.set(-0.46, 1.06, 1.46);
+  passengerMesh.userData.baseY = 1.06;
+  hull.add(passengerMesh);
+
   return {
-    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels, crewMesh,
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wheels, crewMesh, passengerMesh,
     turretIsPintle: true,
     curHullYaw: null, curTurretYaw: null, kind: "pickup", barrelBaseZ: -0.22,
   };
@@ -698,8 +703,19 @@ function createHeliRig() {
   const wingPodFlashL = buildCrossMuzzleFlash(hull, [-1.24, 0.58, -0.98], 1.32);
   const wingPodFlashR = buildCrossMuzzleFlash(hull, [1.24, 0.58, -0.98], 1.32);
 
+  // 簡化開放側門射手 3D 人物（無多餘厚重開合槍門，僅於 3/4 號側門射手座位進駐時現身）
+  const doorCrewL = createCrewOperator3D({ pose: "gunner", uniformHex: 0x334155 });
+  doorCrewL.position.set(-0.58, 0.94, 0.62);
+  doorCrewL.rotation.y = Math.PI * 0.5;
+  hull.add(doorCrewL);
+  const doorCrewR = createCrewOperator3D({ pose: "gunner", uniformHex: 0x334155 });
+  doorCrewR.position.set(0.58, 0.94, 0.62);
+  doorCrewR.rotation.y = -Math.PI * 0.5;
+  hull.add(doorCrewR);
+
   return {
-    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wingPodFlashL, wingPodFlashR, mainRotor, tailRotor, rotorBlurDisc,
+    root, hull, turret, barrelGroup, armorGroup, chargeGlow, wingPodFlashL, wingPodFlashR,
+    mainRotor, tailRotor, rotorBlurDisc, doorCrewL, doorCrewR,
     rotorAngle: 0, tailRotorAngle: 0,
     curHullYaw: null, curTurretYaw: null, kind: "heli", barrelBaseZ: -0.22,
   };
@@ -1230,12 +1246,16 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       }
     }
 
-    // 3D 暴露座位乘員人物顯示／隱藏（暴露機槍手與機車騎士可視，封閉座艙與停放空車隱藏，Ctrl 縮艙下降掩蔽）
+    // 3D 暴露座位乘員人物顯示／隱藏（車頂／貨斗暴露機槍手、機車騎士、皮卡貨斗與直升機側門射手可視，封閉座艙與停放空車隱藏）
     if (rig.crewMesh) {
+      const seatNum = Number(veh.seat || 1);
+      const isPintleOccupied = veh.exposedRole === "pintle_gunner"
+        || (rig.turretIsPintle && Number(veh.exposedSeat || 0) === 2)
+        || (!rig.turretIsPintle && kind !== "motorcycle" && Number(veh.exposedSeat || 0) === 5);
       const showCrew = isAlive && !veh.isParked && (
         kind === "motorcycle"
-          ? (Number(veh.seat || 1) === 1 || !veh.isSelfVehicle)
-          : (Number(veh.exposedSeat || 0) === 2)
+          ? (seatNum === 1 || !veh.isSelfVehicle)
+          : isPintleOccupied
       );
       rig.crewMesh.visible = showCrew;
       if (showCrew) {
@@ -1245,7 +1265,17 @@ export function syncVehiclesAndCrates3D({ state, vehicles = [], crates = [], now
       }
     }
     if (rig.passengerMesh) {
-      rig.passengerMesh.visible = isAlive && !veh.isParked && kind === "motorcycle" && Number(veh.seat || 1) === 2;
+      const seatNum = Number(veh.seat || 1);
+      rig.passengerMesh.visible = isAlive && !veh.isParked && (
+        (kind === "motorcycle" && seatNum === 2)
+        || (kind === "pickup" && seatNum === 4)
+      );
+    }
+    if (rig.doorCrewL) {
+      rig.doorCrewL.visible = isAlive && !veh.isParked && kind === "heli" && Number(veh.seat || 1) === 3;
+    }
+    if (rig.doorCrewR) {
+      rig.doorCrewR.visible = isAlive && !veh.isParked && kind === "heli" && Number(veh.seat || 1) === 4;
     }
 
     rig.armorGroup.visible = isAlive && (veh.armor ?? 0) > 0;

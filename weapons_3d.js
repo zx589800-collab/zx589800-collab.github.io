@@ -688,8 +688,45 @@ function createVehicleGunnerVmRig(kind) {
   let muzzleZ = -1.25;
   let flashPos = [0, 0.02, -1.32];
 
+  if (kind === "armored_driver") {
+    // 裝甲載具 1 號純駕駛座（坦克／步戰車／裝甲車）：裝甲駕駛觀察窗＋戰術操縱軛＋儀表板，嚴禁出現主砲管或武裝準心
+    const armorMat = getVoxelMaterial(0x283029, { roughness: 0.86, metalness: 0.24 });
+    const dashMat = getVoxelMaterial(0x181e24, { roughness: 0.84, metalness: 0.22 });
+    const gaugeMat = getVoxelMaterial(0x0f172a, { emissive: 0x22c55e, emissiveIntensity: 0.45 });
+    const warnMat = getVoxelMaterial(0x0f172a, { emissive: 0x38bdf8, emissiveIntensity: 0.40 });
+
+    // 上下裝甲觀測艙框與左右斜柱（清晰開闊前視窗）
+    mkBox(root, 1.38, 0.14, 0.34, armorMat, [0, 0.42, -0.50], [0.06, 0, 0]);
+    mkBox(root, 1.38, 0.22, 0.38, dashMat, [0, -0.38, -0.52], [0.12, 0, 0]);
+    mkBox(root, 0.11, 0.84, 0.12, armorMat, [-0.62, 0.02, -0.50], [0, 0, -0.10]);
+    mkBox(root, 0.11, 0.84, 0.12, armorMat, [ 0.62, 0.02, -0.50], [0, 0,  0.10]);
+    // 數位駕駛儀表螢幕
+    mkBox(root, 0.26, 0.09, 0.04, gaugeMat, [-0.26, -0.27, -0.49], [-0.24, 0.12, 0]);
+    mkBox(root, 0.22, 0.09, 0.04, warnMat,  [ 0.26, -0.27, -0.49], [-0.24, -0.12, 0]);
+
+    // 履帶／八輪雙手戰術駕駛操縱軛（隨 A/D 轉向旋轉）
+    const steerGroup = new THREE.Group();
+    steerGroup.position.set(0, -0.26, -0.42);
+    steerGroup.rotation.set(0.28, 0, 0);
+    root.add(steerGroup);
+    mkBox(steerGroup, 0.34, 0.036, 0.032, darkSteel, [0, 0, 0]);
+    mkCyl(steerGroup, 0.022, 0.14, gunMetal, [-0.16, 0.04, 0.01], [0, 0, 0.14], 8);
+    mkCyl(steerGroup, 0.022, 0.14, gunMetal, [ 0.16, 0.04, 0.01], [0, 0, -0.14], 8);
+    mkCyl(steerGroup, 0.048, 0.04, darkSteel, [0, -0.01, -0.02], [Math.PI * 0.5, 0, 0], 8);
+
+    const flashMesh = new THREE.Group();
+    flashMesh.visible = false;
+    barrelPivot.add(flashMesh);
+    const muzzleAnchor = new THREE.Object3D();
+    barrelPivot.add(muzzleAnchor);
+    return {
+      root, barrelPivot, barrelBaseZ: 0, flashMesh, muzzleAnchor,
+      steerGroup, isUnarmedCockpit: true,
+    };
+  }
+
   if (kind === "car" || kind === "taxi" || kind === "unarmed_driver") {
-    // 民用汽車／小黃計程車／無武裝駕駛座：乾淨前擋＋儀表板＋可轉動方向盤，嚴禁任何假砲管與綠彈箱
+    // 民用汽車／小黃計程車／悍馬與皮卡 1 號駕駛座：乾淨前擋＋儀表板＋可轉動方向盤，嚴禁任何假砲管與綠彈箱
     const dashMat = getVoxelMaterial(0x1b2028, { roughness: 0.88, metalness: 0.14 });
     const wheelMat = getVoxelMaterial(0x11151c, { roughness: 0.78, metalness: 0.22 });
     const pillarMat = getVoxelMaterial(0x272d36, { roughness: 0.84, metalness: 0.18 });
@@ -754,6 +791,32 @@ function createVehicleGunnerVmRig(kind) {
     };
   }
 
+  if (kind === "heli_pilot") {
+    // 直升機 1 號駕駛座：飛行儀表台＋雙側前擋支柱＋飛行操縱桿，僅負責飛行與翼掛火箭，嚴禁顯示機鼻機砲管！
+    mkBox(root, 1.04, 0.15, 0.28, darkSteel, [0, -0.36, -0.50], [0.20, 0, 0]);
+    mkBox(root, 0.24, 0.09, 0.04, getVoxelMaterial(0x0f172a, { emissive: 0x0ea5e9, emissiveIntensity: 0.48 }), [-0.24, -0.29, -0.48], [-0.30, 0.12, 0]);
+    mkBox(root, 0.24, 0.09, 0.04, getVoxelMaterial(0x0f172a, { emissive: 0x22c55e, emissiveIntensity: 0.48 }), [ 0.24, -0.29, -0.48], [-0.30, -0.12, 0]);
+    mkBox(root, 0.048, 0.80, 0.06, matteOlive, [-0.50, 0.02, -0.48], [0, 0, -0.22]);
+    mkBox(root, 0.048, 0.80, 0.06, matteOlive, [ 0.50, 0.02, -0.48], [0, 0,  0.22]);
+    mkBox(root, 1.06, 0.055, 0.08, matteOlive, [0, 0.40, -0.48]);
+    // 中央飛行操縱桿（Cyclic）
+    const steerGroup = new THREE.Group();
+    steerGroup.position.set(0, -0.32, -0.38);
+    root.add(steerGroup);
+    mkCyl(steerGroup, 0.018, 0.18, darkSteel, [0, 0.06, 0], [0.16, 0, 0], 8);
+    mkBox(steerGroup, 0.042, 0.065, 0.042, gunMetal, [0, 0.15, 0.02]);
+
+    const flashMesh = new THREE.Group();
+    flashMesh.visible = false;
+    barrelPivot.add(flashMesh);
+    const muzzleAnchor = new THREE.Object3D();
+    barrelPivot.add(muzzleAnchor);
+    return {
+      root, barrelPivot, barrelBaseZ: 0, flashMesh, muzzleAnchor,
+      steerGroup, isUnarmedCockpit: true,
+    };
+  }
+
   if (kind === "tank" || kind === "ifv" || kind === "apc" || kind === "ugv") {
     const isHeavy = kind === "tank";
     const rTube = isHeavy ? 0.072 : 0.044;
@@ -771,23 +834,22 @@ function createVehicleGunnerVmRig(kind) {
     mkCyl(barrelPivot, 0.016, 0.72, darkSteel, [-rTube * 1.7, -0.02, -0.40], [Math.PI * 0.5, 0, 0], 8);
     muzzleZ = -lenTube - 0.08;
     flashPos = [0, 0, muzzleZ];
-  } else if (kind === "heli") {
-    // 阿帕契雙側座艙儀表護罩與下緣機鼻鏈砲輪廓
-    mkBox(root, 0.96, 0.14, 0.26, darkSteel, [0, -0.35, -0.48], [0.24, 0, 0]);
-    mkBox(root, 0.24, 0.08, 0.04, getVoxelMaterial(0x0f172a, { emissive: 0x0ea5e9, emissiveIntensity: 0.45 }), [-0.22, -0.29, -0.46], [-0.32, 0.14, 0]);
-    mkBox(root, 0.24, 0.08, 0.04, getVoxelMaterial(0x0f172a, { emissive: 0x22c55e, emissiveIntensity: 0.45 }), [0.22, -0.29, -0.46], [-0.32, -0.14, 0]);
-    // 兩側座艙防彈斜樑
-    mkBox(root, 0.045, 0.78, 0.06, matteOlive, [-0.46, 0.02, -0.48], [0, 0, -0.22]);
-    mkBox(root, 0.045, 0.78, 0.06, matteOlive, [0.46, 0.02, -0.48], [0, 0, 0.22]);
-    // 右下方 30mm 機鼻鏈砲與短翼火箭巢尖端
+  } else if (kind === "heli" || kind === "heli_gunner") {
+    // 直升機 2 號副駕駛／30mm 機鼻砲手專屬座艙：TADS 光電瞄準台＋雙手砲手握把＋下緣 30mm 鏈砲
+    mkBox(root, 0.90, 0.13, 0.24, darkSteel, [0, -0.35, -0.48], [0.22, 0, 0]);
+    mkBox(root, 0.26, 0.10, 0.04, getVoxelMaterial(0x0f172a, { emissive: 0x38bdf8, emissiveIntensity: 0.52 }), [-0.22, -0.28, -0.46], [-0.26, 0.14, 0]);
+    mkBox(root, 0.18, 0.10, 0.04, getVoxelMaterial(0x0f172a, { emissive: 0xf59e0b, emissiveIntensity: 0.46 }), [ 0.22, -0.28, -0.46], [-0.26, -0.14, 0]);
+    // 砲手左右雙握把
+    mkCyl(root, 0.018, 0.15, gunMetal, [-0.18, -0.25, -0.38], [0.18, 0, 0.10], 8);
+    mkCyl(root, 0.018, 0.15, gunMetal, [ 0.18, -0.25, -0.38], [0.18, 0, -0.10], 8);
+    // 右下方 30mm 機鼻鏈砲管
     barrelPivot.position.set(0.24, -0.28, -0.52);
     barrelPivot.rotation.set(0.06, 0.14, 0);
     mkCyl(barrelPivot, 0.028, 0.88, gunMetal, [0, 0, -0.46], [Math.PI * 0.5, 0, 0], 8);
-    mkCyl(barrelPivot, 0.055, 0.22, darkSteel, [0.16, -0.02, -0.32], [Math.PI * 0.5, 0, 0], 8);
     muzzleZ = -0.94;
     flashPos = [0, 0, muzzleZ];
   } else {
-    // 悍馬／皮卡車頂防彈機槍座（機匣＋綠彈箱＋重槍管＋裝甲側防盾，僅於 2 號機槍手位啟用）
+    // 暴露車頂／貨斗重機槍座（pintle_mg／humvee 2號／pickup 2號／tank·ifv·apc 5號）：機匣＋綠彈箱＋重槍管＋裝甲防盾
     mkBox(root, 0.18, 0.34, 0.04, matteOlive, [0.42, -0.18, -0.46], [0, -0.42, 0]);
     mkBox(root, 0.16, 0.26, 0.04, matteOlive, [-0.42, -0.22, -0.48], [0, 0.42, 0]);
     barrelPivot.position.set(0.25, -0.22, -0.50);

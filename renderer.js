@@ -153,28 +153,68 @@ function computeWorldCameraOffsets(state, now = Date.now(), baseZoom = 1) {
       camOffsetY = Math.max(-0.85, altM + basePivotY - Math.sin(pRad) * backDist * 0.82);
       camRoll = clamp(Number(state.pcVehicleRollTilt || 0) * (180 / Math.PI) * 0.28, -5, 5);
     } else {
-      // 各座位獨立第一人稱相機錨點（1 號駕駛／主砲位、2 號車頂／貨斗暴露機槍位、3+ 號乘員觀察窗）
+      // 各座位獨立第一人稱相機錨點（1 號駕駛座前擋／操縱窗、2 號主砲手／機鼻砲手光學、暴露車頂機槍高位、3~4 號左右側窗／射擊孔／側門）
       const seatNum = Math.max(1, Math.round(Number(state.pcVehicleSeat || 1)));
       const seatMeta = getPcVehicleSeatMeta(kind, seatNum);
-      const duckOffset = (seatNum === 2 && state.pcTurretDuck) ? -0.46 : 0;
+      const seatRole = seatMeta?.role || (seatNum === 1 ? "driver" : "passenger");
+      const duckOffset = (seatRole === "pintle_gunner" && state.pcTurretDuck) ? -0.46 : 0;
       const hullRad = toRad(Number(state.pcVehicleHullHeading ?? effHeading ?? 0));
-      if (seatNum === 2 && seatMeta?.exposed && seatMeta?.role === "gunner") {
-        // 2 號暴露機槍手獨立高位錨點（俯視車頂砲塔與街道，Ctrl 縮艙下降掩蔽）
-        const roofH = isHeavy ? 1.56 : (kind === "pickup" ? 1.24 : 1.36);
-        const backOff = kind === "pickup" ? 1.05 : 0.15;
-        camOffsetX -= Math.sin(hullRad) * backOff;
-        camOffsetZ += Math.cos(hullRad) * backOff;
+      const fwdX = Math.sin(hullRad);
+      const fwdZ = -Math.cos(hullRad);
+      const rightX = Math.cos(hullRad);
+      const rightZ = Math.sin(hullRad);
+
+      if (seatRole === "pintle_gunner") {
+        // 暴露車頂／貨斗機槍手獨立高位錨點（俯視車頂砲塔與街道，Ctrl 縮艙下降掩蔽）
+        const roofH = isHeavy ? 1.62 : (kind === "pickup" ? 1.28 : 1.38);
+        const backOff = kind === "pickup" ? -1.05 : -0.15;
+        camOffsetX += fwdX * backOff;
+        camOffsetZ += fwdZ * backOff;
         camOffsetY += roofH + duckOffset;
-      } else if (seatNum >= 3) {
-        // 3~6 號乘員側／後艙獨立觀察視角
-        const sideSign = seatNum % 2 === 1 ? -1 : 1;
-        const sideOff = isHeliSelf ? 0.52 : 0.44;
-        const rearOff = isHeavy ? 0.85 : 0.55;
-        camOffsetX += Math.cos(hullRad) * sideSign * sideOff - Math.sin(hullRad) * rearOff;
-        camOffsetZ += Math.sin(hullRad) * sideSign * sideOff + Math.cos(hullRad) * rearOff;
-        camOffsetY += isHeliSelf ? 0.82 : (isHeavy ? 0.84 : 0.64);
+      } else if (seatRole === "chin_gunner" && isHeliSelf) {
+        // 直升機 2 號副駕駛／30mm 機鼻砲手獨立前艙／下置機鼻光學視角（無遮擋 360° 掃射）
+        const isOptic = Number(state.pcVehicleZoom || 1) > 1.05;
+        const fwdOff = isOptic ? 2.10 : 1.55;
+        camOffsetX += fwdX * fwdOff;
+        camOffsetZ += fwdZ * fwdOff;
+        camOffsetY += isOptic ? 0.36 : 0.72;
+      } else if (seatRole === "turret_gunner") {
+        // 裝甲載具 2 號主砲手獨立砲塔瞄準鏡錨點（與 1 號駕駛前艙完全分離）
+        const tRad = toRad(Number(state.pcTurretYaw ?? effHeading ?? 0));
+        camOffsetX += Math.sin(tRad) * 0.45;
+        camOffsetZ -= Math.cos(tRad) * 0.45;
+        camOffsetY += isHeavy ? 1.28 : 1.10;
+      } else if (seatRole === "door_gunner" && isHeliSelf) {
+        // 直升機 3／4 號左右開放側門射手獨立外望錨點（機身中後段左右側門，朝外側與下方射擊）
+        const sideSign = seatMeta?.side || (seatNum === 3 ? -1 : 1);
+        camOffsetX += rightX * sideSign * 0.92 - fwdX * 0.58;
+        camOffsetZ += rightZ * sideSign * 0.92 - fwdZ * 0.58;
+        camOffsetY += 0.80;
+      } else if (seatRole === "passenger") {
+        // 地面載具 3~4 號後艙射擊孔／側窗乘員與 6 號後艙觀察員獨立錨點（朝車側外望，絕非砲塔視角）
+        const sideSign = Number(seatMeta?.side || 0);
+        const sideOff = sideSign !== 0 ? (isHeavy ? 1.08 : 0.68) : 0;
+        const rearOff = sideSign === 0 ? -1.45 : (isHeavy ? -0.78 : (kind === "pickup" && seatNum === 4 ? -1.25 : -0.52));
+        camOffsetX += rightX * sideSign * sideOff + fwdX * rearOff;
+        camOffsetZ += rightZ * sideSign * sideOff + fwdZ * rearOff;
+        camOffsetY += isHeavy ? 0.90 : (kind === "pickup" && seatNum === 4 ? 1.08 : 0.68);
       } else {
-        camOffsetY += (isHeliSelf ? 0.95 : (kind === "motorcycle" ? 0.34 : (isHeavy ? 0.88 : 0.68))) + duckOffset;
+        // 1 號純駕駛座／飛行員座（前擋／裝甲駕駛窗眼位，朝車頭正前方）
+        if (isHeliSelf) {
+          camOffsetX += fwdX * 0.55;
+          camOffsetZ += fwdZ * 0.55;
+          camOffsetY += 1.08;
+        } else if (isHeavy) {
+          camOffsetX += fwdX * 1.38 - rightX * 0.28;
+          camOffsetZ += fwdZ * 1.38 - rightZ * 0.28;
+          camOffsetY += 0.64;
+        } else if (kind === "motorcycle") {
+          camOffsetY += 0.36;
+        } else {
+          camOffsetX += fwdX * 0.32 - rightX * 0.36;
+          camOffsetZ += fwdZ * 0.32 - rightZ * 0.36;
+          camOffsetY += 0.72;
+        }
       }
       camRoll = clamp(Number(state.pcVehicleRollTilt || 0) * (180 / Math.PI) * 0.45, -7, 7);
     }
@@ -1615,6 +1655,7 @@ export function renderArFrame({
           wingPodSide: Number(state.pcWingPodSide || 1),
           seat: selfSeatNum,
           exposedSeat: selfSeatMeta?.exposed ? selfSeatNum : 0,
+          exposedRole: selfSeatMeta?.exposed ? (selfSeatMeta?.role || "") : "",
           turretDuck: Boolean(state.pcTurretDuck),
           pitchTilt: Number(state.pcVehiclePitchTilt || 0),
           rollTilt: Number(state.pcVehicleRollTilt || 0),
@@ -1950,11 +1991,27 @@ export function renderArFrame({
   const adsSpeedMult = Number(state.adsSpeedMult || (state.gasMaskOn ? 0.85 : 1.0));
 
   const activePcVehWeap = (state.platform === "pc" && state.pcVehicleKind) ? getActivePcVehicleWeapon(state) : null;
+  const selfVehSeatMeta = (state.platform === "pc" && state.pcVehicleKind)
+    ? getPcVehicleSeatMeta(state.pcVehicleKind, Number(state.pcVehicleSeat || 1))
+    : null;
+  const selfVehSeatRole = selfVehSeatMeta?.role || "";
   const inPcHandSeat = Boolean(state.platform === "pc" && state.pcVehicleKind && isPcSeatUsingHandWeapon(state));
   const inPcUnarmedDriver = Boolean(state.platform === "pc" && state.pcVehicleKind && !inPcHandSeat && !activePcVehWeap);
-  const vmVehicleKind = state.platform === "pc"
-    ? (inPcHandSeat ? "" : (inPcUnarmedDriver && !isPcCivilianVehicle(state.pcVehicleKind) ? "unarmed_driver" : (state.pcVehicleKind || "")))
-    : "";
+  let vmVehicleKind = "";
+  if (state.platform === "pc" && state.pcVehicleKind && !inPcHandSeat) {
+    const vk = state.pcVehicleKind;
+    if (vk === "heli") {
+      vmVehicleKind = selfVehSeatRole === "chin_gunner" ? "heli_gunner" : "heli_pilot";
+    } else if (selfVehSeatRole === "pintle_gunner") {
+      vmVehicleKind = "pintle_mg";
+    } else if (inPcUnarmedDriver) {
+      if (vk === "tank" || vk === "ifv" || vk === "apc") vmVehicleKind = "armored_driver";
+      else if (vk === "motorcycle") vmVehicleKind = "motorcycle";
+      else vmVehicleKind = "unarmed_driver";
+    } else {
+      vmVehicleKind = vk;
+    }
+  }
   const passengerGunLowered = Boolean(inPcHandSeat && isPcCivilianVehicle(state.pcVehicleKind) && Math.abs(Number(state.speedKmh || 0)) > 40);
   try {
     stepAndDrawWeaponFx({
@@ -2894,111 +2951,125 @@ export function renderArFrame({
         ctx.textAlign = "left"; ctx.textBaseline = "middle";
         drawOutlinedText(ctx, ammoText, ammoX, eyeChY, isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa")), "rgba(0,0,0,0.78)", 3);
       } else if (state.platform === "pc" && state.pcVehicleKind && activePcVehWeap) {
-        // V12 階段二：載具獨立座位準心系統（1 號主砲追蹤 pcTurretYaw／2 號暴露機槍追蹤 pcPintleYaw，徹底解耦）
+        // V12 階段二：載具獨立座位準心系統（1 號直升機固定翼掛火箭十字／2 號主砲與 30mm 機鼻砲追蹤 pcTurretYaw／車頂機槍追蹤 pcPintleYaw，徹底解耦）
         const vZoom = Math.max(1, Number(state.pcVehicleZoom || 1));
         const vehFovH = activeFovH / vZoom;
         const pxPerDegX = eyeClipW / Math.max(12, vehFovH);
         const pxPerDegY = ch / Math.max(10, vehFovH * (ch / Math.max(1, eyeClipW)));
+        const isHeliPilotRocket = state.pcVehicleKind === "heli" && selfVehSeatRole === "driver" && activePcVehWeap.hardpoint === "wing_pod";
         const isPintleReticle = activePcVehWeap.hardpoint === "roof_mg" || activePcVehWeap.hardpoint === "bed_mg";
-        const aimRefYaw = isPintleReticle
-          ? Number(state.pcPintleYaw ?? state.heading ?? 0)
-          : Number(state.pcTurretYaw ?? state.heading ?? 0);
-        const aimRefPitch = isPintleReticle
-          ? Number(state.pcPintlePitch ?? state.pitch ?? 0)
-          : Number(state.pcTurretPitch ?? state.pitch ?? 0);
-        const yawLag = diffDeg(aimRefYaw, Number(state.heading || 0));
-        const pitchLag = aimRefPitch - Number(state.pitch || 0);
-        const gunX = clamp(eyeChX + yawLag * pxPerDegX, 24, eyeClipW - 24);
-        const gunY = clamp(eyeChY - pitchLag * pxPerDegY, 24, ch - 24);
-        const dynSpread = clamp(Number(state.pcVehCurrentSpreadDeg || activePcVehWeap.spread || 0.8), 0.12, 8);
-        const spreadR = clamp(dynSpread * pxPerDegX, 6, Math.min(eyeClipW, ch) * 0.24);
-        const isAligned = Math.hypot(gunX - eyeChX, gunY - eyeChY) <= 10;
 
         ctx.save();
-        // 1) 外圈空心鼠標期望瞄準圓（淡白半透明；2 號車頂機槍以開放菱框區隔）
-        ctx.strokeStyle = isPintleReticle ? "rgba(253, 224, 71, 0.78)" : "rgba(248, 250, 252, 0.72)";
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        if (isPintleReticle) {
-          ctx.moveTo(eyeChX, eyeChY - 12); ctx.lineTo(eyeChX + 12, eyeChY);
-          ctx.lineTo(eyeChX, eyeChY + 12); ctx.lineTo(eyeChX - 12, eyeChY);
-          ctx.closePath();
-        } else {
-          ctx.arc(eyeChX, eyeChY, 13, 0, Math.PI * 2);
-        }
-        ctx.stroke();
-
-        // 2) 砲管動態散佈圈（隨車速、轉向與連發綻放）
-        ctx.strokeStyle = isAligned ? "rgba(46, 242, 184, 0.52)" : "rgba(250, 204, 21, 0.58)";
-        ctx.setLineDash([4, 3]);
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(gunX, gunY, spreadR, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // 3) 內實心砲管即時指向十字（對齊時轉翠綠、追隨中為琥珀金）
-        const gunCol = state.pcTurretDuck ? "#94a3b8" : (isAligned ? "#2ef2b8" : "#facc15");
-        ctx.strokeStyle = gunCol;
-        ctx.lineWidth = 2.0;
-        const arm = 10;
-        ctx.beginPath();
-        ctx.moveTo(gunX - arm - 4, gunY); ctx.lineTo(gunX - 3, gunY);
-        ctx.moveTo(gunX + 3, gunY); ctx.lineTo(gunX + arm + 4, gunY);
-        ctx.moveTo(gunX, gunY - arm - 4); ctx.lineTo(gunX, gunY - 3);
-        ctx.moveTo(gunX, gunY + 3); ctx.lineTo(gunX, gunY + arm + 4);
-        ctx.stroke();
-        ctx.fillStyle = gunCol;
-        ctx.beginPath(); ctx.arc(gunX, gunY, 2.2, 0, Math.PI * 2); ctx.fill();
-
-        if (isPintleReticle && state.pcTurretDuck) {
-          ctx.font = "800 11.5px sans-serif";
-          ctx.textAlign = "center";
-          drawOutlinedText(ctx, "縮艙掩蔽中（無法射擊）", eyeChX, eyeChY + 28, "#fde047", "rgba(0,0,0,0.86)", 2.6);
-        }
-
-        // 4) 直升機額外繪製固定機鼻火箭發射方向十字（僅 1 號主駕外掛火箭可用）
-        if (state.pcVehicleKind === "heli" && Number(state.pcVehicleSeat || 1) === 1) {
+        if (isHeliPilotRocket) {
+          // 直升機 1 號駕駛座：僅繪製固定前向 4 連裝外掛火箭彈預測十字，絕不出現機鼻 30mm 機砲準心
           const noseDelta = diffDeg(Number(state.pcVehicleHullHeading ?? state.heading ?? 0), Number(state.heading || 0));
-          const noseX = clamp(eyeChX + noseDelta * pxPerDegX, 24, eyeClipW - 24);
-          const noseY = clamp(eyeChY + 4 * pxPerDegY, 24, ch - 24);
-          ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
-          ctx.lineWidth = 1.5;
+          const noseX = clamp(eyeChX + noseDelta * pxPerDegX, 28, eyeClipW - 28);
+          const noseY = clamp(eyeChY + 3.5 * pxPerDegY, 28, ch - 28);
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.88)";
+          ctx.lineWidth = 1.8;
           ctx.beginPath();
-          ctx.moveTo(noseX - 8, noseY); ctx.lineTo(noseX + 8, noseY);
-          ctx.moveTo(noseX, noseY - 8); ctx.lineTo(noseX, noseY + 8);
+          ctx.moveTo(noseX - 18, noseY); ctx.lineTo(noseX - 6, noseY);
+          ctx.moveTo(noseX + 6, noseY); ctx.lineTo(noseX + 18, noseY);
+          ctx.moveTo(noseX, noseY - 14); ctx.lineTo(noseX, noseY - 5);
+          ctx.moveTo(noseX, noseY + 5); ctx.lineTo(noseX, noseY + 14);
           ctx.stroke();
-        }
+          // 左右翼掛火箭參考括號
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.56)";
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(noseX - 28, noseY - 10); ctx.lineTo(noseX - 32, noseY); ctx.lineTo(noseX - 28, noseY + 10);
+          ctx.moveTo(noseX + 28, noseY - 10); ctx.lineTo(noseX + 32, noseY); ctx.lineTo(noseX + 28, noseY + 10);
+          ctx.stroke();
+          ctx.fillStyle = "#38bdf8";
+          ctx.beginPath(); ctx.arc(noseX, noseY, 2.2, 0, Math.PI * 2); ctx.fill();
+        } else {
+          const aimRefYaw = isPintleReticle
+            ? Number(state.pcPintleYaw ?? state.heading ?? 0)
+            : Number(state.pcTurretYaw ?? state.heading ?? 0);
+          const aimRefPitch = isPintleReticle
+            ? Number(state.pcPintlePitch ?? state.pitch ?? 0)
+            : Number(state.pcTurretPitch ?? state.pitch ?? 0);
+          const yawLag = diffDeg(aimRefYaw, Number(state.heading || 0));
+          const pitchLag = aimRefPitch - Number(state.pitch || 0);
+          const gunX = clamp(eyeChX + yawLag * pxPerDegX, 24, eyeClipW - 24);
+          const gunY = clamp(eyeChY - pitchLag * pxPerDegY, 24, ch - 24);
+          const dynSpread = clamp(Number(state.pcVehCurrentSpreadDeg || activePcVehWeap.spread || 0.8), 0.12, 8);
+          const spreadR = clamp(dynSpread * pxPerDegX, 6, Math.min(eyeClipW, ch) * 0.24);
+          const isAligned = Math.hypot(gunX - eyeChX, gunY - eyeChY) <= 10;
 
-        // 5) 載具光學倍鏡 (Z 鍵 2x/4x) 密位刻度線與透明倍率標記
-        if (vZoom > 1.05) {
-          const grad = ctx.createRadialGradient(eyeChX, eyeChY, Math.min(eyeClipW, ch) * 0.28, eyeChX, eyeChY, Math.max(eyeClipW, ch) * 0.62);
-          grad.addColorStop(0, "rgba(0,0,0,0)");
-          grad.addColorStop(1, "rgba(2,6,14,0.72)");
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, eyeClipW, ch);
-          ctx.strokeStyle = "rgba(46, 242, 184, 0.55)";
-          ctx.lineWidth = 1.1;
-          for (let m = 1; m <= 4; m++) {
-            const dy = m * 22;
-            const tw = 22 - m * 3;
-            ctx.beginPath();
-            ctx.moveTo(gunX - tw, gunY + dy); ctx.lineTo(gunX + tw, gunY + dy);
-            ctx.stroke();
+          // 1) 外圈空心鼠標期望瞄準圓（淡白半透明；暴露車頂機槍以開放菱框區隔）
+          ctx.strokeStyle = isPintleReticle ? "rgba(253, 224, 71, 0.78)" : "rgba(248, 250, 252, 0.72)";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          if (isPintleReticle) {
+            ctx.moveTo(eyeChX, eyeChY - 12); ctx.lineTo(eyeChX + 12, eyeChY);
+            ctx.lineTo(eyeChX, eyeChY + 12); ctx.lineTo(eyeChX - 12, eyeChY);
+            ctx.closePath();
+          } else {
+            ctx.arc(eyeChX, eyeChY, 13, 0, Math.PI * 2);
           }
-          ctx.font = "800 12px ui-monospace, SFMono-Regular, monospace";
-          ctx.textAlign = "center";
-          drawOutlinedText(ctx, `OPTICS ${vZoom}x`, eyeChX, eyeChY - 34, "#7dd3fc", "rgba(0,0,0,0.8)", 2.5);
-        }
+          ctx.stroke();
 
-        if (now < (state.pcRicochetHintUntil || 0)) {
-          ctx.font = "900 14px sans-serif";
-          ctx.textAlign = "center";
-          drawOutlinedText(ctx, "跳彈", gunX, gunY - spreadR - 14, "#f8fafc", "rgba(0,0,0,0.85)", 3);
+          // 2) 砲管動態散佈圈（隨車速、轉向與連發綻放）
+          ctx.strokeStyle = isAligned ? "rgba(46, 242, 184, 0.52)" : "rgba(250, 204, 21, 0.58)";
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(gunX, gunY, spreadR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // 3) 內實心砲管即時指向十字（對齊時轉翠綠、追隨中為琥珀金）
+          const gunCol = state.pcTurretDuck ? "#94a3b8" : (isAligned ? "#2ef2b8" : "#facc15");
+          ctx.strokeStyle = gunCol;
+          ctx.lineWidth = 2.0;
+          const arm = 10;
+          ctx.beginPath();
+          ctx.moveTo(gunX - arm - 4, gunY); ctx.lineTo(gunX - 3, gunY);
+          ctx.moveTo(gunX + 3, gunY); ctx.lineTo(gunX + arm + 4, gunY);
+          ctx.moveTo(gunX, gunY - arm - 4); ctx.lineTo(gunX, gunY - 3);
+          ctx.moveTo(gunX, gunY + 3); ctx.lineTo(gunX, gunY + arm + 4);
+          ctx.stroke();
+          ctx.fillStyle = gunCol;
+          ctx.beginPath(); ctx.arc(gunX, gunY, 2.2, 0, Math.PI * 2); ctx.fill();
+
+          if (isPintleReticle && state.pcTurretDuck) {
+            ctx.font = "800 11.5px sans-serif";
+            ctx.textAlign = "center";
+            drawOutlinedText(ctx, "縮艙掩蔽中（無法射擊）", eyeChX, eyeChY + 28, "#fde047", "rgba(0,0,0,0.86)", 2.6);
+          }
+
+          // 4) 載具光學倍鏡 (Z 鍵 / 直升機 2 號右鍵 2x/4x) 密位刻度線與透明倍率標記
+          if (vZoom > 1.05) {
+            const grad = ctx.createRadialGradient(eyeChX, eyeChY, Math.min(eyeClipW, ch) * 0.28, eyeChX, eyeChY, Math.max(eyeClipW, ch) * 0.62);
+            grad.addColorStop(0, "rgba(0,0,0,0)");
+            grad.addColorStop(1, "rgba(2,6,14,0.72)");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, eyeClipW, ch);
+            ctx.strokeStyle = "rgba(46, 242, 184, 0.55)";
+            ctx.lineWidth = 1.1;
+            for (let m = 1; m <= 4; m++) {
+              const dy = m * 22;
+              const tw = 22 - m * 3;
+              ctx.beginPath();
+              ctx.moveTo(gunX - tw, gunY + dy); ctx.lineTo(gunX + tw, gunY + dy);
+              ctx.stroke();
+            }
+            ctx.font = "800 12px ui-monospace, SFMono-Regular, monospace";
+            ctx.textAlign = "center";
+            const opticTag = selfVehSeatRole === "chin_gunner" ? `30MM GUNNER OPTICS ${vZoom}x` : `OPTICS ${vZoom}x`;
+            drawOutlinedText(ctx, opticTag, eyeChX, eyeChY - 34, "#7dd3fc", "rgba(0,0,0,0.8)", 2.5);
+          }
+
+          if (now < (state.pcRicochetHintUntil || 0)) {
+            ctx.font = "900 14px sans-serif";
+            ctx.textAlign = "center";
+            drawOutlinedText(ctx, "跳彈", gunX, gunY - spreadR - 14, "#f8fafc", "rgba(0,0,0,0.85)", 3);
+          }
         }
         ctx.restore();
       } else if (inPcUnarmedDriver) {
-        // 民間載具 1 號駕駛座或無車載武裝駕駛位：純淨駕駛視野，不繪製假準心與 30/∞ 彈藥
+        // 1 號純駕駛座（含戰車／步戰車／裝甲車／悍馬／皮卡／民車）：純淨駕駛視野，嚴禁繪製武器準心與假彈藥
       } else {
         const curAmmo = state.ammo[state.weaponIdx] ?? 0;
         const reserveAmmo = state.devTestMode ? "∞" : (state.ammoReserve && weapon?.ammo ? state.ammoReserve[weapon.ammo] : null);
@@ -3109,19 +3180,29 @@ export function renderArFrame({
         }
       }
 
-      // 載具砲手監視窗視野（僅軍用裝甲／武裝直升機座艙繪製圓角暗黑觀測框；民間汽機車與乘員持槍位維持乾淨開闊視野）
-      if (state.pcVehicleKind && !isPcCivilianVehicle(state.pcVehicleKind) && !inPcHandSeat) {
+      // 載具砲手監視窗與飛行 HUD 嚴格分流：
+      // - 僅 2 號主砲手 (turret_gunner) / UGV / 直升機 2 號機鼻砲手 (chin_gunner) 繪製圓角砲手觀測框
+      // - 1 號駕駛座、車頂暴露機槍手、3~4 號側窗／射擊孔／側門射手維持開闊真實視野（絕不套用砲塔黑框！）
+      const showGunnerViewport = Boolean(
+        state.pcVehicleKind
+        && state.pcCamMode !== "third"
+        && (selfVehSeatRole === "turret_gunner" || selfVehSeatRole === "chin_gunner" || state.pcVehicleKind === "ugv")
+      );
+      const showHeliPilotHud = Boolean(
+        state.pcVehicleKind === "heli"
+        && state.pcCamMode !== "third"
+        && selfVehSeatRole === "driver"
+      );
+      if (showGunnerViewport || showHeliPilotHud) {
         const isHeli = state.pcVehicleKind === "heli";
-        const isFirst = state.pcCamMode !== "third";
-        const vWeaps = getPcVehicleWeapons(state.pcVehicleKind);
-        const activeIdx = clamp(Number(state.pcVehicleWeaponIdx || 0), 0, Math.max(0, vWeaps.length - 1));
         ctx.save();
-        if (isFirst) {
-          // 1) 裝甲砲手圓角監視窗邊框（四週暗角遮罩＋圓角內框線，中央完全保留既有準心與彈道規則）
-          const padX = Math.max(18, Math.round(eyeClipW * 0.025));
-          const padY = Math.max(14, Math.round(ch * 0.024));
+        const padX = Math.max(18, Math.round(eyeClipW * 0.025));
+        const padY = Math.max(14, Math.round(ch * 0.024));
+        const rx = padX, ry = padY, rw = eyeClipW - padX * 2, rh = ch - padY * 2;
+
+        if (showGunnerViewport) {
+          // 1) 裝甲砲手／機鼻光學圓角監視窗邊框（四週暗角遮罩＋圓角內框線）
           const rCorner = Math.min(54, Math.round(Math.min(eyeClipW, ch) * 0.075));
-          const rx = padX, ry = padY, rw = eyeClipW - padX * 2, rh = ch - padY * 2;
           ctx.beginPath();
           ctx.rect(0, 0, eyeClipW, ch);
           ctx.moveTo(rx + rCorner, ry);
@@ -3134,10 +3215,9 @@ export function renderArFrame({
           ctx.lineTo(rx, ry + rCorner);
           ctx.quadraticCurveTo(rx, ry, rx + rCorner, ry);
           ctx.closePath();
-          ctx.fillStyle = "rgba(4, 7, 12, 0.90)";
+          ctx.fillStyle = isHeli ? "rgba(4, 9, 16, 0.72)" : "rgba(4, 7, 12, 0.88)";
           ctx.fill("evenodd");
 
-          // 內嵌金屬導角細框線
           ctx.beginPath();
           ctx.moveTo(rx + rCorner, ry);
           ctx.lineTo(rx + rw - rCorner, ry);
@@ -3149,75 +3229,73 @@ export function renderArFrame({
           ctx.lineTo(rx, ry + rCorner);
           ctx.quadraticCurveTo(rx, ry, rx + rCorner, ry);
           ctx.closePath();
-          ctx.strokeStyle = isHeli ? "rgba(56, 189, 248, 0.42)" : "rgba(148, 163, 184, 0.34)";
+          ctx.strokeStyle = isHeli ? "rgba(56, 189, 248, 0.52)" : "rgba(148, 163, 184, 0.34)";
           ctx.lineWidth = 2.2;
           ctx.stroke();
+        }
 
-          // 2) 頂部砲塔方向羅盤刻度帶（對齊圖五風格：刻度線＋W/N/E/S 與精確方位角數字）
-          const tapeW = Math.min(340, eyeClipW * 0.42);
-          const tapeCx = eyeClipW * 0.5;
-          const tapeY = ry + 18;
-          ctx.save();
+        // 2) 頂部方位羅盤刻度帶（砲手與直升機駕駛皆顯示精確方位）
+        const tapeW = Math.min(340, eyeClipW * 0.42);
+        const tapeCx = eyeClipW * 0.5;
+        const tapeY = ry + 18;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(tapeCx - tapeW * 0.5, tapeY - 12, tapeW, 34);
+        ctx.clip();
+        const hDeg = ((Number(state.heading || 0) % 360) + 360) % 360;
+        const pxPerDeg = 4.2;
+        const startDeg = Math.floor((hDeg - 45) / 5) * 5;
+        const endDeg = Math.ceil((hDeg + 45) / 5) * 5;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        for (let d = startDeg; d <= endDeg; d += 5) {
+          const normD = ((d % 360) + 360) % 360;
+          const x = tapeCx + (d - hDeg) * pxPerDeg;
+          const isMajor = normD % 15 === 0;
+          ctx.strokeStyle = isMajor ? "rgba(241, 245, 249, 0.85)" : "rgba(148, 163, 184, 0.45)";
+          ctx.lineWidth = isMajor ? 1.5 : 1;
           ctx.beginPath();
-          ctx.rect(tapeCx - tapeW * 0.5, tapeY - 12, tapeW, 34);
-          ctx.clip();
-          const hDeg = ((Number(state.heading || 0) % 360) + 360) % 360;
-          const pxPerDeg = 4.2;
-          const startDeg = Math.floor((hDeg - 45) / 5) * 5;
-          const endDeg = Math.ceil((hDeg + 45) / 5) * 5;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "top";
-          for (let d = startDeg; d <= endDeg; d += 5) {
-            const normD = ((d % 360) + 360) % 360;
-            const x = tapeCx + (d - hDeg) * pxPerDeg;
-            const isMajor = normD % 15 === 0;
-            ctx.strokeStyle = isMajor ? "rgba(241, 245, 249, 0.85)" : "rgba(148, 163, 184, 0.45)";
-            ctx.lineWidth = isMajor ? 1.5 : 1;
-            ctx.beginPath();
-            ctx.moveTo(x, tapeY);
-            ctx.lineTo(x, tapeY + (isMajor ? 8 : 4));
-            ctx.stroke();
-            if (isMajor) {
-              const cardMap = { 0: "N", 45: "NE", 90: "E", 135: "SE", 180: "S", 225: "SW", 270: "W", 315: "NW" };
-              const lbl = cardMap[normD] || String(normD);
-              ctx.font = cardMap[normD] ? "800 11px ui-monospace, SFMono-Regular, monospace" : "700 10px ui-monospace, SFMono-Regular, monospace";
-              ctx.fillStyle = cardMap[normD] ? "#f8fafc" : "rgba(226, 232, 240, 0.80)";
-              ctx.fillText(lbl, x, tapeY + 10);
-            }
+          ctx.moveTo(x, tapeY);
+          ctx.lineTo(x, tapeY + (isMajor ? 8 : 4));
+          ctx.stroke();
+          if (isMajor) {
+            const cardMap = { 0: "N", 45: "NE", 90: "E", 135: "SE", 180: "S", 225: "SW", 270: "W", 315: "NW" };
+            const lbl = cardMap[normD] || String(normD);
+            ctx.font = cardMap[normD] ? "800 11px ui-monospace, SFMono-Regular, monospace" : "700 10px ui-monospace, SFMono-Regular, monospace";
+            ctx.fillStyle = cardMap[normD] ? "#f8fafc" : "rgba(226, 232, 240, 0.80)";
+            ctx.fillText(lbl, x, tapeY + 10);
           }
-          ctx.restore();
-          // 中央白三角游標（砲塔／視線方向）
-          ctx.fillStyle = "#f8fafc";
+        }
+        ctx.restore();
+        ctx.fillStyle = "#f8fafc";
+        ctx.beginPath();
+        ctx.moveTo(tapeCx, tapeY - 1);
+        ctx.lineTo(tapeCx - 5, tapeY - 8);
+        ctx.lineTo(tapeCx + 5, tapeY - 8);
+        ctx.closePath();
+        ctx.fill();
+
+        if (!isHeli && typeof state.pcVehicleHullHeading === "number") {
+          const hullDiff = diffDeg(state.pcVehicleHullHeading, hDeg);
+          const hx = clamp(tapeCx + hullDiff * pxPerDeg, tapeCx - tapeW * 0.48, tapeCx + tapeW * 0.48);
+          ctx.fillStyle = "#4ade80";
           ctx.beginPath();
-          ctx.moveTo(tapeCx, tapeY - 1);
-          ctx.lineTo(tapeCx - 5, tapeY - 8);
-          ctx.lineTo(tapeCx + 5, tapeY - 8);
+          ctx.moveTo(hx, tapeY + 23);
+          ctx.lineTo(hx - 4.5, tapeY + 29);
+          ctx.lineTo(hx + 4.5, tapeY + 29);
           ctx.closePath();
           ctx.fill();
+        }
 
-          // 車身朝向綠三角標記（方便砲塔獨立瞄準時掌握車頭方向）
-          if (!isHeli && typeof state.pcVehicleHullHeading === "number") {
-            const hullDiff = diffDeg(state.pcVehicleHullHeading, hDeg);
-            const hx = clamp(tapeCx + hullDiff * pxPerDeg, tapeCx - tapeW * 0.48, tapeCx + tapeW * 0.48);
-            ctx.fillStyle = "#4ade80";
-            ctx.beginPath();
-            ctx.moveTo(hx, tapeY + 23);
-            ctx.lineTo(hx - 4.5, tapeY + 29);
-            ctx.lineTo(hx + 4.5, tapeY + 29);
-            ctx.closePath();
-            ctx.fill();
-          }
-
-          if (isHeli) {
-            // 直升機姿態俯仰水平刻度線
-            const hy = ch * 0.5 + clamp(Number(state.pitch || 0), -30, 30) * 2.2;
-            ctx.strokeStyle = "rgba(46, 242, 184, 0.52)";
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.moveTo(eyeClipW * 0.34, hy); ctx.lineTo(eyeClipW * 0.42, hy);
-            ctx.moveTo(eyeClipW * 0.58, hy); ctx.lineTo(eyeClipW * 0.66, hy);
-            ctx.stroke();
-          }
+        if (isHeli) {
+          // 直升機姿態俯仰水平刻度線
+          const hy = ch * 0.5 + clamp(Number(state.pitch || 0), -30, 30) * 2.2;
+          ctx.strokeStyle = "rgba(46, 242, 184, 0.52)";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(eyeClipW * 0.34, hy); ctx.lineTo(eyeClipW * 0.42, hy);
+          ctx.moveTo(eyeClipW * 0.58, hy); ctx.lineTo(eyeClipW * 0.66, hy);
+          ctx.stroke();
         }
         ctx.restore();
       }
@@ -3280,7 +3358,9 @@ export function renderArFrame({
           const sw = state.pcSeatSwap;
           const pct = clamp((now - sw.startAt) / Math.max(100, sw.endAt - sw.startAt), 0, 1);
           const bw = 156;
-          const seatLabel = sw.targetLabel || `${Number(sw.targetSeat || sw.toSeat || 1)} 號座位`;
+          const tSeatNum = Number(sw.targetSeat || sw.toSeat || 1);
+          const fallbackRole = getPcVehicleSeatMeta(state.pcVehicleKind, tSeatNum)?.label || "乘員";
+          const seatLabel = sw.targetLabel || `${tSeatNum} 號位（${fallbackRole}）`;
           ctx.save();
           ctx.font = "800 12px sans-serif";
           ctx.textAlign = "center";

@@ -941,6 +941,7 @@ function parseOverpassLanduseAndPois(elements) {
       id: `op_lu_${el.id}${suffix}`,
       kind,
       subKind,
+      isCoastline: lu === "coastline",
       name: String(tags["name:zh"] || tags.name || "").trim().slice(0, 20),
       centerLat: sumLat / pts.length,
       centerLng: sumLng / pts.length,

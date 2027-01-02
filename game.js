@@ -141,7 +141,7 @@ import {
   startPcVehicleBoarding, dismountPcVehicle, savePcLastAlivePos, loadPcLastAlivePos,
   clearPcLastAlivePos, ensurePcOutdoorSafePos, openPcSpawnMapModal, applyPcUiPreferences,
   cyclePcVehicleWeapon, requestPcVehicleSeat, togglePcCameraMode, togglePcVehicleOptics,
-  triggerPcLean, triggerPcJump, onPcVehicleDestroyed,
+  triggerPcLean, triggerPcJump, onPcVehicleDestroyed, resetPcInputState,
   findNearbyAllyVehicle, boardAllyVehicle, leaveAllyVehicle, canBoardOutdoorVehicle,
 } from "./pc_controls.js?v=12.0";
 import {
@@ -1031,7 +1031,14 @@ async function enterBattlefield(isGoogle = false) {
     state.pcVehicleKind = "";
   }
 
+  state.loggedIn = true;
   state.inGame = true;
+  state.deadUntil = 0;
+  state.manualRevivePending = false;
+  state.pcBoarding = null;
+  state.pcInsideBuilding = null;
+  state.pcSeatSwap = null;
+  state.pcWheelMode = "";
   ensureMainLoopRunning();
   const isPcSession = state.platform === "pc";
   document.body.classList.toggle("pc-mode", isPcSession);
@@ -1040,6 +1047,30 @@ async function enterBattlefield(isGoogle = false) {
   if (isPcSession) applyPcUiPreferences();
   trackFunnelStep("battle_enter", { isGoogle: Boolean(isGoogle) });
   $("login-screen")?.classList.remove("active"); $("game-screen")?.classList.add("active");
+  // 強制清除登入彈窗殘留焦點與遮罩旗標，確保 Google 彈窗登入後 WASD 與滑鼠視角立即可控
+  try {
+    closeAllModals();
+    closeTacMap();
+    $("npc-dialog-box")?.classList.add("hidden");
+    $("death-overlay")?.classList.add("hidden");
+    $("dg-wipe-overlay")?.classList.add("hidden");
+    $("ad-overlay")?.classList.add("hidden");
+    if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === "function") {
+      document.activeElement.blur();
+    }
+  } catch (_) {}
+  if (isPcSession) {
+    resetPcInputState();
+    setTimeout(() => {
+      if (state.inGame && state.platform === "pc") {
+        try {
+          const ae = document.activeElement;
+          if (ae && ae !== document.body && typeof ae.blur === "function") ae.blur();
+        } catch (_) {}
+        resetPcInputState();
+      }
+    }, 150);
+  }
   setupChenTesterPanel();
   if (nameCheck.autoRestored) {
     showToast(`已自動帶入此 Google 帳號綁定代號【${state.codename}】`, 2600);
@@ -1319,15 +1350,18 @@ function mainLoop(ts) {
 
   if (state.loginTs > 0 && now - state.loginTs >= 180000) trackFunnelStep("stay_3min");
 
-  stepGamepad(state, dt, now);
-  stepCustomRoom(now);
+  const safeRun = (fn) => { try { fn(); } catch (_) {} };
+  safeRun(() => stepGamepad(state, dt, now));
+  safeRun(() => stepCustomRoom(now));
 
   if (getSpaceScanState().active) {
-    const scanSt = stepSpaceScan360(now);
-    if (now - lastScanUiMs >= 50) {
-      lastScanUiMs = now;
-      renderSpaceScanUi(scanSt);
-    }
+    safeRun(() => {
+      const scanSt = stepSpaceScan360(now);
+      if (now - lastScanUiMs >= 50) {
+        lastScanUiMs = now;
+        renderSpaceScanUi(scanSt);
+      }
+    });
   }
 
   if (state.devTestMode && state.devGodMode) { state.hp = MAX_HP; state.deadUntil = 0; state.manualRevivePending = false; }
@@ -1346,11 +1380,11 @@ function mainLoop(ts) {
     state.hpRegenActive = false;
   }
 
-  stepInfectionAndGasMask(now, dt);
-  sampleCoverCamera(now);
-  stepPersonAiDetection(now);
-  stepDynamicEnvCheck(now);
-  stepPvpFloorDesyncCheck(now);
+  safeRun(() => stepInfectionAndGasMask(now, dt));
+  safeRun(() => sampleCoverCamera(now));
+  safeRun(() => stepPersonAiDetection(now));
+  safeRun(() => stepDynamicEnvCheck(now));
+  safeRun(() => stepPvpFloorDesyncCheck(now));
 
   if (state.pendingCompassNudge) {
     const step = clamp(state.pendingCompassNudge, -0.35, 0.35);
@@ -1360,7 +1394,7 @@ function mainLoop(ts) {
     state.pendingCompassNudge = 0;
   }
 
-  finishReloadIfReady(now);
+  safeRun(() => finishReloadIfReady(now));
   const w = getCurrentWeapon();
 
   const canIdleInspect = !state.firing && !state.heldThrowable && !state.riotActive
@@ -1384,25 +1418,27 @@ function mainLoop(ts) {
   } else if (state.riotBrokenUntil > 0 && now >= state.riotBrokenUntil) state.riotBrokenUntil = 0;
   if (state.forcedShieldUntil > 0 && now >= state.forcedShieldUntil) state.forcedShieldUntil = 0;
 
-  if (state.heldThrowable) {
-    const sol = computeThrowSolution(state.heldThrowable, now, false);
-    state.throwPreviewDist = sol.distM;
-    state.throwLockedName = sol.targetName;
-    state.throwTargetDist = sol.targetDist;
-  } else if (state.rocketEquipped || isLauncherWeapon(w)) {
-    const lSol = computeLauncherSolution(w, now, false);
-    state.launcherPreviewDist = lSol.distM;
-    state.launcherLockedName = lSol.targetName;
-    state.launcherTargetDist = lSol.targetDist;
-    state.rocketDist = lSol.distM;
-  }
-  stepPcControls(now, dt);
-  stepLauncherLockOn(now, dt);
-  stepGuildWar(now, dt);
+  safeRun(() => {
+    if (state.heldThrowable) {
+      const sol = computeThrowSolution(state.heldThrowable, now, false);
+      state.throwPreviewDist = sol.distM;
+      state.throwLockedName = sol.targetName;
+      state.throwTargetDist = sol.targetDist;
+    } else if (state.rocketEquipped || isLauncherWeapon(w)) {
+      const lSol = computeLauncherSolution(w, now, false);
+      state.launcherPreviewDist = lSol.distM;
+      state.launcherLockedName = lSol.targetName;
+      state.launcherTargetDist = lSol.targetDist;
+      state.rocketDist = lSol.distM;
+    }
+  });
+  safeRun(() => stepPcControls(now, dt));
+  safeRun(() => stepLauncherLockOn(now, dt));
+  safeRun(() => stepGuildWar(now, dt));
 
   // V12 階段二：載具程序化引擎音效 ＋ 水下低通悶音濾波 ＋ 快速戰鬥結束 30 秒冷卻追蹤
-  updateVehicleEngineAudio(state);
-  setUnderwaterAudioMuffle(Boolean(state.underwater));
+  safeRun(() => updateVehicleEngineAudio(state));
+  safeRun(() => setUnderwaterAudioMuffle(Boolean(state.underwater)));
   const curQuickActive = isSkirmishActive() || isZombieHordeActive();
   if (state._wasQuickBattleActive && !curQuickActive) {
     state.quickBattleCdUntil = now + 30000;
@@ -1424,8 +1460,8 @@ function mainLoop(ts) {
   const bagSum = getCachedBagSummary(now);
   state.swayMult = Number(((state.hp < 35 ? 1.45 : 1) * (bagSum.pct >= 100 ? 1.6 : (bagSum.pct >= 75 ? 1.28 : 1)) * (now < (state.sedativeUntil || 0) ? 0.5 : 1) * (now < (state.crippledUntil || 0) ? 1.35 : 1)).toFixed(2));
 
-  if (state.firing) fireOneShot();
-  if (state.pcCoaxFiring && state.platform === "pc" && state.pcVehicleKind) firePcVehicleCoaxShot(now);
+  if (state.firing) safeRun(() => fireOneShot());
+  if (state.pcCoaxFiring && state.platform === "pc" && state.pcVehicleKind) safeRun(() => firePcVehicleCoaxShot(now));
   if (now - getLastSyncMs() >= 2600) syncSelf(false);
   if (now - lastGeoCheckMs >= 10000) {
     lastGeoCheckMs = now;
@@ -1450,12 +1486,12 @@ function mainLoop(ts) {
     e.dispLng = (e.dispLng ?? e.lng) + (e.lng - (e.dispLng ?? e.lng)) * Math.min(1, dt * 8);
   });
 
-  stepProjectiles(now);
+  safeRun(() => stepProjectiles(now));
   if (!isCustomRoomActive(state)) {
-    stepAirdropSpawner(state.lat, state.lng, state.inDungeon, now);
-    stepDungeonAi(now, dt);
-    stepV9Scene(state, now, dt);
-    stepMilitaryZoneLogic(state, now, dt, {
+    safeRun(() => stepAirdropSpawner(state.lat, state.lng, state.inDungeon, now));
+    safeRun(() => stepDungeonAi(now, dt));
+    safeRun(() => stepV9Scene(state, now, dt));
+    safeRun(() => stepMilitaryZoneLogic(state, now, dt, {
       onAlertStageChange: (stage, zoneLabel) => {
         playTone("hit");
         if (stage >= 3) showToast(`【軍營警戒：基地入侵中！${zoneLabel} 防空與守軍已交戰】`, 3000);
@@ -1480,7 +1516,7 @@ function mainLoop(ts) {
           showToast(`營區通訊塔呼叫增援！正規軍反甲／防空小隊（+${fresh.length}）已出動`, 2600);
         }
       },
-    });
+    }));
   }
 
   if ($("riot-overlay")) $("riot-overlay").style.opacity = state.riotActive ? "1" : "0";

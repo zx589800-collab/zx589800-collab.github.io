@@ -694,16 +694,17 @@ export function applyPlayerDamage(rawDmg, attackerName = "敵方火力", hitZone
   if (!opts.isCustomRoomOob && !opts.isToxicGas && !opts.ignoreArmor && state.platform === "pc" && state.pcVehicleKind && (state.pcVehicleHp > 0 || state.pcVehicleArmor > 0)) {
     const seatMeta = getPcVehicleSeatMeta(state.pcVehicleKind, state.pcVehicleSeat || 1);
     const openPen = !opts.isExplosive && isPcOccupantPenetrable(state.pcVehicleKind);
-    const exposedGunner = !opts.isExplosive && seatMeta?.exposed && seatMeta?.role === "gunner";
+    const exposedGunner = !opts.isExplosive && Boolean(seatMeta?.exposed)
+      && (seatMeta?.role === "pintle_gunner" || seatMeta?.role === "gunner" || seatMeta?.role === "door_gunner");
     if (exposedGunner) {
-      if (state.pcTurretDuck) {
+      if (seatMeta?.role === "pintle_gunner" && state.pcTurretDuck) {
         // 縮回裝甲艙內：80% 轉由車體吸收，僅 20% 擦傷
         const absorbed = Math.round(dmg * 0.8);
         if ((state.pcVehicleArmor || 0) > 0) state.pcVehicleArmor = Math.max(0, state.pcVehicleArmor - absorbed);
         else state.pcVehicleHp = Math.max(1, (state.pcVehicleHp || 1) - absorbed);
         dmg = Math.max(1, dmg - absorbed);
       }
-      // 未縮艙：子彈直接穿透命中暴露機槍手（防彈衣／頭盔仍生效）
+      // 未縮艙或側門暴露射手：子彈直接命中乘員（防彈衣／頭盔仍生效）
     } else if (openPen && state.pcVehicleKind === "motorcycle") {
       // 機車完全開放：子彈 100% 繞過載具外甲直接傷及騎士（防彈衣／頭盔仍生效）
     } else if (openPen && (state.pcVehicleKind === "car" || state.pcVehicleKind === "pickup")) {
@@ -1914,14 +1915,23 @@ export function fireOneShot() {
         deps.showToast("車內無法使用重型火箭筒，已自動切換個人輕武器", 1700);
         return;
       }
-      // 轎車 2~4 號乘員位限制向車窗外側射界（避免穿透自家車內空間盲射）
-      if (state.pcVehicleKind === "car" && Number.isFinite(state.pcVehicleHullHeading)) {
+      // 左右側窗／射擊孔／直升機側門乘員位：嚴格限制向車體／機身外側射界，禁止穿過自家車體內側盲射
+      const sideSign = Number(sMeta?.side || 0);
+      if (sideSign !== 0 && Number.isFinite(state.pcVehicleHullHeading)) {
         const relYaw = diffDeg(Number(state.heading || 0), Number(state.pcVehicleHullHeading || 0));
-        const blockedArc = (seatNum === 2 || seatNum === 4)
-          ? (relYaw < -65 || relYaw > 155)
-          : (seatNum === 3 ? (relYaw > 65 || relYaw < -155) : false);
+        let blockedArc = false;
+        if (state.pcVehicleKind === "car") {
+          blockedArc = sideSign > 0
+            ? (relYaw < -65 || relYaw > 155)
+            : (relYaw > 65 || relYaw < -155);
+        } else {
+          // 裝甲射擊孔／悍馬／皮卡／直升機左右側門：左側位不可向右穿過車身 (+25°~+155°)，右側位不可向左穿過車身 (-155°~-25°)
+          blockedArc = sideSign < 0
+            ? (relYaw > 25 && relYaw < 155)
+            : (relYaw < -25 && relYaw > -155);
+        }
         if (blockedArc) {
-          deps.showToast("射界受車體遮擋，請朝車窗外側瞄準", 1300);
+          deps.showToast("射界受車體／機身遮擋，請朝外側窗口瞄準", 1300);
           state.firing = false;
           return;
         }
