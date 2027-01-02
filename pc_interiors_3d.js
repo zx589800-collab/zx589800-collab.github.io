@@ -174,7 +174,7 @@ function getBuildingSpanMeters(b) {
   };
 }
 
-function floorToRelElevationM(floor) {
+export function floorToRelElevationM(floor) {
   const f = Math.round(Number(floor) || 1);
   if (f < 0) return f * FLOOR_HEIGHT_M; // B1 = -3.2m, B2 = -6.4m
   return Math.max(0, f - 1) * FLOOR_HEIGHT_M; // 1F = 0m, 2F = +3.2m
@@ -503,14 +503,17 @@ export function enterPcBuildingInterior(state, building, floor = 1) {
     baseAltM: groundAlt,
   };
   state.floor = clampedFloor;
-  state.altitudeM = Math.max(0, floorToRelElevationM(clampedFloor));
+  state.altitudeM = floorToRelElevationM(clampedFloor);
+  state.isFalling = false;
+  state.fallVelMps = 0;
+  state.fallPeakAltM = state.altitudeM;
   state.outdoorState = clampedFloor > maxFloor ? "outdoor" : "indoor";
   state.flashBlindUntil = 0;
   const flashEl = typeof document !== "undefined" ? document.getElementById("flash-overlay") : null;
   if (flashEl) flashEl.style.opacity = "0";
-  // 移動玩家至室內玄關（南門內側 1.5m）
-  state.lat = building.centerLat - Math.max(0.5, halfD - 1.55) / 111320;
-  state.lng = building.centerLng;
+  // 預建目標樓層室內幾何並將玩家安放於玄關安全落點（防嵌牆／防卡家具）
+  const rec = getOrCreateInteriorRecord(building, clampedFloor, building.centerLat, building.centerLng, groundAlt);
+  placePlayerAtSafeFloorLanding(state, state.pcInsideBuilding, rec, true);
   onEnterOrApproachBuildingSync(building.id, state);
   return true;
 }
@@ -536,6 +539,68 @@ export function exitPcBuildingInterior(state) {
   return true;
 }
 
+function placePlayerAtSafeFloorLanding(state, ib, rec, preferEntry = false) {
+  const halfW = Number(rec?.halfW ?? ib.halfW ?? 4.5);
+  const halfD = Number(rec?.halfD ?? ib.halfD ?? 4.5);
+  const cosLat = Math.max(0.25, Math.cos((ib.centerLat * Math.PI) / 180));
+  const walls = Array.isArray(rec?.wallsLocal) ? rec.wallsLocal : [];
+  const furn = Array.isArray(rec?.furnitureBoxes) ? rec.furnitureBoxes : [];
+  const wallPad = 1.05;
+  const maxX = Math.max(0.4, halfW - wallPad);
+  const maxZ = Math.max(0.4, halfD - wallPad);
+
+  const isSpotFree = (x, z) => {
+    if (Math.abs(x) > maxX || Math.abs(z) > maxZ) return false;
+    for (let i = 0; i < furn.length; i++) {
+      const f = furn[i];
+      if (Math.abs(x - f.x) < f.halfW + 0.55 && Math.abs(z - f.z) < f.halfD + 0.55) return false;
+    }
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const wx = w.x2 - w.x1, wz = w.z2 - w.z1;
+      const l2 = wx * wx + wz * wz;
+      if (l2 < 1e-5) continue;
+      const u = clamp(((x - w.x1) * wx + (z - w.z1) * wz) / l2, 0, 1);
+      const d = Math.hypot(x - (w.x1 + wx * u), z - (w.z1 + wz * u));
+      if (d < (w.halfT || 0.14) + 0.55) return false;
+    }
+    return true;
+  };
+
+  const stX = Number(rec?.stairLocal?.x ?? (halfW - 1.35));
+  const stZ = Number(rec?.stairLocal?.z ?? (-halfD + 1.35));
+  const cands = preferEntry
+    ? [
+        [0, clamp(halfD - 1.65, -maxZ, maxZ)],
+        [0, 0],
+        [-1.0, clamp(halfD - 1.8, -maxZ, maxZ)],
+        [1.0, clamp(halfD - 1.8, -maxZ, maxZ)],
+      ]
+    : [
+        [clamp(stX - 1.65, -maxX, maxX), clamp(stZ + 1.55, -maxZ, maxZ)],
+        [clamp(stX - 2.1, -maxX, maxX), clamp(stZ + 0.6, -maxZ, maxZ)],
+        [clamp(stX - 0.6, -maxX, maxX), clamp(stZ + 2.2, -maxZ, maxZ)],
+        [0, 0],
+        [0, clamp(halfD - 1.8, -maxZ, maxZ)],
+      ];
+
+  let chosen = cands[0];
+  for (let i = 0; i < cands.length; i++) {
+    if (isSpotFree(cands[i][0], cands[i][1])) {
+      chosen = cands[i];
+      break;
+    }
+  }
+  const [lx, lz] = chosen;
+  state.lat = ib.centerLat - lz / 111320;
+  state.lng = ib.centerLng + lx / (111320 * cosLat);
+  // 朝向室內開闊中央方向，避免一上樓就面貼牆面
+  if (Math.hypot(lx, lz) > 0.35) {
+    const yawDeg = ((Math.atan2(-lx, lz) * 180) / Math.PI + 360) % 360;
+    if (Number.isFinite(yawDeg)) state.heading = yawDeg;
+  }
+}
+
 export function stepInteriorFloor(state, delta) {
   if (!state || !state.pcInsideBuilding) return null;
   const ib = state.pcInsideBuilding;
@@ -549,8 +614,16 @@ export function stepInteriorFloor(state, delta) {
   ib.floor = nextFloor;
   ib.isRooftop = nextFloor > bounds.maxFloor;
   state.floor = nextFloor;
-  state.altitudeM = Math.max(0, floorToRelElevationM(nextFloor));
+  state.altitudeM = floorToRelElevationM(nextFloor);
+  state.isFalling = false;
+  state.fallVelMps = 0;
+  state.fallPeakAltM = state.altitudeM;
+  state.stance = state.isCrouching ? "crouch" : "normal";
+  state.pcPeekAnchor = null;
   state.outdoorState = ib.isRooftop ? "outdoor" : "indoor";
+  // 先預建目標樓層地板與完整室內幾何，再傳送玩家至樓梯口開闊安全落點
+  const rec = getOrCreateInteriorRecord(ib.buildingRef || ib, nextFloor, state.lat, state.lng, ib.baseAltM || 0);
+  placePlayerAtSafeFloorLanding(state, ib, rec, false);
   return { floor: nextFloor, isRooftop: ib.isRooftop, maxFloor: roofFloor, minFloor: bounds.minFloor };
 }
 
@@ -876,7 +949,8 @@ export function syncPcInteriors3D(state) {
     if (entry.group) {
       entry.group.visible = active;
       if (active) {
-        const elevDiff = (Number(entry.baseY) || 0) - (Number(state.altitudeM) || 0);
+        // 相機已於 computeWorldCameraOffsets 沿 +Y 移動 state.altitudeM，室內群組 Y 基準須直接使用 entry.baseY（不可再減 altitudeM，否則 2F 以上地板會低於鏡頭 3.2m+！）
+        const elevDiff = Number(entry.baseY) || 0;
         const pos = geoToWorldPos(state.lat, state.lng, entry.centerLat, entry.centerLng, 0, elevDiff);
         entry.group.position.set(pos.x, pos.y, pos.z);
       }
