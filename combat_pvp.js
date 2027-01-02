@@ -1327,6 +1327,14 @@ function executePcVehicleShot(vw, isCoax, now) {
     return;
   }
 
+  const isHeliVeh = state.pcVehicleKind === "heli";
+  const isHeliRocket = isHeliVeh && (vw.hardpoint === "wing_pod" || vw.type === "heli_rocket" || vw.type === "rocket_missile" || vw.id === "heli_rockets");
+  const isRoofPintle = vw.hardpoint === "roof_mg" || vw.hardpoint === "bed_mg";
+  if (isRoofPintle && state.pcTurretDuck) {
+    if (!isCoax) state.firing = false;
+    return;
+  }
+
   mags[vw.id] = Math.max(0, curMag - 1);
   if (vw.id === "heli_rockets") state.pcHeliRocketMag = mags[vw.id];
 
@@ -1340,9 +1348,22 @@ function executePcVehicleShot(vw, isCoax, now) {
   state.lastFireAt = now;
   state.lastCombatAt = now;
   state.fireSeq = (state.fireSeq || 0) + 1;
+  // 嚴格分離各武器掛點火光與後座：
+  // - 直升機外掛火箭巢 (wing_pod)：僅觸發對應左/右短翼火箭巢火光與尾煙，絕不觸發機鼻 30mm 機砲火光或砲管後座！
+  // - 車頂／貨斗獨立機槍架 (roof_mg / bed_mg)：僅觸發獨立機槍槍口火光，絕不觸發主砲砲管火光！
   if (!isCoax) {
-    state.pcVehicleRecoil = Math.min(1, (state.pcVehicleRecoil || 0) + (vw.recoil || 0.45));
-    state.pcVehicleFlashUntil = now + (vw.type === "bullet" ? 65 : 150);
+    if (isHeliRocket) {
+      state.pcVehicleFlashHardpoint = "wing_pod";
+      state.pcWingPodSide = (state.pcHardpointSide || 1) >= 0 ? 1 : -1;
+      state.pcWingPodFlashUntil = now + 185;
+    } else if (isRoofPintle) {
+      state.pcVehicleFlashHardpoint = vw.hardpoint;
+      state.pcPintleFlashUntil = now + 72;
+    } else {
+      state.pcVehicleFlashHardpoint = vw.hardpoint || (isHeliVeh ? "nose_gun" : "main_barrel");
+      state.pcVehicleRecoil = Math.min(1, (state.pcVehicleRecoil || 0) + (vw.recoil || 0.45));
+      state.pcVehicleFlashUntil = now + (vw.type === "bullet" ? 65 : 150);
+    }
   }
   // 連續射擊散佈擴張（Bloom）
   const bloomStep = vw.type === "bullet" ? (vw.ammoKey === "autocannon" ? 0.065 : 0.042) : 0.025;
@@ -1361,15 +1382,20 @@ function executePcVehicleShot(vw, isCoax, now) {
   const inCustomRoom = isCustomRoomActive(state);
   const myFloor = getSelfFloor();
 
-  // 實彈發射方向：直升機外掛火箭固定隨機身機鼻指向；其餘載具武裝隨砲塔實際轉向 (pcTurretYaw / pcTurretPitch)
-  const isHeliVeh = state.pcVehicleKind === "heli";
-  const isHeliRocket = isHeliVeh && (vw.type === "heli_rocket" || vw.type === "rocket_missile" || vw.id === "heli_rockets");
+  // 實彈發射方向：
+  // - 直升機外掛火箭固定隨機身機鼻指向
+  // - 車頂／貨斗獨立機槍架隨 pcPintleYaw / pcPintlePitch 指向（與主砲塔完全解耦）
+  // - 其餘主武裝隨主砲塔 pcTurretYaw / pcTurretPitch 指向
   const fireYawDeg = isHeliRocket
     ? normDeg(Number(state.pcVehicleHullHeading ?? state.heading ?? 0))
-    : normDeg(Number(state.pcTurretYaw ?? state.heading ?? 0));
+    : (isRoofPintle
+      ? normDeg(Number(state.pcPintleYaw ?? state.heading ?? 0))
+      : normDeg(Number(state.pcTurretYaw ?? state.heading ?? 0)));
   const firePitchDeg = isHeliRocket
     ? clamp(Number(state.pitch || 0) - 2, -55, 25)
-    : clamp(Number(state.pcTurretPitch ?? state.pitch ?? 0), -55, 65);
+    : (isRoofPintle
+      ? clamp(Number(state.pcPintlePitch ?? state.pitch ?? 0), -15, 60)
+      : clamp(Number(state.pcTurretPitch ?? state.pitch ?? 0), -55, 65));
 
   // 將砲塔與玩家視角間之實際角差投影到螢幕準心基準點（雙準心實砲指向！）
   const yawDelta = diffDeg(fireYawDeg, Number(state.heading || 0));

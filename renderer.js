@@ -51,7 +51,7 @@ import {
   compareClothingSig, applyAiVisualMatching,
 } from "./ai_matcher.js?v=12.0";
 import { pxIconHtml, pxIconCanvas } from "./pixel_icons.js?v=12.0";
-import { getActivePcVehicleWeapon, getPcVehicleWeapons, getPcVehicleMeta, ensurePcVehicleMags } from "./pc_controls.js?v=12.0";
+import { getActivePcVehicleWeapon, getPcVehicleWeapons, getPcVehicleMeta, getPcVehicleSeatMeta, ensurePcVehicleMags } from "./pc_controls.js?v=12.0";
 
 export {
   RADAR_RANGE_M, RADAR_PLAYER_RANGE_M, FOV_H_DEG, FOV_H_LANDSCAPE_DEG,
@@ -106,8 +106,8 @@ function computeWorldCameraOffsets(state, now = Date.now(), baseZoom = 1) {
     return { camOffsetX, camOffsetY, camOffsetZ, camRoll, effHeading, effPitch, effZoom, fovBoostDeg };
   }
 
-  // 允許水下下潛時使用負海拔（-12m ~ 0m）
-  const altM = (state.swimming || state.underwater)
+  // 允許水下下潛或地下室樓層使用負海拔（-12m ~ 80m）
+  const altM = (state.swimming || state.underwater || state.pcInsideBuilding)
     ? clamp(Number(state.altitudeM || 0), -12, 80)
     : Math.max(0, Number(state.altitudeM || 0));
   camOffsetY += altM;
@@ -150,9 +150,29 @@ function computeWorldCameraOffsets(state, now = Date.now(), baseZoom = 1) {
       camOffsetY = Math.max(-0.85, altM + basePivotY - Math.sin(pRad) * backDist * 0.82);
       camRoll = clamp(Number(state.pcVehicleRollTilt || 0) * (180 / Math.PI) * 0.28, -5, 5);
     } else {
-      // 第一人稱座艙／砲手視野（開放砲塔按 Ctrl 壓低身形 -0.42m）
-      const duckOffset = state.pcTurretDuck ? -0.42 : 0;
-      camOffsetY += (isHeliSelf ? 0.95 : (kind === "motorcycle" ? 0.32 : (isHeavy ? 0.88 : 0.68))) + duckOffset;
+      // 各座位獨立第一人稱相機錨點（1 號駕駛／主砲位、2 號車頂／貨斗暴露機槍位、3+ 號乘員觀察窗）
+      const seatNum = Math.max(1, Math.round(Number(state.pcVehicleSeat || 1)));
+      const seatMeta = getPcVehicleSeatMeta(kind, seatNum);
+      const duckOffset = (seatNum === 2 && state.pcTurretDuck) ? -0.46 : 0;
+      const hullRad = toRad(Number(state.pcVehicleHullHeading ?? effHeading ?? 0));
+      if (seatNum === 2 && seatMeta?.exposed && seatMeta?.role === "gunner") {
+        // 2 號暴露機槍手獨立高位錨點（俯視車頂砲塔與街道，Ctrl 縮艙下降掩蔽）
+        const roofH = isHeavy ? 1.56 : (kind === "pickup" ? 1.24 : 1.36);
+        const backOff = kind === "pickup" ? 1.05 : 0.15;
+        camOffsetX -= Math.sin(hullRad) * backOff;
+        camOffsetZ += Math.cos(hullRad) * backOff;
+        camOffsetY += roofH + duckOffset;
+      } else if (seatNum >= 3) {
+        // 3~6 號乘員側／後艙獨立觀察視角
+        const sideSign = seatNum % 2 === 1 ? -1 : 1;
+        const sideOff = isHeliSelf ? 0.52 : 0.44;
+        const rearOff = isHeavy ? 0.85 : 0.55;
+        camOffsetX += Math.cos(hullRad) * sideSign * sideOff - Math.sin(hullRad) * rearOff;
+        camOffsetZ += Math.sin(hullRad) * sideSign * sideOff + Math.cos(hullRad) * rearOff;
+        camOffsetY += isHeliSelf ? 0.82 : (isHeavy ? 0.84 : 0.64);
+      } else {
+        camOffsetY += (isHeliSelf ? 0.95 : (kind === "motorcycle" ? 0.34 : (isHeavy ? 0.88 : 0.68))) + duckOffset;
+      }
       camRoll = clamp(Number(state.pcVehicleRollTilt || 0) * (180 / Math.PI) * 0.45, -7, 7);
     }
   } else {
@@ -1513,6 +1533,8 @@ export function renderArFrame({
       });
     }
     if (state.pcVehicleKind && state.pcCamMode === "third") {
+      const selfSeatNum = Math.max(1, Math.round(Number(state.pcVehicleSeat || 1)));
+      const selfSeatMeta = getPcVehicleSeatMeta(state.pcVehicleKind, selfSeatNum);
       vehiclesFor3D.push({
         raw: {
           id: "pc_self_driven",
@@ -1527,6 +1549,15 @@ export function renderArFrame({
           hullHeading: Number(state.pcVehicleHullHeading ?? state.heading ?? 0),
           turretHeading: Number(state.pcTurretYaw ?? state.heading ?? 0),
           turretPitch: Number(state.pcTurretPitch ?? 0),
+          pintleHeading: Number(state.pcPintleYaw ?? state.pcVehicleHullHeading ?? state.heading ?? 0),
+          pintlePitch: Number(state.pcPintlePitch ?? 0),
+          pintleFlashUntil: Number(state.pcPintleFlashUntil || 0),
+          flashHardpoint: String(state.pcVehicleFlashHardpoint || ""),
+          wingPodFlashUntil: Number(state.pcWingPodFlashUntil || 0),
+          wingPodSide: Number(state.pcWingPodSide || 1),
+          seat: selfSeatNum,
+          exposedSeat: selfSeatMeta?.exposed ? selfSeatNum : 0,
+          turretDuck: Boolean(state.pcTurretDuck),
           pitchTilt: Number(state.pcVehiclePitchTilt || 0),
           rollTilt: Number(state.pcVehicleRollTilt || 0),
           steerAngle: Number(state.pcVehicleSteerAngle || 0),
@@ -1541,6 +1572,42 @@ export function renderArFrame({
           floor: 1,
         },
       });
+    }
+  }
+  // V12：5m 內軍規 3D 空投補給箱動態生成（>5m 嚴格隱藏，零額外 Firestore 讀寫）
+  const cratesFor3D = visibleCrates.slice();
+  if (!inCustomRoom && state.hasGps && Number.isFinite(state.lat) && Number.isFinite(state.lng)) {
+    const addedAirdropIds = new Set();
+    const tryAddAirdropCrate = (siteObj, isHardFlag = false) => {
+      if (!siteObj || !siteObj.isAirdrop || siteObj.opened) return;
+      if (!Number.isFinite(siteObj.lat) || !Number.isFinite(siteObj.lng)) return;
+      const aid = String(siteObj.id || `${siteObj.lat.toFixed(5)}_${siteObj.lng.toFixed(5)}`);
+      if (addedAirdropIds.has(aid)) return;
+      const d = distMeters(state.lat, state.lng, siteObj.lat, siteObj.lng);
+      if (d <= AIRDROP_LOOT_M) {
+        addedAirdropIds.add(aid);
+        cratesFor3D.push({
+          raw: {
+            id: aid,
+            lat: siteObj.lat,
+            lng: siteObj.lng,
+            isAirdrop: true,
+            isHard: Boolean(isHardFlag || siteObj.difficulty === "hard" || siteObj.isHard),
+            tier: isHardFlag ? 5 : 4,
+            floor: 1,
+          },
+        });
+      }
+    };
+    if (state.inDungeon && state.dungeon?.site?.isAirdrop && state.dungeon.lootReady) {
+      tryAddAirdropCrate(state.dungeon.site, state.dungeon.difficulty === "hard");
+    }
+    const allSitesForAirdrop = Array.isArray(dungeonSites) ? dungeonSites : getAllDungeonSites();
+    if (Array.isArray(allSitesForAirdrop)) {
+      for (let ai = 0; ai < allSitesForAirdrop.length; ai++) {
+        const s = allSitesForAirdrop[ai];
+        if (s && s.isAirdrop) tryAddAirdropCrate(s, s.difficulty === "hard");
+      }
     }
   }
   if (scene3dReady) {
@@ -1575,7 +1642,7 @@ export function renderArFrame({
       chars3DActive = false;
     }
     try {
-      vehCrates3DActive = Boolean(syncVehiclesAndCrates3D({ state, vehicles: vehiclesFor3D, crates: visibleCrates, now, dt: safeDt, sizeBoost }));
+      vehCrates3DActive = Boolean(syncVehiclesAndCrates3D({ state, vehicles: vehiclesFor3D, crates: cratesFor3D, now, dt: safeDt, sizeBoost }));
     } catch (_) {
       vehCrates3DActive = false;
     }
@@ -1838,8 +1905,16 @@ export function renderArFrame({
       jumpLandDip: Number(state.jumpLandDip || 0),
       pcVehicleKind: state.platform === "pc" ? (state.pcVehicleKind || "") : "",
       pcVehicleWeaponId: activePcVehWeap?.id || "",
-      pcVehicleRecoil: Number(state.pcVehicleRecoil || 0),
-      pcVehicleFlashActive: Boolean(state.pcVehicleKind && now < (state.pcVehicleFlashUntil || 0)),
+      pcVehicleRecoil: (state.pcVehicleFlashHardpoint === "wing_pod" || state.pcVehicleFlashHardpoint === "roof_mg" || state.pcVehicleFlashHardpoint === "bed_mg")
+        ? 0
+        : Number(state.pcVehicleRecoil || 0),
+      pcVehicleFlashActive: Boolean(
+        state.pcVehicleKind
+        && now < (state.pcVehicleFlashUntil || 0)
+        && state.pcVehicleFlashHardpoint !== "wing_pod"
+        && state.pcVehicleFlashHardpoint !== "roof_mg"
+        && state.pcVehicleFlashHardpoint !== "bed_mg"
+      ),
     });
   } catch (_) {}
 
@@ -2713,13 +2788,20 @@ export function renderArFrame({
         ctx.textAlign = "left"; ctx.textBaseline = "middle";
         drawOutlinedText(ctx, ammoText, ammoX, eyeChY, isShellReloading ? "#fde047" : (isReloading ? "#facc15" : (curAmmo === 0 ? "#ff4d5e" : "#fed7aa")), "rgba(0,0,0,0.78)", 3);
       } else if (state.platform === "pc" && state.pcVehicleKind && activePcVehWeap) {
-        // V12 階段二：載具雙準心系統（外圈空心鼠標期望方向 ＋ 內實心砲管即時指向 ＋ 動態散佈圈 ＋ 直升機固定機鼻火箭準星）
+        // V12 階段二：載具獨立座位準心系統（1 號主砲追蹤 pcTurretYaw／2 號暴露機槍追蹤 pcPintleYaw，徹底解耦）
         const vZoom = Math.max(1, Number(state.pcVehicleZoom || 1));
         const vehFovH = activeFovH / vZoom;
         const pxPerDegX = eyeClipW / Math.max(12, vehFovH);
         const pxPerDegY = ch / Math.max(10, vehFovH * (ch / Math.max(1, eyeClipW)));
-        const yawLag = diffDeg(Number(state.pcTurretYaw ?? state.heading ?? 0), Number(state.heading || 0));
-        const pitchLag = Number(state.pcTurretPitch ?? state.pitch ?? 0) - Number(state.pitch || 0);
+        const isPintleReticle = activePcVehWeap.hardpoint === "roof_mg" || activePcVehWeap.hardpoint === "bed_mg";
+        const aimRefYaw = isPintleReticle
+          ? Number(state.pcPintleYaw ?? state.heading ?? 0)
+          : Number(state.pcTurretYaw ?? state.heading ?? 0);
+        const aimRefPitch = isPintleReticle
+          ? Number(state.pcPintlePitch ?? state.pitch ?? 0)
+          : Number(state.pcTurretPitch ?? state.pitch ?? 0);
+        const yawLag = diffDeg(aimRefYaw, Number(state.heading || 0));
+        const pitchLag = aimRefPitch - Number(state.pitch || 0);
         const gunX = clamp(eyeChX + yawLag * pxPerDegX, 24, eyeClipW - 24);
         const gunY = clamp(eyeChY - pitchLag * pxPerDegY, 24, ch - 24);
         const dynSpread = clamp(Number(state.pcVehCurrentSpreadDeg || activePcVehWeap.spread || 0.8), 0.12, 8);
@@ -2727,11 +2809,17 @@ export function renderArFrame({
         const isAligned = Math.hypot(gunX - eyeChX, gunY - eyeChY) <= 10;
 
         ctx.save();
-        // 1) 外圈空心鼠標期望瞄準圓（淡白半透明）
-        ctx.strokeStyle = "rgba(248, 250, 252, 0.72)";
+        // 1) 外圈空心鼠標期望瞄準圓（淡白半透明；2 號車頂機槍以開放菱框區隔）
+        ctx.strokeStyle = isPintleReticle ? "rgba(253, 224, 71, 0.78)" : "rgba(248, 250, 252, 0.72)";
         ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(eyeChX, eyeChY, 13, 0, Math.PI * 2);
+        if (isPintleReticle) {
+          ctx.moveTo(eyeChX, eyeChY - 12); ctx.lineTo(eyeChX + 12, eyeChY);
+          ctx.lineTo(eyeChX, eyeChY + 12); ctx.lineTo(eyeChX - 12, eyeChY);
+          ctx.closePath();
+        } else {
+          ctx.arc(eyeChX, eyeChY, 13, 0, Math.PI * 2);
+        }
         ctx.stroke();
 
         // 2) 砲管動態散佈圈（隨車速、轉向與連發綻放）
@@ -2744,7 +2832,7 @@ export function renderArFrame({
         ctx.setLineDash([]);
 
         // 3) 內實心砲管即時指向十字（對齊時轉翠綠、追隨中為琥珀金）
-        const gunCol = isAligned ? "#2ef2b8" : "#facc15";
+        const gunCol = state.pcTurretDuck ? "#94a3b8" : (isAligned ? "#2ef2b8" : "#facc15");
         ctx.strokeStyle = gunCol;
         ctx.lineWidth = 2.0;
         const arm = 10;
@@ -2757,8 +2845,14 @@ export function renderArFrame({
         ctx.fillStyle = gunCol;
         ctx.beginPath(); ctx.arc(gunX, gunY, 2.2, 0, Math.PI * 2); ctx.fill();
 
-        // 4) 直升機額外繪製固定機鼻火箭發射方向十字
-        if (state.pcVehicleKind === "heli") {
+        if (isPintleReticle && state.pcTurretDuck) {
+          ctx.font = "800 11.5px sans-serif";
+          ctx.textAlign = "center";
+          drawOutlinedText(ctx, "縮艙掩蔽中（無法射擊）", eyeChX, eyeChY + 28, "#fde047", "rgba(0,0,0,0.86)", 2.6);
+        }
+
+        // 4) 直升機額外繪製固定機鼻火箭發射方向十字（僅 1 號主駕外掛火箭可用）
+        if (state.pcVehicleKind === "heli" && Number(state.pcVehicleSeat || 1) === 1) {
           const noseDelta = diffDeg(Number(state.pcVehicleHullHeading ?? state.heading ?? 0), Number(state.heading || 0));
           const noseX = clamp(eyeChX + noseDelta * pxPerDegX, 24, eyeClipW - 24);
           const noseY = clamp(eyeChY + 4 * pxPerDegY, 24, ch - 24);
@@ -3068,10 +3162,11 @@ export function renderArFrame({
           const sw = state.pcSeatSwap;
           const pct = clamp((now - sw.startAt) / Math.max(100, sw.endAt - sw.startAt), 0, 1);
           const bw = 156;
+          const seatLabel = sw.targetLabel || `${Number(sw.targetSeat || sw.toSeat || 1)} 號座位`;
           ctx.save();
           ctx.font = "800 12px sans-serif";
           ctx.textAlign = "center";
-          drawOutlinedText(ctx, `切換至 ${sw.toSeat} 號座位...`, cxMid, statusY - 10, "#fde047", "rgba(0,0,0,0.85)", 2.8);
+          drawOutlinedText(ctx, `切換至 ${seatLabel}...`, cxMid, statusY - 10, "#fde047", "rgba(0,0,0,0.85)", 2.8);
           ctx.fillStyle = "rgba(15, 23, 42, 0.38)";
           ctx.fillRect(cxMid - bw * 0.5, statusY, bw, 4);
           ctx.fillStyle = "#facc15";

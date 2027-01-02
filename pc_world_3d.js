@@ -26,6 +26,7 @@ import { getCurrentWeatherState, applyWeatherToScene3D } from "./weather_sky.js?
 import { isPointInPolygon } from "./parks_data.js?v=12.0";
 import { guessContinentByCoords } from "./geo_region.js?v=12.0";
 import { distMeters, clamp } from "./utils.js?v=12.0";
+import { resolveWallMovementCollision, raycastWallHit } from "./military_zones.js?v=12.0";
 
 const METERS_PER_DEG_LAT = 111320;
 const EYE_HEIGHT_M = 1.55;
@@ -116,7 +117,7 @@ let cachedNightBulbMat = null;
 let cachedLampGlowMat = null;
 let cachedWaterShaderDay = null;
 let cachedWaterShaderNight = null;
-const WATER_SURFACE_Y = 0.068;
+const WATER_SURFACE_Y = 0.036;
 const waterUniformTime = { value: 0 };
 const waterUniformFogColor = { value: new THREE.Color(0x94bddc) };
 const waterUniformFogDensity = { value: 0.0024 };
@@ -520,29 +521,64 @@ function getUrbanBaseTexture(isNight) {
   const key = isNight ? "n" : "d";
   if (urbanBaseTexCache.has(key)) return urbanBaseTexCache.get(key);
   const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
+  c.width = 512;
+  c.height = 512;
   const g = c.getContext("2d");
-  g.fillStyle = isNight ? "#262d36" : "#6b7078";
-  g.fillRect(0, 0, 256, 256);
-  g.strokeStyle = isNight ? "rgba(15,23,42,0.42)" : "rgba(45,52,62,0.22)";
-  g.lineWidth = 2;
-  for (let i = 0; i <= 256; i += 32) {
-    g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 256); g.stroke();
-    g.beginPath(); g.moveTo(0, i); g.lineTo(256, i); g.stroke();
+
+  // 高解析 512x512 無縫平鋪都市透水磚／人行道水泥塊紋理（淘汰模糊放大 2D 地圖底圖）
+  g.fillStyle = isNight ? "#2a313b" : "#9aa0a6";
+  g.fillRect(0, 0, 512, 512);
+
+  // 交錯人行道透水磚色階（64x32 磚格，自然微差不死板）
+  const tileW = 64;
+  const tileH = 32;
+  for (let row = 0; row < 512 / tileH; row++) {
+    const xOff = (row % 2) * (tileW * 0.5);
+    for (let col = -1; col <= 512 / tileW; col++) {
+      const x = col * tileW + xOff;
+      const y = row * tileH;
+      const h = ((row * 31 + (col + 7) * 17) & 7);
+      if (isNight) {
+        const tones = ["#2c343f", "#303844", "#272f39", "#343d4a", "#2b323d", "#313a46", "#29303a", "#323b47"];
+        g.fillStyle = tones[h];
+      } else {
+        const tones = ["#a5aab0", "#9ca2a8", "#adb2b8", "#969ca3", "#a2a7ad", "#a9aeb4", "#989ea5", "#a0a6ac"];
+        g.fillStyle = tones[h];
+      }
+      g.fillRect(x + 1, y + 1, tileW - 2, tileH - 2);
+      // 磚面微亮頂緣
+      g.fillStyle = isNight ? "rgba(255,255,255,0.03)" : "rgba(255,255,255,0.09)";
+      g.fillRect(x + 1, y + 1, tileW - 2, 2);
+    }
   }
-  for (let k = 0; k < 220; k++) {
-    const x = (k * 73) % 256;
-    const y = (k * 137) % 256;
-    g.fillStyle = (k % 2 === 0)
-      ? (isNight ? "rgba(148,163,184,0.05)" : "rgba(255,255,255,0.06)")
-      : "rgba(15,23,42,0.08)";
-    g.fillRect(x, y, 4, 4);
+
+  // 細緻磚縫與 256px 伸縮縫
+  g.strokeStyle = isNight ? "rgba(12,16,24,0.48)" : "rgba(62,68,76,0.28)";
+  g.lineWidth = 1.5;
+  for (let y = 0; y <= 512; y += tileH) {
+    g.beginPath(); g.moveTo(0, y); g.lineTo(512, y); g.stroke();
   }
+  g.strokeStyle = isNight ? "rgba(8,12,20,0.62)" : "rgba(52,58,66,0.38)";
+  g.lineWidth = 3;
+  g.beginPath(); g.moveTo(0, 256); g.lineTo(512, 256); g.moveTo(256, 0); g.lineTo(256, 512); g.stroke();
+
+  // 石英骨材微粒質感（防徒步近看單調）
+  for (let k = 0; k < 1400; k++) {
+    const px = (k * 97 + ((k * 13) & 31)) % 512;
+    const py = (k * 193 + ((k * 29) & 31)) % 512;
+    g.fillStyle = (k % 3 === 0)
+      ? (isNight ? "rgba(203,213,225,0.045)" : "rgba(255,255,255,0.085)")
+      : (isNight ? "rgba(10,14,22,0.12)" : "rgba(48,54,62,0.095)");
+    g.fillRect(px, py, 2, 2);
+  }
+
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(110, 110);
+  tex.repeat.set(160, 160);
+  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.colorSpace = THREE.SRGBColorSpace;
   urbanBaseTexCache.set(key, tex);
   return tex;
@@ -1145,11 +1181,19 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
   const forestPolys = [];
   const grassPolys = [];
 
-  // 1) 渲染多邊形地景（嚴格保留 Multipolygon 內洞；水域置於地表圖磚之上 WATER_SURFACE_Y 讓波紋著色器清晰可見）
-  for (let i = 0; i < landuses.length && i < 120; i++) {
+  // 1) 渲染多邊形地景（以包圍盒距離判定避免大型河川／湖泊／海域遺漏；嚴格保留 Multipolygon 內洞與清晰分層）
+  const distToBboxM = (lt, lg, minLt, maxLt, minLg, maxLg) => {
+    const cLt = clamp(lt, minLt, maxLt);
+    const cLg = clamp(lg, minLg, maxLg);
+    return distMeters(lt, lg, cLt, cLg);
+  };
+  for (let i = 0; i < landuses.length && i < 200; i++) {
     const lu = landuses[i];
     if (!lu || !Array.isArray(lu.polygon) || lu.polygon.length < 3) continue;
-    if (distMeters(refLat, refLng, lu.centerLat, lu.centerLng) > viewDist) continue;
+    const bboxDist = (Number.isFinite(lu.minLat) && Number.isFinite(lu.maxLat) && Number.isFinite(lu.minLng) && Number.isFinite(lu.maxLng))
+      ? distToBboxM(refLat, refLng, lu.minLat, lu.maxLat, lu.minLng, lu.maxLng)
+      : distMeters(refLat, refLng, lu.centerLat, lu.centerLng);
+    if (bboxDist > viewDist + 140) continue;
 
     if (lu.kind === "water") {
       activeWaterBodies.push({
@@ -1179,11 +1223,11 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
     try {
       const shape = buildShapeWithHolesXZ(outerXZ, holesXZ);
       const geo = new THREE.ShapeGeometry(shape);
-      // 針對貼圖型材質（草皮、硬鋪面廣場）正規化世界座標 UV
-      if (lu.kind === "hardscape" || lu.kind === "grass") {
+      // 針對程序化平鋪貼圖材質（草皮、硬鋪面廣場、林地、農田）正規化世界座標 UV
+      if (lu.kind === "hardscape" || lu.kind === "grass" || lu.kind === "forest" || lu.kind === "farmland") {
         const posAttr = geo.attributes.position;
         const uvArr = new Float32Array(posAttr.count * 2);
-        const tileM = lu.kind === "hardscape" ? 6.0 : 14.0;
+        const tileM = lu.kind === "hardscape" ? 6.0 : 10.0;
         for (let k = 0; k < posAttr.count; k++) {
           uvArr[k * 2] = posAttr.getX(k) / tileM;
           uvArr[k * 2 + 1] = posAttr.getY(k) / tileM;
@@ -1194,39 +1238,39 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
       geo._pcOwned = true;
 
       let mat = null;
-      let yPos = 0.042;
+      let yPos = 0.018;
       if (lu.kind === "water") {
         mat = waterMat;
         yPos = WATER_SURFACE_Y;
-        // 貼地低矮淺色石緣（高 0.06m、不凸出水面，徹底消除黑色水平切邊黑線）
+        // 貼地低矮淺色石緣（高 0.036m、不凸出水面，徹底消除黑色水平切邊黑線）
         for (let k = 0; k < outerXZ.length; k++) {
           const p0 = outerXZ[k];
           const p1 = outerXZ[(k + 1) % outerXZ.length];
           const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
           const slen = Math.hypot(dx, dz);
           if (slen < 2.2 || slen > 110) continue;
-          const bankGeo = new THREE.BoxGeometry(0.55, 0.06, slen + 0.12);
+          const bankGeo = new THREE.BoxGeometry(0.48, 0.036, slen + 0.12);
           bankGeo._pcOwned = true;
           const bMesh = new THREE.Mesh(bankGeo, bankMat);
-          bMesh.position.set((p0[0] + p1[0]) * 0.5, 0.032, (p0[1] + p1[1]) * 0.5);
+          bMesh.position.set((p0[0] + p1[0]) * 0.5, 0.016, (p0[1] + p1[1]) * 0.5);
           bMesh.rotation.y = Math.atan2(dx, dz);
           landuseLayerGroup.add(bMesh);
         }
       } else if (lu.kind === "hardscape") {
         mat = hardscapeMat;
-        yPos = 0.054;
-      } else if (lu.kind === "grass") {
+        yPos = 0.024;
+      } else if (lu.kind === "grass" || lu.kind === "forest" || lu.kind === "farmland") {
         mat = grassMat;
-        yPos = 0.046;
+        yPos = lu.kind === "grass" ? 0.020 : 0.018;
       } else if (lu.kind === "athletic_track") {
         mat = getVoxelMaterial(colorByKind.athletic_track, { roughness: 0.90, metalness: 0.02 });
-        yPos = 0.060;
+        yPos = 0.026;
       } else if (lu.kind === "pitch") {
         mat = getVoxelMaterial(colorByKind.pitch, { roughness: 0.90, metalness: 0.02 });
-        yPos = 0.064;
+        yPos = 0.028;
       } else {
         mat = getVoxelMaterial(colorByKind[lu.kind] || colorByKind.grass, { roughness: 0.92, metalness: 0.02 });
-        yPos = lu.kind === "sand" ? 0.036 : 0.042;
+        yPos = 0.018;
       }
 
       const mesh = new THREE.Mesh(geo, mat);
@@ -1240,47 +1284,50 @@ function rebuildLanduseTerrain3D(refLat, refLng, isNight, preset) {
     } catch (_) {}
   }
 
-  // 2) 渲染線段水道（河川、運河、溪流）：水面置於地表圖磚之上 WATER_SURFACE_Y 並附貼地淺色石岸
-  for (let i = 0; i < waterways.length && i < 65; i++) {
+  // 2) 渲染線段水道（完整涵蓋 river/canal/stream/drain/ditch，置於 WATER_SURFACE_Y 並附貼地淺色石岸）
+  for (let i = 0; i < waterways.length && i < 110; i++) {
     const ww = waterways[i];
     if (!ww || !Array.isArray(ww.points) || ww.points.length < 2) continue;
-    const widthM = clamp(Number(ww.widthM || 7.5), 3.5, 28);
+    const widthM = clamp(Number(ww.widthM || 6.0), 2.8, 36);
     for (let j = 0; j < ww.points.length - 1; j++) {
-      const a = ww.points[j], b = ww.points[j + 1];
-      const p0 = toXZ(a[0], a[1]);
-      const p1 = toXZ(b[0], b[1]);
-      const midX = (p0[0] + p1[0]) * 0.5;
-      const midZ = (p0[1] + p1[1]) * 0.5;
-      if (Math.hypot(midX, midZ) > viewDist) continue;
-      const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
-      const len = Math.hypot(dx, dz);
-      if (len < 1.2) continue;
-      const yaw = Math.atan2(dx, dz);
+      try {
+        const a = ww.points[j], b = ww.points[j + 1];
+        if (!a || !b || !Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) continue;
+        const p0 = toXZ(a[0], a[1]);
+        const p1 = toXZ(b[0], b[1]);
+        const midX = (p0[0] + p1[0]) * 0.5;
+        const midZ = (p0[1] + p1[1]) * 0.5;
+        if (Math.hypot(midX, midZ) > viewDist + 80) continue;
+        const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
+        const len = Math.hypot(dx, dz);
+        if (!Number.isFinite(len) || len < 0.8) continue;
+        const yaw = Math.atan2(dx, dz);
 
-      activeWaterwaySegs.push({
-        lat1: a[0], lng1: a[1], lat2: b[0], lng2: b[1],
-        halfW: widthM * 0.5, kind: ww.kind || "stream",
-      });
+        activeWaterwaySegs.push({
+          lat1: a[0], lng1: a[1], lat2: b[0], lng2: b[1],
+          halfW: widthM * 0.5, kind: ww.kind || "stream",
+        });
 
-      const wGeo = new THREE.PlaneGeometry(widthM, len + 0.6);
-      wGeo.rotateX(-Math.PI * 0.5);
-      wGeo._pcOwned = true;
-      const wMesh = new THREE.Mesh(wGeo, waterMat);
-      wMesh.position.set(midX, WATER_SURFACE_Y, midZ);
-      wMesh.rotation.y = yaw;
-      wMesh.renderOrder = 1;
-      landuseLayerGroup.add(wMesh);
+        const wGeo = new THREE.PlaneGeometry(widthM, len + 0.8);
+        wGeo.rotateX(-Math.PI * 0.5);
+        wGeo._pcOwned = true;
+        const wMesh = new THREE.Mesh(wGeo, waterMat);
+        wMesh.position.set(midX, WATER_SURFACE_Y, midZ);
+        wMesh.rotation.y = yaw;
+        wMesh.renderOrder = 1;
+        landuseLayerGroup.add(wMesh);
 
-      // 兩岸貼地石砌護岸（低矮不凸出、無黑線裂縫）
-      const perpX = dz / len, perpZ = -dx / len;
-      const bankGeo = new THREE.BoxGeometry(0.55, 0.06, len + 0.4);
-      bankGeo._pcOwned = true;
-      for (const side of [-1, 1]) {
-        const bMesh = new THREE.Mesh(bankGeo, bankMat);
-        bMesh.position.set(midX + perpX * (widthM * 0.5 + 0.28) * side, 0.032, midZ + perpZ * (widthM * 0.5 + 0.28) * side);
-        bMesh.rotation.y = yaw;
-        landuseLayerGroup.add(bMesh);
-      }
+        // 兩岸貼地石砌護岸（低矮不凸出、無黑線裂縫）
+        const perpX = dz / len, perpZ = -dx / len;
+        const bankGeo = new THREE.BoxGeometry(0.45, 0.036, len + 0.4);
+        bankGeo._pcOwned = true;
+        for (const side of [-1, 1]) {
+          const bMesh = new THREE.Mesh(bankGeo, bankMat);
+          bMesh.position.set(midX + perpX * (widthM * 0.5 + 0.24) * side, 0.016, midZ + perpZ * (widthM * 0.5 + 0.24) * side);
+          bMesh.rotation.y = yaw;
+          landuseLayerGroup.add(bMesh);
+        }
+      } catch (_) {}
     }
   }
 
@@ -1554,31 +1601,43 @@ function syncHeroLandmarksRegistry3D(playerLat, playerLng, refLat, refLng) {
   }
 }
 
-// ── 公園專屬材質池（草坪／石板步道／噴水池水面／涼亭瓦頂）──
+// ── 公園與鋪面專屬程序化材質池（512x512 無縫草地泥土／石板磚鋪面／水面，支援各向異性濾波）──
 function getParkMaterial(kind, isNight) {
   const key = `pk_${kind}_${isNight ? "n" : "d"}`;
   if (parkMatCache.has(key)) return parkMatCache.get(key);
 
   if (kind === "grass") {
     const c = document.createElement("canvas");
-    c.width = 256; c.height = 256;
+    c.width = 512; c.height = 512;
     const g = c.getContext("2d");
-    g.fillStyle = isNight ? "#1f3d28" : "#4f8c45";
-    g.fillRect(0, 0, 256, 256);
-    // 割草條紋與草地層次
-    g.fillStyle = isNight ? "rgba(42,84,52,0.34)" : "rgba(105,168,84,0.34)";
-    for (let x = 0; x < 256; x += 32) g.fillRect(x, 0, 16, 256);
-    for (let i = 0; i < 420; i++) {
-      const px = (i * 73) % 256;
-      const py = (i * 137) % 256;
+    g.fillStyle = isNight ? "#1c3824" : "#4a8440";
+    g.fillRect(0, 0, 512, 512);
+    // 割草條紋與草皮自然層次
+    g.fillStyle = isNight ? "rgba(38,76,46,0.30)" : "rgba(102,164,80,0.28)";
+    for (let x = 0; x < 512; x += 64) g.fillRect(x, 0, 32, 512);
+    // 柔和泥土斑塊增加自然度
+    for (let p = 0; p < 36; p++) {
+      const cx = (p * 149 + 37) % 512;
+      const cy = (p * 223 + 61) % 512;
+      const r = 14 + (p % 18);
+      g.fillStyle = isNight ? "rgba(52,44,32,0.16)" : "rgba(116,96,62,0.15)";
+      g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+    }
+    // 細草葉微粒
+    for (let i = 0; i < 2400; i++) {
+      const px = (i * 89 + ((i * 17) & 31)) % 512;
+      const py = (i * 173 + ((i * 29) & 31)) % 512;
       g.fillStyle = i % 3 === 0
-        ? (isNight ? "rgba(20,48,28,0.45)" : "rgba(56,112,50,0.36)")
-        : (isNight ? "rgba(62,110,66,0.28)" : "rgba(148,198,108,0.32)");
-      g.fillRect(px, py, 3, 4);
+        ? (isNight ? "rgba(16,40,22,0.48)" : "rgba(48,98,42,0.38)")
+        : (isNight ? "rgba(58,108,64,0.30)" : "rgba(146,198,104,0.34)");
+      g.fillRect(px, py, 2, 4);
     }
     const tex = new THREE.CanvasTexture(c);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
     const mat = new THREE.MeshLambertMaterial({
       map: tex,
@@ -1592,22 +1651,40 @@ function getParkMaterial(kind, isNight) {
 
   if (kind === "path") {
     const c = document.createElement("canvas");
-    c.width = 128; c.height = 128;
+    c.width = 512; c.height = 512;
     const g = c.getContext("2d");
-    g.fillStyle = isNight ? "#5c5a52" : "#cec4ad";
-    g.fillRect(0, 0, 128, 128);
-    g.strokeStyle = isNight ? "rgba(32,34,36,0.45)" : "rgba(130,118,96,0.38)";
-    g.lineWidth = 2;
-    for (let y = 0; y < 128; y += 32) {
-      g.beginPath(); g.moveTo(0, y); g.lineTo(128, y); g.stroke();
-      const off = (y / 32) % 2 === 0 ? 0 : 16;
-      for (let x = off; x < 128; x += 32) {
-        g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + 32); g.stroke();
+    g.fillStyle = isNight ? "#52524c" : "#cfc5b2";
+    g.fillRect(0, 0, 512, 512);
+    const bw = 64, bh = 64;
+    for (let row = 0; row < 8; row++) {
+      const off = (row % 2) * 32;
+      for (let col = -1; col <= 8; col++) {
+        const x = col * bw + off;
+        const y = row * bh;
+        const h = (row * 19 + (col + 5) * 11) & 3;
+        g.fillStyle = isNight
+          ? ["#4e4e48", "#56554f", "#484944", "#5b5a53"][h]
+          : ["#d4cab8", "#cbc0ac", "#dbd2c1", "#c5baa5"][h];
+        g.fillRect(x + 2, y + 2, bw - 4, bh - 4);
       }
+    }
+    g.strokeStyle = isNight ? "rgba(22,24,26,0.52)" : "rgba(118,106,88,0.42)";
+    g.lineWidth = 2;
+    for (let y = 0; y <= 512; y += bh) {
+      g.beginPath(); g.moveTo(0, y); g.lineTo(512, y); g.stroke();
+    }
+    for (let i = 0; i < 900; i++) {
+      const px = (i * 113) % 512;
+      const py = (i * 197) % 512;
+      g.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.06)" : "rgba(40,36,30,0.08)";
+      g.fillRect(px, py, 2, 2);
     }
     const tex = new THREE.CanvasTexture(c);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
     const mat = new THREE.MeshLambertMaterial({
       map: tex,
@@ -1657,62 +1734,105 @@ function isPointInActivePark(lat, lng, padM = 4) {
   return false;
 }
 
-// ── §1.2 廢除假噴水池／假涼亭／假圓形廣場／假石緣，改為 1:1 渲染真實 OSM 行人步道與公園人行天橋 ──
+// ── §1.2 1:1 渲染真實 OSM 行人步道（一般鋪面強制貼地 Y=0.022 嚴禁浮空；真實人行橋補齊引道、橋墩與碰撞）──
 function rebuildParks3D(refLat, refLng, isNight, preset = null) {
   if (!parkLayerGroup) return;
   clearGroupChildren(parkLayerGroup);
+  activeBridgeDecks = activeBridgeDecks.filter((bd) => bd && !bd.isFootBridge);
 
   const footways = getCachedFootways?.() || [];
   if (footways.length === 0) return;
 
   const useShadows = Boolean(preset?.shadows);
   const viewDist = Math.min(340, (preset?.viewDistM || 320));
+  const cosLat = Math.max(0.25, Math.cos((refLat * Math.PI) / 180));
   const pathMat = getParkMaterial("path", isNight);
   const railMat = getVoxelMaterial(isNight ? 0x475569 : 0x94a3b8, { roughness: 0.72, metalness: 0.28 });
 
   let segCount = 0;
-  for (let i = 0; i < footways.length && segCount < 280; i++) {
-    const fw = footways[i];
-    if (!fw || !Array.isArray(fw.points) || fw.points.length < 2) continue;
-    const widthM = clamp(Number(fw.widthM || 2.4), 1.8, 4.2);
-    const isBridge = Boolean(fw.isBridge);
-    const baseY = isBridge ? clamp(Number(fw.elevM || 4.0), 2.5, 10) : 0.088;
+  for (let i = 0; i < footways.length && segCount < 300; i++) {
+    try {
+      const fw = footways[i];
+      if (!fw || !Array.isArray(fw.points) || fw.points.length < 2) continue;
+      const widthM = clamp(Number(fw.widthM || 2.4), 1.8, 4.2);
+      const isBridge = Boolean(fw.isBridge);
+      const baseY = isBridge ? clamp(Number(fw.elevM || 3.8), 2.8, 8.0) : 0.022;
+      const ptCount = fw.points.length;
 
-    for (let j = 0; j < fw.points.length - 1 && segCount < 280; j++) {
-      const p0 = latLngToLocalXZ(fw.points[j][0], fw.points[j][1], refLat, refLng);
-      const p1 = latLngToLocalXZ(fw.points[j + 1][0], fw.points[j + 1][1], refLat, refLng);
-      const midX = (p0.x + p1.x) * 0.5;
-      const midZ = (p0.z + p1.z) * 0.5;
-      if (Math.hypot(midX, midZ) > viewDist) continue;
-      const dx = p1.x - p0.x, dz = p1.z - p0.z;
-      const len = Math.hypot(dx, dz);
-      if (len < 1.0) continue;
-      const yaw = Math.atan2(dx, dz);
+      for (let j = 0; j < ptCount - 1 && segCount < 300; j++) {
+        const p0 = latLngToLocalXZ(fw.points[j][0], fw.points[j][1], refLat, refLng);
+        const p1 = latLngToLocalXZ(fw.points[j + 1][0], fw.points[j + 1][1], refLat, refLng);
+        const midX = (p0.x + p1.x) * 0.5;
+        const midZ = (p0.z + p1.z) * 0.5;
+        if (!Number.isFinite(midX) || !Number.isFinite(midZ) || Math.hypot(midX, midZ) > viewDist) continue;
+        const dx = p1.x - p0.x, dz = p1.z - p0.z;
+        const len = Math.hypot(dx, dz);
+        if (!Number.isFinite(len) || len < 0.8) continue;
+        const yaw = Math.atan2(dx, dz);
 
-      const geo = new THREE.PlaneGeometry(widthM, len + 0.35);
-      const uv = geo.attributes.uv;
-      for (let ui = 0; ui < uv.count; ui++) {
-        uv.setXY(ui, uv.getX(ui) * (widthM / 3.0), uv.getY(ui) * (len / 3.0));
+        const geo = new THREE.PlaneGeometry(widthM, len + 0.35);
+        const uv = geo.attributes.uv;
+        for (let ui = 0; ui < uv.count; ui++) {
+          uv.setXY(ui, uv.getX(ui) * (widthM / 3.0), uv.getY(ui) * (len / 3.0));
+        }
+        uv.needsUpdate = true;
+        geo.rotateX(-Math.PI * 0.5);
+        geo._pcOwned = true;
+        const mesh = new THREE.Mesh(geo, pathMat);
+        mesh.position.set(midX, baseY + (isBridge ? 0.04 : (segCount % 8) * 0.0005), midZ);
+        mesh.rotation.y = yaw;
+        mesh.receiveShadow = useShadows;
+        parkLayerGroup.add(mesh);
+
+        if (isBridge) {
+          const deckGeo = new THREE.BoxGeometry(widthM + 0.4, 0.34, len + 0.25);
+          deckGeo._pcOwned = true;
+          const deck = new THREE.Mesh(deckGeo, railMat);
+          deck.position.set(midX, baseY - 0.17, midZ);
+          deck.rotation.y = yaw;
+          parkLayerGroup.add(deck);
+
+          // 橋墩支撐落地防浮空
+          const pierH = Math.max(1.5, baseY + 0.2);
+          const pierGeo = new THREE.BoxGeometry(0.65, pierH, 0.65);
+          pierGeo._pcOwned = true;
+          const pier = new THREE.Mesh(pierGeo, railMat);
+          pier.position.set(midX, pierH * 0.5 - 0.2, midZ);
+          parkLayerGroup.add(pier);
+
+          const isStart = j === 0;
+          const isEnd = j === ptCount - 2;
+          const rampLenM = Math.min(14, Math.max(8, baseY * 2.6));
+          activeBridgeDecks.push({
+            x1: p0.x, z1: p0.z, x2: p1.x, z2: p1.z,
+            halfW: widthM * 0.5 + 0.85,
+            elevM: baseY,
+            hasStartRamp: isStart,
+            hasEndRamp: isEnd,
+            rampLenM,
+            refLat, refLng, cosLat,
+            isFootBridge: true,
+          });
+
+          const nx = dx / len, nz = dz / len;
+          const addFootRamp = (endX, endZ, dirSign) => {
+            const slopeLen = Math.hypot(rampLenM, baseY);
+            const pitch = Math.atan2(baseY, rampLenM);
+            const rGeo = new THREE.BoxGeometry(widthM + 0.3, 0.30, slopeLen);
+            rGeo._pcOwned = true;
+            const rMesh = new THREE.Mesh(rGeo, railMat);
+            rMesh.position.set(endX + nx * dirSign * (rampLenM * 0.5), baseY * 0.5 - 0.14, endZ + nz * dirSign * (rampLenM * 0.5));
+            rMesh.rotation.order = "YXZ";
+            rMesh.rotation.y = Math.atan2(nx * dirSign, nz * dirSign);
+            rMesh.rotation.x = pitch;
+            parkLayerGroup.add(rMesh);
+          };
+          if (isStart) addFootRamp(p0.x, p0.z, -1);
+          if (isEnd) addFootRamp(p1.x, p1.z, 1);
+        }
+        segCount++;
       }
-      uv.needsUpdate = true;
-      geo.rotateX(-Math.PI * 0.5);
-      geo._pcOwned = true;
-      const mesh = new THREE.Mesh(geo, pathMat);
-      mesh.position.set(midX, baseY + (segCount % 12) * 0.0012, midZ);
-      mesh.rotation.y = yaw;
-      mesh.receiveShadow = useShadows;
-      parkLayerGroup.add(mesh);
-
-      if (isBridge) {
-        const deckGeo = new THREE.BoxGeometry(widthM + 0.4, 0.35, len + 0.2);
-        deckGeo._pcOwned = true;
-        const deck = new THREE.Mesh(deckGeo, railMat);
-        deck.position.set(midX, baseY - 0.18, midZ);
-        deck.rotation.y = yaw;
-        parkLayerGroup.add(deck);
-      }
-      segCount++;
-    }
+    } catch (_) {}
   }
 }
 
@@ -1767,55 +1887,36 @@ function hashSeed(a, b) {
 
 function rebuildGroundTiles(refLat, refLng, altitudeM = 0, isNight = false) {
   clearGroupChildren(tileLayerGroup);
+  const baseTex = getUrbanBaseTexture(isNight);
   if (horizonApronMesh?.material) {
-    horizonApronMesh.material.map = getUrbanBaseTexture(isNight);
+    horizonApronMesh.material.map = baseTex;
     horizonApronMesh.material.color.setHex(0xffffff);
     horizonApronMesh.material.needsUpdate = true;
+    horizonApronMesh.position.y = -0.025;
   }
 
-  // 鎖定穩定縮放層級：地面採 Zoom 17（3×3，單格約 300m）、高空 >28m 切換 Zoom 15，避免 Zoom 19 404 與高併發限流
-  const now = Date.now();
-  const isHighAlt = altitudeM > 28;
-  const z = isHighAlt ? 15 : 17;
-  const rad = 1;
-  const center = latLngToTileXY(refLat, refLng, z);
-  const tileTint = isNight ? 0x3b4656 : 0x7c8590;
-  const tileY = isHighAlt ? -0.18 : -0.022;
-  for (let dx = -rad; dx <= rad; dx++) {
-    for (let dy = -rad; dy <= rad; dy++) {
-      const tx = center.x + dx;
-      const ty = center.y + dy;
-      const key = `${z}/${tx}/${ty}`;
-      const b = tileXYToLatLngBounds(tx, ty, z);
-      const nw = latLngToLocalXZ(b.north, b.west, refLat, refLng);
-      const se = latLngToLocalXZ(b.south, b.east, refLat, refLng);
-      const w = Math.max(10, Math.abs(se.x - nw.x));
-      const h = Math.max(10, Math.abs(se.z - nw.z));
-      const geo = new THREE.PlaneGeometry(w, h);
-      geo._pcOwned = true;
-      geo.rotateX(-Math.PI * 0.5);
-
-      let rec = tileTexMap.get(key);
-      if (rec) rec.lastUsed = now;
-      const mat = new THREE.MeshLambertMaterial({
-        map: rec?.tex || getUrbanBaseTexture(isNight),
-        color: tileTint,
-      });
-      mat._pcOwned = true;
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set((nw.x + se.x) * 0.5, tileY, (nw.z + se.z) * 0.5);
-      tileLayerGroup.add(mesh);
-
-      if (!rec || (rec.state === "err" && now >= (rec.nextTryAt || 0))) {
-        rec = rec || { tex: null, state: "pending", failCount: 0, nextTryAt: 0, lastUsed: now };
-        rec.state = "pending";
-        rec.lastUsed = now;
-        tileTexMap.set(key, rec);
-        tileQueue.push({ key, z, x: tx, y: ty, mat });
-      }
-    }
+  // 全距離統一使用高解析程序化無縫鋪面地磚（Y=0.00），徹底淘汰模糊放大 2D 地圖字樣與像素塊
+  const spanM = 840;
+  const tileM = 5.2;
+  const geo = new THREE.PlaneGeometry(spanM, spanM);
+  const uv = geo.attributes.uv;
+  const rep = spanM / tileM;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) * rep, uv.getY(i) * rep);
   }
-  pumpTileQueue();
+  uv.needsUpdate = true;
+  geo.rotateX(-Math.PI * 0.5);
+  geo._pcOwned = true;
+
+  const mat = new THREE.MeshLambertMaterial({
+    map: baseTex,
+    color: 0xffffff,
+  });
+  mat._pcOwned = true;
+  const groundMesh = new THREE.Mesh(geo, mat);
+  groundMesh.position.set(0, 0.0, 0);
+  groundMesh.receiveShadow = Boolean(getPcQualityPreset()?.shadows);
+  tileLayerGroup.add(groundMesh);
 }
 
 // ==========================================================
@@ -2078,7 +2179,8 @@ function isPointInAnyLocalMask(x, z, masks) {
 function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
   clearGroupChildren(roadLayerGroup);
   lastRoadSegments = [];
-  activeBridgeDecks = [];
+  // 僅清除舊道路橋面，保留 rebuildParks3D 剛建立之人行橋面
+  activeBridgeDecks = activeBridgeDecks.filter((bd) => bd && bd.isFootBridge);
   const useShadows = Boolean(preset?.shadows);
   const propDensity = Number.isFinite(preset?.propDensity) ? preset.propDensity : 1.0;
   const cosLat = Math.max(0.25, Math.cos((refLat * Math.PI) / 180));
@@ -2094,7 +2196,7 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
         if (!r || !Array.isArray(r.points) || r.points.length < 2) continue;
         const isRail = Boolean(r.isRail);
         const isBridge = Boolean(r.isBridge || (Number(r.elevM || 0) >= 2.2));
-        const elevM = isBridge ? clamp(Number(r.elevM || 4.5), 3.2, 16) : 0;
+        const elevM = isBridge ? clamp(Number(r.elevM || 4.4), 3.2, 16) : 0;
         const lanes = Number(r.lanes || (r.isWide ? 4 : 2));
         const isOneway = Boolean(r.isOneway);
         const onewayReverse = Boolean(r.onewayReverse);
@@ -2116,11 +2218,11 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
         if (ptLen < 2) continue;
 
         for (let j = 0; j < ptLen - 1; j++) {
-          let p0 = cleanPts[j];
-          let p1 = cleanPts[j + 1];
+          const p0 = cleanPts[j];
+          const p1 = cleanPts[j + 1];
           const midDist = Math.hypot((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5);
-          if (!Number.isFinite(midDist) || midDist > 340) continue;
-          let len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+          if (!Number.isFinite(midDist) || midDist > 360) continue;
+          const len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
           if (!Number.isFinite(len) || len < 0.35) continue;
 
           // 道路防穿建築：僅在線段完全埋於建築內部（in0 && in1 && inM）才濾除，不再因中點擦過騎樓／建物邊角就整段消失
@@ -2142,8 +2244,8 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
             isWide: Boolean(r.isWide),
             isRail,
             isBridge,
-            isBridgeStart: isBridge && j === 0,
-            isBridgeEnd: isBridge && j === ptLen - 2,
+            isBridgeStart: false,
+            isBridgeEnd: false,
             elevM,
           });
         }
@@ -2173,6 +2275,32 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
     });
   }
 
+  const maxSegs = Math.min(segments.length, 860);
+
+  // 全域偵測真實橋梁開放起迄端（跨圖磚／跨 Way 切分時僅對未與其他橋段相接之端點補建平滑引道）
+  const bridgeIdxList = [];
+  for (let i = 0; i < maxSegs; i++) {
+    if (segments[i].isBridge && !segments[i].isRail) bridgeIdxList.push(i);
+  }
+  for (let a = 0; a < bridgeIdxList.length; a++) {
+    const s = segments[bridgeIdxList[a]];
+    let startLinked = false;
+    let endLinked = false;
+    for (let b = 0; b < bridgeIdxList.length; b++) {
+      if (a === b) continue;
+      const o = segments[bridgeIdxList[b]];
+      if (!startLinked && (Math.hypot(s.x1 - o.x1, s.z1 - o.z1) < 3.4 || Math.hypot(s.x1 - o.x2, s.z1 - o.z2) < 3.4)) {
+        startLinked = true;
+      }
+      if (!endLinked && (Math.hypot(s.x2 - o.x1, s.z2 - o.z1) < 3.4 || Math.hypot(s.x2 - o.x2, s.z2 - o.z2) < 3.4)) {
+        endLinked = true;
+      }
+      if (startLinked && endLinked) break;
+    }
+    s.isBridgeStart = !startLinked;
+    s.isBridgeEnd = !endLinked;
+  }
+
   const curbMat = getVoxelMaterial(isNight ? 0x3b4454 : 0x8b929a, { roughness: 0.9, metalness: 0.04 });
   const bridgeMat = getVoxelMaterial(isNight ? 0x475569 : 0x9ca3af, { roughness: 0.88, metalness: 0.06 });
   const ballastMat = getVoxelMaterial(isNight ? 0x333840 : 0x6b655c, { roughness: 0.95, metalness: 0.02 });
@@ -2183,7 +2311,6 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
   const bridgePiers = [];
   const railSleepers = [];
 
-  const maxSegs = Math.min(segments.length, 720);
   for (let i = 0; i < maxSegs; i++) {
     try {
       const s = segments[i];
@@ -2207,18 +2334,18 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
       }
 
       if (s.isRail) {
-        const balGeo = new THREE.BoxGeometry(roadW, 0.24, len + 0.35); balGeo._pcOwned = true;
+        const balGeo = new THREE.BoxGeometry(roadW, 0.16, len + 0.35); balGeo._pcOwned = true;
         const balMesh = new THREE.Mesh(balGeo, ballastMat);
-        balMesh.position.set(midX, baseY + 0.12, midZ);
+        balMesh.position.set(midX, baseY + 0.08, midZ);
         balMesh.rotation.y = yaw;
         balMesh.receiveShadow = useShadows;
         roadLayerGroup.add(balMesh);
 
-        const railGeo = new THREE.BoxGeometry(0.14, 0.16, len + 0.25); railGeo._pcOwned = true;
+        const railGeo = new THREE.BoxGeometry(0.14, 0.14, len + 0.25); railGeo._pcOwned = true;
         const perpX = dz / len, perpZ = -dx / len;
         for (const side of [-0.72, 0.72]) {
           const rMesh = new THREE.Mesh(railGeo, railSteelMat);
-          rMesh.position.set(midX + perpX * side, baseY + 0.28, midZ + perpZ * side);
+          rMesh.position.set(midX + perpX * side, baseY + 0.20, midZ + perpZ * side);
           rMesh.rotation.y = yaw;
           roadLayerGroup.add(rMesh);
         }
@@ -2227,22 +2354,24 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
           const cnt = Math.min(24, Math.floor(len / step));
           for (let k = 0; k < cnt && railSleepers.length < 280; k++) {
             const frac = (k + 0.5) / cnt;
-            railSleepers.push({ x: s.x1 + dx * frac, y: baseY + 0.23, z: s.z1 + dz * frac, yaw });
+            railSleepers.push({ x: s.x1 + dx * frac, y: baseY + 0.17, z: s.z1 + dz * frac, yaw });
           }
         }
-        if (s.isBridge && bridgePiers.length < 70) {
-          const nPiers = Math.max(1, Math.floor(len / 20));
-          for (let p = 0; p < nPiers && bridgePiers.length < 70; p++) {
+        if (s.isBridge && bridgePiers.length < 85) {
+          const nPiers = Math.max(1, Math.floor(len / 18));
+          for (let p = 0; p < nPiers && bridgePiers.length < 85; p++) {
             const frac = (p + 0.5) / nPiers;
-            bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY, yaw });
+            bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY + 0.3, yaw });
           }
         }
         continue;
       }
 
+      const rMat = getAsphaltRoadMaterial(s.lanes, s.isOneway, s.hasCenterline, s.isWide, isNight, activeRegionPack);
+
       if (s.isBridge) {
-        // §1.2 雙層橋梁橋面板、橋墩、護欄，以及起迄端自動平滑引道斜坡（讓載具與步兵平滑上橋不墜落）
-        const deckGeo = new THREE.BoxGeometry(roadW + 1.4, 0.65, len + 0.45); deckGeo._pcOwned = true;
+        // §1.2 橋面板、橋墩（直抵地面以下 -0.35m）、兩側護欄，以及起迄端帶柏油路面與護欄的平滑引道斜坡
+        const deckGeo = new THREE.BoxGeometry(roadW + 1.4, 0.65, len + 0.55); deckGeo._pcOwned = true;
         const deckMesh = new THREE.Mesh(deckGeo, bridgeMat);
         deckMesh.position.set(midX, baseY - 0.32, midZ);
         deckMesh.rotation.y = yaw;
@@ -2250,32 +2379,33 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
         deckMesh.castShadow = useShadows;
         roadLayerGroup.add(deckMesh);
 
-        const paraGeo = new THREE.BoxGeometry(0.42, 0.95, len + 0.35); paraGeo._pcOwned = true;
+        const paraGeo = new THREE.BoxGeometry(0.42, 0.92, len + 0.40); paraGeo._pcOwned = true;
         const perpX = dz / len, perpZ = -dx / len;
         for (const side of [-1, 1]) {
           const pMesh = new THREE.Mesh(paraGeo, curbMat);
-          pMesh.position.set(midX + perpX * (roadW * 0.5 + 0.48) * side, baseY + 0.48, midZ + perpZ * (roadW * 0.5 + 0.48) * side);
+          pMesh.position.set(midX + perpX * (roadW * 0.5 + 0.48) * side, baseY + 0.46, midZ + perpZ * (roadW * 0.5 + 0.48) * side);
           pMesh.rotation.y = yaw;
           roadLayerGroup.add(pMesh);
         }
-        const nPiers = Math.max(1, Math.floor(len / 18));
-        for (let p = 0; p < nPiers && bridgePiers.length < 80; p++) {
+        const nPiers = Math.max(1, Math.floor(len / 15));
+        for (let p = 0; p < nPiers && bridgePiers.length < 96; p++) {
           const frac = (p + 0.5) / nPiers;
-          bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY - 0.32, yaw });
+          bridgePiers.push({ x: s.x1 + dx * frac, z: s.z1 + dz * frac, h: baseY + 0.35, yaw });
         }
 
-        const rampLenM = Math.min(18, Math.max(10, baseY * 2.8));
+        const rampLenM = clamp(baseY * 3.2, 12, 24);
         activeBridgeDecks.push({
           x1: s.x1, z1: s.z1, x2: s.x2, z2: s.z2,
-          halfW: roadW * 0.5 + 0.9,
+          halfW: roadW * 0.5 + 1.4,
           elevM: baseY,
           hasStartRamp: s.isBridgeStart,
           hasEndRamp: s.isBridgeEnd,
           rampLenM,
           refLat, refLng, cosLat,
+          isFootBridge: false,
         });
 
-        // 兩端引道視覺斜坡（由 y=0 平滑抬升至橋面 y=baseY）
+        // 兩端引道視覺斜坡（結構體＋柏油面＋側護欄，確保地面道路與橋面零落差順暢銜接）
         const nx = dx / len, nz = dz / len;
         const addApproachRamp = (endX, endZ, dirSign) => {
           const rLen = rampLenM;
@@ -2283,31 +2413,49 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
           const pitch = Math.atan2(baseY, rLen);
           const rMidX = endX + nx * dirSign * (rLen * 0.5);
           const rMidZ = endZ + nz * dirSign * (rLen * 0.5);
-          const rampGeo = new THREE.BoxGeometry(roadW + 0.8, 0.45, slopeLen);
+          const rYaw = Math.atan2(nx * dirSign, nz * dirSign);
+
+          const rampGeo = new THREE.BoxGeometry(roadW + 1.1, 0.48, slopeLen + 0.5);
           rampGeo._pcOwned = true;
           const rampMesh = new THREE.Mesh(rampGeo, bridgeMat);
-          rampMesh.position.set(rMidX, baseY * 0.5 - 0.12, rMidZ);
+          rampMesh.position.set(rMidX, baseY * 0.5 - 0.22, rMidZ);
           rampMesh.rotation.order = "YXZ";
-          rampMesh.rotation.y = Math.atan2(nx * dirSign, nz * dirSign);
+          rampMesh.rotation.y = rYaw;
           rampMesh.rotation.x = pitch;
           roadLayerGroup.add(rampMesh);
+
+          // 引道頂面柏油貼層，視覺完全連貫
+          const rTopGeo = new THREE.PlaneGeometry(roadW, slopeLen + 0.4);
+          rTopGeo.rotateX(-Math.PI * 0.5);
+          rTopGeo._pcOwned = true;
+          const rTopMesh = new THREE.Mesh(rTopGeo, rMat);
+          rTopMesh.position.set(rMidX, baseY * 0.5 + 0.05, rMidZ);
+          rTopMesh.rotation.order = "YXZ";
+          rTopMesh.rotation.y = rYaw;
+          rTopMesh.rotation.x = pitch;
+          rTopMesh.renderOrder = 2;
+          roadLayerGroup.add(rTopMesh);
+
+          // 引道落地支撐墩（中段）防懸空
+          if (bridgePiers.length < 96) {
+            bridgePiers.push({ x: rMidX, z: rMidZ, h: Math.max(1.2, baseY * 0.5 + 0.2), yaw: rYaw });
+          }
         };
         if (s.isBridgeStart) addApproachRamp(s.x1, s.z1, -1);
         if (s.isBridgeEnd) addApproachRamp(s.x2, s.z2, 1);
       } else {
-        // 平面道路底緣人行道（高度略低於柏油面，避免覆蓋路口柏油）
-        const swGeo = new THREE.BoxGeometry(roadW + 2.6, 0.12, len + Math.min(0.65, roadW * 0.16));
+        // 平面道路貼地薄型路緣石（Y=0.015，低於柏油面 Y=0.050，絕不浮空亦不遮擋路口）
+        const swGeo = new THREE.BoxGeometry(roadW + 2.2, 0.04, len + Math.min(0.55, roadW * 0.14));
         swGeo._pcOwned = true;
         const swMesh = new THREE.Mesh(swGeo, curbMat);
-        swMesh.position.set(midX, 0.035, midZ);
+        swMesh.position.set(midX, 0.015, midZ);
         swMesh.rotation.y = yaw;
         swMesh.receiveShadow = useShadows;
         roadLayerGroup.add(swMesh);
       }
 
-      // 2) §1.1 & §1.3 動態多線道／單行道柏油路面（高於草地／公園／人行道且帶 polygonOffset -3，杜絕 Z-fighting 與缺口）
-      const rMat = getAsphaltRoadMaterial(s.lanes, s.isOneway, s.hasCenterline, s.isWide, isNight, activeRegionPack);
-      const overlapPad = Math.min(0.85, Math.max(0.35, roadW * 0.22));
+      // 2) §1.1 & §1.3 動態多線道／單行道柏油路面（嚴格位於 Y=+0.050，高於地磚 0.00、公園 0.02、水域 0.036，搭配 polygonOffset -3）
+      const overlapPad = Math.min(0.95, Math.max(0.40, roadW * 0.24));
       const rGeo = new THREE.PlaneGeometry(roadW, len + overlapPad);
       const uvAttr = rGeo.attributes.uv;
       const vRep = Math.max(0.25, (len + overlapPad) / 14);
@@ -2318,13 +2466,13 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
       rGeo._pcOwned = true;
       rGeo.rotateX(-Math.PI * 0.5);
       const rMesh = new THREE.Mesh(rGeo, rMat);
-      rMesh.position.set(midX, baseY + 0.135 + (i % 16) * 0.0022, midZ);
+      rMesh.position.set(midX, baseY + 0.050 + (i % 16) * 0.0008, midZ);
       rMesh.rotation.y = s.isOneway && s.onewayReverse ? (yaw + Math.PI) : yaw;
       rMesh.receiveShadow = useShadows;
       rMesh.renderOrder = 2;
       roadLayerGroup.add(rMesh);
 
-      // 3) 斑馬線（僅平面雙向幹道）
+      // 3) 斑馬線（僅平面雙向幹道，Y=0.068 清晰浮於柏油之上）
       if (!s.isBridge && len >= 18 && s.hasCenterline) {
         const nx = dx / len;
         const nz = dz / len;
@@ -2333,7 +2481,7 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
         cwGeo._pcOwned = true;
         cwGeo.rotateX(-Math.PI * 0.5);
         const cw1 = new THREE.Mesh(cwGeo, cwMat);
-        cw1.position.set(s.x1 + nx * cwDist, 0.19, s.z1 + nz * cwDist);
+        cw1.position.set(s.x1 + nx * cwDist, 0.068, s.z1 + nz * cwDist);
         cw1.rotation.y = yaw;
         cw1.renderOrder = 3;
         roadLayerGroup.add(cw1);
@@ -2381,10 +2529,10 @@ function rebuildRoads3D(refLat, refLng, isNight, preset = null) {
     const instPier = new THREE.InstancedMesh(pierGeo, bridgeMat, bridgePiers.length);
     instPier.castShadow = useShadows;
     bridgePiers.forEach((bp, idx) => {
-      const h = Math.max(2.0, bp.h);
+      const h = Math.max(1.5, bp.h);
       dummy.rotation.set(0, bp.yaw, 0);
       dummy.scale.set(1, h, 1);
-      dummy.position.set(bp.x, h * 0.5, bp.z);
+      dummy.position.set(bp.x, h * 0.5 - 0.35, bp.z);
       dummy.updateMatrix();
       instPier.setMatrixAt(idx, dummy.matrix);
     });
@@ -3531,6 +3679,7 @@ function syncPcInteriorOutdoorVisibility(state) {
   const isPeeking = Boolean(insideEnclosed && state?.stance === "peek");
 
   if (!insideEnclosed) {
+    if (pcWorldRoot) pcWorldRoot.visible = true;
     if (bldgLayerGroup) bldgLayerGroup.visible = true;
     if (chunkBldgLayerGroup) {
       chunkBldgLayerGroup.visible = true;
@@ -3545,16 +3694,13 @@ function syncPcInteriorOutdoorVisibility(state) {
   }
 
   if (!isPeeking) {
-    // 室內一般探索：完全隱藏室外建築與街景圖層，徹底杜絕他棟或本棟外牆輪廓滲入室內
-    if (bldgLayerGroup) bldgLayerGroup.visible = false;
-    if (chunkBldgLayerGroup) chunkBldgLayerGroup.visible = false;
-    if (propLayerGroup) propLayerGroup.visible = false;
-    if (poiLayerGroup) poiLayerGroup.visible = false;
-    if (heroLandmarkGroup) heroLandmarkGroup.visible = false;
+    // 純室內探索：直接隱藏整個室外世界群組 pcWorldRoot（徹底隔離外部馬路、樹木、底圖與所有他棟建築外牆）
+    if (pcWorldRoot) pcWorldRoot.visible = false;
     return;
   }
 
-  // 窗邊探頭模式：保留遠處街道與天際線，僅隱藏本棟所屬鄰近區塊外牆避免擋住窗景
+  // 窗邊探頭模式：顯示外部街道／樹木與遠方天際線，僅隱藏本棟所屬鄰近區塊外牆避免擋住窗景
+  if (pcWorldRoot) pcWorldRoot.visible = true;
   if (bldgLayerGroup) bldgLayerGroup.visible = false;
   if (propLayerGroup) propLayerGroup.visible = true;
   if (poiLayerGroup) poiLayerGroup.visible = false;
@@ -3755,155 +3901,203 @@ export function pushOutOfPcBuildings3D(lat, lng, preferLat = null, preferLng = n
 }
 
 export function resolvePcMovementCollision(curLat, curLng, nextLat, nextLng, altM = 0, radiusM = 0.75) {
-  if (buildingColliders.length === 0) return { lat: nextLat, lng: nextLng, collided: false };
+  let outLat = nextLat;
+  let outLng = nextLng;
+  let bldgCollided = false;
 
-  const curAlt = Math.max(0, Number(altM || 0));
-  const marginDeg = Math.max(0.45, Number(radiusM || 0.75)) / METERS_PER_DEG_LAT;
-  const findHit = (lt, lg) => {
-    for (let i = 0; i < buildingColliders.length; i++) {
-      const c = buildingColliders[i];
-      if (curAlt >= (c.topM || 10) + 1.2) continue;
-      if (isPointInsideCollider(lt, lg, c, marginDeg)) return c;
-    }
-    return null;
-  };
+  if (buildingColliders.length > 0) {
+    const curAlt = Math.max(0, Number(altM || 0));
+    const marginDeg = Math.max(0.45, Number(radiusM || 0.75)) / METERS_PER_DEG_LAT;
+    const findHit = (lt, lg) => {
+      for (let i = 0; i < buildingColliders.length; i++) {
+        const c = buildingColliders[i];
+        if (curAlt >= (c.topM || 10) + 1.2) continue;
+        if (isPointInsideCollider(lt, lg, c, marginDeg)) return c;
+      }
+      return null;
+    };
 
-  const sweepHit = (aLat, aLng, bLat, bLng) => {
-    const subSteps = 4;
-    for (let s = 1; s <= subSteps; s++) {
-      const t = s / subSteps;
-      const hit = findHit(aLat + (bLat - aLat) * t, aLng + (bLng - aLng) * t);
-      if (hit) return hit;
-    }
-    return null;
-  };
+    const sweepHit = (aLat, aLng, bLat, bLng) => {
+      const subSteps = 4;
+      for (let s = 1; s <= subSteps; s++) {
+        const t = s / subSteps;
+        const hit = findHit(aLat + (bLat - aLat) * t, aLng + (bLng - aLng) * t);
+        if (hit) return hit;
+      }
+      return null;
+    };
 
-  const curTrap = findHit(curLat, curLng);
-  if (curTrap) {
-    if (!findHit(nextLat, nextLng)) return { lat: nextLat, lng: nextLng, collided: false };
-    const cosLat = Math.max(0.25, Math.cos((curLat * Math.PI) / 180));
-    const dLat = curLat - curTrap.cLat;
-    const dLng = (curLng - curTrap.cLng) * cosLat;
-    const norm = Math.hypot(dLat, dLng) || 1e-6;
-    const ux = dLat / norm;
-    const uy = dLng / norm;
-    for (const pushM of [1.2, 2.5, 4.5, 7.5, 11.5]) {
-      const eLat = curLat + (ux * pushM) / METERS_PER_DEG_LAT;
-      const eLng = curLng + (uy * pushM) / (METERS_PER_DEG_LAT * cosLat);
-      if (!findHit(eLat, eLng)) return { lat: eLat, lng: eLng, collided: true };
+    const curTrap = findHit(curLat, curLng);
+    if (curTrap) {
+      if (!findHit(nextLat, nextLng)) {
+        outLat = nextLat;
+        outLng = nextLng;
+      } else {
+        const cosLat = Math.max(0.25, Math.cos((curLat * Math.PI) / 180));
+        const dLat = curLat - curTrap.cLat;
+        const dLng = (curLng - curTrap.cLng) * cosLat;
+        const norm = Math.hypot(dLat, dLng) || 1e-6;
+        const ux = dLat / norm;
+        const uy = dLng / norm;
+        let escaped = false;
+        for (const pushM of [1.2, 2.5, 4.5, 7.5, 11.5]) {
+          const eLat = curLat + (ux * pushM) / METERS_PER_DEG_LAT;
+          const eLng = curLng + (uy * pushM) / (METERS_PER_DEG_LAT * cosLat);
+          if (!findHit(eLat, eLng)) {
+            outLat = eLat;
+            outLng = eLng;
+            bldgCollided = true;
+            escaped = true;
+            break;
+          }
+        }
+        if (!escaped) {
+          outLat = curLat + (ux * 0.9) / METERS_PER_DEG_LAT;
+          outLng = curLng + (uy * 0.9) / (METERS_PER_DEG_LAT * cosLat);
+          bldgCollided = true;
+        }
+      }
+    } else if (sweepHit(curLat, curLng, nextLat, nextLng)) {
+      bldgCollided = true;
+      if (!sweepHit(curLat, curLng, nextLat, curLng)) {
+        outLat = nextLat;
+        outLng = curLng;
+      } else if (!sweepHit(curLat, curLng, curLat, nextLng)) {
+        outLat = curLat;
+        outLng = nextLng;
+      } else {
+        const midLat = curLat + (nextLat - curLat) * 0.4;
+        const midLng = curLng + (nextLng - curLng) * 0.4;
+        if (!sweepHit(curLat, curLng, midLat, curLng)) {
+          outLat = midLat;
+          outLng = curLng;
+        } else if (!sweepHit(curLat, curLng, curLat, midLng)) {
+          outLat = curLat;
+          outLng = midLng;
+        } else {
+          outLat = curLat;
+          outLng = curLng;
+        }
+      }
     }
-    const nudgeLat = curLat + (ux * 0.9) / METERS_PER_DEG_LAT;
-    const nudgeLng = curLng + (uy * 0.9) / (METERS_PER_DEG_LAT * cosLat);
-    return { lat: nudgeLat, lng: nudgeLng, collided: true };
   }
 
-  if (!sweepHit(curLat, curLng, nextLat, nextLng)) return { lat: nextLat, lng: nextLng, collided: false };
-  if (!sweepHit(curLat, curLng, nextLat, curLng)) return { lat: nextLat, lng: curLng, collided: true };
-  if (!sweepHit(curLat, curLng, curLat, nextLng)) return { lat: curLat, lng: nextLng, collided: true };
-  const midLat = curLat + (nextLat - curLat) * 0.4;
-  const midLng = curLng + (nextLng - curLng) * 0.4;
-  if (!sweepHit(curLat, curLng, midLat, curLng)) return { lat: midLat, lng: curLng, collided: true };
-  if (!sweepHit(curLat, curLng, curLat, midLng)) return { lat: curLat, lng: midLng, collided: true };
-  return { lat: curLat, lng: curLng, collided: true };
+  // 疊加軍事營區圍牆與全地圖 barrier=wall|fence 實體碰撞（大門缺口自動放行）
+  const wallRes = resolveWallMovementCollision(curLat, curLng, outLat, outLng, altM, Math.max(0.45, Number(radiusM || 0.75)));
+  return {
+    lat: wallRes.lat,
+    lng: wallRes.lng,
+    collided: Boolean(bldgCollided || wallRes.collided),
+  };
 }
 
 export function raycastBuilding3DHit(lat1, lng1, alt1, lat2, lng2, alt2) {
-  if (buildingColliders.length === 0) return null;
   if (!Number.isFinite(lat1) || !Number.isFinite(lng1) || !Number.isFinite(lat2) || !Number.isFinite(lng2)) return null;
   const totalDistM = distMeters(lat1, lng1, lat2, lng2);
   const dAlt = Math.abs((Number(alt2) || 0) - (Number(alt1) || 0));
   if (totalDistM < 0.04 && dAlt < 0.04) return null;
 
-  const padDeg = 0.000045;
-  const rMinLat = Math.min(lat1, lat2) - padDeg;
-  const rMaxLat = Math.max(lat1, lat2) + padDeg;
-  const rMinLng = Math.min(lng1, lng2) - padDeg;
-  const rMaxLng = Math.max(lng1, lng2) + padDeg;
-  const minAlt = Math.min(alt1, alt2);
+  const wallHit = raycastWallHit(lat1, lng1, alt1, lat2, lng2, alt2);
+  let bldgHit = null;
 
-  const candidates = [];
-  for (let k = 0; k < buildingColliders.length; k++) {
-    const c = buildingColliders[k];
-    if ((c.topM || 10) + 0.3 < minAlt) continue;
-    if (c.maxLat < rMinLat || c.minLat > rMaxLat || c.maxLng < rMinLng || c.minLng > rMaxLng) continue;
-    candidates.push(c);
-  }
-  if (candidates.length === 0) return null;
+  if (buildingColliders.length > 0) {
+    const padDeg = 0.000045;
+    const rMinLat = Math.min(lat1, lat2) - padDeg;
+    const rMaxLat = Math.max(lat1, lat2) + padDeg;
+    const rMinLng = Math.min(lng1, lng2) - padDeg;
+    const rMaxLng = Math.max(lng1, lng2) + padDeg;
+    const minAlt = Math.min(alt1, alt2);
 
-  // 逐幀 CCD 連續碰撞採樣（短距離步長 <= 0.45m，涵蓋端點 t=1 防高速穿牆）
-  const steps = clamp(Math.ceil(Math.max(totalDistM, dAlt) / 0.45), 2, 72);
-  const hitMarginDeg = 0.28 / METERS_PER_DEG_LAT;
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const lt = lat1 + (lat2 - lat1) * t;
-    const lg = lng1 + (lng2 - lng1) * t;
-    const al = alt1 + (alt2 - alt1) * t;
-    for (let k = 0; k < candidates.length; k++) {
-      const c = candidates[k];
-      const topM = (c.topM || 10) + 0.25;
-      if (al < topM && isPointInsideCollider(lt, lg, c, hitMarginDeg)) {
-        const prevT = Math.max(0, (i - 1) / steps);
-        const pLat = lat1 + (lat2 - lat1) * prevT;
-        const pLng = lng1 + (lng2 - lng1) * prevT;
-        const pAlt = alt1 + (alt2 - alt1) * prevT;
-        const isRoof = pAlt >= topM - 0.15 && al < topM;
+    const candidates = [];
+    for (let k = 0; k < buildingColliders.length; k++) {
+      const c = buildingColliders[k];
+      if ((c.topM || 10) + 0.3 < minAlt) continue;
+      if (c.maxLat < rMinLat || c.minLat > rMaxLat || c.maxLng < rMinLng || c.minLng > rMaxLng) continue;
+      candidates.push(c);
+    }
 
-        // 計算外推牆面法向量（取最近邊或由建築中心指向撞擊點）
-        const cosLat = Math.max(0.2, Math.cos(lt * DEG2RAD));
-        let nE = (pLng - ((c.minLng + c.maxLng) * 0.5)) * cosLat;
-        let nN = pLat - ((c.minLat + c.maxLat) * 0.5);
-        if (Array.isArray(c.ring) && c.ring.length >= 3) {
-          let bestEdgeD2 = Infinity;
-          for (let e = 0; e < c.ring.length; e++) {
-            const a = c.ring[e];
-            const b = c.ring[(e + 1) % c.ring.length];
-            const ax = a[1] * cosLat, ay = a[0];
-            const bx = b[1] * cosLat, by = b[0];
-            const px = pLng * cosLat, py = pLat;
-            const dx = bx - ax, dy = by - ay;
-            const len2 = dx * dx + dy * dy;
-            if (len2 < 1e-14) continue;
-            const u = clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1);
-            const cx = ax + dx * u, cy = ay + dy * u;
-            const d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
-            if (d2 < bestEdgeD2) {
-              bestEdgeD2 = d2;
-              let ex = px - cx;
-              let ey = py - cy;
-              const el = Math.hypot(ex, ey);
-              if (el > 1e-9) { nE = ex / el; nN = ey / el; }
-              else {
-                const len = Math.sqrt(len2);
-                nE = -dy / len;
-                nN = dx / len;
+    if (candidates.length > 0) {
+      // 逐幀 CCD 連續碰撞採樣（短距離步長 <= 0.45m，涵蓋端點 t=1 防高速穿牆）
+      const steps = clamp(Math.ceil(Math.max(totalDistM, dAlt) / 0.45), 2, 72);
+      const hitMarginDeg = 0.28 / METERS_PER_DEG_LAT;
+      outer: for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const lt = lat1 + (lat2 - lat1) * t;
+        const lg = lng1 + (lng2 - lng1) * t;
+        const al = alt1 + (alt2 - alt1) * t;
+        for (let k = 0; k < candidates.length; k++) {
+          const c = candidates[k];
+          const topM = (c.topM || 10) + 0.25;
+          if (al < topM && isPointInsideCollider(lt, lg, c, hitMarginDeg)) {
+            const prevT = Math.max(0, (i - 1) / steps);
+            const pLat = lat1 + (lat2 - lat1) * prevT;
+            const pLng = lng1 + (lng2 - lng1) * prevT;
+            const pAlt = alt1 + (alt2 - alt1) * prevT;
+            const isRoof = pAlt >= topM - 0.15 && al < topM;
+
+            // 計算外推牆面法向量（取最近邊或由建築中心指向撞擊點）
+            const cosLat = Math.max(0.2, Math.cos(lt * DEG2RAD));
+            let nE = (pLng - ((c.minLng + c.maxLng) * 0.5)) * cosLat;
+            let nN = pLat - ((c.minLat + c.maxLat) * 0.5);
+            if (Array.isArray(c.ring) && c.ring.length >= 3) {
+              let bestEdgeD2 = Infinity;
+              for (let e = 0; e < c.ring.length; e++) {
+                const a = c.ring[e];
+                const b = c.ring[(e + 1) % c.ring.length];
+                const ax = a[1] * cosLat, ay = a[0];
+                const bx = b[1] * cosLat, by = b[0];
+                const px = pLng * cosLat, py = pLat;
+                const dx = bx - ax, dy = by - ay;
+                const len2 = dx * dx + dy * dy;
+                if (len2 < 1e-14) continue;
+                const u = clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1);
+                const cx = ax + dx * u, cy = ay + dy * u;
+                const d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+                if (d2 < bestEdgeD2) {
+                  bestEdgeD2 = d2;
+                  let ex = px - cx;
+                  let ey = py - cy;
+                  const el = Math.hypot(ex, ey);
+                  if (el > 1e-9) { nE = ex / el; nN = ey / el; }
+                  else {
+                    const len = Math.sqrt(len2);
+                    nE = -dy / len;
+                    nN = dx / len;
+                  }
+                }
               }
             }
+            const nLen = Math.hypot(nE, nN) || 1;
+            nE /= nLen;
+            nN /= nLen;
+            // 確保法線朝向射線來源側（點積 < 0 則翻轉）
+            const rayE = (lng2 - lng1) * cosLat;
+            const rayN = lat2 - lat1;
+            if (rayE * nE + rayN * nN > 0) { nE = -nE; nN = -nN; }
+
+            bldgHit = {
+              lat: pLat,
+              lng: pLng,
+              hitLat: lt,
+              hitLng: lg,
+              altM: Math.max(0.2, pAlt),
+              distM: totalDistM * prevT,
+              t: prevT,
+              normalE: nE,
+              normalN: nN,
+              isRoof,
+            };
+            break outer;
           }
         }
-        const nLen = Math.hypot(nE, nN) || 1;
-        nE /= nLen;
-        nN /= nLen;
-        // 確保法線朝向射線來源側（點積 < 0 則翻轉）
-        const rayE = (lng2 - lng1) * cosLat;
-        const rayN = lat2 - lat1;
-        if (rayE * nE + rayN * nN > 0) { nE = -nE; nN = -nN; }
-
-        return {
-          lat: pLat,
-          lng: pLng,
-          hitLat: lt,
-          hitLng: lg,
-          altM: Math.max(0.2, pAlt),
-          distM: totalDistM * prevT,
-          t: prevT,
-          normalE: nE,
-          normalN: nN,
-          isRoof,
-        };
       }
     }
   }
-  return null;
+
+  if (bldgHit && wallHit) {
+    return (Number(wallHit.t ?? 1) < Number(bldgHit.t ?? 1)) ? wallHit : bldgHit;
+  }
+  return bldgHit || wallHit || null;
 }
 
 export function isLineOfSightBlockedByBuilding3D(lat1, lng1, alt1, lat2, lng2, alt2) {
@@ -3931,21 +4125,21 @@ export function getBridgeDeckElevationAt(lat, lng, curAltM = 0) {
     const nz = vz / len;
     const along = (px - bd.x1) * nx + (pz - bd.z1) * nz;
     const perp = Math.abs((px - bd.x1) * (-nz) + (pz - bd.z1) * nx);
-    if (perp > bd.halfW) continue;
+    if (perp > bd.halfW + 1.1) continue;
 
     let targetY = -1;
-    if (along >= 0 && along <= len) {
-      // 主橋面：只有在接近橋面高度或已在橋上才吸附，避免橋下地面通行時瞬間彈上橋
-      if (curY >= bd.elevM - 2.6) targetY = bd.elevM;
-    } else if (bd.hasStartRamp && along < 0 && along >= -bd.rampLenM) {
+    if (along >= -0.8 && along <= len + 0.8) {
+      // 主橋面：在橋面上或接近引道頂端時平滑吸附（低橋或靠近已爬升高度皆可順暢銜接）
+      if (curY >= bd.elevM - 3.6 || bd.elevM <= 3.6) targetY = bd.elevM;
+    } else if (bd.hasStartRamp && along < -0.8 && along >= -bd.rampLenM - 1.5) {
       const frac = clamp(1 + along / bd.rampLenM, 0, 1);
       targetY = bd.elevM * frac;
-    } else if (bd.hasEndRamp && along > len && along <= len + bd.rampLenM) {
+    } else if (bd.hasEndRamp && along > len + 0.8 && along <= len + bd.rampLenM + 1.5) {
       const frac = clamp(1 - (along - len) / bd.rampLenM, 0, 1);
       targetY = bd.elevM * frac;
     }
 
-    if (targetY >= 0 && Math.abs(targetY - curY) <= 2.8) {
+    if (targetY >= 0 && Math.abs(targetY - curY) <= 3.6) {
       if (!found || targetY > bestY) {
         bestY = targetY;
         found = true;
