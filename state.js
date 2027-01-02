@@ -400,6 +400,8 @@ export const state = {
   pcCoaxFiring: false, pcCoaxFireCdUntil: 0, pcCoaxReloadStartAt: 0, pcCoaxReloadUntil: 0,
   pcVehicleZoom: 1, pcHardpointSide: 0,
   pcTurretYaw: 0, pcTurretPitch: 0, pcTurretYawVel: 0, pcTurretPitchVel: 0,
+  pcPintleYaw: 0, pcPintlePitch: 0, pcPintleYawVel: 0, pcPintlePitchVel: 0,
+  pcPintleFlashUntil: 0, pcVehicleFlashHardpoint: "", pcWingPodFlashUntil: 0, pcWingPodSide: 1,
   pcVehSpreadBloom: 0, pcVehCurrentSpreadDeg: 0.6,
   pcHeliRotorRpm: 0, pcHeliEngineOn: false,
   pcVehWheelSpinRad: 0, pcVehWaterFloodAt: 0, pcVehWaterWarnUntil: 0,
