@@ -1181,6 +1181,52 @@ export function getCooldownMs() { return SLOT_COOLDOWN_MS; }
 export function getFailCooldownMs() { return FAIL_COOLDOWN_MS; }
 function makeSafeDocId(siteId) { return String(siteId || "site").replace(/[^a-zA-Z0-9_-]/g, "_"); }
 
+const DUNGEON_TTL_MS = 24 * 60 * 60 * 1000;
+const ZOMBIE_ZONE_BATCH_MS = 4000;
+const ZOMBIE_ZONE_FLUSH_KILLS = 20;
+const HOST_SLOT_BATCH_MS = 4000;
+
+const pendingZombieZones = new Map();
+const zombieZoneCloudKills = new Map();
+let pendingHostSlot = null;
+
+function makeDungeonExpireAt(fb, ttlMs = DUNGEON_TTL_MS) {
+  if (!fb) return null;
+  if (typeof fb.makeExpireAt === "function") return fb.makeExpireAt(ttlMs);
+  if (fb.Timestamp && typeof fb.Timestamp.fromMillis === "function") {
+    return fb.Timestamp.fromMillis(ctx.now() + ttlMs);
+  }
+  return null;
+}
+
+function isDungeonMultiplayerActive(playerState) {
+  const st = playerState || ctx.getState?.();
+  if (!st) return false;
+  if (st.partyKey) return true;
+  if (st.enemies && st.enemies.size > 0) return true;
+  if (Number(st.dungeon?.teamCount || 1) > 1) return true;
+  return false;
+}
+
+export async function flushPendingZombieZones(targetSiteId = null) {
+  const entries = targetSiteId
+    ? (pendingZombieZones.has(targetSiteId) ? [[targetSiteId, pendingZombieZones.get(targetSiteId)]] : [])
+    : Array.from(pendingZombieZones.entries());
+  for (const [siteId, entry] of entries) {
+    if (!entry) continue;
+    if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+    pendingZombieZones.delete(siteId);
+    const { db, fb, docId, payload } = entry;
+    if (!db || !fb?.doc || !fb?.setDoc || !payload) continue;
+    const expireAt = makeDungeonExpireAt(fb, DUNGEON_TTL_MS);
+    const writePayload = expireAt ? { ...payload, expireAt } : { ...payload };
+    try {
+      await fb.setDoc(fb.doc(db, "zombie_zones", docId), writePayload, { merge: true });
+      zombieZoneCloudKills.set(siteId, Math.max(Number(zombieZoneCloudKills.get(siteId) || 0), Number(payload.totalKills || 0)));
+    } catch (_) {}
+  }
+}
+
 export function attachDungeonSlotListener(db, fb) {
   detachDungeonSlotListener();
   if (!db || !fb?.collection || !fb?.onSnapshot) return;
@@ -1203,10 +1249,16 @@ export function attachDungeonSlotListener(db, fb) {
     zombieZoneUnsub = fb.onSnapshot(fb.collection(db, "zombie_zones"), (snap) => {
       snap.docChanges().forEach((chg) => {
         const docId = chg.doc.id;
-        if (chg.type === "removed") { zombieZoneDocsMap.delete(docId); ctx.onSitesUpdated?.(); return; }
+        if (chg.type === "removed") {
+          zombieZoneDocsMap.delete(docId);
+          zombieZoneCloudKills.delete(docId);
+          ctx.onSitesUpdated?.();
+          return;
+        }
         const data = chg.doc.data() || {};
         const zId = data.zoneId || docId;
         zombieZoneDocsMap.set(zId, data);
+        zombieZoneCloudKills.set(zId, Math.max(0, Number(data.totalKills || 0)));
 
         const st = ctx.getState?.();
         if (st?.inDungeon && st.dungeon?.site?.id === zId) {
@@ -1227,6 +1279,12 @@ export function detachDungeonSlotListener() {
   if (slotUnsub) { try { slotUnsub(); } catch (_) {} slotUnsub = null; }
   if (zombieZoneUnsub) { try { zombieZoneUnsub(); } catch (_) {} zombieZoneUnsub = null; }
   if (slotSyncTimer) { clearTimeout(slotSyncTimer); slotSyncTimer = null; }
+  pendingHostSlot = null;
+  pendingZombieZones.forEach((entry) => {
+    if (entry?.timer) clearTimeout(entry.timer);
+  });
+  pendingZombieZones.clear();
+  zombieZoneCloudKills.clear();
   slotDocsMap.clear();
   zombieZoneDocsMap.clear();
 }
@@ -1289,9 +1347,9 @@ export function canJoinActiveSlot(site, playerState, now = ctx.now()) {
   return { ok: true, hasTeamSlot: true, slot };
 }
 
-// ── 喪屍據點（固定重度感染 PvPvE / 12H 輕度感染合作 PvE）雲端進度同步與結算 ──
+// ── 喪屍據點（固定重度感染 PvPvE / 12H 輕度感染合作 PvE）雲端進度 4s 批次防抖同步與結算 ──
 export async function syncZombieZoneProgress(db, fb, site, playerState, patch = {}) {
-  if (!db || !fb?.doc || !fb?.setDoc || !site?.id) return;
+  if (!site?.id) return;
   const now = ctx.now();
   const isRandom = Boolean(site.isRandomZombieZone);
   const zoneType = isRandom ? "random_zombie" : "fixed_zombie";
@@ -1326,9 +1384,40 @@ export async function syncZombieZoneProgress(db, fb, site, playerState, patch = 
     updatedAt: now,
   };
   zombieZoneDocsMap.set(site.id, payload);
-  try {
-    await fb.setDoc(fb.doc(db, "zombie_zones", docId), payload, { merge: true });
-  } catch (_) {}
+
+  // 測試據點、離線、或未登入雲端：100% 本機處理，0 寫入
+  if (!db || !fb?.doc || !fb?.setDoc || site.isTest || playerState?.devTestMode) return;
+
+  const isMultiplayer = isDungeonMultiplayerActive(playerState);
+  const isCleared = status === "cleared";
+  const cloudKills = Number(zombieZoneCloudKills.get(site.id) ?? prev.totalKills ?? 0);
+  const killsDelta = Math.max(0, totalKills - cloudKills);
+
+  // 單人模式且尚未通關：1~39 殺全數於本機累加（0 寫入）；達 40 殺以上才批次寫入一次，避免 2500 殺通關一次寫爆 rules +50 上限
+  if (!isMultiplayer && !isCleared && !patch.immediate && killsDelta < 40) {
+    const existing = pendingZombieZones.get(site.id);
+    if (existing?.timer) clearTimeout(existing.timer);
+    pendingZombieZones.set(site.id, { db, fb, docId, payload, timer: null });
+    return;
+  }
+
+  // 多人模式、單人滿 40 殺批次、或通關結算：立即寫入（通關 / 單批累積 >= 20 殺 / immediate），其餘採 4 秒防抖批次寫入
+  const existing = pendingZombieZones.get(site.id);
+  if (existing?.timer) {
+    clearTimeout(existing.timer);
+    existing.timer = null;
+  }
+  const entry = { db, fb, docId, payload, timer: null };
+  pendingZombieZones.set(site.id, entry);
+
+  if (isCleared || patch.immediate || killsDelta >= ZOMBIE_ZONE_FLUSH_KILLS) {
+    await flushPendingZombieZones(site.id);
+    return;
+  }
+
+  entry.timer = setTimeout(() => {
+    flushPendingZombieZones(site.id);
+  }, ZOMBIE_ZONE_BATCH_MS);
 }
 
 export function recordZombieZoneKill(db, fb, playerState, mob) {
@@ -1680,14 +1769,17 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
   const runId = `run_${now}_${Math.random().toString(36).slice(2, 7)}`;
   if (db && fb?.doc && fb?.setDoc) {
     try {
-      await fb.setDoc(fb.doc(db, "dungeon_slots", makeSafeDocId(site.id)), {
+      const expireAt = makeDungeonExpireAt(fb, DUNGEON_TTL_MS);
+      const docPayload = {
         siteId: site.id, siteName: site.name, status: "active", runId, mode: modeId, difficulty,
         lat: site.lat, lng: site.lng, countryCode: playerState.countryCode || "",
         ownerUid: playerState.uid, ownerName: playerState.codename || "特勤", partyKey: playerState.partyKey || "",
         wave: 1, maxWaves: DUNGEON_MODES[modeId]?.waves === Infinity ? 999 : (DUNGEON_MODES[modeId]?.waves || 1),
         teamCount: 1, participants: [playerState.uid],
         startedAt: now, expiresAt: now + SLOT_EXPIRE_MS, updatedAt: now,
-      }, { merge: true });
+      };
+      if (expireAt) docPayload.expireAt = expireAt;
+      await fb.setDoc(fb.doc(db, "dungeon_slots", makeSafeDocId(site.id)), docPayload, { merge: true });
     } catch (_) {}
   }
   return { ok: true, runId, consumedKey, consumedKeyId, prevCooldownUntil };
@@ -1695,16 +1787,44 @@ export async function tryClaimSiteSlot(db, fb, site, modeId, difficulty, useKey,
 
 export async function syncHostSlotState(db, fb, site, payload) {
   if (!db || !fb?.doc || !fb?.setDoc || !site || site.isTest || site.isAirdrop || site.isLargePark || site.isZombieClearSite || site.isRandomZombieZone) return;
-  try {
-    await fb.setDoc(fb.doc(db, "dungeon_slots", makeSafeDocId(site.id)), {
-      siteId: site.id, status: "active", ...payload, updatedAt: ctx.now(),
-    }, { merge: true });
-  } catch (_) {}
+  const st = ctx.getState?.();
+  // 單人模式副本進行中不反覆寫入 dungeon_slots，僅由進場/離場寫入一次
+  if (!isDungeonMultiplayerActive(st)) return;
+
+  const { immediate, ...cleanPayload } = (payload && typeof payload === "object") ? payload : {};
+  const prevWave = pendingHostSlot?.payload?.wave;
+  const waveChanged = cleanPayload.wave != null && prevWave != null && cleanPayload.wave !== prevWave;
+  pendingHostSlot = { db, fb, site, payload: cleanPayload };
+
+  const doFlush = async () => {
+    const job = pendingHostSlot;
+    pendingHostSlot = null;
+    if (slotSyncTimer) { clearTimeout(slotSyncTimer); slotSyncTimer = null; }
+    if (!job?.db || !job?.fb?.doc || !job?.fb?.setDoc || !job?.site) return;
+    const expireAt = makeDungeonExpireAt(job.fb, DUNGEON_TTL_MS);
+    const writeDoc = {
+      siteId: job.site.id, status: "active", ...job.payload, updatedAt: ctx.now(),
+    };
+    if (expireAt) writeDoc.expireAt = expireAt;
+    try {
+      await job.fb.setDoc(job.fb.doc(job.db, "dungeon_slots", makeSafeDocId(job.site.id)), writeDoc, { merge: true });
+    } catch (_) {}
+  };
+
+  if (immediate || waveChanged) {
+    await doFlush();
+    return;
+  }
+  if (!slotSyncTimer) {
+    slotSyncTimer = setTimeout(() => { doFlush(); }, HOST_SLOT_BATCH_MS);
+  }
 }
 
 export async function releaseSiteSlot(db, fb, site, playerState, cleared, prevCooldownUntil, difficulty, opts = {}) {
   const now = ctx.now();
   if (!site) return;
+  if (slotSyncTimer) { clearTimeout(slotSyncTimer); slotSyncTimer = null; }
+  pendingHostSlot = null;
 
   const modeId = playerState?.dungeon?.modeId || (site.isLargePark ? "extraction" : (site.isZombieClearSite ? "zombie" : (site.isRandomZombieZone ? "random_zombie" : "")));
   const isExtraction = Boolean(site.isLargePark || modeId === "extraction");
@@ -1722,25 +1842,37 @@ export async function releaseSiteSlot(db, fb, site, playerState, cleared, prevCo
     v9Scene.extractionLastWarnMin = -1;
     return;
   }
-  if (site.isRandomZombieZone) {
-    v9Scene.randomZombieNextWaveAt = 0;
+  if (site.isRandomZombieZone || site.isZombieClearSite) {
+    if (site.isRandomZombieZone) v9Scene.randomZombieNextWaveAt = 0;
+    const pending = pendingZombieZones.get(site.id);
+    if (pending) {
+      if (cleared || isDungeonMultiplayerActive(playerState)) {
+        await flushPendingZombieZones(site.id);
+      } else {
+        if (pending.timer) clearTimeout(pending.timer);
+        pendingZombieZones.delete(site.id);
+      }
+    }
     return;
   }
   if (site.isTest) { v9Scene.vehicles = v9Scene.vehicles.filter((v) => !v.isTestEntity); writeTestCooldown(0); return; }
-  if (site.isAirdrop || site.isZombieClearSite) return;
+  if (site.isAirdrop) return;
 
   const lockUntil = now + SLOT_COOLDOWN_MS;
   slotDocsMap.set(site.id, { siteId: site.id, status: "cooldown", cooldownUntil: lockUntil, updatedAt: now });
   ctx.onSitesUpdated?.();
 
-  if (!db || !fb?.doc || !fb?.setDoc) return;
+  if (!db || !fb?.doc || !fb?.setDoc || opts.isHost === false) return;
   try {
-    await fb.setDoc(fb.doc(db, "dungeon_slots", makeSafeDocId(site.id)), {
+    const expireAt = makeDungeonExpireAt(fb, DUNGEON_TTL_MS);
+    const releasePayload = {
       siteId: site.id, status: "cooldown", cooldownUntil: lockUntil,
       clearedRunId: cleared ? (opts.runId || "") : "", failedRunId: !cleared ? (opts.runId || "") : "",
       leaderUid: opts.leaderUid || playerState?.uid || "", participants: opts.participants || [],
       mobs: [], updatedAt: now,
-    }, { merge: true });
+    };
+    if (expireAt) releasePayload.expireAt = expireAt;
+    await fb.setDoc(fb.doc(db, "dungeon_slots", makeSafeDocId(site.id)), releasePayload, { merge: true });
   } catch (_) {}
 }
 
