@@ -29,6 +29,8 @@ import { distMeters, clamp } from "./utils.js?v=12.0";
 import { resolveWallMovementCollision, raycastWallHit } from "./military_zones.js?v=12.0";
 
 const METERS_PER_DEG_LAT = 111320;
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
 const EYE_HEIGHT_M = 1.55;
 const TILE_CONCURRENCY_MAX = 4;
 const TILE_CACHE_DB = "ar_hunt_pc_tiles_v12_v4";

@@ -1230,8 +1230,19 @@ export async function flushPendingZombieZones(targetSiteId = null) {
 export function attachDungeonSlotListener(db, fb) {
   detachDungeonSlotListener();
   if (!db || !fb?.collection || !fb?.onSnapshot) return;
+  const cutoff24h = ctx.now() - DUNGEON_TTL_MS;
+  const buildRecentQuery = (colName) => {
+    const colRef = fb.collection(db, colName);
+    if (fb.query && fb.where && fb.limit) {
+      return fb.query(colRef, fb.where("updatedAt", ">=", cutoff24h), fb.limit(50));
+    }
+    if (fb.query && fb.limit) {
+      return fb.query(colRef, fb.limit(50));
+    }
+    return colRef;
+  };
   try {
-    slotUnsub = fb.onSnapshot(fb.collection(db, "dungeon_slots"), (snap) => {
+    slotUnsub = fb.onSnapshot(buildRecentQuery("dungeon_slots"), (snap) => {
       const now = ctx.now();
       snap.docChanges().forEach((chg) => {
         const docId = chg.doc.id;
@@ -1246,7 +1257,7 @@ export function attachDungeonSlotListener(db, fb) {
   } catch (_) {}
 
   try {
-    zombieZoneUnsub = fb.onSnapshot(fb.collection(db, "zombie_zones"), (snap) => {
+    zombieZoneUnsub = fb.onSnapshot(buildRecentQuery("zombie_zones"), (snap) => {
       snap.docChanges().forEach((chg) => {
         const docId = chg.doc.id;
         if (chg.type === "removed") {

@@ -443,11 +443,13 @@ function wrapFirestoreWithQuotaGuard(fsMod) {
   if (typeof fsMod.onSnapshot === "function") {
     wrapped.onSnapshot = (target, onNext, onError, ...rest) => {
       const subId = `sub_${++firestoreSubSeq}`;
+      const targetLabel = String(target?.path || target?._query?.path?.segments?.join?.("/") || "query");
       const wrappedOnNext = (snap) => {
         try {
-          if (!snap?.metadata?.fromCache) {
+          const isLocal = Boolean(snap?.metadata?.fromCache || snap?.metadata?.hasPendingWrites);
+          if (!isLocal) {
             const changed = typeof snap?.docChanges === "function" ? snap.docChanges().length : (snap?.exists?.() ? 1 : 0);
-            if (changed > 0) recordFirestoreRead(changed, "onSnapshot");
+            if (changed > 0) recordFirestoreRead(changed, `onSnapshot:${targetLabel}`);
           }
         } catch (_) {}
         return typeof onNext === "function" ? onNext(snap) : undefined;

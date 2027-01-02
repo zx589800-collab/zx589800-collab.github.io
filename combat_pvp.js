@@ -3241,11 +3241,27 @@ function buildSyncStateSig(effectiveFloor, weaponModel, npcSafe, inExtraction, i
   ].join("|");
 }
 
+let syncPermDeniedUntilMs = 0;
+
+function handleSyncWriteError(err, now) {
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "");
+  state.lastSyncErr = String(code || msg || "sync_failed").slice(0, 64);
+  if (code === "permission-denied" || /permission[- ]denied|insufficient permissions/i.test(msg)) {
+    syncPermDeniedUntilMs = now + 45000;
+    lastSyncMs = now;
+  }
+}
+
 export async function syncSelf(force = false, fastFire = false) {
   const db = deps.getDb();
   const fb = deps.getFb();
   if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return false;
   const now = nowMs();
+  if (!force && syncPermDeniedUntilMs > now) {
+    state.syncSkipped += 1;
+    return false;
+  }
   const customRoomId = String(state.customRoomId || "");
   const customRoomTeam = String(state.customRoomTeam || "");
   const isTabHidden = typeof document !== "undefined" && Boolean(document.hidden);
@@ -3283,7 +3299,7 @@ export async function syncSelf(force = false, fastFire = false) {
         onStairwell: Boolean(state.onStairwell),
         weaponModel,
         platform: state.platform === "pc" ? "pc" : "mobile",
-        altitudeM: Number(clamp(Number(state.altitudeM || 0), -12, 80).toFixed(1)),
+        altitudeM: Number(clamp(Number(state.altitudeM || 0), -12, 250).toFixed(1)),
         pcVehicleKind: String(state.pcVehicleKind || "").slice(0, 16),
         customRoomId,
         customRoomTeam,
@@ -3298,10 +3314,11 @@ export async function syncSelf(force = false, fastFire = false) {
         lastSeenMs: now,
       }, { merge: true });
       lastKeepaliveMs = now;
+      syncPermDeniedUntilMs = 0;
       state.lastSyncErr = "";
       return true;
     } catch (err) {
-      state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 40);
+      handleSyncWriteError(err, now);
       return false;
     }
   }
@@ -3331,10 +3348,11 @@ export async function syncSelf(force = false, fastFire = false) {
     lastKeepaliveMs = now;
     try {
       await fb.setDoc(fb.doc(db, "players", state.uid), { online: Boolean(state.inGame), lastSeenMs: now }, { merge: true });
+      syncPermDeniedUntilMs = 0;
       state.lastSyncErr = "";
       return true;
     } catch (err) {
-      state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 40);
+      handleSyncWriteError(err, now);
       return false;
     }
   }
@@ -3357,7 +3375,7 @@ export async function syncSelf(force = false, fastFire = false) {
     hellKey: Math.max(0, Number(state.inv?.hellKey || 0)),
   };
   const platformVal = state.platform === "pc" ? "pc" : "mobile";
-  const altitudeMVal = Number(clamp(Number(state.altitudeM || 0), -12, 80).toFixed(1));
+  const altitudeMVal = Number(clamp(Number(state.altitudeM || 0), -12, 250).toFixed(1));
   const headingVal = ((Math.round(Number(state.heading || 0)) % 360) + 360) % 360;
   const leanVal = Math.round(clamp(Number(state.lean || 0), -1, 1));
   const stanceVal = String(state.stance || (state.isCrouching ? "crouch" : "normal")).slice(0, 12);
@@ -3365,19 +3383,21 @@ export async function syncSelf(force = false, fastFire = false) {
   const pcPassengerSeatVal = Math.round(Number(state.pcPassengerSeat || 0));
   const pcVehicleKindVal = String(state.pcVehicleKind || "").slice(0, 16);
   const ownedPcVehiclesVal = Array.isArray(state.ownedPcVehicles) ? state.ownedPcVehicles.slice(0, 12) : [];
+  const safeGuildId = String(state.guildId || "").slice(0, 40);
+  const safeGuildRole = safeGuildId ? String(state.guildRole || "") : "";
 
   try {
     const cleanGuildMissions = (state.guildMissionProgress && typeof state.guildMissionProgress === "object")
       ? {
           daily: {
             key: String(state.guildMissionProgress.daily?.key || "").slice(0, 24),
-            counts: (state.guildMissionProgress.daily?.counts && typeof state.guildMissionProgress.daily.counts === "object") ? state.guildMissionProgress.daily.counts : {},
-            claimed: (state.guildMissionProgress.daily?.claimed && typeof state.guildMissionProgress.daily.claimed === "object") ? state.guildMissionProgress.daily.claimed : {},
+            counts: (state.guildMissionProgress.daily?.counts && typeof state.guildMissionProgress.daily?.counts === "object") ? state.guildMissionProgress.daily.counts : {},
+            claimed: (state.guildMissionProgress.daily?.claimed && typeof state.guildMissionProgress.daily?.claimed === "object") ? state.guildMissionProgress.daily.claimed : {},
           },
           weekly: {
             key: String(state.guildMissionProgress.weekly?.key || "").slice(0, 24),
-            counts: (state.guildMissionProgress.weekly?.counts && typeof state.guildMissionProgress.weekly.counts === "object") ? state.guildMissionProgress.weekly.counts : {},
-            claimed: (state.guildMissionProgress.weekly?.claimed && typeof state.guildMissionProgress.weekly.claimed === "object") ? state.guildMissionProgress.weekly.claimed : {},
+            counts: (state.guildMissionProgress.weekly?.counts && typeof state.guildMissionProgress.weekly?.counts === "object") ? state.guildMissionProgress.weekly.counts : {},
+            claimed: (state.guildMissionProgress.weekly?.claimed && typeof state.guildMissionProgress.weekly?.claimed === "object") ? state.guildMissionProgress.weekly.claimed : {},
           },
         }
       : null;
@@ -3412,8 +3432,8 @@ export async function syncSelf(force = false, fastFire = false) {
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
           appearance: state.appearance, equippedSkin: state.equippedSkin || "",
           equippedMedal: state.equippedMedal || "",
-          guildId: state.guildId || "", guildName: state.guildName || "",
-          guildIcon: state.guildIcon || "", guildRole: state.guildRole || "",
+          guildId: safeGuildId, guildName: safeGuildId ? (state.guildName || "") : "",
+          guildIcon: safeGuildId ? (state.guildIcon || "") : "", guildRole: safeGuildRole,
           guildWarId: state.guildWarId || "",
           personalDungeonCd: state.personalDungeonCd || {},
           keyCounts,
@@ -3459,8 +3479,8 @@ export async function syncSelf(force = false, fastFire = false) {
           missions: state.missions || null,
           ownedMedals: Array.isArray(state.ownedMedals) ? state.ownedMedals : [],
           equippedMedal: state.equippedMedal || "",
-          guildId: state.guildId || "", guildName: state.guildName || "",
-          guildIcon: state.guildIcon || "", guildRole: state.guildRole || "",
+          guildId: safeGuildId, guildName: safeGuildId ? (state.guildName || "") : "",
+          guildIcon: safeGuildId ? (state.guildIcon || "") : "", guildRole: safeGuildRole,
           guildHearts: Math.max(0, Math.floor(Number(state.guildHearts || 0))),
           guildMissionProgress: cleanGuildMissions,
           guildWarId: state.guildWarId || "",
@@ -3497,10 +3517,11 @@ export async function syncSelf(force = false, fastFire = false) {
     await fb.setDoc(fb.doc(db, "players", state.uid), finalPayload, { merge: true });
     lastSyncedSig = state.inGame ? syncSig : "";
     lastKeepaliveMs = now;
+    syncPermDeniedUntilMs = 0;
     state.lastSyncErr = "";
     return true;
   } catch (err) {
-    state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 64);
+    handleSyncWriteError(err, now);
     try { console.warn("[syncSelf] write failed:", err?.code, err?.message); } catch (_) {}
     return false;
   }
@@ -3596,6 +3617,7 @@ export async function sendPvpFlashEvent(targetUid, lat, lng) {
 
 export function detachPlayersListener() {
   if (unsubPlayers) { try { unsubPlayers(); } catch (_) {} unsubPlayers = null; }
+  syncPermDeniedUntilMs = 0;
 }
 
 export function detachHitEventsListener() {
@@ -3614,9 +3636,12 @@ export function attachPlayersListener() {
   state.geoCell = myCell;
   state.geoNeighborCells = cells;
 
+  const playersCol = fb.collection(db, "players");
   const q = (fb.query && fb.where && cells.length > 0 && cells.length <= 10)
-    ? fb.query(fb.collection(db, "players"), fb.where("geoCell", "in", cells))
-    : fb.collection(db, "players");
+    ? (fb.limit
+      ? fb.query(playersCol, fb.where("geoCell", "in", cells), fb.limit(50))
+      : fb.query(playersCol, fb.where("geoCell", "in", cells)))
+    : (fb.query && fb.limit ? fb.query(playersCol, fb.limit(50)) : playersCol);
 
   unsubPlayers = fb.onSnapshot(q, (snap) => {
     const now = nowMs();
@@ -3667,9 +3692,14 @@ export function attachHitEventsListener(skipTimeFilter = false) {
   if (!db || !fb?.collection || !fb?.query || !fb?.where || !fb?.onSnapshot || !state.uid) return;
   handledHitIds.clear();
   const minTs = Math.max(0, (state.loginTs || nowMs()) - 60000);
+  const hitCol = fb.collection(db, "hit_events");
   const hitQuery = skipTimeFilter
-    ? fb.query(fb.collection(db, "hit_events"), fb.where("toUid", "==", state.uid))
-    : fb.query(fb.collection(db, "hit_events"), fb.where("toUid", "==", state.uid), fb.where("ts", ">=", minTs));
+    ? (fb.limit
+      ? fb.query(hitCol, fb.where("toUid", "==", state.uid), fb.limit(30))
+      : fb.query(hitCol, fb.where("toUid", "==", state.uid)))
+    : (fb.limit
+      ? fb.query(hitCol, fb.where("toUid", "==", state.uid), fb.where("ts", ">=", minTs), fb.limit(50))
+      : fb.query(hitCol, fb.where("toUid", "==", state.uid), fb.where("ts", ">=", minTs)));
   try {
     unsubHitEvents = fb.onSnapshot(hitQuery, (snap) => {
       snap.docChanges().forEach((chg) => {

@@ -1547,7 +1547,7 @@
       }
     });
     async function bootGameModule(attempt = 1) {
-      const url = attempt === 1 ? "./game.js?v=12.0" : `./game.js?v=12.0&r=${Date.now()}`;
+      const url = attempt === 1 ? "./game.js?v=12.5" : `./game.js?v=12.5&r=${Date.now()}`;
       try {
         await import(url);
       } catch (err) {

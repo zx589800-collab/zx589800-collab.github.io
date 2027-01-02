@@ -864,7 +864,12 @@ export function getProjectedTargets(state, cw, ch, zoom, now) {
       const isAa = Boolean(mt.isAaTurret);
       const entH = isAa ? 2.45 : 1.82;
       const entW = isAa ? 1.25 : 0.56;
-      const wallBlocked = isLineOfSightBlockedByBuilding3D(state.lat, state.lng, pcMyEyeAlt, mt.lat, mt.lng, isAa ? 1.85 : 1.25);
+      let wallBlocked = false;
+      try {
+        wallBlocked = isLineOfSightBlockedByBuilding3D(state.lat, state.lng, pcMyEyeAlt, mt.lat, mt.lng, isAa ? 1.85 : 1.25);
+      } catch (_) {
+        wallBlocked = false;
+      }
       const box3d = projectEntityBox3D(state, mt.lat, mt.lng, 0, entH * sizeBoost, entW, viewW, ch, isAa ? 26 : 18, 200, isAa ? 26 : 24, 230, 0, 0);
       if (box3d) {
         if (!box3d.visible) continue;
