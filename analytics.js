@@ -153,18 +153,56 @@ function enqueuePayload(payload) {
   pendingPayloads.push(payload);
 }
 
+const FUNNEL_CREATED_KEY = "ar_funnel_created_at_v11";
+let funnelCreatedAt = 0;
+
+function getOrCreateFunnelCreatedAt() {
+  if (funnelCreatedAt > 0) return funnelCreatedAt;
+  try {
+    const saved = Number(sessionStorage.getItem(FUNNEL_CREATED_KEY) || 0);
+    if (Number.isFinite(saved) && saved > 0) {
+      funnelCreatedAt = saved;
+      return funnelCreatedAt;
+    }
+  } catch (_) {}
+  funnelCreatedAt = Date.now();
+  try { sessionStorage.setItem(FUNNEL_CREATED_KEY, String(funnelCreatedAt)); } catch (_) {}
+  return funnelCreatedAt;
+}
+
+function getCurrentAuthUid() {
+  try { return String(deps.getState?.()?.uid || "").trim(); } catch (_) { return ""; }
+}
+
+function makeFunnelExpireAt(fb) {
+  const ttlMs = 24 * 60 * 60 * 1000;
+  if (typeof fb?.makeExpireAt === "function") return fb.makeExpireAt(ttlMs);
+  if (fb?.Timestamp?.fromMillis) return fb.Timestamp.fromMillis(Date.now() + ttlMs);
+  return null;
+}
+
 async function writeToFirestore(payload) {
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
-  if (!db || !fb?.doc || !fb?.setDoc) {
+  const uid = getCurrentAuthUid();
+  if (!db || !fb?.doc || !fb?.setDoc || !uid) {
     enqueuePayload(payload);
     return false;
   }
+  const merged = {};
+  while (pendingPayloads.length > 0) {
+    Object.assign(merged, pendingPayloads.shift());
+  }
+  Object.assign(merged, payload);
+  merged.ownerUid = uid;
+  merged.createdAt = getOrCreateFunnelCreatedAt();
+  const exp = makeFunnelExpireAt(fb);
+  if (exp) merged.expireAt = exp;
   try {
-    await fb.setDoc(fb.doc(db, "funnel_sessions", getOrCreateFunnelSessionId()), payload, { merge: true });
+    await fb.setDoc(fb.doc(db, "funnel_sessions", getOrCreateFunnelSessionId()), merged, { merge: true });
     return true;
   } catch (_) {
-    enqueuePayload(payload);
+    enqueuePayload(merged);
     return false;
   }
 }
@@ -172,11 +210,16 @@ async function writeToFirestore(payload) {
 export async function flushFunnelQueue() {
   const db = deps.getDb?.();
   const fb = deps.getFb?.();
-  if (!db || !fb?.doc || !fb?.setDoc || pendingPayloads.length === 0) return;
+  const uid = getCurrentAuthUid();
+  if (!db || !fb?.doc || !fb?.setDoc || !uid || pendingPayloads.length === 0) return;
   const merged = {};
   while (pendingPayloads.length > 0) {
     Object.assign(merged, pendingPayloads.shift());
   }
+  merged.ownerUid = uid;
+  merged.createdAt = getOrCreateFunnelCreatedAt();
+  const exp = makeFunnelExpireAt(fb);
+  if (exp) merged.expireAt = exp;
   try {
     await fb.setDoc(fb.doc(db, "funnel_sessions", getOrCreateFunnelSessionId()), merged, { merge: true });
   } catch (_) {
@@ -192,6 +235,7 @@ export function trackFunnelStep(stepKey, extra = null) {
   const now = Date.now();
   const payload = {
     sessionId: getOrCreateFunnelSessionId(),
+    createdAt: getOrCreateFunnelCreatedAt(),
     ver: "12.0",
     os: env.os,
     browser: env.browser,
@@ -200,7 +244,6 @@ export function trackFunnelStep(stepKey, extra = null) {
     [`ts_${stepKey}`]: now,
     updatedAt: now,
   };
-  if (stepKey === "lobby_open") payload.createdAt = now;
   if (extra && typeof extra === "object") Object.assign(payload, extra);
   writeToFirestore(payload);
 }
