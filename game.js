@@ -297,6 +297,176 @@ async function verifyAndBindCodename(isGoogle, uid, codename) {
   }
 }
 
+// ── Firestore 讀寫配額熔斷警鈴、全域 onSnapshot 退訂註冊表與標準 Timestamp TTL 工具 ──
+const activeFirestoreUnsubs = new Map();
+let firestoreSubSeq = 0;
+const fsQuotaState = {
+  bootAt: Date.now(),
+  readCalls: [],     // [tsMs, ...]
+  readDocs: [],      // [{ ts, count }, ...]
+  writeCalls: [],    // [tsMs, ...]
+  lastReadWarnAt: 0,
+  lastWriteWarnAt: 0,
+  totalReads: 0,
+  totalReadDocs: 0,
+  totalWrites: 0,
+};
+
+function pruneQuotaWindow(now) {
+  const cutoff = now - 60000;
+  while (fsQuotaState.readCalls.length && fsQuotaState.readCalls[0] < cutoff) fsQuotaState.readCalls.shift();
+  while (fsQuotaState.readDocs.length && fsQuotaState.readDocs[0].ts < cutoff) fsQuotaState.readDocs.shift();
+  while (fsQuotaState.writeCalls.length && fsQuotaState.writeCalls[0] < cutoff) fsQuotaState.writeCalls.shift();
+}
+
+function getFirestoreQuotaStats() {
+  const now = Date.now();
+  pruneQuotaWindow(now);
+  const docsIn60s = fsQuotaState.readDocs.reduce((acc, item) => acc + item.count, 0);
+  return {
+    readsLast60s: fsQuotaState.readCalls.length,
+    readDocsLast60s: docsIn60s,
+    writesLast60s: fsQuotaState.writeCalls.length,
+    totalReads: fsQuotaState.totalReads,
+    totalReadDocs: fsQuotaState.totalReadDocs,
+    totalWrites: fsQuotaState.totalWrites,
+    activeListeners: activeFirestoreUnsubs.size,
+  };
+}
+
+function recordFirestoreRead(docCount = 1, opName = "read") {
+  const now = Date.now();
+  pruneQuotaWindow(now);
+  const cnt = Math.max(0, Math.round(Number(docCount) || 0));
+  fsQuotaState.readCalls.push(now);
+  fsQuotaState.totalReads += 1;
+  if (cnt > 0) {
+    fsQuotaState.readDocs.push({ ts: now, count: cnt });
+    fsQuotaState.totalReadDocs += cnt;
+  }
+  const docsIn60s = fsQuotaState.readDocs.reduce((acc, item) => acc + item.count, 0);
+  const pastBootGrace = (now - fsQuotaState.bootAt) >= 15000;
+  if (pastBootGrace && (fsQuotaState.readCalls.length > 30 || docsIn60s > 60) && (now - fsQuotaState.lastReadWarnAt) >= 10000) {
+    fsQuotaState.lastReadWarnAt = now;
+    try {
+      console.error(`[Firestore Quota Guard] 高頻讀取警告 (${opName})：60秒內呼叫 ${fsQuotaState.readCalls.length} 次 / 讀取 ${docsIn60s} 檔，目前監聽器 ${activeFirestoreUnsubs.size} 個`);
+      console.trace("[Firestore Quota Guard]");
+    } catch (_) {}
+  }
+}
+
+function recordFirestoreWrite(opName = "write", isCritical = false) {
+  const now = Date.now();
+  pruneQuotaWindow(now);
+  fsQuotaState.writeCalls.push(now);
+  fsQuotaState.totalWrites += 1;
+  const count60s = fsQuotaState.writeCalls.length;
+  if (count60s > 10 && (now - fsQuotaState.lastWriteWarnAt) >= 6000) {
+    fsQuotaState.lastWriteWarnAt = now;
+    try {
+      console.error(`[Firestore Quota Guard] 高頻寫入警告 (${opName})：60秒內已寫入 ${count60s} 次（門檻 10 次）`);
+      console.trace("[Firestore Quota Guard]");
+    } catch (_) {}
+  }
+  if (!isCritical && count60s > 15 && (state.devTestMode || window.__firestoreQuotaBlockNonEssential)) {
+    try {
+      console.warn(`[Firestore Quota Guard] 開發模式熔斷已攔截非必要寫入 (${opName})，60秒累計 ${count60s} 次`);
+    } catch (_) {}
+    return false;
+  }
+  return true;
+}
+
+export function unsubscribeAllFirestoreListeners() {
+  activeFirestoreUnsubs.forEach((unsub) => {
+    try { if (typeof unsub === "function") unsub(); } catch (_) {}
+  });
+  activeFirestoreUnsubs.clear();
+}
+
+function wrapFirestoreWithQuotaGuard(fsMod) {
+  if (!fsMod) return fsMod;
+  const wrapped = { ...fsMod };
+  wrapped.makeExpireAt = (ttlMs) => {
+    const safeMs = Math.max(60000, Number(ttlMs) || 3600000);
+    const targetMs = Date.now() + safeMs;
+    if (fsMod.Timestamp?.fromMillis) return fsMod.Timestamp.fromMillis(targetMs);
+    return new Date(targetMs);
+  };
+  wrapped.unsubscribeAllListeners = unsubscribeAllFirestoreListeners;
+  wrapped.getQuotaStats = getFirestoreQuotaStats;
+
+  if (typeof fsMod.getDoc === "function") {
+    wrapped.getDoc = async (...args) => {
+      const snap = await fsMod.getDoc(...args);
+      recordFirestoreRead(snap?.exists?.() ? 1 : 0, "getDoc");
+      return snap;
+    };
+  }
+  if (typeof fsMod.getDocs === "function") {
+    wrapped.getDocs = async (...args) => {
+      const snap = await fsMod.getDocs(...args);
+      recordFirestoreRead(snap?.size ?? 1, "getDocs");
+      return snap;
+    };
+  }
+  if (typeof fsMod.setDoc === "function") {
+    wrapped.setDoc = async (ref, data, ...rest) => {
+      const path = String(ref?.path || "");
+      const isCrit = path.startsWith("codenames/") || path.startsWith("guilds/") || path.startsWith("exchange_listings/") || path.startsWith("lottery_pool/") || (data && data.online === false);
+      if (!recordFirestoreWrite(`setDoc:${path || "doc"}`, isCrit)) return;
+      return fsMod.setDoc(ref, data, ...rest);
+    };
+  }
+  if (typeof fsMod.updateDoc === "function") {
+    wrapped.updateDoc = async (ref, data, ...rest) => {
+      const path = String(ref?.path || "");
+      const isCrit = path.startsWith("guilds/") || path.startsWith("exchange_listings/");
+      if (!recordFirestoreWrite(`updateDoc:${path || "doc"}`, isCrit)) return;
+      return fsMod.updateDoc(ref, data, ...rest);
+    };
+  }
+  if (typeof fsMod.addDoc === "function") {
+    wrapped.addDoc = async (colRef, data, ...rest) => {
+      const path = String(colRef?.path || "");
+      if (!recordFirestoreWrite(`addDoc:${path || "col"}`, false)) return null;
+      return fsMod.addDoc(colRef, data, ...rest);
+    };
+  }
+  if (typeof fsMod.deleteDoc === "function") {
+    wrapped.deleteDoc = async (ref, ...rest) => {
+      const path = String(ref?.path || "");
+      recordFirestoreWrite(`deleteDoc:${path || "doc"}`, true);
+      return fsMod.deleteDoc(ref, ...rest);
+    };
+  }
+  if (typeof fsMod.onSnapshot === "function") {
+    wrapped.onSnapshot = (target, onNext, onError, ...rest) => {
+      const subId = `sub_${++firestoreSubSeq}`;
+      const wrappedOnNext = (snap) => {
+        try {
+          if (!snap?.metadata?.fromCache) {
+            const changed = typeof snap?.docChanges === "function" ? snap.docChanges().length : (snap?.exists?.() ? 1 : 0);
+            if (changed > 0) recordFirestoreRead(changed, "onSnapshot");
+          }
+        } catch (_) {}
+        return typeof onNext === "function" ? onNext(snap) : undefined;
+      };
+      const rawUnsub = fsMod.onSnapshot(target, wrappedOnNext, onError, ...rest);
+      const managedUnsub = () => {
+        activeFirestoreUnsubs.delete(subId);
+        try { if (typeof rawUnsub === "function") rawUnsub(); } catch (_) {}
+      };
+      activeFirestoreUnsubs.set(subId, managedUnsub);
+      return managedUnsub;
+    };
+  }
+  if (typeof window !== "undefined") {
+    window.__getFirestoreQuotaStats = getFirestoreQuotaStats;
+  }
+  return wrapped;
+}
+
 // ── Firebase 連線、雲端讀寫與多開守衛 ──
 async function initFirebase() {
   const pill = $("server-pill"), pillText = $("server-pill-text"), errBox = $("boot-error-box");
@@ -310,7 +480,8 @@ async function initFirebase() {
     auth = authMod.getAuth(app);
     try { db = fsMod.initializeFirestore(app, { experimentalAutoDetectLongPolling: true }); }
     catch (_) { db = fsMod.getFirestore(app); }
-    fb = { ...authMod, ...fsMod };
+    fb = { ...authMod, ...wrapFirestoreWithQuotaGuard(fsMod) };
+    fsQuotaState.bootAt = Date.now();
     if (pill) { pill.classList.remove("err"); pill.classList.add("ok"); }
     if (pillText) pillText.textContent = "GLOBAL SERVER V12 · CLOUD ONLINE";
     if (errBox && !readDeviceLoginLock()) errBox.classList.add("hidden");
@@ -487,6 +658,17 @@ window.addEventListener("storage", (e) => {
   if (e.key === getLocalSessionStorageKey(state.uid) && e.newValue && e.newValue !== state.sessionId) {
     forceKickDuplicateSession("偵測到同帳號已於其他分頁登入，本分頁已強制登出！");
   }
+});
+
+window.addEventListener("beforeunload", () => {
+  try { detachSessionGuard(); } catch (_) {}
+  try { detachExchangeListeners(); } catch (_) {}
+  try { detachGuildListener(); } catch (_) {}
+  try { detachDungeonSlotListener(); } catch (_) {}
+  try { detachPlayersListener(); } catch (_) {}
+  try { detachHitEventsListener(); } catch (_) {}
+  try { detachBuildingSync(false); } catch (_) {}
+  try { unsubscribeAllFirestoreListeners(); } catch (_) {}
 });
 
 function spawnTestTargets() {
@@ -745,7 +927,7 @@ async function exitDungeon(cleared = false, failedPenalty = false) {
 
   state.raidFoundWeapons = []; state.raidFoundMods = []; state.preRaidLoadoutIds = null; state.preDungeonVitals = null;
   state.dungeonDownOrigin = null;
-  await releaseSiteSlot(db, fb, dg.site, state, cleared, dg.prevCooldownUntil, dg.difficulty, { runId: dg.runId, failedPenalty });
+  await releaseSiteSlot(db, fb, dg.site, state, cleared, dg.prevCooldownUntil, dg.difficulty, { runId: dg.runId, failedPenalty, isHost: Boolean(dg.isHost) });
   if (!isTest && state.hp <= 0) { state.hp = MAX_HP; state.armorHp = Math.max(state.armorHp, 100); }
 
   state.forcedShieldUntil = Math.max(state.forcedShieldUntil || 0, nowMs() + FORCE_PROTECT_MS);
@@ -922,6 +1104,7 @@ async function sendDevReviveEvent(targetUid, targetName = "玩家") {
   try {
     await fb.addDoc(fb.collection(db, "hit_events"), {
       eventType: "revive", fromUid: state.uid, fromName: state.codename, toUid: targetUid, ts: nowMs(),
+      expireAt: fb.makeExpireAt ? fb.makeExpireAt(3600000) : (fb.Timestamp?.fromMillis ? fb.Timestamp.fromMillis(Date.now() + 3600000) : new Date(Date.now() + 3600000)),
     });
     playTone("loot");
     showToast(`已向「${targetName}」發送立即復活指令！`, 2000);
@@ -1057,6 +1240,7 @@ async function enterBattlefieldInner(isGoogle = false) {
   setBuildingsPcMode(isPcSession);
   setPcRenderQuality(null, isPcSession);
   if (isPcSession) applyPcUiPreferences();
+  flushFunnelQueue().catch(() => {});
   trackFunnelStep("battle_enter", { isGoogle: Boolean(isGoogle) });
   $("login-screen")?.classList.remove("active"); $("game-screen")?.classList.add("active");
   // 強制清除登入彈窗殘留焦點與遮罩旗標，確保遊客與 Google 彈窗登入後 WASD 與滑鼠視角立即可控
@@ -1107,7 +1291,7 @@ async function enterBattlefieldInner(isGoogle = false) {
     showToast(`雲端同步失敗 (${state.lastSyncErr})，請確認已部署最新 firestore.rules`, 3600);
   }
   calibrateWorldServerClock();
-  attachSessionGuard(initialSyncOk); attachExchangeListeners(db, fb);
+  attachSessionGuard(initialSyncOk);
   initInteriorSync({
     db,
     fb,
@@ -1330,6 +1514,7 @@ async function logoutToLobby(isKicked = false) {
     safeRun(() => detachPlayersListener());
     safeRun(() => detachHitEventsListener());
     safeRun(() => detachBuildingSync(false));
+    safeRun(() => unsubscribeAllFirestoreListeners());
 
     // 最後一次離線同步與 Firebase Auth 登出均強制 2 秒逾時保護，絕不卡死
     if (!isKicked && state.uid) {
@@ -1480,7 +1665,7 @@ function mainLoop(ts) {
 
   if (state.firing) safeRun(() => fireOneShot());
   if (state.pcCoaxFiring && state.platform === "pc" && state.pcVehicleKind) safeRun(() => firePcVehicleCoaxShot(now));
-  if (now - getLastSyncMs() >= 2600) syncSelf(false);
+  if (!document.hidden && now - getLastSyncMs() >= 4000) syncSelf(false);
   if (now - lastGeoCheckMs >= 10000) {
     lastGeoCheckMs = now;
     updateGeoRegionState(false);
@@ -2609,6 +2794,7 @@ async function boot() {
     isManualUnlockableShield,
     getEffectiveRiotMaxHp,
     hasGuildNotification: () => hasClaimableGuildReward(state),
+    onModalsClosed: () => detachExchangeListeners(),
     onPcModalsClosed: () => requestPcPointerLock(),
   });
 
@@ -2852,7 +3038,7 @@ async function boot() {
   renderTauntSettingsUi();
 
   renderWebViewWarningBanner();
-  initFunnelAnalytics({ getDb: () => db, getFb: () => fb });
+  initFunnelAnalytics({ getDb: () => db, getFb: () => fb, getState: () => state });
   trackFunnelStep("lobby_open");
 
   const roomInviteCode = parseCustomRoomInviteFromUrl();

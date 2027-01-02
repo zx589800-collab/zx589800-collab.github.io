@@ -162,6 +162,8 @@ let handledHitIds = new Set();
 
 let lastSyncMs = 0;
 let lastFastSyncMs = 0;
+let lastSyncedSig = "";
+let lastKeepaliveMs = 0;
 let lastHapticMs = 0;
 let lastPvpFloorCheckMs = 0;
 let lastNestShieldToastMs = 0;
@@ -3196,17 +3198,65 @@ export function stepPvpFloorDesyncCheck(now) {
   state.pvpFloorDesyncCandidate = best;
 }
 
-// ── 玩家即時同步與 PvP 封包收發 ──
+// ── 玩家即時同步與 PvP 封包收發（單人零寫入開火、差異節流、背景暫停與標準 Timestamp TTL） ──
+function hasActiveMultiplayerPeer() {
+  return Boolean(
+    (state.enemies && state.enemies.size > 0)
+    || isCustomRoomActive(state)
+    || isGuildWarActive(state)
+    || state.partyKey
+  );
+}
+
+function makeHitExpireAt(fb) {
+  const ttlMs = 60 * 60 * 1000;
+  if (typeof fb?.makeExpireAt === "function") return fb.makeExpireAt(ttlMs);
+  if (fb?.Timestamp?.fromMillis) return fb.Timestamp.fromMillis(Date.now() + ttlMs);
+  return new Date(Date.now() + ttlMs);
+}
+
+function buildSyncStateSig(effectiveFloor, weaponModel, npcSafe, inExtraction, inRandomZombie, inIndoorCqb) {
+  const latQ = Number.isFinite(state.lat) ? state.lat.toFixed(5) : "0";
+  const lngQ = Number.isFinite(state.lng) ? state.lng.toFixed(5) : "0";
+  const altQ = Number(clamp(Number(state.altitudeM || 0), -12, 80).toFixed(1));
+  const bagLen = Array.isArray(state.lootBag) ? state.lootBag.length : 0;
+  const stashLen = Array.isArray(state.stash) ? state.stash.length : 0;
+  const invKeys = state.inv ? `${state.inv.medkit || 0},${state.inv.armorPlate || 0},${state.inv.gasFilter || 0},${state.inv.reviveSyringe || 0},${state.inv.dungeonKey || 0},${state.inv.hellKey || 0}` : "";
+  const ammoKeys = state.ammoReserve ? `${state.ammoReserve["9mm"] || 0},${state.ammoReserve["556"] || 0},${state.ammoReserve["762"] || 0},${state.ammoReserve["12g"] || 0},${state.ammoReserve["308"] || 0},${state.ammoReserve["40mm"] || 0},${state.ammoReserve.autocannon || 0}` : "";
+  return [
+    state.inGame ? 1 : 0, latQ, lngQ, altQ, effectiveFloor,
+    Math.round(state.hp), Math.round(state.armorHp), Math.round(state.helmetHp),
+    state.riotActive ? 1 : 0, Math.round(state.riotHp),
+    state.gasMaskOn ? 1 : 0, Math.round(state.gasFilterPct ?? 100),
+    weaponModel, Math.floor(state.coins || 0), Math.floor(state.stashCoins || 0),
+    Math.floor(state.points || 0), state.kills || 0, state.deaths || 0,
+    (state.shieldOn || state.vehicleShieldOn || npcSafe) ? 1 : 0,
+    state.pcVehicleKind || "", state.stance || "", Math.round(state.lean || 0),
+    state.customRoomId || "", state.guildId || "", state.guildWarId || "",
+    state.partyCode || "", state.deadUntil || 0, state.moveState || "",
+    inExtraction ? 1 : 0, inRandomZombie ? 1 : 0, inIndoorCqb ? 1 : 0,
+    bagLen, stashLen, invKeys, ammoKeys,
+    (state.ownedWeapons || []).length, (state.ownedMods || []).length,
+    (state.ownedPcVehicles || []).length, state.rockets || 0,
+  ].join("|");
+}
+
 export async function syncSelf(force = false, fastFire = false) {
   const db = deps.getDb();
   const fb = deps.getFb();
-  if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return;
+  if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return false;
   const now = nowMs();
   const customRoomId = String(state.customRoomId || "");
   const customRoomTeam = String(state.customRoomTeam || "");
+  const isTabHidden = typeof document !== "undefined" && Boolean(document.hidden);
 
   if (fastFire && !force) {
-    if (now - lastFastSyncMs < 260) { state.syncSkipped += 1; return; }
+    // 單人模式（附近無其他真人玩家、非自訂房／工會戰／組隊）或網頁背景時，開火／換彈 100% 本地結算、0 寫入！
+    if (isTabHidden || !hasActiveMultiplayerPeer()) {
+      state.syncSkipped += 1;
+      return false;
+    }
+    if (now - lastFastSyncMs < 500) { state.syncSkipped += 1; return false; }
     lastFastSyncMs = now;
     const inIndoorCqb = state.aiMode === "indoor";
     const effectiveFloor = inIndoorCqb ? Math.round(Number(state.floor || 1)) : 1;
@@ -3247,26 +3297,52 @@ export async function syncSelf(force = false, fastFire = false) {
         fireAuto: Boolean(state.lastFireAuto),
         lastSeenMs: now,
       }, { merge: true });
+      lastKeepaliveMs = now;
       state.lastSyncErr = "";
+      return true;
     } catch (err) {
       state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 40);
+      return false;
     }
-    return;
   }
 
   verifyAntiTamperIntegrity();
-  if (!force && now - lastSyncMs < 2400) { state.syncSkipped += 1; return; }
-  lastSyncMs = now;
-  lastFastSyncMs = now;
-  ensureApparelState(state);
+  if (!force) {
+    if (isTabHidden) { state.syncSkipped += 1; return false; }
+    if (now - lastSyncMs < 4000) { state.syncSkipped += 1; return false; }
+  }
+
   const npcSafe = isNpcSafeModeActive();
   const inExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
-  const extractionSiteId = inExtraction ? String(state.dungeon?.site?.id || "") : "";
   const inRandomZombie = isSelfInRandomZombie();
   const inIndoorCqb = state.aiMode === "indoor";
   const effectiveFloor = inIndoorCqb ? Math.round(Number(state.floor || 1)) : 1;
   const curW = getCurrentWeapon();
   const weaponModel = state.riotActive ? (getSlotWeapon(2)?.modelId || "pistol") : (curW?.modelId || "rifle");
+  const syncSig = buildSyncStateSig(effectiveFloor, weaponModel, npcSafe, inExtraction, inRandomZombie, inIndoorCqb);
+
+  if (!force && lastSyncedSig && syncSig === lastSyncedSig) {
+    lastSyncMs = now;
+    // 角色靜止且血量／裝備／座標無任何變化：單人直接跳過寫入；多人狀態每 90 秒送 1 次極輕量保活心跳（安全低於 180 秒離線門檻）
+    if (!hasActiveMultiplayerPeer() || (now - lastKeepaliveMs) < 90000) {
+      state.syncSkipped += 1;
+      return false;
+    }
+    lastKeepaliveMs = now;
+    try {
+      await fb.setDoc(fb.doc(db, "players", state.uid), { online: Boolean(state.inGame), lastSeenMs: now }, { merge: true });
+      state.lastSyncErr = "";
+      return true;
+    } catch (err) {
+      state.lastSyncErr = String(err?.code || err?.message || "sync_failed").slice(0, 40);
+      return false;
+    }
+  }
+
+  lastSyncMs = now;
+  lastFastSyncMs = now;
+  ensureApparelState(state);
+  const extractionSiteId = inExtraction ? String(state.dungeon?.site?.id || "") : "";
   const groundElevVal = Number.isFinite(state.groundElev) ? Number(state.groundElev) : null;
   const fireToLat = Number.isFinite(state.lastFireToLat) ? state.lastFireToLat : null;
   const fireToLng = Number.isFinite(state.lastFireToLng) ? state.lastFireToLng : null;
@@ -3419,6 +3495,8 @@ export async function syncSelf(force = false, fastFire = false) {
       finalPayload.guestExpireAt = null;
     }
     await fb.setDoc(fb.doc(db, "players", state.uid), finalPayload, { merge: true });
+    lastSyncedSig = state.inGame ? syncSig : "";
+    lastKeepaliveMs = now;
     state.lastSyncErr = "";
     return true;
   } catch (err) {
@@ -3431,7 +3509,8 @@ export async function syncSelf(force = false, fastFire = false) {
 export async function sendPvpHitEvent(targetUid, dmg, isHeadshot, hitZone = "torso", extra = {}) {
   const db = deps.getDb();
   const fb = deps.getFb();
-  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || targetUid === state.uid || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  if (!state.enemies?.has?.(targetUid) && !isCustomRoomActive(state)) return;
   const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
   try {
@@ -3448,6 +3527,7 @@ export async function sendPvpHitEvent(targetUid, dmg, isHeadshot, hitZone = "tor
       visualFloorSync: Boolean(extra.visualFloorSync),
       fromCustomRoomId: String(state.customRoomId || ""),
       fromInExtraction, fromExtractionSiteId, fromInRandomZombie: false, fromInIndoorCqb: state.aiMode === "indoor", ts: nowMs(),
+      expireAt: makeHitExpireAt(fb),
     });
   } catch (_) {}
 }
@@ -3465,6 +3545,7 @@ export async function sendPvpKillCreditEvent(killerUid) {
       pts: 3,
       coins: 30,
       ts: nowMs(),
+      expireAt: makeHitExpireAt(fb),
     });
   } catch (_) {}
 }
@@ -3472,7 +3553,8 @@ export async function sendPvpKillCreditEvent(killerUid) {
 export async function sendPvpGrenadeVisualEvent(targetUid, g) {
   const db = deps.getDb();
   const fb = deps.getFb();
-  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || !g || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || targetUid === state.uid || !g || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  if (!state.enemies?.has?.(targetUid) && !isCustomRoomActive(state)) return;
   const now = nowMs();
   const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
@@ -3489,6 +3571,7 @@ export async function sendPvpGrenadeVisualEvent(targetUid, g) {
       flightRemainMs, detonateRemainMs,
       startMs: g.startMs, landedAt: g.landedAt, detonateAt: g.detonateAt,
       fromInExtraction, fromExtractionSiteId, fromInRandomZombie: false, fromInIndoorCqb: state.aiMode === "indoor", ts: now,
+      expireAt: makeHitExpireAt(fb),
     });
   } catch (_) {}
 }
@@ -3496,7 +3579,8 @@ export async function sendPvpGrenadeVisualEvent(targetUid, g) {
 export async function sendPvpFlashEvent(targetUid, lat, lng) {
   const db = deps.getDb();
   const fb = deps.getFb();
-  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  if (!db || !fb?.addDoc || !fb?.collection || !targetUid || targetUid === state.uid || (!isCustomRoomActive(state) && isSelfInRandomZombie())) return;
+  if (!state.enemies?.has?.(targetUid) && !isCustomRoomActive(state)) return;
   const fromInExtraction = Boolean(state.inDungeon && state.dungeon?.modeId === "extraction");
   const fromExtractionSiteId = fromInExtraction ? String(state.dungeon?.site?.id || "") : "";
   try {
@@ -3505,6 +3589,7 @@ export async function sendPvpFlashEvent(targetUid, lat, lng) {
       lat, lng, fromFloor: getSelfFloor(),
       fromCustomRoomId: String(state.customRoomId || ""),
       fromInExtraction, fromExtractionSiteId, fromInRandomZombie: false, fromInIndoorCqb: state.aiMode === "indoor", ts: nowMs(),
+      expireAt: makeHitExpireAt(fb),
     });
   } catch (_) {}
 }
@@ -3575,14 +3660,18 @@ export function attachPlayersListener() {
   }, () => {});
 }
 
-export function attachHitEventsListener() {
+export function attachHitEventsListener(skipTimeFilter = false) {
   detachHitEventsListener();
   const db = deps.getDb();
   const fb = deps.getFb();
   if (!db || !fb?.collection || !fb?.query || !fb?.where || !fb?.onSnapshot || !state.uid) return;
   handledHitIds.clear();
+  const minTs = Math.max(0, (state.loginTs || nowMs()) - 60000);
+  const hitQuery = skipTimeFilter
+    ? fb.query(fb.collection(db, "hit_events"), fb.where("toUid", "==", state.uid))
+    : fb.query(fb.collection(db, "hit_events"), fb.where("toUid", "==", state.uid), fb.where("ts", ">=", minTs));
   try {
-    unsubHitEvents = fb.onSnapshot(fb.query(fb.collection(db, "hit_events"), fb.where("toUid", "==", state.uid)), (snap) => {
+    unsubHitEvents = fb.onSnapshot(hitQuery, (snap) => {
       snap.docChanges().forEach((chg) => {
         if (chg.type !== "added" || handledHitIds.has(chg.doc.id)) return;
         handledHitIds.add(chg.doc.id);
@@ -3729,6 +3818,11 @@ export function attachHitEventsListener() {
           weaponName: ev.weaponName || "",
         });
       });
-    }, () => {});
+    }, (err) => {
+      if (!skipTimeFilter && (err?.code === "failed-precondition" || String(err?.message || "").includes("index"))) {
+        console.warn("[hit_events] 尚未建立 (toUid, ts) 複合索引，暫退回無時間濾網查詢", err?.message || err);
+        attachHitEventsListener(true);
+      }
+    });
   } catch (_) {}
 }
