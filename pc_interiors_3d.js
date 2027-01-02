@@ -1278,7 +1278,7 @@ async function flushBuildingStateToCloud(buildingId, state, force = false) {
   const rec = readLocalBuildingState(id);
   if (!rec || !rec.dirty) return false;
   const now = Date.now();
-  rec.expiresAt = now + BUILDING_STATE_TTL_MS;
+  rec.expiresAt = Math.max(Number(rec.expiresAt || 0), now + BUILDING_STATE_TTL_MS);
   rec.updatedAt = now;
   rec.dirty = false;
   persistLocalBuildingState(id, rec);
@@ -1292,6 +1292,10 @@ async function flushBuildingStateToCloud(buildingId, state, force = false) {
     expiresAt: rec.expiresAt,
     updatedAt: rec.updatedAt,
   };
+  const expireAt = typeof syncDeps.fb?.makeExpireAt === "function"
+    ? syncDeps.fb.makeExpireAt(600000)
+    : (syncDeps.fb?.Timestamp?.fromMillis ? syncDeps.fb.Timestamp.fromMillis(Date.now() + 600000) : null);
+  if (expireAt) payload.expireAt = expireAt;
   try {
     const ref = syncDeps.fb.doc(syncDeps.db, "buildings", id);
     await syncDeps.fb.setDoc(ref, payload, { merge: true });
