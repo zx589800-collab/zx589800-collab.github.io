@@ -1767,7 +1767,7 @@ export function updateHudDom() {
         const isCiv = isPcCivilianVehicle(state.pcVehicleKind);
         const roleNow = curSeatMeta?.role || "";
         $("pc-veh-hint").textContent = useHandW
-          ? `[1~3/滾輪]切槍 · [R]換彈 · [右鍵]瞄準 · [F1~F6]換位 · [F]下車`
+          ? `[Tab/滾輪]切槍 · [R]換彈 · [右鍵]瞄準 · [1~6]換位 · [F]下車`
           : (roleNow === "driver" && !isHeli && state.pcVehicleKind !== "ugv"
             ? (isCiv
               ? `[WASD]控制行駛 · [Space煞車] · [C]${camTag} · [2~4]換乘員位 · [F]下車`
@@ -1967,8 +1967,9 @@ export function updateHudDom() {
         }
       }
       if (kRow) {
+        const isCivSeat = Boolean(inPcHandSeat && isPcCivilianVehicle(state.pcVehicleKind));
         kRow.innerHTML = inPcHandSeat
-          ? "左鍵射擊(≤40km/h) · 右鍵瞄準 · R隨時換彈<br />1~3/Tab/滾輪切槍 · F1~F4換位 · F下車"
+          ? `${isCivSeat ? "左鍵射擊(≤40km/h)" : "左鍵射擊"} · 右鍵瞄準 · R隨時換彈<br />Tab/滾輪切槍 · 1~6換位 · F下車`
           : "Q/E側身 · C投擲 · V補給 · H載具 · Alt舉盾<br />Tab/滾輪切槍 · ~地圖 · B背包 · F互動";
       }
     }

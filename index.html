@@ -1126,9 +1126,9 @@
                 <div><kbd>Space / Ctrl</kbd> 直升機爬升／下降；2 號機槍縮艙</div>
                 <div><kbd>滑鼠左鍵</kbd> 載具主武器射擊</div>
                 <div><kbd>滑鼠右鍵</kbd> 同軸機槍獨立射擊（可齊射）</div>
-                <div><kbd>Tab / 滾輪</kbd> 切換載具主武器</div>
+                <div><kbd>Tab / 滾輪</kbd> 切換載具主武／乘員隨身槍</div>
                 <div><kbd>Z</kbd> 載具光學瞄準鏡縮放</div>
-                <div><kbd>1 ~ 6</kbd> 切換載具座位（讀條）</div>
+                <div><kbd>1 ~ 6</kbd> 切換載具座位（全座位含射擊位）</div>
                 <div><kbd>Alt</kbd> 按住車內自由環顧（鎖砲塔）</div>
                 <div><kbd>C</kbd> 座艙／第三人稱視角切換</div>
                 <div><kbd>V / R / F</kbd> 車內補給／裝填／下車</div>
@@ -1547,7 +1547,7 @@
       }
     });
     async function bootGameModule(attempt = 1) {
-      const url = attempt === 1 ? "./game.js?v=12.5" : `./game.js?v=12.5&r=${Date.now()}`;
+      const url = attempt === 1 ? "./game.js?v=12.6" : `./game.js?v=12.6&r=${Date.now()}`;
       try {
         await import(url);
       } catch (err) {

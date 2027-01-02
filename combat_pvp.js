@@ -3259,7 +3259,8 @@ export async function syncSelf(force = false, fastFire = false) {
   if (!db || !fb?.doc || !fb?.setDoc || !state.uid) return false;
   const now = nowMs();
   if (!force && syncPermDeniedUntilMs > now) {
-    state.syncSkipped += 1;
+    // 權限拒絕退避期間必須推進 lastSyncMs，避免 mainLoop 每幀(60fps)重複呼叫導致 syncSkipped 數字暴衝
+    lastSyncMs = now;
     return false;
   }
   const customRoomId = String(state.customRoomId || "");
@@ -3290,10 +3291,10 @@ export async function syncSelf(force = false, fastFire = false) {
         pcPassengerDriverUid: String(state.pcPassengerDriverUid || "").slice(0, 48),
         pcPassengerSeat: Math.round(Number(state.pcPassengerSeat || 0)),
         floor: effectiveFloor,
-        hp: Math.round(state.hp),
+        hp: Math.round(clamp(Number(state.hp || 0), 0, 100)),
         armorHp: Math.round(state.armorHp),
         riotActive: Boolean(state.riotActive),
-        riotHp: Math.round(state.riotHp),
+        riotHp: Math.round(clamp(Number(state.riotHp || 0), 0, 450)),
         gasMaskOn: Boolean(state.gasMaskOn),
         gasFilterPct: Math.round(clamp(Number(state.gasFilterPct ?? 100), 0, 100)),
         onStairwell: Boolean(state.onStairwell),
@@ -3325,7 +3326,7 @@ export async function syncSelf(force = false, fastFire = false) {
 
   verifyAntiTamperIntegrity();
   if (!force) {
-    if (isTabHidden) { state.syncSkipped += 1; return false; }
+    if (isTabHidden) { lastSyncMs = now; return false; }
     if (now - lastSyncMs < 4000) { state.syncSkipped += 1; return false; }
   }
 
@@ -3384,7 +3385,31 @@ export async function syncSelf(force = false, fastFire = false) {
   const pcVehicleKindVal = String(state.pcVehicleKind || "").slice(0, 16);
   const ownedPcVehiclesVal = Array.isArray(state.ownedPcVehicles) ? state.ownedPcVehicles.slice(0, 12) : [];
   const safeGuildId = String(state.guildId || "").slice(0, 40);
-  const safeGuildRole = safeGuildId ? String(state.guildRole || "") : "";
+  const rawGuildRole = safeGuildId ? String(state.guildRole || "").slice(0, 24) : "";
+  const safeGuildRole = (!safeGuildId)
+    ? ""
+    : (["", "leader", "officer", "member"].includes(rawGuildRole) ? rawGuildRole : rawGuildRole);
+  const safeHp = Math.round(clamp(Number(state.hp || 0), 0, 100));
+  const safeRiotHp = Math.round(clamp(Number(state.riotHp || 0), 0, 450));
+  const safeCodename = String(state.codename || "").slice(0, 40);
+  const safeBoundCodename = String(state.boundCodename || "").slice(0, 40);
+  const safeGuildName = safeGuildId ? String(state.guildName || "").slice(0, 40) : "";
+  const safeGuildIcon = safeGuildId ? String(state.guildIcon || "").slice(0, 40) : "";
+  const safeEquippedSkin = String(state.equippedSkin || "").slice(0, 64);
+  const safeEquippedMedal = String(state.equippedMedal || "").slice(0, 64);
+  const safeAppearance = (state.appearance && typeof state.appearance === "object")
+    ? {
+        gender: Number(state.appearance.gender || 0),
+        skin: Number(state.appearance.skin || 0),
+        hair: Number(state.appearance.hair || 0),
+        hairColor: Number(state.appearance.hairColor || 0),
+        expression: Number(state.appearance.expression || 0),
+        shirt: Number(state.appearance.shirt || 0),
+        pants: Number(state.appearance.pants || 0),
+        shoes: Number(state.appearance.shoes || 0),
+      }
+    : null;
+  let finalPayload = null;
 
   try {
     const cleanGuildMissions = (state.guildMissionProgress && typeof state.guildMissionProgress === "object")
@@ -3404,8 +3429,8 @@ export async function syncSelf(force = false, fastFire = false) {
 
     const rawPayload = state.devTestMode
       ? {
-          uid: state.uid, sessionId: state.sessionId, codename: state.codename,
-          isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
+          uid: state.uid, sessionId: state.sessionId, codename: safeCodename,
+          isGoogle: Boolean(state.isGoogle), boundCodename: safeBoundCodename,
           online: state.inGame, spectating,
           platform: platformVal, altitudeM: altitudeMVal, pcVehicleKind: pcVehicleKindVal,
           stance: stanceVal, pcPassengerDriverUid: pcPassengerDriverUidVal, pcPassengerSeat: pcPassengerSeatVal,
@@ -3415,9 +3440,9 @@ export async function syncSelf(force = false, fastFire = false) {
           moveState: state.moveState, speedKmh: Math.round(state.speedKmh),
           isCrouching: Boolean(state.isCrouching), isJumping: Boolean(state.isJumping),
           jumpOffsetM: Number(Math.max(0, Number(state.jumpOffsetM || 0)).toFixed(2)),
-          hp: Math.round(state.hp), armorHp: Math.round(state.armorHp),
+          hp: safeHp, armorHp: Math.round(state.armorHp),
           helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), bagTier: state.bagTier,
-          riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
+          riotActive: state.riotActive, riotHp: safeRiotHp,
           gasMaskOn: Boolean(state.gasMaskOn),
           gasFilterPct: Math.round(clamp(Number(state.gasFilterPct ?? 100), 0, 100)),
           onStairwell: Boolean(state.onStairwell),
@@ -3430,18 +3455,18 @@ export async function syncSelf(force = false, fastFire = false) {
           shieldOn: Boolean(state.shieldOn || state.vehicleShieldOn || npcSafe), npcSafe, inExtraction, extractionSiteId, inRandomZombie, inIndoorCqb,
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking),
           clothingSig: state.clothingSig || null, killTaunt: state.killTaunt || null,
-          appearance: state.appearance, equippedSkin: state.equippedSkin || "",
-          equippedMedal: state.equippedMedal || "",
-          guildId: safeGuildId, guildName: safeGuildId ? (state.guildName || "") : "",
-          guildIcon: safeGuildId ? (state.guildIcon || "") : "", guildRole: safeGuildRole,
+          appearance: safeAppearance, equippedSkin: safeEquippedSkin,
+          equippedMedal: safeEquippedMedal,
+          guildId: safeGuildId, guildName: safeGuildName,
+          guildIcon: safeGuildIcon, guildRole: safeGuildRole,
           guildWarId: state.guildWarId || "",
           personalDungeonCd: state.personalDungeonCd || {},
           keyCounts,
           lastSeenMs: now,
         }
       : {
-          uid: state.uid, sessionId: state.sessionId, codename: state.codename,
-          isGoogle: Boolean(state.isGoogle), boundCodename: state.boundCodename || "",
+          uid: state.uid, sessionId: state.sessionId, codename: safeCodename,
+          isGoogle: Boolean(state.isGoogle), boundCodename: safeBoundCodename,
           online: state.inGame, spectating,
           platform: platformVal, altitudeM: altitudeMVal, pcVehicleKind: pcVehicleKindVal,
           stance: stanceVal, pcPassengerDriverUid: pcPassengerDriverUidVal, pcPassengerSeat: pcPassengerSeatVal,
@@ -3455,16 +3480,18 @@ export async function syncSelf(force = false, fastFire = false) {
           floor: effectiveFloor, moveState: state.moveState, speedKmh: Math.round(state.speedKmh),
           isCrouching: Boolean(state.isCrouching), isJumping: Boolean(state.isJumping),
           jumpOffsetM: Number(Math.max(0, Number(state.jumpOffsetM || 0)).toFixed(2)),
-          hp: Math.round(state.hp), armorHp: Math.round(state.armorHp), maxArmorHp: Math.round(state.maxArmorHp || MAX_ARMOR_HP),
+          hp: safeHp, armorHp: Math.round(state.armorHp), maxArmorHp: Math.round(state.maxArmorHp || MAX_ARMOR_HP),
           helmetTier: state.helmetTier, helmetHp: Math.round(state.helmetHp), helmetMaxHp: Math.round(state.helmetMaxHp),
           hasRiotShield: Boolean(state.hasRiotShield),
-          kills: state.kills, deaths: state.deaths, points: Math.max(0, Math.floor(state.points)),
-          mobilePoints: Math.max(0, Math.floor(Number(state.mobilePoints || 0))),
-          mobileKills: Math.max(0, Math.floor(Number(state.mobileKills || 0))),
-          pcPoints: Math.max(0, Math.floor(Number(state.pcPoints || 0))),
-          pcKills: Math.max(0, Math.floor(Number(state.pcKills || 0))),
-          coins: Math.max(0, Math.floor(state.coins)),
-          stashCoins: Math.max(0, Math.floor(state.stashCoins || 0)),
+          kills: Math.max(0, Math.ceil(Number(state.kills || 0))),
+          deaths: Math.max(0, Math.ceil(Number(state.deaths || 0))),
+          points: Math.max(0, Math.floor(Number(state.points || 0))),
+          mobilePoints: Math.max(0, Math.ceil(Number(state.mobilePoints || 0))),
+          mobileKills: Math.max(0, Math.ceil(Number(state.mobileKills || 0))),
+          pcPoints: Math.max(0, Math.ceil(Number(state.pcPoints || 0))),
+          pcKills: Math.max(0, Math.ceil(Number(state.pcKills || 0))),
+          coins: Math.max(0, Math.floor(Number(state.coins || 0))),
+          stashCoins: Math.max(0, Math.floor(Number(state.stashCoins || 0))),
           starterClaimed: state.starterClaimed, starterMigratedV92: true, rockets: state.rockets, revives: 0,
           lotteryTicketMonth: state.lotteryTicketMonth || "", inv: state.inv, keyCounts,
           quickThrowables: state.quickThrowables, quickSupplies: ensureQuickSupplies(state),
@@ -3473,14 +3500,14 @@ export async function syncSelf(force = false, fastFire = false) {
           onStairwell: Boolean(state.onStairwell),
           daily: state.daily || null, bagTier: state.bagTier, maxBagWeight: state.maxBagWeight,
           lootBag: state.lootBag.slice(0, 60), stash: state.stash.slice(0, STASH_MAX_SLOTS),
-          appearance: state.appearance, ownedApparel: state.ownedApparel, equippedApparel: state.equippedApparel,
+          appearance: safeAppearance, ownedApparel: state.ownedApparel, equippedApparel: state.equippedApparel,
           ownedSkins: Array.isArray(state.ownedSkins) ? state.ownedSkins : [],
-          equippedSkin: state.equippedSkin || "",
+          equippedSkin: safeEquippedSkin,
           missions: state.missions || null,
           ownedMedals: Array.isArray(state.ownedMedals) ? state.ownedMedals : [],
-          equippedMedal: state.equippedMedal || "",
-          guildId: safeGuildId, guildName: safeGuildId ? (state.guildName || "") : "",
-          guildIcon: safeGuildId ? (state.guildIcon || "") : "", guildRole: safeGuildRole,
+          equippedMedal: safeEquippedMedal,
+          guildId: safeGuildId, guildName: safeGuildName,
+          guildIcon: safeGuildIcon, guildRole: safeGuildRole,
           guildHearts: Math.max(0, Math.floor(Number(state.guildHearts || 0))),
           guildMissionProgress: cleanGuildMissions,
           guildWarId: state.guildWarId || "",
@@ -3498,13 +3525,13 @@ export async function syncSelf(force = false, fastFire = false) {
           fireWeaponId: String(state.lastFireWeaponId || ""),
           fireAuto: Boolean(state.lastFireAuto),
           shieldOn: Boolean(state.shieldOn || state.vehicleShieldOn || npcSafe), npcSafe, inExtraction, extractionSiteId, inRandomZombie, inIndoorCqb,
-          riotActive: state.riotActive, riotHp: Math.round(state.riotHp),
+          riotActive: state.riotActive, riotHp: safeRiotHp,
           inCover: Boolean(state.inCover), peeking: Boolean(state.peeking), deadUntil: state.deadUntil,
           partyCode: state.partyCode, partyKey: state.partyKey, partyJoinedAt: state.partyJoinedAt,
           partyLeaderUid: state.partyLeaderUid, partyLeaderUpdatedAt: state.partyLeaderUpdatedAt,
           integritySig: makeIntegritySig(), lastSeenMs: now,
         };
-    const finalPayload = sanitizeForFirestore(rawPayload);
+    finalPayload = sanitizeForFirestore(rawPayload);
     if (!state.isGoogle) {
       // 使用 29 天 TTL（安全低於規則 31 天上限，避免未校時手機時鐘略快導致被拒）
       const safeGuestTtlMs = 29 * 24 * 60 * 60 * 1000;
@@ -3522,7 +3549,37 @@ export async function syncSelf(force = false, fastFire = false) {
     return true;
   } catch (err) {
     handleSyncWriteError(err, now);
-    try { console.warn("[syncSelf] write failed:", err?.code, err?.message); } catch (_) {}
+    try {
+      console.warn("[syncSelf] write failed:", err?.code, err?.message);
+      if (String(err?.code || "") === "permission-denied" && finalPayload) {
+        console.warn("[syncSelf] rule-check diff:", {
+          cloud: state._cloudRuleSnap || null,
+          next: {
+            keys: Object.keys(finalPayload).length,
+            isGoogle: finalPayload.isGoogle,
+            guestExpireAt: finalPayload.guestExpireAt,
+            hp: finalPayload.hp,
+            riotHp: finalPayload.riotHp,
+            altitudeM: finalPayload.altitudeM,
+            platform: finalPayload.platform,
+            coins: finalPayload.coins,
+            stashCoins: finalPayload.stashCoins,
+            points: finalPayload.points,
+            kills: finalPayload.kills,
+            deaths: finalPayload.deaths,
+            mobilePoints: finalPayload.mobilePoints,
+            mobileKills: finalPayload.mobileKills,
+            pcPoints: finalPayload.pcPoints,
+            pcKills: finalPayload.pcKills,
+            guildId: finalPayload.guildId,
+            guildRole: finalPayload.guildRole,
+            guildHearts: finalPayload.guildHearts,
+            stashLen: Array.isArray(finalPayload.stash) ? finalPayload.stash.length : null,
+            lootBagLen: Array.isArray(finalPayload.lootBag) ? finalPayload.lootBag.length : null,
+          },
+        });
+      }
+    } catch (_) {}
     return false;
   }
 }

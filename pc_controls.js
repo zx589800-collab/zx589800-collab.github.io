@@ -1713,12 +1713,8 @@ export function initPcControls(injectedDeps) {
       const num = Number(code.slice(5));
       if (st.pcVehicleKind) {
         ev.preventDefault();
-        // 汽機車等乘員手持個人武器位：1/2/3 直接切換個人武器（按 Shift+1~6 或 F1~F6 隨時換位）
-        if (isPcSeatUsingHandWeapon(st) && !ev.shiftKey && num <= 3) {
-          deps.selectWeaponSlot?.(num - 1);
-        } else {
-          requestPcVehicleSeat(st, num, deps.now ? deps.now() : Date.now());
-        }
+        // 全載具（含直升機側門／裝甲車射擊孔／汽機車乘員位）按 1~6 一律切換座位，避免在空中卡死切不回 1 號駕駛座；隨身武器改由 Tab 或滑鼠滾輪切換
+        requestPcVehicleSeat(st, num, deps.now ? deps.now() : Date.now());
       } else if (num <= 3) {
         deps.selectWeaponSlot?.(num - 1);
       }

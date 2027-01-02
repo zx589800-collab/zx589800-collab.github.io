@@ -505,14 +505,36 @@ async function loadCloudProfile(uid) {
     const snap = await fb.getDoc(fb.doc(db, "players", uid));
     if (!snap.exists()) return { cloudClaimed: false };
     const d = snap.data() || {};
+    state._cloudRuleSnap = {
+      keys: Object.keys(d).length,
+      isGoogle: d.isGoogle ?? null,
+      hasGuestExpireAt: d.guestExpireAt != null,
+      coins: d.coins ?? null,
+      stashCoins: d.stashCoins ?? null,
+      points: d.points ?? null,
+      bonds: d.bonds ?? null,
+      kills: d.kills ?? null,
+      deaths: d.deaths ?? null,
+      mobilePoints: d.mobilePoints ?? null,
+      mobileKills: d.mobileKills ?? null,
+      pcPoints: d.pcPoints ?? null,
+      pcKills: d.pcKills ?? null,
+      guildId: d.guildId ?? null,
+      guildRole: d.guildRole ?? null,
+      guildHearts: d.guildHearts ?? null,
+      pcVehiclesKind: d.pcVehicles == null ? null : (Array.isArray(d.pcVehicles) ? `list(${d.pcVehicles.length})` : typeof d.pcVehicles),
+      stashLen: Array.isArray(d.stash) ? d.stash.length : typeof d.stash,
+      lootBagLen: Array.isArray(d.lootBag) ? d.lootBag.length : typeof d.lootBag,
+    };
     state.boundCodename = String(d.boundCodename || "");
-    state.kills = Number(d.kills || 0); state.deaths = Number(d.deaths || 0);
-    state.points = Number(d.points || 0); state.coins = Number(d.coins || 0);
+    state.kills = Math.max(0, Math.ceil(Number(d.kills || 0)));
+    state.deaths = Math.max(0, Math.ceil(Number(d.deaths || 0)));
+    state.points = Math.max(0, Number(d.points || 0)); state.coins = Math.max(0, Number(d.coins || 0));
     const hasSplitRank = (d.mobilePoints != null) || (d.pcPoints != null) || (d.mobileKills != null) || (d.pcKills != null);
-    state.mobilePoints = d.mobilePoints != null ? Math.max(0, Math.floor(Number(d.mobilePoints || 0))) : (!hasSplitRank ? Math.max(0, Math.floor(state.points)) : 0);
-    state.mobileKills = d.mobileKills != null ? Math.max(0, Math.floor(Number(d.mobileKills || 0))) : (!hasSplitRank ? Math.max(0, Math.floor(state.kills)) : 0);
-    state.pcPoints = Math.max(0, Math.floor(Number(d.pcPoints || 0)));
-    state.pcKills = Math.max(0, Math.floor(Number(d.pcKills || 0)));
+    state.mobilePoints = d.mobilePoints != null ? Math.max(0, Math.ceil(Number(d.mobilePoints || 0))) : (!hasSplitRank ? Math.max(0, Math.floor(state.points)) : 0);
+    state.mobileKills = d.mobileKills != null ? Math.max(0, Math.ceil(Number(d.mobileKills || 0))) : (!hasSplitRank ? Math.max(0, Math.floor(state.kills)) : 0);
+    state.pcPoints = Math.max(0, Math.ceil(Number(d.pcPoints || 0)));
+    state.pcKills = Math.max(0, Math.ceil(Number(d.pcKills || 0)));
     state.stashCoins = Math.max(0, Math.floor(Number(d.stashCoins || 0)));
     state.rockets = typeof d.rockets === "number" ? d.rockets : 1;
     state.revives = Number(d.revives || 0); state.lotteryTicketMonth = String(d.lotteryTicketMonth || "");
@@ -607,7 +629,10 @@ async function loadCloudProfile(uid) {
     }
     clampAllSlotAmmo();
     return { cloudClaimed: state.starterClaimed };
-  } catch (_) { return { cloudClaimed: false }; }
+  } catch (err) {
+    try { console.warn("[loadCloudProfile] failed:", err); } catch (_) {}
+    return { cloudClaimed: false };
+  }
   finally { setAcLoadingCloud(false); captureAcLedger(); }
 }
 
