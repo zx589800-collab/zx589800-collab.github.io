@@ -290,6 +290,9 @@ export function closeAllModals(opts = null) {
   bd.classList.add("hidden");
   bd.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
   if (state.vrMode) syncVrRightEyeMirrors(nowMs(), true);
+  if (wasOpen) {
+    deps.onModalsClosed?.();
+  }
   if (wasOpen && state.platform === "pc" && state.inGame && !opts?.keepCursor && !isAnyModalOpen()) {
     deps.onPcModalsClosed?.();
   }
@@ -684,6 +687,7 @@ async function executeReviveSyringe(targetUid, targetName = "玩家") {
         fromName: state.codename,
         toUid: targetUid,
         ts: now,
+        expireAt: fb.makeExpireAt ? fb.makeExpireAt(3600000) : (fb.Timestamp?.fromMillis ? fb.Timestamp.fromMillis(Date.now() + 3600000) : new Date(Date.now() + 3600000)),
       });
     } catch (_) {}
   }
